@@ -1,6 +1,22 @@
 # Line up the sections of a joined MP4 or MOV with its pictures and sound.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
+# FILE PURPOSE. This module plans and writes the edit lists (the 'edts'/'elst' boxes, see the Apple Edit atom page
+# https://developer.apple.com/documentation/quicktime-file-format/edit_atom and the Edit list atom page
+# https://developer.apple.com/documentation/quicktime-file-format/edit_list_atom) that line up the pictures and sound
+# of an MP4 or MOV file made by joining several clips (the 'sections'). It never touches the media data (the 'mdat'
+# box): it only rewrites the movie index (the 'moov' box, https://developer.apple.com/documentation/quicktime-file-format/movie_atoms)
+# so that the sample tables, edit lists, track durations, chunk offsets and the Nero chapter list agree with each
+# other. How it fits the project: the joining code works out facts about each section (picture count, sound packet
+# counts, lead-in times) and calls plan_join_edits to get a plan, then write_join_edits to write the new file, then
+# verify_join_edits (which asks ffprobe, part of FFmpeg: https://ffmpeg.org/ffprobe.html) to prove the written file
+# really plays as planned. library_metadata supplies the low-level box reader and writer used throughout.
+# Main entry points: sample_count, sample_times, place_sound, section_starts, sound_layout, plan_join_edits,
+# apply_edits, new_index, write_join_edits, verify_join_edits, plain_export_lags, typical_sample.
+# Vocabulary used below: a 'box' (also called an atom in QuickTime) is a size+name+payload record; a 'track' is one
+# stream (video, sound, subtitle); a 'sample' is one stored picture, sound packet or text line; a 'tick' is one
+# unit of a clock (a timescale of 600 means 600 ticks per second); an 'edit' says which stretch of a track's media
+# plays during which stretch of the movie, and an edit with media time -1 is an empty edit (silence or black).
 """docs/plans/exact-starts.md 4.12 (#45, #65): only the movie index is rewritten.
 
 Sound is never cut at a join. Each sound track plays as one run, with one edit that skips the first section's
@@ -14,166 +30,299 @@ players read, are moved with the pictures (4.5.3). No sample's data is changed, 
 wholly where nothing is shown leaves the table. Any other kind of track is refused. Times are whole ticks of the
 file's own clocks.
 """
+# Counter tallies how often each item occurs; used to compare the multiset of picture hashes and to find the usual
+# picture duration. https://docs.python.org/3/library/collections.html
 from collections import Counter
+# Fraction is exact rational arithmetic, so times such as 1001/30000 s never pick up floating-point rounding errors.
+# https://docs.python.org/3/library/fractions.html
 from fractions import Fraction
+# json parses the ffprobe output, which is requested in JSON form.
 import json
+# math supplies ceil and floor for working out whole sound packets.
 import math
+# os removes a half-written output file (os.unlink) and reads a file's size (os.path.getsize).
 import os
+# shutil.copyfileobj copies the untouched tail of the file in large blocks.
 import shutil
+# struct packs and unpacks the big-endian numbers inside MP4 boxes. https://docs.python.org/3/library/struct.html
 import struct
+# subprocess runs ffprobe. https://docs.python.org/3/library/subprocess.html
 import subprocess
 
+# library_metadata holds the shared box reader/writer (atoms, box, encode_boxes, find_boxes, mp4_movie_index).
 import library_metadata as library
+# plain_damage turns low-level parse errors on damaged files into ValueError with a plain-English message.
 from damaged_input import plain_damage
 
+# Box names that only hold other boxes; the code walks into these to reach the chunk offset tables inside.
+# trak = one track, mdia = its media, minf = media information, stbl = the sample table.
 CONTAINERS = {b'trak', b'mdia', b'minf', b'stbl'}
 # Subtitle and chapter tracks that can be re-timed: their handlers and the form of their samples.
+# Handler types ('hdlr' box) of tracks treated as text: 'sbtl' is a subtitle track, 'text' a QuickTime text track.
 TEXT_HANDLERS = {b'sbtl', b'text'}
+# Sample formats (first entry of 'stsd') the re-timer understands: 3GPP timed text and QuickTime text.
 TEXT_FORMATS = {b'tx3g', b'text'}
 # The sample tables such a track may hold. Any other would need re-timing too.
+# stsd = sample descriptions, stts = decode time per sample, stsz = sample sizes, stsc = samples per chunk,
+# stco / co64 = chunk offsets in the file (32-bit / 64-bit).
 TEXT_TABLES = {b'stsd', b'stts', b'stsz', b'stsc', b'stco', b'co64'}
+# The largest value a 32-bit unsigned field can hold; longer durations or offsets need the 64-bit forms.
 LARGEST_32 = 0xFFFFFFFF
 # The longest a section's last picture is held while sound runs on, beyond the section's own length (4.12).
+# One tenth of a second, as an exact fraction (D-064 and docs/plans/exact-starts.md 4.12 describe the hold rule).
 HOLD_LIMIT = Fraction(1, 10)
 # How far sound may be from its pictures before it counts as out of step.
+# One millisecond, as an exact fraction.
 IN_STEP = Fraction(1, 1000)
 
 
+# LayoutError is raised when a join's sound cannot be placed in step with its pictures. It subclasses ValueError so
+# callers that catch ValueError still see it; its message is shown to the user, so it is written in plain words.
 class LayoutError(ValueError):
     """A join whose sound cannot be placed in step. The message says why, in plain words."""
 
 
+# Return the child boxes of a box payload as a dict {box name: payload}.
+# Inputs: payload bytes of a container box. Output: dict (a repeated name keeps only the last one).
+# Raises ValueError (from library.atoms) when a child box size is invalid.
 def _children(payload):
+    # library.atoms yields (name, payload) pairs; dict() turns them into a lookup table.
     return dict(library.atoms(payload))
 
 
+# Read the timescale and duration out of an 'mvhd' (movie header) or 'mdhd' (media header) box payload, and say where
+# the duration sits. Version 0 uses 32-bit times, version 1 uses 64-bit times, so the offsets differ.
+# Output: (timescale, duration, byte position of the duration within the payload).
 def _timed(header):
     """(timescale, duration, position of the duration) in an mvhd or mdhd."""
+    # The first payload byte is the box version (0 or 1).
     if header[0] == 1:
+        # Version 1: creation and modification times are 8 bytes each, so the timescale is at byte 20 and the 64-bit duration
+        # ('>Q' = big-endian unsigned 64-bit) at byte 24.
         return struct.unpack_from('>I', header, 20)[0], struct.unpack_from('>Q', header, 24)[0], 24
+    # Version 0: creation and modification times are 4 bytes each, so '>II' at byte 12 reads timescale and duration
+    # together; the tuple is extended with the duration position 16.
     return struct.unpack_from('>II', header, 12) + (16,)
 
 
+# Say where the duration sits in a 'tkhd' (track header) payload and how to read it: (byte position, struct format).
+# Version 1 has 8-byte times and a 64-bit duration at byte 28; version 0 a 32-bit duration at byte 20.
 def _track_duration_place(header):
+    # Conditional expression choosing between the two layouts by the version byte.
     return (28, '>Q') if header[0] == 1 else (20, '>I')
 
 
+# Read a track's edit list. Output: [(segment duration in movie ticks, media time)] where media time -1 marks an
+# empty edit. A track with no 'edts' box has no edits, so the list is empty.
+# Raises KeyError if an 'edts' box has no 'elst' inside, and struct.error if the box is too short.
 def _edits(track):
     """[(duration in movie ticks, media time)] of a track, empty when it has no edit list."""
+    # Look up the edit box (edts) among the track's child boxes; None when absent.
     edts = track.get(b'edts')
+    # A missing or empty edts means no edits.
     if not edts:
+        # No edits: return an empty list.
         return []
+    # The edit list box ('elst') is the only child of 'edts' that is read.
     elst = _children(edts)[b'elst']
+    # elst version 1 entries are 20 bytes (8-byte duration, 8-byte signed media time, 4-byte rate); version 0 entries are
+    # 12 bytes (4-byte duration, 4-byte signed media time, 4-byte rate). Unsigned duration, signed media time (-1 = empty).
     form, size = ('>Qq', 20) if elst[0] == 1 else ('>Ii', 12)
+    # Entries start at byte 8 (after version/flags and the 4-byte entry count at byte 4); list comprehension unpacks each.
     return [struct.unpack_from(form, elst, 8 + size * number)
             for number in range(struct.unpack_from('>I', elst, 4)[0])]
 
 
+# Build a version-1 edit box ('edts' holding an 'elst') from [(duration in movie ticks, media time)].
+# Version 1 is used so that durations and media times above 32 bits are possible. Output: the whole box as bytes.
 def _edit_box(entries):
+    # Each entry: '>QqI' = 8-byte unsigned duration, 8-byte signed media time, 4-byte media rate 0x10000 (1.0 in 16.16
+    # fixed point, meaning normal speed). b''.join glues the packed entries together.
     body = b''.join(struct.pack('>QqI', duration, media, 0x10000) for duration, media in entries)
+    # elst payload = version 1 and zero flags (4 bytes), the entry count (4 bytes), then the entries; wrapped in 'edts'.
     return library.box(b'edts', library.box(b'elst', bytes([1, 0, 0, 0]) + struct.pack('>I', len(entries)) + body))
 
 
+# Work out how far a track's media clock runs ahead of the presentation clock, in seconds, from its existing edit list.
+# This is how a lead-in (see D-040 and exact-starts 4.12) already in the source file is accounted for.
+# Raises ValueError when the existing edit list has more than one real edit or more than one empty edit.
 def _offset(track, movie_scale, media_scale):
     """How far the track's media clock is ahead of the presentation clock, in seconds."""
+    # Read the existing edits.
     entries = _edits(track)
+    # 'real' edits are those that play media (media time is not -1).
     real = [entry for entry in entries if entry[1] != -1]
+    # Refuse any shape this writer cannot combine with its own edits: several real edits, several empty edits,
+    # or only empty edits.
     if len(real) > 1 or len(entries) - len(real) > 1 or (entries and not real):
+        # The message is shown to the user, so it is plain English.
         raise ValueError('A track already has an edit list that cannot be combined with a lead-in.')
+    # No real edit: the media clock and presentation clock start together.
     if not real:
+        # Return an exact zero.
         return Fraction(0)
+    # Total length of the empty edits (silence before the media begins), in seconds: movie ticks divided by movie scale.
     waiting = sum(Fraction(duration, movie_scale) for duration, media in entries if media == -1)
+    # The first real edit's start in the media (seconds) minus the wait before it plays.
     return Fraction(real[0][1], media_scale) - waiting
 
 
+# Iterate over the (count, value) pairs of an 'stts' (decode time to sample) or 'ctts' (composition offset) box.
+# Inputs: the box payload. Yields one tuple per table row. Raises struct.error when the box is too short.
 def _runs(table):
     """The (count, value) pairs of an stts or ctts box."""
+    # Version 1 of ctts stores signed offsets ('>i'); otherwise unsigned ('>I'). stts durations are always read unsigned.
     value = '>i' if table[0] == 1 else '>I'
+    # Entry count is the 4-byte number at byte 4; each row is 8 bytes starting at byte 8.
     for number in range(struct.unpack_from('>I', table, 4)[0]):
+        # The first 4 bytes of a row are the sample count.
         count = struct.unpack_from('>I', table, 8 + 8 * number)[0]
+        # The next 4 bytes are the value (a decode duration, or a composition offset) in the format chosen above.
         yield count, struct.unpack_from(value, table, 12 + 8 * number)[0]
 
 
+# Public: count how many samples a track holds, from its size table. Input: dict of sample-table boxes. Output: an
+# int, or None when the track has neither 'stsz' nor 'stz2'. Raises ValueError when the table is too short.
 def sample_count(table):
     """How many samples a track's sample-size table lists, or None when it has no such table. Raises ValueError for
     a table too short for the number it gives.
     """
+    # stsz (sample sizes): walrus operator := assigns and tests in one step.
     if box := table.get(b'stsz'):
+        # Bytes 4..12 hold the uniform sample size (0 means each sample has its own size) and the sample count.
         uniform, count = struct.unpack_from('>II', box, 4)
+        # With a uniform size there is no per-sample list, so no table bits to check; otherwise 32 bits per sample.
         bits = 0 if uniform else 32
+    # stz2 is the compact form: the field size in bits is in payload byte 7.
     elif box := table.get(b'stz2'):
+        # Read the field size (bits per entry) and then the 32-bit sample count at byte 8.
         bits, count = box[7], struct.unpack_from('>I', box, 8)[0]
+    # Neither table is present.
     else:
+        # Tell the caller there is no size table.
         return None
+    # Protect against a damaged box claiming more entries than it holds (table data starts at byte 12).
     if count * bits > 8 * (len(box) - 12):
+        # Message shown to the user.
         raise ValueError('The table of sample sizes is shorter than it says.')
+    # Report the count.
     return count
 
 
+# Check that the 'stts' and 'ctts' tables each add up to the size table's sample count. Run before any table is expanded
+# so a damaged file cannot make this module build a list of billions of entries. Raises ValueError on a mismatch.
 def _check_counts(table, kinds=(b'stts', b'ctts')):
     """Raise ValueError unless each timing table covers as many samples as the size table lists. This is checked
     before any table is expanded, so that a damaged one cannot ask for billions of entries.
     """
+    # The authoritative sample count, from the sizes.
     count = sample_count(table)
+    # For each timing table kind.
     for kind in kinds:
+        # Add up the sample counts of every run in the table and compare with the total.
         if count is not None and kind in table and sum(number for number, _ in _runs(table[kind])) != count:
+            # Plain-English message for the user.
             raise ValueError('The video track timing tables disagree.')
 
 
+# plain_damage re-raises low-level parsing errors from this function as ValueError saying the movie index is damaged.
+# Work out the display time and duration of every sample of one track. Input: the track's child boxes. Output a list
+# in stored (decode) order. Display time = decode time plus the composition offset from 'ctts', if any.
 @plain_damage('movie index of the file')
 def sample_times(track):
     """[(display time, duration)] of every sample, in stored order and the media's own ticks."""
+    # Walk down trak > mdia > minf > stbl to the sample table.
     table = _children(_children(_children(track[b'mdia'])[b'minf'])[b'stbl'])
+    # Make sure the tables agree before expanding them.
     _check_counts(table)
+    # 'decode' is the running decode time; 'times' collects (decode time, duration) pairs.
     decode, times = 0, []
+    # Each stts row says 'count samples of this duration'.
     for count, duration in _runs(table[b'stts']):
+        # Repeat once per sample in the row.
         for _ in range(count):
+            # Record the sample's decode time and duration.
             times.append((decode, duration))
+            # Advance the decode clock.
             decode += duration
+    # Composition offsets exist only for video with reordered (B) pictures.
     if b'ctts' in table:
         # Some writers store negative offsets in the unsigned form too, and FFmpeg reads both as signed.
+        # Forcing the version byte to 1 makes _runs read the values as signed; each row is expanded to one offset per sample.
         offsets = [value for count, value in _runs(b'\x01' + table[b'ctts'][1:]) for _ in range(count)]
+        # The offsets must cover exactly the samples counted from stts.
         if len(offsets) != len(times):
+            # Message for the user.
             raise ValueError('The video track timing tables disagree.')
+        # Display time = decode time + offset; zip pairs each sample with its offset.
         times = [(time + offset, duration) for (time, duration), offset in zip(times, offsets)]
+    # Return the list.
     return times
 
 
+# List every track of the movie. Input: the list of (name, payload) boxes inside moov. Output: a list of
+# (position of the track within that list, handler type from 'hdlr' e.g. b'vide'/b'soun', child boxes dict).
 def _tracks(movie):
     """[(position in the movie box, handler, boxes)] for every track."""
+    # Collected tuples.
     result = []
+    # enumerate numbers each box so the track can be found again by position.
     for position, (kind, payload) in enumerate(movie):
+        # Only 'trak' boxes are tracks.
         if kind == b'trak':
+            # Split the track into its child boxes.
             boxes = _children(payload)
+            # Handler type is 4 bytes at payload bytes 8..12 of 'hdlr' (after version/flags and the predefined field).
             result.append((position, _children(boxes[b'mdia'])[b'hdlr'][8:12], boxes))
+    # Hand back the list.
     return result
 
 
+# Return the sample table (stbl children) of a track given its child boxes.
 def _table(track):
+    # Same walk as in sample_times: mdia > minf > stbl.
     return _children(_children(_children(track[b'mdia'])[b'minf'])[b'stbl'])
 
 
+# Merge neighbouring runs that have the same duration, dropping empty runs. Input: iterable of (count, duration).
+# Output: a shorter list of (count, duration) in the same order, which keeps 'stts' tables small.
 def _merged(runs):
     """(count, duration) pairs with neighbours of the same duration put together."""
+    # Output list.
     result = []
+    # Walk the input runs.
     for count, duration in runs:
+        # A run of zero samples says nothing.
         if not count:
+            # Skip it.
             continue
+        # Same duration as the last kept run?
         if result and result[-1][1] == duration:
+            # Add the counts together (tuple assignment replaces the last element).
             result[-1] = result[-1][0] + count, duration
+        # Otherwise start a new run.
         else:
+            # Append the pair.
             result.append((count, duration))
+    # Return merged runs.
     return result
 
 
+# Build the words 'the sound of clip N (name)' used in error messages; name is added only when the section has one.
 def _clip(number, part):
+    # f-string with a conditional part in brackets.
     return f'the sound of clip {number}' + (f' ({part["name"]})' if part.get('name') else '')
 
 
+# Round a time in seconds to whole milliseconds for messages, never less than 1 so a message never says '0 ms'.
 def _whole_ms(seconds):
+    # max with 1 keeps the minimum; round gives the nearest whole number.
     return max(round(seconds * 1000), 1)
 
 
+# Work out, for one AAC sound track, where each section's sound edit starts and which media it plays (the 'sound-led'
+# layout of exact-starts 4.12). AAC can be cut only on packet (frame) boundaries, so each section edit starts on one.
+# Side effects: none. Raises ValueError (plain words) when sections cannot be lined up without a gap.
 def place_sound(parts, starts, total, scale, rate):
     """Where each section's sound edit starts and what it plays, for one AAC track.
 
@@ -188,73 +337,133 @@ def place_sound(parts, starts, total, scale, rate):
     rounding in seconds, and the longest a switch comes before its picture. Raises ValueError, in plain words,
     when the sections cannot be lined up without a gap.
     """
+    # chosen: [((edit start in ticks, media time), end of that section's sound)]; 'before' counts media samples used so far;
+    # 'rounding' and 'lap' are the worst rounding and the longest early switch; 'opening' is a leading empty edit.
     chosen, before, rounding, lap, opening = [], 0, Fraction(0), Fraction(0), 0
+    # How close to a packet boundary counts as on it: one thousandth of a second, in sample units.
     tolerance = Fraction(rate, 1000)
+    # Go section by section, numbering from 1 for messages; zip pairs each section's facts with its start time.
     for number, (part, start) in enumerate(zip(parts, starts), 1):
+        # frame = samples per packet; held = samples this section's sound lasts.
         frame, held = part['frame'], part['packets'] * part['frame']
+        # The section's picture start as exact seconds.
         picture = Fraction(start, scale)
         # The media position of the sound that belongs with the first shown picture, and the first usable one.
+        # Position (in samples) of the sound that belongs with the section's first picture (lead is in seconds).
         belongs = before - part['lead'] * rate
+        # First usable position: when the packet follows cut sound, its first packet is skipped (an AAC packet needs the packet before it to decode cleanly).
         usable = before + (frame if part['cut'] else 0)
+        # The first section has no earlier sound to switch from.
         if number == 1:
+            # Round to a whole sample; the first edit starts at tick 0.
             media, switch = round(belongs), 0
+            # Sound that would start before it can be used must start later.
             if media < usable:
                 # This section's sound starts after its first picture: the one empty edit a track may have.
+                # Seconds of silence, converted to movie ticks.
                 exact = (usable - belongs) / rate * scale
+                # The empty edit's length is rounded to whole ticks; media starts at the first usable sample.
                 opening, media = round(exact), usable
+                # The real edit starts after the empty edit.
                 switch = opening
+                # Remember the rounding error of the empty edit, in seconds.
                 rounding = max(rounding, abs(exact - opening) / scale)
+            # Otherwise the sound lines up exactly (to the nearest sample).
             else:
+                # Remember the rounding error of that, in seconds.
                 rounding = max(rounding, abs(belongs - media) / rate)
+            # The chosen media position must fall inside the section's own sound.
             if not before <= media < before + held:
+                # Message shown to the user.
                 raise ValueError(f'{_clip(number, part)} holds nothing where its first picture is shown')
+        # Later sections: switch from the previous section's sound on a packet boundary.
         else:
+            # The previous section's edit (start, media) and the end of its sound.
             previous, ended = chosen[-1]
+            # Earliest packet boundary at or after the first usable sample, counted in packets from this section's start.
             first = max(math.ceil((usable - before) / frame), 0)
+            # Latest packet boundary that is not after the belongs-with position plus tolerance.
             last = min(math.floor((belongs + tolerance - before) / frame), part['packets'] - 1)
+            # Candidate (media position, exact start time in seconds) pairs, tried latest packet first.
             candidates = [(before + step * frame, picture - (belongs - before - step * frame) / rate)
                           for step in range(last, first - 1, -1)]
+            # The same shortfall in seconds: how long after its first picture this section's usable sound begins.
             late = (usable - belongs) / rate
+            # No packet boundary fits, yet this section's sound has to start after its first picture.
             if not candidates and belongs < usable:
+                # A late start of more than one packet cannot be hidden: tell the user.
                 if usable - belongs > frame:
+                    # Message shown to the user.
                     raise ValueError(f'{_clip(number, part)} starts {_whole_ms(late)} ms after its pictures do')
+                # A late start of up to one packet is allowed: use the first usable sample.
                 candidates = [(usable, picture + late)]
+            # Try each candidate in turn.
             for media, exact in candidates:
+                # Convert the exact start in seconds to whole ticks.
                 switch = round(exact * scale)
+                # Where the earlier section's media position has reached by that switch.
                 reached = previous[1] + Fraction(switch - previous[0], scale) * rate
+                # The switch must come after the previous one and the earlier sound must not have run out.
                 if switch > previous[0] and reached <= ended:
+                    # Keep the larger rounding error.
                     rounding = max(rounding, abs(exact - Fraction(switch, scale)))
+                    # First candidate that works wins.
                     break
+            # for/else: this branch runs only when no candidate worked.
             else:
                 # How far the earlier section's coded sound falls short of the end of its pictures.
                 short = picture - Fraction(previous[0], scale) - Fraction(ended - previous[1], rate)
+                # Earlier section's sound stops too soon.
                 if short > 0:
+                    # Message shown to the user.
                     raise ValueError(f'{_clip(number - 1, parts[number - 2])} stops {_whole_ms(short)} ms before its '
                                      'pictures do')
+                # Later section's sound starts too late.
                 if late > 0:
+                    # Message shown to the user.
                     raise ValueError(f'{_clip(number, part)} starts {_whole_ms(late)} ms after its pictures do')
+                # Neither explanation applies; fall back to a general message.
                 raise ValueError(f'{_clip(number, part)} is too short to be lined up with its pictures')
+            # Track the longest an edit switch comes before its picture.
             lap = max(lap, picture - Fraction(switch, scale))
+        # Record the edit and where this section's sound ends in the media.
         chosen.append(((switch, media), before + held))
+        # Move on by the length of this section's sound.
         before += held
+    # Build the final edit list: a leading empty edit (media time -1) if the first section's sound starts late.
     edits = [(opening, -1)] if opening else []
+    # Give each chosen switch a duration up to the next switch.
     for number, ((switch, media), ended) in enumerate(chosen):
+        # Not the last section.
         if number + 1 < len(chosen):
+            # Duration = next switch minus this switch, in movie ticks.
             duration = chosen[number + 1][0][0] - switch
+        # The last section.
         else:
             # The last edit ends with the video, or where the last section's sound runs out.
+            # Whichever comes first, in whole ticks (floor).
             duration = min(total - switch, math.floor(Fraction(ended - media, rate) * scale))
+        # A zero or negative length cannot play.
         if duration <= 0:
+            # Message shown to the user.
             raise ValueError(f'{_clip(number + 1, parts[number])} is too short to be lined up with its pictures')
+        # Add the edit as (duration, media time).
         edits.append((duration, media))
+    # Hand back the edits, worst rounding and longest early switch.
     return edits, rounding, lap
 
 
+# True when a track is a re-timable subtitle or chapter track: a text handler whose first sample description is a
+# known text format. Inputs: the handler type and the track's boxes.
 def _is_text(handler, track):
+    # The 'stsd' box holds sample descriptions; payload bytes 12..16 are the format code of the first one.
     description = _table(track).get(b'stsd', b'')
+    # Both the handler and the format must match.
     return handler in TEXT_HANDLERS and description[12:16] in TEXT_FORMATS
 
 
+# Build the function that moves a time in the unedited file to its time in the edited file. Used to re-time chapters
+# and subtitles so they follow their pictures. Returns the inner function 'moved' (a closure over sections).
 def visible_map(sections):
     """A function from a time in the file without edits to the time it has once each section is edited.
 
@@ -264,98 +473,180 @@ def visible_map(sections):
     their own section. A time within IN_STEP before a section's start is that start: chapters keep their own clock,
     and one that begins where a section does must not stay with the picture held before it.
     """
+    # Inner function: maps one time in seconds to its new time.
     def moved(time):
+        # Look at sections from the last to the first so the latest section whose range includes the time is found first.
         for old, new, length, hidden in reversed(sections):
+            # The time belongs to this section when it is no earlier than the section's hidden lead-in, less IN_STEP.
             if time >= old - hidden - IN_STEP:
+                # Clamp the offset inside the section to 0..length, then add the section's new start.
                 return new + max(min(time - old, length), 0)
+        # Before every section: use the first section's new start.
         return sections[0][1]
 
+    # Hand back the mapping function.
     return moved
 
 
+# Read every sample of a subtitle or chapter track from its tables. Output: [(decode time, duration, file offset, size,
+# sample description number)]. Raises ValueError when the track has tables this module cannot re-time or they disagree.
 def text_samples(track):
     """[(decode time, duration, file offset, size, description number)] of every sample of a text track."""
+    # Sample table boxes of the track.
     table = _table(track)
+    # Refuse unknown table kinds, and a track without sizes, because any other table would also need re-timing.
     if set(table) - TEXT_TABLES or b'stsz' not in table:
+        # Message shown to the user.
         raise ValueError('A subtitle or chapter track has sample tables that cannot be re-timed')
+    # The 'stsz' payload.
     sizes = table[b'stsz']
+    # Uniform sample size (0 if sizes vary) and sample count.
     uniform, count = struct.unpack_from('>II', sizes, 4)
+    # The decode-time table must cover the same number of samples.
     if sum(number for number, _ in _runs(table[b'stts'])) != count:
+        # Message shown to the user.
         raise ValueError('The tables of a subtitle or chapter track disagree')
+    # Either one repeated size, or the per-sample size list read starting at byte 12 ('>{count}I' = count unsigned 32-bit).
     sizes = [uniform] * count if uniform else list(struct.unpack_from(f'>{count}I', sizes, 12))
+    # Expand 'stts' runs into one duration per sample.
     durations = [duration for number, duration in _runs(table[b'stts']) for _ in range(number)]
+    # co64 holds 64-bit chunk offsets, stco 32-bit ones.
     wide = b'co64' in table
+    # Pick whichever chunk-offset table exists.
     chunks = table[b'co64' if wide else b'stco']
+    # Unpack the offsets, using 'Q' (64-bit) or 'I' (32-bit) per entry; the count is the 4-byte number at byte 4.
     chunks = struct.unpack_from(f'>{struct.unpack_from(">I", chunks, 4)[0]}{"Q" if wide else "I"}', chunks, 8)
+    # 'stsc' rows (12 bytes: first chunk, samples per chunk, description number) say how many samples each chunk holds.
     runs = [struct.unpack_from('>III', table[b'stsc'], 8 + 12 * number)
             for number in range(struct.unpack_from('>I', table[b'stsc'], 4)[0])]
+    # 'result' collects the output rows; 'decode' is the running decode time.
     result, decode = [], 0
+    # Each stsc row applies from its first chunk (numbered from 1) until the next row starts.
     for position, (first, per_chunk, description) in enumerate(runs):
+        # Last chunk covered by this row: just before the next row's first chunk, or the final chunk.
         last = runs[position + 1][0] - 1 if position + 1 < len(runs) else len(chunks)
+        # Visit each chunk of the row (chunk numbers start at 1, the list at 0).
         for chunk in range(first - 1, last):
+            # The first sample's file offset is the chunk's offset.
             offset = chunks[chunk]
+            # Visit each sample in the chunk.
             for _ in range(per_chunk):
+                # The overall sample number is how many have been listed so far.
                 number = len(result)
+                # Guard against tables that claim more samples than sizes or durations exist.
                 if number >= len(sizes) or number >= len(durations):
+                    # Message shown to the user.
                     raise ValueError('The tables of a subtitle or chapter track disagree')
+                # Record the sample.
                 result.append((decode, durations[number], offset, sizes[number], description))
+                # The next sample in a chunk follows straight after this one.
                 offset += sizes[number]
+                # Advance the decode clock.
                 decode += durations[number]
+    # Everything must have lined up exactly.
     if len(result) != len(sizes) or len(sizes) != len(durations):
+        # Message shown to the user.
         raise ValueError('The tables of a subtitle or chapter track disagree')
+    # Hand back the list.
     return result
 
 
+# Work out where each sample of a subtitle or chapter track goes after the pictures are re-timed, and drop samples
+# that now last no time. Inputs: the track's boxes, the movie timescale and the 'moved' function from visible_map.
+# Raises ValueError when the kept samples would leave a gap, not start with the video, or leave the track empty.
 def retime_text_track(track, movie_scale, moved):
     """Where each sample of a subtitle or chapter track goes, as {kept, runs, duration, rate, ...}.
 
     The track ends up without an edit list, so its first kept sample must start at the beginning.
     """
+    # The media timescale of the track, from its 'mdhd' header.
     rate = _timed(_children(track[b'mdia'])[b'mdhd'])[0]
+    # How far its clock runs ahead of the presentation clock because of an existing edit list.
     offset = _offset(track, movie_scale, rate)
+    # Samples kept, new (count, duration) runs, and where the previous kept sample ended in ticks.
     kept, runs, reached = [], [], 0
+    # Go through every sample with its number.
     for number, (decode, duration, place, size, description) in enumerate(text_samples(track)):
+        # Presentation time in seconds.
         time = Fraction(decode, rate) - offset
+        # New start in ticks, via the mapping.
         start = round(moved(time) * rate)
+        # New end in ticks.
         end = round(moved(time + Fraction(duration, rate)) * rate)
+        # A sample that now lasts no time is dropped.
         if end <= start:
+            # Skip it.
             continue
+        # Kept samples must follow each other without a gap.
         if start != reached:
+            # Message shown to the user.
             raise ValueError('A subtitle or chapter track would not start with the video, or would have a gap')
+        # Remember where this sample ended.
         reached = end
+        # Keep (sample number, file offset, size, description number).
         kept.append((number, place, size, description))
+        # One new run of one sample with its new length.
         runs.append((1, end - start))
+    # Nothing kept at all.
     if not kept:
+        # Message shown to the user.
         raise ValueError('A subtitle or chapter track would be left empty')
+    # Hand back the plan for this track; adjacent equal runs are merged.
     return {'kept': kept, 'runs': _merged(runs), 'duration': reached, 'rate': rate}
 
 
+# Read a Nero 'chpl' chapter box. Output: (the bytes before the entries, [(start time in 100-nanosecond units, the
+# one-byte title length plus title bytes)]). Raises ValueError if the box does not end exactly after the last entry.
+# See https://developer.apple.com/documentation/quicktime-file-format/chapter_lists for QuickTime's own chapter lists.
 def nero_chapters(box):
     """(what comes before the entries, [(start in 100 ns units, the title with its length)]) of a chpl box."""
+    # Version 0 has a 4-byte header, any other version has 4 more reserved bytes.
     at = 8 if box[0] else 4
+    # The entry count is one byte after the header; 'head' keeps the header bytes so they can be written back.
     count, at, head = box[at], at + 1, box[:at]
+    # Output list.
     entries = []
+    # Read each entry.
     for _ in range(count):
+        # Each entry is an 8-byte start time then a 1-byte title length ('>QB').
         start, length = struct.unpack_from('>QB', box, at)
+        # Keep the start and the title together with its length byte; the title follows 1 byte after the length position.
         entries.append((start, box[at + 8:at + 9 + length]))
+        # Move to the next entry.
         at += 9 + length
+    # Any leftover bytes mean the box is damaged.
     if at != len(box):
+        # Message shown to the user.
         raise ValueError('The chapter list cannot be read')
+    # Hand back header and entries.
     return head, entries
 
 
+# Move every chapter start in a 'chpl' box with the 'moved' mapping. Of two chapters that now start together, only
+# the later survives, because players cannot show two chapters at one time.
 def retime_nero(box, moved):
     """The chapter list with every start moved. Of two that now start together, the later one stays."""
+    # Read the old chapters.
     head, entries = nero_chapters(box)
+    # New list.
     result = []
+    # For each chapter.
     for start, title in entries:
+        # 10,000,000 units of 100 ns per second: convert to seconds, move, convert back.
         new = round(moved(Fraction(start, 10_000_000)) * 10_000_000)
+        # A chapter that now starts no later than the one before it replaces it.
         if result and result[-1][0] >= new:
+            # Drop the earlier one.
             result.pop()
+        # Add the moved chapter.
         result.append((new, title))
+    # Write header, one-byte count, then each start as an unsigned 64-bit number followed by its title.
     return head + bytes([len(result)]) + b''.join(struct.pack('>Q', start) + title for start, title in result)
 
 
+# Rebuild the video decode times so every edit has the same decode delay (exact-starts 4.12, E17 a). Needed because
+# FFmpeg-based players show an edit late by as much as its decode delay exceeds that of the first edit.
+# Raises ValueError (plain words) when pictures cannot be assigned to sections or new times would be invalid.
 def decode_delay_tables(times, parts):
     """New decode times for the video, so that every edit has the same decode delay (4.12, E17 a).
 
@@ -368,91 +659,162 @@ def decode_delay_tables(times, parts):
     Only decode times and composition offsets change. Returns {stts: [(count, duration)], offsets: [composition
     offset of each picture], media: [each section's new edit media time], duration, delay}.
     """
+    # shown/found/first: scratch lists and the index of the first picture of the current section in stored order.
+    # NOTE: 'shown' is never read again in this function (a dead variable); left as it is because this sweep changes comments only.
     shown, found, first = [], [], 0
+    # One loop pass per section; the tuple is (picture count, media time of the first shown picture, edit duration).
     for count, media, duration in parts:
+        # The display times of the pictures of this section.
         display = [time for time, _ in times[first:first + count]]
+        # The same times in display order.
         order = sorted(display)
+        # Pictures must be complete and no two may share a display time.
         if len(display) != count or not count or len(set(order)) != count:
+            # Message shown to the user.
             raise ValueError('Two pictures of a section are shown at the same time, or pictures are missing')
+        # Index (stored order) of the first picture at or after the first shown picture's time.
         at = next((number for number, time in enumerate(display) if time >= media), None)
+        # The first shown picture must really exist.
         if at is None or media not in order:
+            # Message shown to the user.
             raise ValueError('A section does not hold its first shown picture')
+        # How much earlier than the first shown picture some hidden lead-in pictures sit.
         hidden = media - order[at]
+        # How far a picture's display position lies after its stored position; reordering needs that much decode delay.
         reorder = max(placed - time for placed, time in zip(order, display))
+        # Keep this section's facts.
         found.append((display, order, media, duration, hidden, reorder))
+        # Move on to the next section's pictures.
         first += count
+    # All the file's pictures must have been used.
     if first != len(times):
+        # Message shown to the user.
         raise ValueError('The file does not hold the expected number of video pictures')
+    # The common decode delay: the largest hidden-plus-reorder over all sections.
     delay = max(hidden + reorder for *_, hidden, reorder in found)
+    # Output lists: new decode times, display times, edit media times, and where the previous edit ends in media time.
     decode, composed, media_times, end = [], [], [], 0
+    # Rebuild section by section.
     for number, (display, order, media, duration, hidden, _) in enumerate(found):
+        # Each picture's new decode time, in display order, so the section's own delay equals the common one.
         placed = [time - (delay - hidden) for time in order]
+        # The first section starts at decode time 0.
         if number == 0:
+            # Shift so the earliest decode time is 0.
             shift = -placed[0]
+        # Later sections.
         else:
             # The media carries on where the edit before ends, so that the two can be one edit. Hidden pictures
             # come after that end instead, and decode times must always increase.
+            # The largest of three lower limits on the shift.
             shift = max(end - media, end - order[0], decode[-1] + 1 - placed[0])
+        # New decode times for this section.
         decode.extend(time + shift for time in placed)
+        # New display times for this section.
         composed.extend(time + shift for time in display)
+        # New media time at which this section's edit begins.
         media_times.append(media + shift)
+        # Where this section's edit now ends.
         end = media + shift + duration
     # The last picture of the file lasts as long as pictures usually do.
+    # Display order of the last section.
     order = found[-1][1]
+    # Count the gaps between successive display times.
     steps = Counter(later - earlier for earlier, later in zip(order, order[1:]))
+    # The most common gap, or the last picture's old duration when the section has one picture.
     last = steps.most_common(1)[0][0] if steps else times[-1][1]
+    # Durations are the gaps between decode times, plus the guessed last one.
     durations = [later - earlier for earlier, later in zip(decode, decode[1:])] + [last]
+    # Composition offset = display time minus decode time.
     offsets = [time - clock for time, clock in zip(composed, decode)]
+    # Durations must be positive, offsets non-negative, and all must fit 32 bits.
     if min(durations) <= 0 or min(offsets) < 0 or max(durations + offsets) > LARGEST_32:
+        # Message shown to the user.
         raise ValueError('The video decode times could not be rebuilt')
+    # Return merged stts rows, offsets, edit media times, total duration and the common delay.
     return {'stts': _merged((1, each) for each in durations), 'offsets': offsets, 'media': media_times,
             'duration': sum(durations), 'delay': delay}
 
 
+# Words 'clip N (name)' for messages; the name is added only when the section has one.
 def _clip_name(number, section):
+    # f-string with a conditional part.
     return f'clip {number}' + (f' ({section["name"]})' if section.get('name') else '')
 
 
+# Name a sound codec as the app's messages give it, e.g. 'ac3' becomes 'AC-3'.
 def sound_label(codec):
     """A codec's name as the app's messages give it."""
+    # Lookup in a dict literal with a fallback via .get: PCM variants all become 'PCM', other names are upper-cased
+    # with underscores turned into spaces.
     return {'ac3': 'AC-3', 'eac3': 'E-AC-3', 'truehd': 'TrueHD', 'opus': 'Opus', 'vorbis': 'Vorbis'}.get(
         codec, 'PCM' if str(codec).startswith('pcm_') else str(codec).upper().replace('_', ' '))
 
 
+# For one sound track, work out each section's three positions in the track's sound played as one run, counted in
+# sound samples: (first sample of the section, sample that belongs with the section's first shown picture, first
+# sample that can be used). The last is one packet later when the section's first packet follows cut sound.
+# Inputs: sections (see section_starts for the keys) and the sound track's number. Output: a list of triples.
 def sound_positions(sections, number):
     """For one sound track, [(first sample M, sample p that belongs with the first shown picture, first usable
     sample R)] of each section, counted over the track's packets as one run."""
+    # Output list and the running start of the next section's sound in the one run.
     result, before = [], 0
+    # One pass per section.
     for section in sections:
+        # The facts for this sound track of this section.
         sound = section['sound'][number]
+        # Section start, then start minus 'lead' (seconds of lead times the sample rate gives samples).
         result.append((before, before - sound['lead'] * sound['rate'],
                        before + (sound['frame'] if sound['cut'] else 0)))
+        # Move the running start on by this section's whole sound.
         before += sound['packets'] * sound['frame']
+    # Hand back the triples.
     return result
 
 
+# For each sound track, how many seconds later in the sound than section k's first picture the next section's sound
+# is reached: the difference of the 'belongs with' positions, divided by the sample rate. Output: one Fraction per track.
 def _sound_steps(sections, positions, k):
     """For each sound track, how far on from section k's first picture its own sound reaches the next section's."""
+    # List comprehension over the tracks; positions[number] holds that track's triples (index 1 = belongs-with position).
     return [(track[k + 1][1] - track[k][1]) / sections[k]['sound'][number]['rate']
             for number, track in enumerate(positions)]
 
 
+# From the section facts alone, work out how long each section's pictures must be shown. Rule (D-064, exact-starts
+# 4.12): until the shortest sound track reaches the next section's sound, but at most HOLD_LIMIT longer than the
+# section; the last section keeps its own length. Output: a list of lengths in seconds (Fractions), one per section.
+# Raises ValueError when a section's last picture would not be shown at all.
 def shown_for(sections):
     """How long each section's pictures must be shown, from the section facts alone: until the shortest sound track
     reaches the next section's sound, at most HOLD_LIMIT longer than the section; the last section its own length.
     Raises ValueError when that would leave a section's last picture unshown.
     """
+    # Positions for each of the sound tracks (every section holds the same number of tracks).
     positions = [sound_positions(sections, number) for number in range(len(sections[0]['sound']))]
+    # One shown-length per section except the last.
     lengths = []
+    # Visit every section but the last, numbering from 0.
     for k, section in enumerate(sections[:-1]):
+        # How far on the sound of each track reaches the next section's.
         steps = _sound_steps(sections, positions, k)
+        # The shortest track decides, capped at the section length plus HOLD_LIMIT; with no sound tracks use the length.
         length = min(min(steps), section['length'] + HOLD_LIMIT) if steps else section['length']
+        # Shorter than the section's length by more than its allowed last-picture time (or one IN_STEP) loses a picture.
         if length < section['length'] - max(section.get('last', Fraction(0)), IN_STEP):
+            # Message shown to the user.
             raise ValueError(f'Section {k + 1} would lose its last picture')
+        # Remember the length.
         lengths.append(length)
+    # The last section is shown for its own length.
     return lengths + [sections[-1]['length']]
 
 
+# Work out where each section's pictures start so that they sit where their own sound plays (exact-starts 4.12).
+# Output: (starts, total): each section start and the length of the whole video, in ticks of 1/scale seconds.
+# Raises LayoutError when a sound track would have a gap longer than allowed between two sections, ValueError when
+# sections have different numbers of sound tracks.
 def section_starts(sections, scale):
     """Where each section's pictures start, placed where their own sound plays (4.12).
 
@@ -462,44 +824,76 @@ def section_starts(sections, scale):
     section whose sound runs out less than one picture before its pictures do ends its last picture that much
     early (D-064). Raises LayoutError when a sound track would have a longer gap between two sections.
     """
+    # Number of sound tracks, from the first section.
     tracks = len(sections[0]['sound'])
+    # Every section must hold the same number of tracks.
     if any(len(section['sound']) != tracks for section in sections):
+        # Message shown to the user.
         raise ValueError('The file does not hold the expected sound tracks')
+    # Positions in the single run of each sound track.
     positions = [sound_positions(sections, number) for number in range(tracks)]
+    # One tick as an exact fraction of a second.
     tick = Fraction(1, scale)
+    # Exact start times in seconds; the first section starts at 0.
     exact = [Fraction(0)]
+    # Look at each join (a pair of neighbouring sections), numbering the earlier one k.
     for k, section in enumerate(sections[:-1]):
+        # The earlier section's nominal length in seconds.
         length = section['length']
+        # How far each sound track reaches towards the next section.
         steps = _sound_steps(sections, positions, k)
+        # How much shorter the shortest sound is than the pictures (0 when there is no sound track).
         short = length - min(steps) if steps else 0
+        # More than one tick short means the pictures would outlast the sound.
         if short > tick:
+            # The track whose sound runs out first.
             number = steps.index(min(steps))
+            # That track's facts in this section, and the next section's lead (late start) for it.
             sound, later = section['sound'][number], sections[k + 1]['sound'][number]['lead']
+            # Seconds at which this section's own sound ends, counted from its first picture.
             ends = Fraction(sound['packets'] * sound['frame'], sound['rate']) + sound['lead']
+            # The next section's sound starts late and this section's sound ends within a tick of its pictures: unfixable.
             if later > 0 and ends >= length - tick:
+                # Message shown to the user (reads as 'the sound of clip 2 starts N ms after its pictures do').
                 raise LayoutError(f'the sound of {_clip_name(k + 2, sections[k + 1])} starts {_whole_ms(short)} ms '
                                   'after its pictures do')
             # The last picture can end early only while some of its time is left, so that it is still shown.
+            # Take the last picture's own shown time (0 when none is recorded).
             last = section.get('last', Fraction(0))
+            # More shortfall than the last picture can give up cannot be hidden.
             if short > last - IN_STEP:
+                # Start the explanation with this section's shortfall.
                 reason = f'the sound of {_clip_name(k + 1, section)} stops {_whole_ms(short)} ms before its pictures do'
+                # When the next section's sound also starts late, say so as well.
                 if later > 0:
                     # Part of the shortfall is the next section's own late start.
                     reason = (f'the sound of {_clip_name(k + 1, section)} stops {_whole_ms(length - ends)} ms before '
                               f'its pictures do and that of {_clip_name(k + 2, sections[k + 1])} starts '
                               f'{_whole_ms(later)} ms after its own')
+                # Say how far over the last picture's time the shortfall is, when both causes apply.
                 if last and later > 0:
+                    # Both causes apply: add the total shortfall and compare it with how long the last picture is shown.
                     reason += (f', {_whole_ms(short)} ms in all, longer than the last picture before the join is '
                                f'shown ({_whole_ms(last)} ms)')
+                # Or, when only this section stops early, say the last picture is shown for less time than that.
                 elif last:
+                    # Only this section's own sound is short: name how long the last picture is shown.
                     reason += f', longer than its last picture is shown ({_whole_ms(last)} ms)'
+                # Refuse the join with the explanation.
                 raise LayoutError(reason)
+        # Next start = this start + shown length, capped at length plus HOLD_LIMIT; with no sound tracks the plain length.
         exact.append(exact[-1] + (min(min(steps), length + HOLD_LIMIT) if steps else length))
     # Each start is rounded once, from the exact total, so that rounding cannot add up.
+    # Round each exact start to whole ticks.
     starts = [round(time * scale) for time in exact]
+    # Total length = last start plus the last section's length, in ticks.
     return starts, starts[-1] + round(sections[-1]['length'] * scale)
 
 
+# Work out the edits of one sound track against the sections' starts. Output: {edits [(ticks, media time or -1)],
+# runs (True when one edit plays the whole track), overrun (seconds the track runs past the pictures in all),
+# rounding (largest rounding in seconds)}. Raises LayoutError when the sound cannot be lined up (this app handles
+# PCM-like one-edit tracks and AAC; any other codec with a gap is refused) and ValueError for mixed rates.
 def sound_layout(sections, number, starts, total, scale):
     """The edits of one sound track against the sections' starts, as {edits, runs, overrun, rounding}.
 
@@ -507,51 +901,88 @@ def sound_layout(sections, number, starts, total, scale):
     past the pictures somewhere: AAC gets one edit per section, and overrun says by how much it runs past in all,
     in seconds. Any other codec is refused.
     """
+    # This track's facts, one per section.
     parts = [section['sound'][number] for section in sections]
+    # Sets of the distinct sample rates and distinct frame (packet) lengths found.
     rates, frames = {part['rate'] for part in parts}, {part['frame'] for part in parts}
+    # Mixed rates or frame lengths cannot be played as one run.
     if len(rates) != 1 or len(frames) != 1:
+        # Message shown to the user.
         raise ValueError('The sections hold sound of different rates or frame lengths')
+    # Pull the single value out of each set.
     rate, frame = rates.pop(), frames.pop()
+    # Positions in the one-run layout.
     positions = sound_positions(sections, number)
+    # Total samples of this track's sound in the run.
     held = sum(part['packets'] for part in parts) * frame
+    # Where the first section's sound belongs and its first usable sample.
     first, usable = positions[0][1], positions[0][2]
+    # For every section, how many seconds its sound lies ahead of its pictures; tuple unpacking picks the middle value.
     off = [(p - first) / rate - Fraction(start, scale) for (_, p, _), start in zip(positions, starts)]
+    # If every section is within IN_STEP, one edit suffices.
     if all(abs(value) <= IN_STEP for value in off):
+        # The media start and a leading empty edit of 0 ticks.
         media, opening = round(first), 0
+        # The sound cannot start before its first usable sample.
         if media < usable:
             # The sound starts after the first picture: the one empty edit a track may have.
+            # The empty edit lasts as long as the delay, in ticks; media starts at the first usable sample.
             opening, media = round((usable - first) / rate * scale), usable
+        # The start must fall inside the first section's own sound.
         if not media < parts[0]['packets'] * frame:
+            # Message shown to the user.
             raise LayoutError(f'the sound of {_clip_name(1, sections[0])} holds nothing where its first picture is '
                               'shown')
+        # Duration: until the video ends or the sound runs out, in whole ticks (floor).
         duration = min(total - opening, math.floor(Fraction(held - media, rate) * scale))
+        # A non-positive duration cannot play.
         if duration <= 0:
+            # Message shown to the user.
             raise LayoutError(f'the sound of {_clip_name(1, sections[0])} is too short to be lined up with its '
                               'pictures')
+        # One edit (plus the empty one when there is one), played as a single run.
         return {'edits': ([(opening, -1)] if opening else []) + [(duration, media)], 'runs': True,
                 'overrun': Fraction(0), 'rounding': Fraction(0)}
+    # The codec name of the first section's sound (all sections of one track share it).
     codec = parts[0]['codec']
+    # Packet-based edits per section are only possible for AAC.
     if codec != 'aac':
+        # Find the first section whose sound is out of step.
         k = next(index for index, value in enumerate(off) if abs(value) > IN_STEP)
+        # Describe the direction ('runs past' or 'stops before') the pictures.
         words, side = ('runs', 'past') if off[k] > 0 else ('stops', 'before')
+        # The section before the out-of-step join.
         before = sections[k - 1]
         # The pictures may have ended early because another track's sound stops first.
+        # True when this is the 'runs past' case and the pictures were shortened.
         early = off[k] > 0 and Fraction(starts[k] - starts[k - 1], scale) < before['length'] - IN_STEP
+        # Explanation added to the message in that case.
         cause = ' (which end early because another of its sound tracks stops first)' if early else ''
+        # Refuse with a plain explanation naming the codec.
         raise LayoutError(f'the {sound_label(codec)} sound of {_clip_name(k, before)} {words} '
                           f'{_whole_ms(abs(off[k]))} ms {side} its pictures{cause}, which this app cannot yet line '
                           'up in MP4 or MOV')
+    # AAC: place the sound edit by edit.
     try:
+        # Add each section's name to its sound facts and ask place_sound for the edits.
         edits, rounding, _ = place_sound([dict(part, name=section.get('name'))
                                           for part, section in zip(parts, sections)], starts, total, scale, rate)
+    # place_sound reports problems as ValueError; turn them into LayoutError for the caller.
     except ValueError as error:
+        # Chain the original error so the cause is kept.
         raise LayoutError(str(error)) from error
     # How far its own run passes the pictures, added over the joins.
+    # Sum over each join of (sound advance minus picture advance), never below zero.
     overrun = sum((max((positions[k + 1][1] - positions[k][1]) / rate - Fraction(starts[k + 1] - starts[k], scale),
                        Fraction(0)) for k in range(len(sections) - 1)), Fraction(0))
+    # Report edits, whether the track plays as one run (False here), the total overrun and the worst rounding.
     return {'edits': edits, 'runs': False, 'overrun': overrun, 'rounding': rounding}
 
 
+# Plan the whole sound-led layout of a joined file (exact-starts 4.12). Inputs: movie, the list of (name, payload) boxes
+# in moov (from library.mp4_movie_index), and sections. Output: a plan dict (keys listed below) used by apply_edits,
+# verify_join_edits and the caller's reports. Raises ValueError and LayoutError with plain-English messages when the
+# file's tracks cannot be re-timed or the sections cannot be lined up.
 def plan_join_edits(movie, sections):
     """Plan the sound-led layout of a joined file (4.12). movie is the list of boxes in moov.
 
@@ -568,897 +999,1643 @@ def plan_join_edits(movie, sections):
     and hidden time of each), pictures (the times of each section's shown pictures from its first), chapters (the new
     chapter list, or None)}.
     """
+    # Every track with its position, handler and boxes.
     tracks = _tracks(movie)
+    # Exactly one video track is expected; the other kinds are sound and text.
     pictures = [entry for entry in tracks if entry[1] == b'vide']
+    # Sound tracks.
     sounds = [entry for entry in tracks if entry[1] == b'soun']
+    # Anything but exactly one video track is not supported.
     if len(pictures) != 1:
+        # Message shown to the user.
         raise ValueError('The file does not hold exactly one video track')
+    # Subtitle and chapter tracks that can be re-timed.
     texts = [entry for entry in tracks if _is_text(entry[1], entry[2])]
+    # Every track must be one of the three kinds.
     if len(sounds) + len(texts) + 1 != len(tracks):
+        # Message shown to the user.
         raise ValueError('The file has a track that cannot be re-timed')
+    # Each section must list one sound entry per sound track.
     if any(len(section['sound']) != len(sounds) for section in sections):
+        # Message shown to the user.
         raise ValueError('The file does not hold the expected sound tracks')
+    # Position of the video track in the movie box.
     position, _, video = pictures[0]
+    # Timescale of the movie header 'mvhd' (ticks per second of movie time).
     movie_scale = _timed(dict(movie)[b'mvhd'])[0]
+    # Timescale of the video's own media clock.
     scale = _timed(_children(video[b'mdia'])[b'mdhd'])[0]
     # An edit list this writer cannot account for is refused before anything is planned.
+    # The seconds by which the video's media clock leads (an existing lead-in).
     video_offset = _offset(video, movie_scale, scale)
+    # Display time and duration of each video sample.
     times = sample_times(video)
+    # The sections' picture counts must add up to the track's samples.
     if sum(section['pictures'] for section in sections) != len(times):
+        # Message shown to the user.
         raise ValueError('The file does not hold the expected number of video pictures')
+    # Place each section's pictures where their sound plays.
     starts, total = section_starts(sections, scale)
     # A section's hold is negative where its last picture ends early.
+    # The duration of each section's edit: from its start to the next one's (or to the total).
     durations = [later - earlier for earlier, later in zip(starts, starts[1:] + [total])]
+    # Collected facts: shown samples, first-shown media times, hidden-picture seconds, picture times, running sample index.
     shown, firsts, unseen, relative, first = [], [], [], [], 0
+    # One pass per section with its edit duration.
     for section, duration in zip(sections, durations):
+        # Picture count and number of hidden lead-in pictures.
         count, hidden = section['pictures'], section.get('lead_in', 0)
+        # The section's pictures in stored order.
         part = times[first:first + count]
+        # Hidden lead-in must be fewer than the pictures.
         if not 0 <= hidden < len(part):
+            # Message shown to the user.
             raise ValueError('A section has fewer pictures than its lead-in')
+        # Media time of the first shown picture: sort the display times and skip the hidden ones.
         begin = sorted(time for time, _ in part)[hidden]
+        # A picture before the start of the media timeline is not allowed.
         if begin < 0:
+            # Message shown to the user.
             raise ValueError('A section would start before the video does')
+        # Sample indexes of the pictures that are shown.
         visible = [first + number for number, (time, _) in enumerate(part) if time >= begin]
+        # The shown count must match, and every shown picture must fall inside the edit.
         if len(visible) != count - hidden or any(times[number][0] >= begin + duration for number in visible):
+            # Message shown to the user.
             raise ValueError('A section is shorter than its pictures')
+        # Remember the first shown picture's media time.
         firsts.append(begin)
+        # Seconds of hidden lead-in (earliest picture to first shown picture).
         unseen.append(Fraction(begin - min(time for time, _ in part), scale))
+        # Display times of the shown pictures, relative to the first.
         relative.append(sorted(Fraction(times[number][0] - begin, scale) for number in visible))
+        # Add the visible samples.
         shown.extend(visible)
+        # Next section's first sample.
         first += count
+    # Rebuild the video decode times so each edit has the same decode delay.
     tables = decode_delay_tables(times, [(section['pictures'], begin, duration)
                                          for section, begin, duration in zip(sections, firsts, durations)])
+    # Merge sections' edits into a list; start with nothing.
     edits = []
+    # One duration/media pair per section.
     for duration, media in zip(durations, tables['media']):
         # Where the media carries straight on, the two are one edit.
+        # Compare the previous edit's end in media time with the new media start.
         if edits and edits[-1][1] + edits[-1][0] == media:
+            # Extend the previous edit.
             edits[-1] = edits[-1][0] + duration, edits[-1][1]
+        # Otherwise add a new edit.
         else:
+            # Append the pair.
             edits.append((duration, media))
+    # Gather the plan: keys scale, total, starts, holds, edits per track position, visible video samples, video tables, and
+    # empty slots for sound timing, samples, aligned tracks and rounding that the sound loop below fills.
     plan = {'scale': scale, 'total': total, 'starts': [Fraction(start, scale) for start in starts],
             'holds': [Fraction(duration, scale) - section['length']
                       for section, duration in zip(sections[:-1], durations)],
             'edits': {position: edits}, 'visible': {position: shown}, 'video': {position: tables},
             'timing': {}, 'samples': {}, 'aligned': [], 'rounding': Fraction(0)}
+    # For each section: (old start in seconds, new start, length, hidden seconds), used by visible_map.
     plan['sections'] = [(Fraction(begin, scale) - video_offset, Fraction(start, scale), Fraction(duration, scale),
                          hidden) for begin, start, duration, hidden in zip(firsts, starts, durations, unseen)]
     # When each shown picture of a section comes, counted from its first.
+    # Store the picture times.
     plan['pictures'] = relative
+    # Build the time-mapping function for chapters and subtitles.
     moved = visible_map(plan['sections'])
+    # Re-time each text track (subtitles and chapters).
     plan['text'] = {other: retime_text_track(boxes, movie_scale, moved) for other, _, boxes in texts}
+    # Find the Nero chapter list ('chpl') inside the movie's 'udta' (user data) box.
     lists = [_children(payload)[b'chpl'] for kind, payload in movie
              if kind == b'udta' and b'chpl' in _children(payload)]
+    # Move its chapter starts; None when the file has no chapter list.
     plan['chapters'] = retime_nero(lists[0], moved) if lists else None
+    # Plan each sound track.
     for number, (other, _, boxes) in enumerate(sounds):
+        # The sound track's media timescale (its sample rate).
         rate = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
+        # This track's facts per section.
         parts = [section['sound'][number] for section in sections]
+        # Every section must use the track's rate.
         if any(part['rate'] != rate for part in parts):
+            # Message shown to the user.
             raise ValueError('The sound track counts time at another rate than its samples')
+        # Called for its error only: an edit list this writer cannot combine is refused.
         _offset(boxes, movie_scale, rate)
+        # Packet counts per section.
         counts = [part['packets'] for part in parts]
+        # The stts table must hold exactly as many samples as the sections list.
         if sum(count for count, _ in _runs(_table(boxes)[b'stts'])) != sum(counts):
+            # Message shown to the user.
             raise ValueError('The file does not hold the expected number of sound packets')
+        # Work out this track's edits.
         laid = sound_layout(sections, number, starts, total, scale)
+        # Samples per packet.
         frame = parts[0]['frame']
+        # Remember the sound track's edits.
         plan['edits'][other] = laid['edits']
+        # The track's rebuilt time table: one run of equal packets, and the track's total length.
         plan['timing'][other] = [(sum(counts), frame)], sum(counts) * frame
+        # Packet counts for each section.
         plan['samples'][other] = counts
+        # Keep the worst rounding of any track.
         plan['rounding'] = max(plan['rounding'], laid['rounding'])
+        # A track whose edits are per section runs past the pictures.
         if not laid['runs']:
+            # Record the track and by how much.
             plan['aligned'].append((number, laid['overrun']))
+    # Hand back the plan.
     return plan
 
 
+# Rewrite a sound track's 'mdia' box with the new media duration and the new one-run 'stts' time table.
+# Inputs: the media box payload, the new stts runs, the new media duration in the media's ticks. Output: bytes.
+# Raises ValueError when the duration will not fit a version-0 (32-bit) header.
 def _retimed(payload, runs, duration):
     """A sound track's media box with its true sample durations."""
+    # Boxes rebuilt one by one.
     result = []
+    # Visit each child box of the media box.
     for name, value in library.atoms(payload):
+        # The media header 'mdhd' carries the duration.
         if name == b'mdhd':
+            # Get the position of the duration in the header.
             _, _, place = _timed(value)
+            # Version 1 has a 64-bit duration, version 0 a 32-bit one.
             form = '>Q' if value[0] == 1 else '>I'
+            # A 32-bit field cannot hold a larger value.
             if form == '>I' and duration > LARGEST_32:
+                # Message shown to the user.
                 raise ValueError('A track is too long for its header')
+            # Replace the old duration bytes with the new ones.
             value = value[:place] + struct.pack(form, duration) + value[place + struct.calcsize(form):]
+        # 'minf' holds the sample table with the time table.
         elif name == b'minf':
+            # Rebuild minf: for each child of minf, a 'stbl' is rebuilt and anything else (such as the media handler or data info) is copied.
             value = b''.join(library.box(kind, b''.join(
                 library.box(inner, _time_table(runs) if inner == b'stts' else held)
                 for inner, held in library.atoms(child)) if kind == b'stbl' else child)
                 for kind, child in library.atoms(value))
+        # Write the (possibly changed) box.
         result.append(library.box(name, value))
+    # Join them.
     return b''.join(result)
 
 
+# Build the payload of an 'stts' box from [(count, duration)] runs: version/flags (4 zero bytes), entry count, then
+# each entry as two big-endian unsigned 32-bit numbers.
 def _time_table(runs):
+    # bytes(4) is four zero bytes; the entry count follows.
     return (bytes(4) + struct.pack('>I', len(runs))
             + b''.join(struct.pack('>II', count, each) for count, each in runs))
 
 
+# Rewrite a video track's 'mdia' box with the new media duration, new decode times ('stts') and new composition
+# offsets ('ctts'). Inputs: the media box payload and the tables from decode_delay_tables. Output: bytes.
+# Raises ValueError when the duration will not fit a version-0 (32-bit) header.
 def _retimed_video(payload, tables):
     """The video track's media box with its new decode times and composition offsets."""
+    # Boxes rebuilt one by one.
     result = []
+    # Composition offsets as (count, offset) runs, equal neighbours merged.
     offsets = _merged((1, each) for each in tables['offsets'])
+    # Visit each child box of the media box.
     for name, value in library.atoms(payload):
+        # The media header 'mdhd' carries the duration.
         if name == b'mdhd':
+            # Position of the duration in the header.
             _, _, place = _timed(value)
+            # Version 1 has a 64-bit duration, version 0 a 32-bit one.
             form = '>Q' if value[0] == 1 else '>I'
+            # A 32-bit field cannot hold a larger value.
             if form == '>I' and tables['duration'] > LARGEST_32:
+                # Message shown to the user.
                 raise ValueError('A track is too long for its header')
+            # Replace the old duration bytes with the new ones.
             value = (value[:place] + struct.pack(form, tables['duration'])
                      + value[place + struct.calcsize(form):])
+        # 'minf' holds the sample table.
         elif name == b'minf':
+            # Rebuilt children of minf.
             parts = []
+            # Visit each child of minf.
             for kind, child in library.atoms(value):
+                # Only the sample table 'stbl' changes.
                 if kind == b'stbl':
+                    # Rebuilt sample table payload.
                     boxes = b''
+                    # Visit each sample table box.
                     for inner, held in library.atoms(child):
                         # ctts is written again beside stts. cslg describes the old offsets, and is optional.
+                        # Both are dropped here.
                         if inner in (b'ctts', b'cslg'):
+                            # Skip the old box.
                             continue
+                        # Every box except stts is copied unchanged.
                         if inner != b'stts':
+                            # Copy it.
                             boxes += library.box(inner, held)
+                            # Move on.
                             continue
+                        # Write the new decode time table.
                         boxes += library.box(b'stts', _time_table(tables['stts']))
+                        # Only when some picture has a non-zero composition offset is a 'ctts' needed.
                         if any(tables['offsets']):
+                            # Write the composition offset table.
                             boxes += library.box(b'ctts', _time_table(offsets))
+                    # Use the rebuilt payload as this child.
                     child = boxes
+                # Write the box (rebuilt or copied).
                 parts.append(library.box(kind, child))
+            # Join the children of minf.
             value = b''.join(parts)
+        # Write the media child.
         result.append(library.box(name, value))
+    # Join them.
     return b''.join(result)
 
 
+# Rewrite a subtitle or chapter track's 'mdia' box so it holds only the samples that are kept, one sample to a chunk,
+# with new 'stts' (times), 'stsz' (sizes), 'stsc' (chunk layout) and chunk offset tables. Input: media box payload and
+# the timing plan from retime_text_track. Output: bytes. Raises ValueError when the duration will not fit a header.
 def _retimed_text(payload, timing):
     """A text track's media box with the new times of the samples it keeps, one sample to a chunk."""
+    # The kept samples (number, file offset, size, description number).
     kept = timing['kept']
     # Each run of chunks that share a sample description needs one entry.
+    # One sample to a chunk; start a new 'stsc' row at the first chunk and whenever the description changes.
     chunks = [(number, description) for number, (_, _, _, description) in enumerate(kept, 1)
               if number == 1 or kept[number - 2][3] != description]
+    # New tables, keyed by box name.
     tables = {
         b'stts': _time_table(timing['runs']),
         b'stsz': bytes(4) + struct.pack(f'>II{len(kept)}I', 0, len(kept), *(size for _, _, size, _ in kept)),
         b'stsc': (bytes(4) + struct.pack('>I', len(chunks))
                   + b''.join(struct.pack('>III', number, 1, description) for number, description in chunks))}
+    # File offsets of the kept samples.
     places = [place for _, place, _, _ in kept]
+    # A 32-bit table cannot hold offsets above 4 GB.
     wide = max(places) > LARGEST_32
+    # Chunk offset box name and payload: 'co64' (64-bit) or 'stco' (32-bit) with one offset per chunk.
     offsets = (b'co64' if wide else b'stco',
                bytes(4) + struct.pack(f'>I{len(places)}{"Q" if wide else "I"}', len(places), *places))
+    # Boxes rebuilt one by one.
     result = []
+    # Visit each child box of the media box.
     for name, value in library.atoms(payload):
+        # The media header 'mdhd' carries the duration.
         if name == b'mdhd':
+            # Position of the duration in the header.
             _, _, place = _timed(value)
+            # Version 1 has a 64-bit duration, version 0 a 32-bit one.
             form = '>Q' if value[0] == 1 else '>I'
+            # A 32-bit field cannot hold a larger value.
             if form == '>I' and timing['duration'] > LARGEST_32:
+                # Message shown to the user.
                 raise ValueError('A track is too long for its header')
+            # Replace the old duration bytes with the new ones.
             value = value[:place] + struct.pack(form, timing['duration']) + value[place + struct.calcsize(form):]
+        # 'minf' holds the sample table.
         elif name == b'minf':
+            # Rebuild minf and its stbl: the chunk offset box is replaced, and the three new tables replace the old ones.
             value = b''.join(library.box(kind, b''.join(
                 library.box(*offsets) if inner in (b'stco', b'co64') else library.box(inner, tables.get(inner, held))
                 for inner, held in library.atoms(child)) if kind == b'stbl' else child)
                 for kind, child in library.atoms(value))
+        # Write the (possibly changed) box.
         result.append(library.box(name, value))
+    # Join them.
     return b''.join(result)
 
 
+# Apply the plan to the movie index. Input: the list of (name, payload) boxes of moov and the plan from
+# plan_join_edits. Output: a new list of (name, payload) boxes: the movie header gets the new timescale and total
+# duration, every track gets its new edit list and track duration, re-timed tracks get rebuilt media tables, and the
+# chapter list is replaced. Raises ValueError when a duration will not fit a 32-bit field. Does not write any file.
 def apply_edits(movie, plan):
     """The movie boxes with the planned edits, counted in the video track's clock."""
+    # The movie header payload.
     header = dict(movie)[b'mvhd']
+    # Its old timescale and the position of the duration in it.
     old_scale, _, place = _timed(header)
+    # New timescale (the video clock) and total length from the plan.
     scale, total = plan['scale'], plan['total']
+    # Converts a duration in old movie ticks to new ticks, rounded to the nearest whole tick (lambda = small anonymous function).
     convert = lambda ticks: round(Fraction(ticks * scale, old_scale))
+    # Position of the timescale field (version 1 has 8-byte times).
     scale_place = 20 if header[0] == 1 else 12
+    # Struct format for the duration field.
     form = '>Q' if header[0] == 1 else '>I'
+    # Output boxes.
     result = []
+    # Visit each box with its position.
     for position, (kind, payload) in enumerate(movie):
+        # The movie header 'mvhd'.
         if kind == b'mvhd':
+            # A 32-bit field cannot hold a longer movie.
             if form == '>I' and total > LARGEST_32:
+                # Message shown to the user.
                 raise ValueError('The movie is too long for its header.')
+            # Write the new timescale and duration in place of the old ones.
             payload = (payload[:scale_place] + struct.pack('>I', scale) + struct.pack(form, total)
                        + payload[place + struct.calcsize(form):])
+        # A track box.
         elif kind == b'trak':
+            # The track's child boxes in order.
             boxes = list(library.atoms(payload))
+            # The same as a dict for lookups.
             track = dict(boxes)
+            # The edits planned for this track, if any.
             planned = plan['edits'].get(position)
+            # Where the track header holds its duration and its width (struct format).
             at, width = _track_duration_place(track[b'tkhd'])
+            # The old track duration, in old movie ticks.
             held = struct.unpack_from(width, track[b'tkhd'], at)[0]
             # A sound track may end before the video, where its last section's sound runs out.
+            # New length: the sum of the planned edits, or the old length converted to the new clock.
             length = sum(duration for duration, _ in planned) if planned else convert(held)
+            # Subtitle/chapter track plan, if any.
             text = plan.get('text', {}).get(position)
+            # A re-timed text track.
             if text:
+                # Its length follows its own samples.
                 length = round(Fraction(text['duration'] * scale, text['rate']))
+            # A 32-bit field cannot hold a longer track.
             if width == '>I' and length > LARGEST_32:
+                # Message shown to the user.
                 raise ValueError('A track is too long for its header.')
             # A track without new edits keeps its own, counted in the new clock.
+            # Only when it has some edits.
             if not planned and not text and _edits(track):
+                # Convert each duration to the new clock.
                 planned = [(convert(duration), media) for duration, media in _edits(track)]
+            # Rebuilt child boxes.
             rebuilt = []
+            # Visit each child of the track.
             for name, value in boxes:
                 # A re-timed text track has no edit list: its sample times say where each belongs.
+                # Drop the old edit list.
                 if name == b'edts' and (planned or text):
+                    # Skip it.
                     continue
+                # The track header 'tkhd' gets the new duration.
                 if name == b'tkhd':
+                    # Write the new duration bytes.
                     value = value[:at] + struct.pack(width, length) + value[at + struct.calcsize(width):]
+                # The media box of a sound track gets new tables.
                 elif name == b'mdia' and position in plan.get('timing', {}):
+                    # Rebuild the sound track's media.
                     value = _retimed(value, *plan['timing'][position])
+                # The media box of the video gets new tables.
                 elif name == b'mdia' and position in plan.get('video', {}):
+                    # Rebuild the video's media.
                     value = _retimed_video(value, plan['video'][position])
+                # The media box of a text track gets new tables.
                 elif name == b'mdia' and text:
+                    # Rebuild the text track's media.
                     value = _retimed_text(value, text)
+                # Write the box.
                 rebuilt.append(library.box(name, value))
+                # The new edit list goes straight after the track header.
                 if name == b'tkhd' and planned:
+                    # Write the edit box.
                     rebuilt.append(_edit_box(planned))
+            # Join the track's children.
             payload = b''.join(rebuilt)
+        # The user-data box 'udta' holds the Nero chapter list.
         elif kind == b'udta' and plan.get('chapters') is not None:
+            # Replace the 'chpl' box with the re-timed list, copying every other box.
             payload = b''.join(library.box(name, plan['chapters'] if name == b'chpl' else value)
                                for name, value in library.atoms(payload))
+        # Add the box to the output.
         result.append((kind, payload))
+    # Hand back the boxes.
     return result
 
 
+# Turn chunk offset tables ('stco', 32-bit) whose entries that move would pass 4 GB into 64-bit ones ('co64'). Inputs:
+# a box payload, 'after' (offsets at or past this point will move) and 'delta' (how far they move). Output: bytes.
+# Called before move_chunk_offsets because widening changes the box size and so the delta.
 def widen_chunk_offsets(body, after, delta):
     """Turn chunk offset tables whose moved entries pass 4 GB into 64-bit ones."""
+    # Output bytes.
     result = b''
+    # Visit every child box.
     for key, value in library.atoms(body):
+        # Containers are searched recursively.
         if key in CONTAINERS:
+            # Recurse into the container.
             value = widen_chunk_offsets(value, after, delta)
+        # Only 32-bit offset tables can need widening.
         elif key == b'stco':
+            # Number of entries is at byte 4.
             count = struct.unpack_from('>I', value, 4)[0]
+            # Read them as 32-bit numbers.
             entries = struct.unpack_from(f'>{count}I', value, 8)
+            # Any moved entry that would not fit 32 bits.
             if any(entry >= after and entry + delta > LARGEST_32 for entry in entries):
+                # Rename the box to 'co64' and rewrite entries as 64-bit.
                 key, value = b'co64', value[:8] + struct.pack(f'>{count}Q', *entries)
+        # Write the child box.
         result += library.box(key, value)
+    # Hand back the bytes.
     return result
 
 
+# Add 'delta' to every chunk offset (in 'stco' or 'co64' tables) that points at or past 'after'. Keeps sample data
+# findable when the movie index changes size and the media data after it moves. Input/output: payload bytes.
 def move_chunk_offsets(body, after, delta):
     """Add delta to every chunk offset that points at or past after."""
+    # Output bytes.
     result = b''
+    # Visit every child box.
     for key, value in library.atoms(body):
+        # Containers are searched recursively.
         if key in CONTAINERS:
+            # Recurse into the container.
             value = move_chunk_offsets(value, after, delta)
+        # Either kind of offset table.
         elif key in {b'stco', b'co64'}:
+            # 32-bit entries ('I') for stco, 64-bit ('Q') for co64.
             form = 'I' if key == b'stco' else 'Q'
+            # Number of entries is at byte 4.
             count = struct.unpack_from('>I', value, 4)[0]
+            # Read the entries.
             entries = struct.unpack_from(f'>{count}{form}', value, 8)
+            # Rewrite them, moving only the ones at or past 'after'.
             value = value[:8] + struct.pack(f'>{count}{form}', *(e + delta if e >= after else e for e in entries))
+        # Write the child box.
         result += library.box(key, value)
+    # Hand back the bytes.
     return result
 
 
+# Build the new 'moov' box. Inputs: the new boxes, where the old index ended in the file and the old box's length.
+# Output: the whole box as bytes whose chunk offsets already account for the index's change in size.
 def new_index(movie, end_of_old, old_length):
     """The moov box to write, with chunk offsets following whatever moves behind it."""
+    # Serialise the boxes.
     body = library.encode_boxes(movie)
+    # How far the data after the old index moves.
     delta = 0
     # Widening a table changes the size, which changes how far things move, so settle that first.
+    # At most three rounds: the size normally settles at once.
     for _ in range(3):
+        # Widen the tables with the current delta.
         body = widen_chunk_offsets(body, end_of_old, delta)
+        # The new box is 8 bytes (header) longer than its body.
         wanted = len(body) + 8 - old_length
+        # The delta is settled.
         if wanted == delta:
+            # Stop.
             break
+        # Try again with the new delta.
         delta = wanted
+    # Wrap the body, moving the offsets.
     return library.box(b'moov', move_chunk_offsets(body, end_of_old, delta))
 
 
+# Write destination as source with the planned edits, keeping the order of the top-level boxes. The media data is copied
+# byte for byte. Inputs: paths and sections. Output: the plan. Side effects: creates destination (mode 'xb', so an
+# existing file is never overwritten). Raises ValueError for any problem found while planning or reading.
 def write_join_edits(source, destination, sections):
     """Write destination as source with the planned edits, keeping the order of the top-level boxes."""
+    # Open the source for reading (closes the file even on error).
     with open(source, 'rb') as file:
+        # Find the file size by seeking to the end.
         size = file.seek(0, 2)
+        # Read the movie index.
         _, _, movie = library.mp4_movie_index(file)
+        # Find where the 'moov' box sits and how long it is.
         _, start, length, _ = next(entry for entry in library.find_boxes(file, 0, size) if entry[0] == b'moov')
+        # Plan the edits.
         plan = plan_join_edits(movie, sections)
+        # Write the new index, with chunk offsets accounting for the change in size.
         index = new_index(apply_edits(movie, plan), start + length, length)
+        # Create the destination file; 'xb' fails if it exists.
         with open(destination, 'xb') as output:
+            # Start at the beginning of the source.
             file.seek(0)
+            # Bytes still to copy before the old index.
             remaining = start
+            # Copy in blocks of 8 MiB (8 << 20).
             while remaining:
+                # Read a block.
                 block = file.read(min(remaining, 8 << 20))
+                # End of file before the index is a damaged file.
                 if not block:
+                    # Message shown to the user.
                     raise ValueError('The file ended early.')
+                # Write the block.
                 output.write(block)
+                # Count it.
                 remaining -= len(block)
+            # Write the new index.
             output.write(index)
+            # Skip the old index in the source.
             file.seek(start + length)
+            # Copy everything after it.
             shutil.copyfileobj(file, output, 8 << 20)
+    # Return the plan.
     return plan
 
 
+# Ask ffprobe to list the packets of a file, with a hash of each packet's data. Input: path of ffprobe, the media
+# file and whether to ignore the file's edit lists (-ignore_editlist 1). Output: the list of packet dicts.
+# Raises subprocess.CalledProcessError when ffprobe fails. See https://ffmpeg.org/ffprobe.html
 def _packets(ffprobe, path, ignore_edits):
+    # The argument list; a tuple pair is spliced in only when edit lists are ignored.
     command = [ffprobe, '-v', 'error', *(('-ignore_editlist', '1') if ignore_edits else ()), '-show_packets',
                '-show_data_hash', 'sha256', '-show_entries',
                'packet=stream_index,size,data_hash,dts,pts,pts_time,duration,flags,pos:packet_side_data=skip_samples',
                '-of', 'json', str(path)]
+    # Run and parse; check=True raises on a non-zero exit; the packets key holds the list.
     return json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)['packets']
 
 
+# List every part of the movie index that the join edits must NOT change, so that the old and new index can be
+# compared for equality (check in verify_join_edits). Parts the edits are meant to rewrite are left out: edit lists,
+# chunk offsets, the durations in the movie, track and media headers, the timing tables of re-timed tracks and the
+# Nero chapter list. Inputs: the movie boxes and the positions of the re-timed sound, text and video tracks.
+# Output: a list of (path of box names, payload) pairs.
 def _unchanged_parts(movie, retimed=(), texts=(), pictures=()):
     """Every part of the movie box that the edits must not touch. retimed names the sound tracks, texts the
     subtitle and chapter tracks, and pictures the video track."""
+    # Collected (path, payload) pairs.
     parts = []
 
+    # Inner function: walk down one track, collecting every box that must stay the same. 'sound', 'text' and 'video' say
+    # which kind of re-timed track this is, because each kind has different tables that are allowed to change.
     def walk(path, payload, sound, text, video):
+        # Visit each child box of this payload.
         for key, value in library.atoms(payload):
+            # Container boxes are searched recursively, extending the path of names.
             if key in CONTAINERS:
+                # Recurse into the container.
                 walk(path + (key,), value, sound, text, video)
+            # Skip edit lists and chunk offsets always; skip the time table of sound tracks, the time, composition-offset and
+            # 'cslg' tables of video, and the time, size and chunk-layout tables of text tracks.
             elif (key not in {b'edts', b'stco', b'co64'} and not (sound and key == b'stts')
                     and not (video and key in {b'stts', b'ctts', b'cslg'})
                     and not (text and key in {b'stts', b'stsz', b'stsc'})):
+                # The track header holds the track duration, which the edits change: cut it out before comparing.
                 if key == b'tkhd':
+                    # Where the duration sits and how wide it is.
                     at, width = _track_duration_place(value)
+                    # Remove the duration bytes.
                     value = value[:at] + value[at + struct.calcsize(width):]
+                # The media header holds the media duration, which changes for re-timed tracks.
                 elif key == b'mdhd' and (sound or text or video):
+                    # Position of the duration in the header.
                     place = _timed(value)[2]
+                    # Cut out the duration (8 bytes in version 1, otherwise 4).
                     value = value[:place] + value[place + (8 if value[0] == 1 else 4):]
+                # Keep the box under its path of names.
                 parts.append((path + (key,), value))
 
+    # Walk the movie's top-level boxes with their positions.
     for position, (key, value) in enumerate(movie):
+        # The movie header holds the timescale and total duration, both of which change.
         if key == b'mvhd':
+            # Position of the duration in the header.
             _, _, place = _timed(value)
+            # Width of the duration field (8 bytes in version 1, otherwise 4).
             width = 8 if value[0] == 1 else 4
+            # Remove the timescale (the 4 bytes just before the duration) and the duration.
             value = value[:place - 4] + value[place + width:]
+            # Keep the rest of the movie header.
             parts.append(((key,), value))
+        # A track box.
         elif key == b'trak':
+            # Walk it, telling the walker which kind of track it is (position in the sets).
             walk((key,), value, position in retimed, position in texts, position in pictures)
+        # The user-data box may hold the chapter list, which changes.
         elif key == b'udta':
+            # Keep every entry except 'chpl'.
             parts.append(((key,), [entry for entry in library.atoms(value) if entry[0] != b'chpl']))
+        # Anything else is kept whole.
         else:
+            # Keep it.
             parts.append(((key,), value))
+    # Hand back the list.
     return parts
 
 
+# Find the video track. Input: the movie boxes. Output: (position, boxes dict, media timescale).
+# Raises StopIteration if there is no video track.
 def _video(movie):
     """(position, boxes, media timescale) of the video track."""
+    # The first track whose handler is 'vide'.
     position, _, boxes = next(entry for entry in _tracks(movie) if entry[1] == b'vide')
+    # Report its media timescale, read from the media header.
     return position, boxes, _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
 
 
+# From the written tables alone, say when (in seconds) each section's first picture is shown. This reads the new
+# edit list of the video track and the picture times, so it checks the file, not the plan. Raises ValueError when
+# the counts disagree or no edit shows a section's first picture.
 def _written_starts(movie, sections):
     """When the written edits show each section's first picture, in seconds, read from the tables alone."""
+    # The movie timescale, from the movie header.
     scale = _timed(dict(movie)[b'mvhd'])[0]
+    # The video track and its media timescale.
     _, video, media_scale = _video(movie)
+    # Display time and duration of every video picture.
     times = sample_times(video)
+    # The sections' picture counts must add up to the pictures in the file.
     if sum(section['pictures'] for section in sections) != len(times):
+        # Message shown to the user.
         raise ValueError('The written file does not hold the expected number of video pictures')
+    # Output starts and the index of the first picture of the current section.
     starts, first = [], 0
+    # Number the sections from 1 for messages.
     for number, section in enumerate(sections, 1):
+        # Media time of the section's first shown picture: sort display times and skip the hidden lead-in ones.
         chosen = sorted(time for time, _ in times[first:first + section['pictures']])[section.get('lead_in', 0)]
+        # Running position in the movie, in seconds, of the start of the current edit.
         at = Fraction(0)
+        # Walk the video's edits in order.
         for duration, media in _edits(video):
+            # Length of this edit in seconds.
             length = Fraction(duration, scale)
+            # If the picture falls inside this real edit's media range.
             if media != -1 and 0 <= Fraction(chosen - media, media_scale) < length:
+                # Its movie time is the edit's start plus its offset into the edit.
                 starts.append(at + Fraction(chosen - media, media_scale))
+                # Found: stop looking.
                 break
+            # Not here: advance to the next edit.
             at += length
+        # for/else: no edit showed the picture.
         else:
+            # Message shown to the user.
             raise ValueError(f'No video edit shows the first picture of section {number}')
+        # Next section's first picture.
         first += section['pictures']
+    # Hand back the starts.
     return starts
 
 
+# Check 2 of the written file: every video edit has the same decode delay, and no composition offset is negative.
+# FFmpeg-based players show an edit late by as much as its decode delay exceeds the first edit's (E17 a).
+# Raises ValueError when the check fails.
 def _check_decode_delay(movie):
     """Check 2: every video edit has the same decode delay, and no composition offset is negative."""
+    # The video track.
     _, video, _ = _video(movie)
+    # Its sample table.
     table = _table(video)
+    # 'ctts' must be version 0 (unsigned) with no negative offsets.
     if b'ctts' in table and (table[b'ctts'][0] != 0 or any(value < 0 for _, value in _runs(table[b'ctts']))):
+        # Message shown to the user.
         raise ValueError('The written video has a negative composition offset')
+    # Display time and duration of each picture.
     times = sample_times(video)
+    # Rebuild the decode times from 'stts' alone: collected list and running clock.
     decode, clock = [], 0
+    # Each time-table row gives count samples of one duration.
     for count, duration in _runs(table[b'stts']):
+        # Repeat for each sample.
         for _ in range(count):
+            # This sample's decode time.
             decode.append(clock)
+            # Advance the clock.
             clock += duration
+    # The time tables must cover the same pictures.
     if len(decode) != len(times):
+        # Message shown to the user.
         raise ValueError('The written video timing tables disagree')
+    # One decode delay per edit.
     delays = []
+    # Walk the edits (the segment duration is not needed).
     for _, media in _edits(video):
+        # Decode time of the first stored picture shown inside the edit: its display time is at or after the edit's media start.
         first = next((clock for clock, (time, _) in zip(decode, times) if time >= media), None)
+        # An empty edit, or an edit that shows nothing, is an error.
         if media == -1 or first is None:
+            # Message shown to the user.
             raise ValueError('A written video edit shows no picture')
+        # Delay = the edit's media start minus that decode time.
         delays.append(media - first)
+    # All delays must be the same.
     if len(set(delays)) != 1:
+        # Message shown to the user.
         raise ValueError('The video edits do not all have the same decode delay, so some players would show later '
                          'sections late')
 
 
+# Check 3 of the written file: FFmpeg, reading the edit lists, shows each section's first picture where the tables put
+# it, and the last picture of each section before the next section's first. Raises ValueError when it does not.
 def _check_shown(movie, sections, stored, presented, stream):
     """Check 3: FFmpeg, reading the edit lists, shows each section's first picture where the tables put it.
 
     stored and presented are the packets without and with edit lists; stream is the video's number. A packet is
     matched to its picture by its place in the file.
     """
+    # File position of each video packet in the listing without edit lists (its position in stored order).
     places = [packet.get('pos') for packet in stored if packet['stream_index'] == stream]
+    # Map file position to the packet's number among the pictures.
     numbers = {place: number for number, place in enumerate(places)}
+    # A packet without a position, or two at one place, cannot be matched.
     if None in numbers or len(numbers) != len(places):
+        # Message shown to the user.
         raise ValueError('The places of the video pictures in the file could not be read')
+    # Presentation times in seconds of each shown picture, keyed by the picture's number.
     shown = {}
+    # Walk the packets as presented with edit lists on.
     for packet in presented:
+        # Video packets that FFmpeg did not mark discarded ('D' flag).
         if packet['stream_index'] == stream and 'D' not in packet.get('flags', ''):
+            # Match by file position; read the presentation time ('pts_time' is a decimal string).
             number, time = numbers.get(packet.get('pos')), packet.get('pts_time')
+            # A packet that cannot be matched or has no time.
             if number is None or time in (None, 'N/A'):
+                # Message shown to the user.
                 raise ValueError('A shown picture could not be placed')
+            # Store the time as an exact Fraction (parsed from the decimal string).
             shown.setdefault(number, []).append(Fraction(time))
+    # First picture of the current section.
     first = 0
+    # For each section and its written start, numbering from 1.
     for number, (section, start) in enumerate(zip(sections, _written_starts(movie, sections)), 1):
+        # Presentation times of every shown picture of the section.
         times = [time for sample in range(first, first + section['pictures']) for time in shown.get(sample, ())]
+        # No pictures shown, or the first one is more than a millisecond from the plan.
         if not times or abs(min(times) - start) > Fraction(1, 1000):
+            # Describe how far off, in milliseconds, or say nowhere near.
             late = f'{float((min(times) - start) * 1000):.1f} ms from' if times else 'nowhere near'
+            # Message shown to the user.
             raise ValueError(f'FFmpeg-based players would show section {number} {late} its planned time')
+        # The last picture of the section must be shown before the next section starts.
         if number < len(sections) and max(times) >= _written_starts(movie, sections)[number]:
+            # Message shown to the user.
             raise ValueError(f'The last picture of section {number} would not be shown before the next section')
+        # Next section's first picture.
         first += section['pictures']
 
 
+# Check 4 of the written file: from the written tables alone, every section's sound plays where its pictures
+# start. Raises ValueError, in plain words, when a section is shown for the wrong time, a sound track is built in a
+# way this app would not write, or the sound is out of step by more than IN_STEP.
 def _check_sound(movie, sections):
     """Check 4: from the written tables alone, every section's sound plays where its pictures start.
 
     The pictures' starts are read from the written video tables, which must show each section for at least its own
     length and at most HOLD_LIMIT longer, or, where its sound runs out first, for exactly the time shown_for gives.
     """
+    # Movie timescale.
     scale = _timed(dict(movie)[b'mvhd'])[0]
+    # Video track and its clock.
     _, video, video_scale = _video(movie)
+    # Written start of each section in seconds.
     starts = _written_starts(movie, sections)
     # A source's times are not whole ticks of the written clock.
+    # Tolerance: one tick of each clock.
     near = Fraction(1, scale) + Fraction(1, video_scale)
+    # Total length of the video's edits in seconds.
     clock = sum((Fraction(duration, scale) for duration, _ in _edits(video)), Fraction(0))
+    # Every section must list the same number of sound tracks.
     if any(len(section['sound']) != len(sections[0]['sound']) for section in sections):
+        # Message shown to the user.
         raise ValueError('The written file does not hold the expected sound tracks')
+    # Check each section's shown time against the rule, numbering from 1; zip lines up each section with the length
+    # shown_for says, its written start, and its end (the next start, or the total).
     for number, (section, wanted, start, end) in enumerate(
             zip(sections, shown_for(sections), starts, starts[1:] + [clock]), 1):
         # A section that ends early does so by exactly its sound's shortfall; any other is shown at least for its
         # own length and, before a join, held at most HOLD_LIMIT longer.
+        # How much longer than its length the section is shown.
         hold = end - start - section['length']
+        # The most it may be held: HOLD_LIMIT before a join, nothing for the last section.
         longest = HOLD_LIMIT if number < len(sections) else 0
+        # Either the shortened section must match exactly, or any other must lie within the allowed hold.
         if (abs(end - start - wanted) > near if wanted < section['length'] - near
                 else not -near <= hold <= longest + near):
+            # Message shown to the user.
             raise ValueError(f'Section {number} is not shown for the time its sound requires')
+    # The sound tracks of the file.
     sounds = [entry for entry in _tracks(movie) if entry[1] == b'soun']
+    # One entry per track in each section.
     if any(len(section['sound']) != len(sounds) for section in sections):
+        # Message shown to the user.
         raise ValueError('The written file does not hold the expected sound tracks')
+    # Check each sound track.
     for number, (_, _, boxes) in enumerate(sounds):
+        # The track's media timescale (its sample rate).
         rate = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
+        # The section facts for this track.
         parts = [section['sound'][number] for section in sections]
+        # Samples per packet.
         frame = parts[0]['frame']
+        # The time table rows as (count, duration).
         runs = list(_runs(_table(boxes)[b'stts']))
+        # Total samples the sound should hold.
         held = sum(part['packets'] * part['frame'] for part in parts)
+        # Every written sample must last one frame, and the sum must match.
         if any(each != frame for _, each in runs) or sum(count for count, _ in runs) * frame != held:
+            # Message shown to the user.
             raise ValueError('The written sound samples do not each last one sound frame')
+        # The edits as (start in movie seconds, length in seconds, media time), and the running start.
         played, at = [], Fraction(0)
+        # Walk the track's edits.
         for duration, media in _edits(boxes):
+            # An edit that lasts no time is an error.
             if duration <= 0:
+                # Message shown to the user.
                 raise ValueError('A sound edit lasts no time')
+            # Remember the edit.
             played.append((at, Fraction(duration, scale), media))
+            # Advance the running start.
             at += Fraction(duration, scale)
+        # One leading empty edit is allowed.
         if played and played[0][2] == -1:
+            # Drop it.
             played = played[1:]
+        # Any other empty edit, or none left, is an error.
         if not played or any(media == -1 for _, _, media in played):
+            # Message shown to the user.
             raise ValueError('A sound track has an empty edit inside it')
+        # True when the whole track is one edit.
         one = len(played) == 1
+        # Otherwise AAC must have one edit per section.
         if not one and (len(played) != len(sections) or parts[0]['codec'] != 'aac'):
+            # Message shown to the user.
             raise ValueError('A sound track has neither one edit nor, for AAC, one edit for each section')
+        # Positions in the track's sound played as one run.
         positions = sound_positions(sections, number)
+        # For each section and its written start.
         for index, ((before, belongs, usable), start) in enumerate(zip(positions, starts)):
+            # The edit that should cover this section.
             begin, duration, media = played[0 if one else index]
+            # Per-section edits only.
             if not one:
+                # Samples this section's sound lasts.
                 size = parts[index]['packets'] * frame
+                # The edit must stay inside its own section's sound.
                 if not (before <= media and media + duration * rate <= before + size):
+                    # Message shown to the user.
                     raise ValueError(f'The sound edit of section {index + 1} plays another section’s sound')
+                # Later per-section edits must start on a whole sound packet.
                 if index and (media - before) % frame:
+                    # Message shown to the user.
                     raise ValueError(f'The sound edit of section {index + 1} does not start on a whole sound frame')
+            # The sound edit must not start before its first usable sample.
             if (not one or not index) and media < usable:
+                # Message shown to the user.
                 raise ValueError(f'The sound edit of section {index + 1} starts before its sound can be used')
             # When the sample that belongs with the section's first picture is played.
+            # Compare with the section's picture start.
             found = begin + (belongs - media) / rate - start
+            # More than IN_STEP out of step.
             if abs(found) > IN_STEP:
+                # Message shown to the user (milliseconds to one decimal place).
                 raise ValueError(f'The sound of section {index + 1} would be {float(found * 1000):.1f} ms out of '
                                  'step')
+        # The sound edits must not last longer than the video edits.
         if at > clock:
+            # Message shown to the user.
             raise ValueError('The sound edits last longer than the video edits')
         # Shorter only where the last section's sound has run out, to within one movie tick.
+        # Shorter and yet sound is left.
         if at < clock and held - (played[-1][2] + played[-1][1] * rate) >= Fraction(rate, scale) + 1:
+            # Message shown to the user.
             raise ValueError('The sound edits end before the video although sound is left')
 
 
+# Check 1 of the written file, for AAC: the roll group ('sbgp' box, type 'roll'), which players need to place the
+# sound after seeking and at the start (pre-roll), covers every sound packet. Raises ValueError when it does not.
 def _check_sound_groups(movie, sections):
     """Check 1, for AAC: the roll group, which players need to place the sound, covers every packet."""
+    # The sound tracks.
     sounds = [entry for entry in _tracks(movie) if entry[1] == b'soun']
+    # For each track.
     for number, (_, _, boxes) in enumerate(sounds):
+        # Only AAC tracks have roll groups.
         if sections[0]['sound'][number].get('codec') != 'aac':
+            # Skip other codecs.
             continue
+        # Number of packets covered; None when no roll group was found.
         covered = None
+        # Visit each box of the sample table.
         for kind, value in library.atoms(_children(_children(boxes[b'mdia'])[b'minf'])[b'stbl']):
+            # Only 'sbgp' boxes of grouping type 'roll'.
             if kind != b'sbgp' or value[4:8] != b'roll':
+                # Skip any other.
                 continue
+            # Entry count position: after a version-1 box's extra 4-byte parameter, 12; otherwise 8.
             at = 12 if value[0] == 1 else 8
+            # Start counting.
             covered = 0
+            # Each entry is (sample count, group description index).
             for entry in range(struct.unpack_from('>I', value, at)[0]):
+                # Read it.
                 count, group = struct.unpack_from('>II', value, at + 4 + 8 * entry)
+                # Group index 0 means no group, so those samples are not covered.
                 covered += count if group else 0
+        # The coverage must equal the packets of all the sections.
         if covered != sum(section['sound'][number]['packets'] for section in sections):
+            # Message shown to the user.
             raise ValueError('The AAC roll group does not cover every sound packet, so some players would play '
                              'the sound early')
 
 
+# Work out how much later than its first picture each sound track plays, in a file of one section that has none of
+# this app's own edits, from the file's tables. Input: path and the section's facts {pictures, lead_in, sound}.
+# Output: a list of seconds, one per sound track. Raises ValueError for a file with the wrong tracks or picture count.
 def plain_export_lags(path, section):
     """How much later than its first picture each sound track plays in a file of one section that has no edits of
     this app's own, read from the file's tables. section holds {pictures, lead_in, sound}."""
+    # Open the file for reading (the with-statement closes it even if an error is raised).
     with open(path, 'rb') as file:
+        # Read the movie index.
         _, _, movie = library.mp4_movie_index(file)
+    # Movie timescale.
     movie_scale = _timed(dict(movie)[b'mvhd'])[0]
+    # All tracks.
     tracks = _tracks(movie)
+    # The video track.
     pictures = [entry for entry in tracks if entry[1] == b'vide']
+    # The sound tracks.
     sounds = [entry for entry in tracks if entry[1] == b'soun']
+    # Exactly one video track and the expected sound tracks.
     if len(pictures) != 1 or len(section['sound']) != len(sounds):
+        # Message shown to the user.
         raise ValueError('The file does not hold the expected tracks')
+    # The video track's boxes.
     video = pictures[0][2]
+    # Its media timescale.
     video_scale = _timed(_children(video[b'mdia'])[b'mdhd'])[0]
+    # Display times.
     times = sample_times(video)
+    # The pictures must match the section's count.
     if section['pictures'] != len(times):
+        # Message shown to the user.
         raise ValueError('The file does not hold the expected number of video pictures')
+    # First shown picture's media time (skipping hidden lead-in).
     shown = sorted(time for time, _ in times)[section.get('lead_in', 0)]
+    # Its time in seconds, less the video's own edit offset.
     start = Fraction(shown, video_scale) - _offset(video, movie_scale, video_scale)
+    # For each sound track: minus its lead (seconds from the first shown picture to its first sound packet), less the track's own edit offset, less the picture's start.
     return [-sound['lead'] - _offset(boxes, movie_scale, _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]) - start
             for (_, _, boxes), sound in zip(sounds, section['sound'])]
 
 
+# Find the usual length of one stored sample of the numbered sound track, in sound frames: the median of its
+# time-table durations. Input: path and track number. Raises ValueError when the track holds no samples.
 def typical_sample(path, number):
     """The usual length of one stored sample of the numbered sound track, in sound frames."""
+    # Open the file.
     with open(path, 'rb') as file:
+        # Read the movie index.
         _, _, movie = library.mp4_movie_index(file)
+    # The boxes of the numbered sound track.
     boxes = [boxes for _, handler, boxes in _tracks(movie) if handler == b'soun'][number]
+    # (duration, count) rows sorted by duration.
     runs = sorted((each, count) for count, each in _runs(_table(boxes)[b'stts']))
+    # The middle sample position and a running count.
     middle, seen = sum(count for _, count in runs) // 2, 0
+    # Walk the durations in order.
     for each, count in runs:
+        # Add this row's samples.
         seen += count
+        # The row holding the middle sample.
         if seen > middle:
+            # Its duration is the median.
             return each
+    # No samples at all.
     raise ValueError('A sound track holds no samples')
 
 
+# Read the bytes of every sample of a text track from the file, using its tables. Output: [(bytes, description number)].
+# Raises ValueError when the file ends early.
 def _read_samples(path, track):
     """The bytes of every sample of a text track."""
+    # Output list.
     result = []
+    # Open the file for reading.
     with open(path, 'rb') as file:
+        # Visit each sample's offset, size and description.
         for _, _, offset, size, description in text_samples(track):
+            # Jump to the sample.
             file.seek(offset)
+            # Read it.
             data = file.read(size)
+            # A short read means the file ends early.
             if len(data) != size:
+                # Message shown to the user.
                 raise ValueError('The file ended early.')
+            # Keep the bytes and the description number.
             result.append((data, description))
+    # Hand back the list.
     return result
 
 
+# Run ffprobe with the given extra options and return its JSON output as a Python dict. Raises
+# subprocess.CalledProcessError when ffprobe fails. See https://ffmpeg.org/ffprobe.html
 def _listing(ffprobe, path, *options):
+    # Build the command; '-of json' asks for JSON output.
     command = [ffprobe, '-v', 'error', *options, '-of', 'json', str(path)]
+    # Run it, capture the output, check=True raises on failure, then parse the JSON.
     return json.loads(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
 
 
+# Check 5 of the written file: the chapters and subtitles read back from it (through ffprobe) are where the pictures
+# moved them. Inputs: the files before and after, the plan, the sections, the old and new movie boxes and the ffprobe
+# path. Raises ValueError, in plain words, when a chapter or subtitle is wrong. Side effects: runs ffprobe.
 def _check_text(before, after, plan, sections, old, new, ffprobe):
     """Check 5: chapters and subtitles read from the written file are where the pictures moved them."""
+    # Movie timescale of the old file.
     movie_scale = _timed(dict(old)[b'mvhd'])[0]
+    # Movie timescale of the new file.
     movie_scale_new = _timed(dict(new)[b'mvhd'])[0]
+    # The old video track.
     video = next(entry for entry in _tracks(old) if entry[1] == b'vide')
+    # Its media timescale.
     video_scale = _timed(_children(video[2][b'mdia'])[b'mdhd'])[0]
+    # Its edit offset.
     video_offset = _offset(video[2], movie_scale, video_scale)
     # Worked out again here from the pictures of the file before and the edits written, not taken from the plan.
+    # Display times of the old pictures.
     times = sample_times(video[2])
+    # Start of each section in the written file.
     starts = _written_starts(new, sections)
+    # Total length of the written video edits, in seconds.
     end = sum((Fraction(duration, movie_scale_new) for duration, _ in _edits(_video(new)[1])), Fraction(0))
+    # The sections' mapping rows and the index of the first picture.
     moves, first = [], 0
+    # Walk the sections with their written starts and the next start (or the end).
     for section, start, following in zip(sections, starts, starts[1:] + [end]):
+        # Display times of this section's pictures, sorted.
         shown = sorted(time for time, _ in times[first:first + section['pictures']])
+        # Media time of the first shown picture.
         media = shown[section.get('lead_in', 0)]
+        # Build the same row visible_map expects: old start, new start, length, hidden seconds.
         moves.append((Fraction(media, video_scale) - video_offset, start, following - start,
                       Fraction(media - shown[0], video_scale)))
+        # Next section's first picture.
         first += section['pictures']
+    # The mapping function.
     moved = visible_map(moves)
+    # One millisecond for comparing times.
     millisecond = Fraction(1, 1000)
 
+    # Inner function: read the chapters of a file through ffprobe as (start, end, title).
     def chapters(path):
+        # Exact start and end from the decimal strings, and the chapter title tag.
         return [(Fraction(chapter['start_time']), Fraction(chapter['end_time']),
                  chapter.get('tags', {}).get('title'))
                 for chapter in _listing(ffprobe, path, '-show_chapters')['chapters']]
 
+    # Where each chapter of the old file should now be.
     wanted = [(moved(start), moved(end), title) for start, end, title in chapters(before)]
+    # Drop chapters that now last no time.
     wanted = [entry for entry in wanted if entry[1] > entry[0]]
+    # The chapters actually written.
     found = chapters(after)
+    # The counts and every start, end and title must agree to within a millisecond.
     if len(found) != len(wanted) or any(
             title != told or abs(start - begin) > millisecond or abs(end - finish) > millisecond
             for (start, end, title), (begin, finish, told) in zip(found, wanted)):
+        # Message shown to the user.
         raise ValueError('The chapters are not where the pictures moved them')
+    # The Nero chapter list in the movie's user data of the new file, if any.
     lists = [_children(payload).get(b'chpl') for kind, payload in new if kind == b'udta']
+    # Drop the missing ones.
     held = [value for value in lists if value is not None]
+    # If one exists, its starts must agree too.
     if held:
+        # Read its starts, converting 100-nanosecond units to seconds.
         starts = [Fraction(start, 10_000_000) for start, _ in nero_chapters(held[0])[1]]
+        # Compare counts and starts with the expected chapters.
         if len(starts) != len(wanted) or any(abs(start - entry[0]) > millisecond
                                              for start, entry in zip(starts, wanted)):
+            # Message shown to the user.
             raise ValueError('The chapter list in the movie is not where the pictures moved it')
+    # Tracks of the new file by position.
     written = {position: boxes for position, _, boxes in _tracks(new)}
+    # Stream numbers of the old file's tracks by position.
     numbers = {position: number for number, (position, _, _) in enumerate(_tracks(old))}
+    # Ask ffprobe for packets with their hashes.
     options = ('-show_packets', '-show_data_hash', 'sha256', '-show_entries',
                'packet=stream_index,pts_time,duration_time,data_hash')
+    # Packet listings before and after.
     shown = [_listing(ffprobe, path, *options)['packets'] for path in (before, after)]
+    # Check each subtitle or chapter track.
     for position, handler, boxes in _tracks(old):
+        # Only tracks the plan re-timed.
         if position not in plan['text']:
+            # Skip the others.
             continue
+        # The timing plan.
         timing = plan['text'][position]
+        # The old samples.
         samples = _read_samples(before, boxes)
+        # The written file must hold exactly the kept samples, unchanged.
         if _read_samples(after, written[position]) != [samples[number] for number, _, _, _ in timing['kept']]:
+            # Message shown to the user.
             raise ValueError('Writing the edits changed a subtitle or chapter sample')
+        # A re-timed text track has no edit list.
         if _edits(written[position]):
+            # Message shown to the user.
             raise ValueError('A subtitle or chapter track still has an edit list')
         # FFmpeg lists no packets for a chapter track, whose times the chapters above stand for.
+        # Packets of this track before (mine) and after (theirs).
         mine, theirs = ([packet for packet in listing if packet['stream_index'] == numbers[position]]
                         for listing in shown)
+        # What the packets after should look like.
         planned = []
+        # Walk the old packets.
         for packet in mine:
+            # Old start in seconds.
             start = Fraction(packet['pts_time'])
+            # Moved start and end.
             begin, end = moved(start), moved(start + Fraction(packet.get('duration_time', '0')))
+            # Only packets that still last a tick or more remain.
             if end - begin >= Fraction(1, timing['rate']):
+                # Expected (start, length, hash).
                 planned.append((begin, end - begin, packet['data_hash']))
         # FFprobe prints six decimal places, and the track counts in whole ticks.
+        # Tolerance for comparing times.
         near = max(Fraction(1, timing['rate']), Fraction(2, 1_000_000))
+        # Counts, hashes, starts and lengths must all match.
         if len(theirs) != len(planned) or any(
                 packet['data_hash'] != digest or abs(Fraction(packet['pts_time']) - start) > near
                 or abs(Fraction(packet.get('duration_time', '0')) - length) > 2 * near
                 for packet, (start, length, digest) in zip(theirs, planned)):
+            # Message shown to the user.
             raise ValueError('The subtitles are not where the pictures moved them')
 
 
+# Pick the sound packets that FFmpeg plays: not marked as discarded, and less any wholly inside the samples it says to
+# skip at the start. Input: the packet list from ffprobe. Output: the remaining packets.
 def _heard(packets):
     """The sound packets FFmpeg plays: those it does not mark as discarded, less any wholly inside the samples it
     says to skip at the start. For some codecs it marks a packet before the first edit only in that way."""
+    # Packets without the 'D' (discard) flag.
     kept = [packet for packet in packets if 'D' not in packet.get('flags', '')]
+    # Number of samples to skip at the start: the sum of 'skip_samples' in the first kept packet's side data.
     skip = sum(item.get('skip_samples', 0) for item in kept[0].get('side_data_list', [])) if kept else 0
+    # Index of the first packet that is played.
     first = 0
+    # While a packet lasts no longer than the skip left, it is wholly inside the skipped samples.
     while first < len(kept) and 0 < kept[first].get('duration', 0) <= skip:
+        # Use up that much skip.
         skip -= kept[first]['duration']
+        # Move on.
         first += 1
+    # Hand back the packets from the first played one.
     return kept[first:]
 
 
+# True when every planned edit list reads back from the written file as planned.
 def _edits_match(written, plan):
+    # For every planned track: it must exist in the written file and its edits must equal the plan.
     return all(position in written and _edits(written[position]) == entries
                for position, entries in plan['edits'].items())
 
 
+# Verify the file written by write_join_edits against the plan. Compares packet data (SHA-256 hashes from ffprobe),
+# the read-back edit lists, time tables, the rest of the movie index and what FFmpeg would show and play. Raises
+# ValueError, with a plain message, on any difference. Side effects: runs ffprobe several times.
 def verify_join_edits(before, after, plan, sections, ffprobe):
     """Raise unless after is before with exactly the planned edits and every section's sound in step."""
+    # Packets of the original, ignoring its edit lists.
     original = _packets(ffprobe, before, True)
+    # Packets of the written file, ignoring its edit lists.
     stored = _packets(ffprobe, after, True)
+    # Read the old movie index.
     with open(before, 'rb') as file:
+        # The movie index boxes (third item of the result).
         _, _, old = library.mp4_movie_index(file)
+    # Read the new movie index.
     with open(after, 'rb') as file:
+        # The movie index boxes (third item of the result).
         _, _, new = library.mp4_movie_index(file)
     # FFmpeg numbers tracks in the order the movie holds them.
+    # Stream number of each track by position.
     numbers = {position: number for number, (position, _, _) in enumerate(_tracks(old))}
+    # Positions of the sound tracks that were re-timed.
     retimed = set(plan['timing'])
+    # Their stream numbers. NOTE: 'sound_streams' is never read after this line (a dead variable); left as it is because this sweep changes comments only.
     sound_streams = {numbers[position] for position in retimed}
+    # Positions of the text tracks that were re-timed.
     texts = set(plan['text'])
+    # Their stream numbers.
     text_streams = {numbers[position] for position in texts}
 
+    # Inner function: the sorted (stream, size, hash) triples of packets, leaving out text tracks.
     def plain(packets):
         # Picture and sound times follow the new tables. Their packets must still be the same, in the same order.
         return sorted(((p['stream_index'], p['size'], p['data_hash'])
                        for p in packets if p['stream_index'] not in text_streams), key=lambda packet: packet[0])
 
+    # The packets of both files must be the same apart from times.
     if plain(original) != plain(stored):
+        # Message shown to the user.
         raise ValueError('Writing the edits changed a packet')
+    # New tracks by position.
     written = {position: boxes for position, _, boxes in _tracks(new)}
+    # The edit lists must read back as planned.
     if not _edits_match(written, plan):
+        # Message shown to the user.
         raise ValueError('The edit lists read back differently from the plan')
+    # For each re-timed sound track: its planned time table and duration.
     for position, (runs, duration) in plan['timing'].items():
+        # Its media boxes.
         media = _children(written[position][b'mdia'])
+        # The time table and duration read back must equal the plan.
         if (list(_runs(_table(written[position])[b'stts'])) != runs
                 or _timed(media[b'mdhd'])[1] != duration):
+            # Message shown to the user.
             raise ValueError('The sound durations read back differently from the plan')
+    # For each video track in the plan.
     for position, tables in plan['video'].items():
+        # Its sample table.
         table = _table(written[position])
+        # Read back the composition offsets, or zeros when the box was left out.
         offsets = ([value for count, value in _runs(table[b'ctts']) for _ in range(count)] if b'ctts' in table
                    else [0] * len(tables['offsets']))
+        # Time table, offsets and duration must equal the plan.
         if (list(_runs(table[b'stts'])) != tables['stts'] or offsets != tables['offsets']
                 or _timed(_children(written[position][b'mdia'])[b'mdhd'])[1] != tables['duration']):
+            # Message shown to the user.
             raise ValueError('The video times read back differently from the plan')
+    # Positions of the video tracks.
     pictures = set(plan['video'])
+    # The remaining parts of the movie index must be the same before and after.
     if _unchanged_parts(old, retimed, texts, pictures) != _unchanged_parts(new, retimed, texts, pictures):
+        # Message shown to the user.
         raise ValueError('Writing the edits changed more of the movie index than intended')
+    # Check 1: the AAC roll groups.
     _check_sound_groups(new, sections)
+    # Check 2: decode delays.
     _check_decode_delay(new)
+    # Check 4: sound placement.
     _check_sound(new, sections)
+    # Check 5: chapters and subtitles.
     _check_text(before, after, plan, sections, old, new, ffprobe)
     # FFmpeg also lists packets it reads ahead and throws away, so only the ones it keeps are compared.
+    # Packets as FFmpeg presents them with the edit lists on.
     presented = _packets(ffprobe, after, False)
+    # Check 3: the first picture of every section.
     _check_shown(new, sections, stored, presented, numbers[_video(old)[0]])
+    # The written movie timescale.
     scale = _timed(dict(new)[b'mvhd'])[0]
+    # For each track of the old file.
     for position, handler, _ in _tracks(old):
+        # Text tracks were checked above.
         if position in texts:
+            # Skip them.
             continue
+        # The track's stream number.
         number = numbers[position]
+        # The presented packets of this track.
         mine_shown = [p for p in presented if p['stream_index'] == number]
+        # Count of the hashes FFmpeg shows (for sound, only the packets it really plays).
         shown = Counter(p['data_hash'] for p in (mine_shown if handler == b'vide' else _heard(mine_shown))
                         if 'D' not in p.get('flags', ''))
+        # Count of the hashes of the original packets.
         mine = [p['data_hash'] for p in original if p['stream_index'] == number]
+        # Pictures.
         if handler == b'vide':
+            # Exactly the planned pictures must be shown.
             if shown != Counter(mine[sample] for sample in plan['visible'][position]):
+                # Message shown to the user.
                 raise ValueError('Players would not show exactly the planned pictures')
+        # Sound.
         else:
+            # The track's media timescale.
             rate = _timed(_children(written[position][b'mdia'])[b'mdhd'])[0]
+            # Windows (start, end) in media time of each planned real edit.
             windows = [(media, media + Fraction(duration * rate, scale))
                        for duration, media in plan['edits'][position] if media != -1]
+            # Hashes of packets wholly inside an edit window, and those the window's edge cuts through.
             inside, touching = Counter(), Counter()
+            # Walk the original packets.
             for packet in stored:
+                # Only this track's.
                 if packet['stream_index'] != number:
+                    # Skip the others.
                     continue
+                # Start and end of the packet in media time.
                 first, last = packet['pts'], packet['pts'] + packet.get('duration', 0)
+                # Wholly inside a window.
                 if any(begin <= first and last <= end for begin, end in windows):
+                    # Count it.
                     inside[packet['data_hash']] += 1
+                # Or cut through by a window's edge.
                 elif any(first < end and last > begin for begin, end in windows):
+                    # Count it.
                     touching[packet['data_hash']] += 1
             # Every packet wholly inside an edit must play, and nothing outside every edit may. FFmpeg plays
             # whole packets, so one that an edit's start or end cuts through may play or not.
+            # Sound that should play is missing, or sound that should not play does.
             if inside - shown or shown - inside - touching:
+                # Message shown to the user.
                 raise ValueError('Players would not play the planned sound')
 
 
 # Web-optimised ("fast start") files: the movie index in front of the media data (D-116, #225).
 # A free box right behind the index is the reserve that a later edit may grow the index into.
+# Reserve left behind the index for video files: 256 KiB, in a 'free' box, so a later edit can grow the index in place.
 RESERVE_VIDEO = 256 * 1024
+# Reserve for sound-only files: 16 KiB.
 RESERVE_SOUND = 16 * 1024
 
 
+# Pass every chunk offset in a movie-index payload through 'mapper'. Inputs: the payload bytes, mapper (a function from
+# an old offset to a new one), widen (let a 32-bit table become 64-bit when a new offset no longer fits) and plain (write
+# every table as 32-bit, used to compare two indexes apart from the offsets). Output: the new payload bytes.
 def _remap_offsets(body, mapper, widen=True, plain=False):
     """body with every chunk offset passed through mapper; a 32-bit table whose offsets no longer fit becomes 64-bit."""
+    # Output bytes.
     result = b''
+    # Visit each child box of this payload.
     for key, value in library.atoms(body):
+        # Container boxes are searched recursively.
         if key in CONTAINERS:
+            # Recurse into the container.
             value = _remap_offsets(value, mapper, widen, plain)
+        # Chunk offset tables: 'stco' (32-bit) and 'co64' (64-bit).
         elif key in {b'stco', b'co64'}:
+            # Entry format: 'I' unsigned 32-bit for stco, 'Q' unsigned 64-bit for co64.
             form = 'I' if key == b'stco' else 'Q'
+            # Number of entries is the 4-byte number at byte 4.
             count = struct.unpack_from('>I', value, 4)[0]
+            # Map each entry (entries start at byte 8).
             entries = [mapper(entry) for entry in struct.unpack_from(f'>{count}{form}', value, 8)]
+            # In plain mode every table is written as stco.
             if plain:
+                # Rename the box and use 32-bit entries.
                 key, form = b'stco', 'I'
+            # A 32-bit table whose new offsets no longer fit must become a 64-bit one.
             elif key == b'stco' and widen and any(entry > LARGEST_32 for entry in entries):
+                # Rename the box and use 64-bit entries.
                 key, form = b'co64', 'Q'
+            # Keep the 8 header bytes and write the new entries.
             value = value[:8] + struct.pack(f'>{count}{form}', *entries)
+        # Add the child box to the output.
         result += library.box(key, value)
+    # Hand back the bytes.
     return result
 
 
+# List the top-level boxes of an open file as (name, start, size, header size) tuples.
 def _top_boxes(file):
+    # find_boxes walks from byte 0 to the end; file.seek(0, 2) moves to the end and returns the file size.
     return list(library.find_boxes(file, 0, file.seek(0, 2)))
 
 
+# True when the file is web-optimised for this reserve: the index ('moov') is before the first 'mdat', a 'free' box of
+# at least 'reserve' bytes follows it, and no other empty box sits before the media data. Input: the top-level boxes.
 def _web_optimised(boxes, reserve):
     """True when the index is in front of the media data, a free box of at least reserve follows it, and no other
     empty box (such as an old index an in-place edit left behind) sits in front of the media data."""
+    # Names of the top-level boxes in order.
     kinds = [item[0] for item in boxes]
+    # Positions of the index and of the first media data.
     index_at, first_data = kinds.index(b'moov'), kinds.index(b'mdat')
+    # The index is after the media data: not fast start.
     if index_at > first_data:
+        # Report it.
         return False
+    # Any 'free' or 'skip' box before the media data other than the one right behind the index.
     if any(kind in {b'free', b'skip'} for number, kind in enumerate(kinds[:first_data]) if number != index_at + 1):
+        # Report it.
         return False
+    # Size of the 'free' box right behind the index, or 0.
     following = boxes[index_at + 1][2] if index_at + 1 < len(boxes) and kinds[index_at + 1] == b'free' else 0
+    # It must be at least the reserve.
     return following >= reserve
 
 
+# True when the file at 'path' is already web-optimised with at least 'reserve' bytes of reserve. A file without exactly
+# one index and some media data is reported as not (False).
 def already_web_optimised(path, reserve):
+    # Open the file.
     with open(path, 'rb') as file:
+        # Read its top-level boxes.
         boxes = _top_boxes(file)
+    # Names of the boxes.
     kinds = [item[0] for item in boxes]
+    # One index and some media data are needed.
     if kinds.count(b'moov') != 1 or b'mdat' not in kinds:
+        # Report it.
         return False
+    # Check the layout.
     return _web_optimised(boxes, reserve)
 
 
+# Size of the 'free' box directly after the movie index, 0 when there is none.
 def reserve_after_index(path):
     """The bytes of a free box right behind the movie index, 0 when there is none (or the index is not first)."""
+    # Open the file.
     with open(path, 'rb') as file:
+        # Read its top-level boxes.
         boxes = _top_boxes(file)
+    # Walk the boxes with their numbers.
     for number, (kind, _, _, _) in enumerate(boxes):
+        # Find the index.
         if kind == b'moov':
+            # A 'free' box straight behind it.
             if number + 1 < len(boxes) and boxes[number + 1][0] == b'free':
+                # Its size (the third item of the tuple).
                 return boxes[number + 1][2]
+            # No free box behind it.
             return 0
+    # No index at all.
     return 0
 
 
+# True when the movie index holds at least one video track (a handler of type 'vide').
 def has_video(movie):
+    # Visit each box of the movie index.
     for kind, payload in movie:
+        # Tracks only.
         if kind == b'trak':
+            # Read the track's media boxes.
             for name, value in library.atoms(dict(library.atoms(payload))[b'mdia']):
+                # The handler box names the kind of track; its type is 4 bytes at byte 8.
                 if name == b'hdlr' and value[8:12] == b'vide':
+                    # Found video.
                     return True
+    # No video track.
     return False
 
 
+# Say how much reserve to leave: RESERVE_VIDEO for a file with video, RESERVE_SOUND for sound only. A file that is not
+# an MP4 or MOV (read_movie gives None) is treated as sound only.
 def reserve_for(path):
     """The reserve to leave: 256 KB for a file with video, 16 KB for sound only."""
+    # The 'or []' stands in for a missing movie index.
     return RESERVE_VIDEO if has_video(read_movie(path) or []) else RESERVE_SOUND
 
 
+# Fingerprint every track of a file: its sample sizes and one SHA-256 digest of all its sample bytes, read through the
+# chunk offsets. Used to prove that moving the index changed no sample. Raises ValueError for compact sizes, samples
+# outside the file or tables that disagree.
 def _digest_tracks(path):
     """For every track, its sample sizes and one digest of its sample bytes, read through the chunk offsets."""
+    # hashlib is imported here because only this function needs it.
     import hashlib
+    # The movie index.
     movie = read_movie(path)
+    # One (sizes, digest) pair per track.
     result = []
+    # Open the file for reading.
     with open(path, 'rb') as file:
+        # Visit each box of the movie index.
         for kind, payload in movie:
+            # Tracks only.
             if kind != b'trak':
+                # Skip other boxes.
                 continue
+            # Walk down trak > mdia > minf > stbl to the sample table, turning each level into a dict of its child boxes.
             stbl = dict(library.atoms(dict(library.atoms(dict(library.atoms(payload))[b'mdia']))[b'minf']))[b'stbl']
+            # The sample table as a dict.
             table = dict(library.atoms(stbl))
+            # The compact size box 'stz2' is not supported here.
             if b'stz2' in table:
+                # Message shown to the user.
                 raise ValueError('Compact sample sizes are not supported.')
+            # The sizes box.
             stsz = table[b'stsz']
+            # Uniform size (0 when sizes vary) and sample count.
             constant, count = struct.unpack_from('>II', stsz, 4)
+            # Either one repeated size or the list of sizes (read from byte 12).
             sizes = [constant] * count if constant else list(struct.unpack_from(f'>{count}I', stsz, 12))
+            # Chunk offsets: 64-bit when 'co64' exists.
             if b'co64' in table:
+                # The count is at byte 4 of the table; unpack that many 64-bit offsets starting at byte 8.
                 chunks = struct.unpack_from(f'>{struct.unpack_from(">I", table[b"co64"], 4)[0]}Q', table[b'co64'], 8)
+            # Otherwise 32-bit offsets from 'stco'.
             else:
+                # Unpack that many 32-bit offsets starting at byte 8.
                 chunks = struct.unpack_from(f'>{struct.unpack_from(">I", table[b"stco"], 4)[0]}I', table[b'stco'], 8)
+            # The sample-to-chunk table.
             stsc = table[b'stsc']
+            # Its rows: (first chunk, samples per chunk, description number).
             runs = [struct.unpack_from('>III', stsc, 8 + 12 * n) for n in range(struct.unpack_from('>I', stsc, 4)[0])]
+            # The running digest and the number of the next sample.
             digest, sample = hashlib.sha256(), 0
+            # Visit each chunk, numbered from 1.
             for number, offset in enumerate(chunks, 1):
+                # Samples in this chunk: the last row that starts at or before this chunk.
                 per = [r[1] for r in runs if r[0] <= number][-1]
+                # Total size of those samples.
                 length = sum(sizes[sample:sample + per])
+                # Next chunk starts with the next sample.
                 sample += per
+                # Jump to the chunk.
                 file.seek(offset)
+                # Read its bytes.
                 data = file.read(length)
+                # A short read means the chunk lies outside the file.
                 if len(data) != length:
+                    # Message shown to the user.
                     raise ValueError('A sample lies outside the file.')
+                # Feed the bytes to the digest.
                 digest.update(data)
+            # Every sample must have been used.
             if sample != len(sizes):
+                # Message shown to the user.
                 raise ValueError('The sample tables disagree.')
+            # Keep this track's sizes and digest.
             result.append((sizes, digest.hexdigest()))
+    # Hand back the list.
     return result
 
 
+# The movie index with every chunk offset set to zero in a 32-bit table, so two files can be compared apart from where
+# the data lies and how wide the offsets are. Output: bytes.
 def _plain_index(path):
     """The movie index with every chunk offset set to zero in a 32-bit table, so two files can be compared apart from
     where the data lies and how wide the offsets are."""
+    # Read the movie index.
     movie = read_movie(path)
+    # Zero every offset and write all tables as 32-bit.
     return _remap_offsets(library.encode_boxes(movie), lambda entry: 0, plain=True)
 
 
+# Collect (kind, payload) of the boxes make_fast_start must understand: 'saio' (encryption sample offsets), 'iloc'
+# (item locations) and 'dref' (data references), looking inside the boxes that hold them. 'found' is filled in place;
+# 'depth' limits how deep the search goes.
 def _walk_boxes(body, found, depth=0):
     """Collect (kind, payload) for the boxes make_fast_start must understand, looking inside the boxes that hold them."""
+    # Visit each child box.
     for key, value in library.atoms(body):
+        # These two kinds hold file offsets that this code does not move.
         if key in {b'saio', b'iloc'}:
+            # Remember the box.
             found.append((key, value))
+        # Data references say whether media data lives in another file.
         elif key == b'dref':
+            # Remember the box.
             found.append((key, value))
+        # Look inside boxes that may hold them, but not more than 12 levels deep (a guard against damaged files).
         elif key in CONTAINERS | {b'dinf', b'edts', b'udta', b'meta', b'mvex'} and depth < 12:
             # A "meta" box is a full box in an MP4 (four bytes of version and flags first) and a plain one in QuickTime.
+            # Skip the 4 version/flags bytes when the handler box follows after them.
             inner = value[4:] if key == b'meta' and value[8:12] == b'hdlr' else value
+            # Search the inner payload.
             _walk_boxes(inner, found, depth + 1)
 
 
+# Refuse files in which something other than the chunk offset tables points into the media data, because
+# make_fast_start would leave it pointing at the wrong bytes. Inputs: the open file, its top-level boxes and the movie
+# index payload. Raises ValueError, in plain words, naming the problem.
 def _refuse_other_offsets(file, boxes, movie_body):
     """make_fast_start moves the media data and only rewrites the chunk offset tables. A file that also keeps offsets
     elsewhere (encryption sample information, item locations, data held in another file) would be left pointing at
     the wrong bytes, so it is refused and kept as it is."""
+    # Found boxes of interest.
     found = []
+    # Look inside the movie index.
     _walk_boxes(movie_body, found)
+    # The top-level 'meta' box may hold item locations too.
     for kind, start, size, header in boxes:
+        # Only 'meta' boxes.
         if kind == b'meta':
+            # Jump to its payload.
             file.seek(start + header)
+            # Read it.
             payload = file.read(size - header)
+            # Search it, skipping the version/flags bytes when present.
             _walk_boxes(payload[4:] if payload[8:12] == b'hdlr' else payload, found)
+    # Check each box found.
     for kind, value in found:
+        # Encryption or sample information offsets.
         if kind == b'saio':
+            # Refuse.
             raise ValueError('The file has encryption or sample information offsets, which moving the index would '
                              'leave wrong.')
+        # Item locations.
         if kind == b'iloc':
+            # Refuse.
             raise ValueError('The file has item locations (such as a still picture), which moving the index would '
                              'leave wrong.')
+        # A data reference box: its entry count is at byte 4.
         count = struct.unpack_from('>I', value, 4)[0]
+        # Walk the entries (they start at byte 8).
         for number, (entry, payload) in enumerate(library.atoms(value[8:])):
+            # Ignore anything past the stated count.
             if number >= count:
+                # Stop.
                 break
+            # Flag bit 1 means the data is in this same file; without it the data is elsewhere.
             if not payload[3] & 1:
+                # Refuse.
                 raise ValueError('The file keeps some of its media data in another file, so it cannot be '
                                  'web-optimised.')
 
 
+# plain_damage re-raises low-level parsing errors from this function as ValueError saying the movie index is damaged.
+# Write 'target' as 'source' with the movie index in front of the media data, followed by a free box of at least
+# 'reserve' bytes (D-116, #225). The media bytes are copied unchanged and every chunk offset moves with them. Inputs:
+# source and target paths, the reserve in bytes, and an optional callback that receives progress from 0 to 1.
+# Output: True when written, False when source already is fast start with that reserve. Side effects: creates target
+# (mode 'xb', never overwrites) and removes it again if anything fails, including a Stop (BaseException).
 @plain_damage('movie index of the file')
 def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None):
     """Write target as source with the movie index in front of the media data, followed by a free box of at least
@@ -1468,273 +2645,503 @@ def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None)
     bytes are copied unchanged; every chunk offset moves with them, and a 32-bit table whose offsets pass 4 GiB
     becomes a 64-bit one. The result is checked: fast start, the reserve there, every track's sample sizes and
     sample bytes equal, and the rest of the index (duration, tracks, chapters) equal."""
+    # A negative reserve counts as none.
     reserve = max(0, int(reserve))
+    # A free box needs at least its 8-byte header.
     if 0 < reserve < 8:
+        # Use the smallest possible one.
         reserve = 8
+    # Open the source for reading.
     with open(source, 'rb') as file:
+        # Top-level boxes.
         boxes = _top_boxes(file)
+        # Names.
         kinds = [item[0] for item in boxes]
+        # A fragmented file (movie fragments or a fragment index) cannot be handled.
         if b'moof' in kinds or b'mfra' in kinds:
+            # Message shown to the user.
             raise ValueError('A fragmented file cannot be made web-optimised.')
+        # Exactly one movie index is needed.
         if kinds.count(b'moov') != 1:
+            # Message shown to the user.
             raise ValueError('Expected one movie index.')
+        # Some media data is needed.
         if b'mdat' not in kinds:
+            # Message shown to the user.
             raise ValueError('The file has no media data.')
+        # Position of the index.
         index_at = kinds.index(b'moov')
+        # Position of the first media data.
         first_data = kinds.index(b'mdat')
+        # The index's file position, size and header size.
         _, moov_start, moov_size, moov_header = boxes[index_at]
+        # Jump to its payload.
         file.seek(moov_start + moov_header)
+        # Read it.
         body = file.read(moov_size - moov_header)
+        # A compressed index ('cmov') cannot be rewritten.
         if b'cmov' in dict(library.atoms(body)):
+            # Message shown to the user.
             raise ValueError('A compressed movie index cannot be made web-optimised.')
+        # Refuse files with other offsets.
         _refuse_other_offsets(file, boxes, body)
+        # Already fast start with enough reserve: write nothing.
         if _web_optimised(boxes, reserve):
+            # Tell the caller nothing was written.
             return False
+        # The 'free' box right behind the index, if any.
         following = boxes[index_at + 1] if index_at + 1 < len(boxes) and boxes[index_at + 1][0] == b'free' else None
         # What stays in front of the media data, what is left out (the index, its own reserve and any other empty
         # box, such as the space an in-place edit left where an old index was), what follows.
+        # The index and its own reserve are left out.
         left_out = {index_at} | ({index_at + 1} if following else set())
+        # Any other empty box in front of the media data is left out too.
         left_out |= {number for number, item in enumerate(boxes[:first_data]) if item[0] in {b'free', b'skip'}}
+        # Boxes that stay in front of the media data.
         head = [item for number, item in enumerate(boxes[:first_data]) if number not in left_out]
+        # Boxes from the media data on.
         tail = [item for number, item in enumerate(boxes) if number >= first_data and number not in left_out]
+        # Their total size.
         head_size = sum(item[2] for item in head)
+        # The new free box, filled with zero bytes (the 8-byte header is part of the reserve).
         free_box = library.box(b'free', bytes(reserve - 8)) if reserve else b''
+        # First guess of the new index size: the old one.
         index_size = moov_size
+        # Repeat until the size settles (at most 4 rounds); widening tables can change it.
         for _ in range(4):
+            # Where the media data starts: head, index and reserve come first.
             data_start = head_size + index_size + len(free_box)
+            # New file positions of each tail box.
             segments, cursor = [], data_start
+            # Visit each box after the index.
             for _, start, size, _ in tail:
+                # Remember its old start, its size and its new start.
                 segments.append((start, size, cursor))
+                # Move on.
                 cursor += size
+            # New positions of the boxes kept in front.
             kept = [(item[1], item[2], position) for item, position in zip(head, _positions(head))]
 
+            # Inner function: map an old chunk offset to its new place, by finding the box it lies in.
             def mapper(entry, places=kept + segments):
+                # Visit each (old start, size, new start).
                 for start, size, new in places:
+                    # The offset is inside this box.
                     if start <= entry < start + size:
+                        # Same place within the moved box.
                         return new + entry - start
+                # An offset outside every box cannot be moved.
                 raise ValueError('A chunk offset points outside the file\'s boxes.')
+            # Build the new index with every offset mapped.
             moov = library.box(b'moov', _remap_offsets(body, mapper))
+            # The size has settled.
             if len(moov) == index_size:
+                # Stop.
                 break
+            # Try again with the new size.
             index_size = len(moov)
+        # for/else: the size never settled.
         else:
+            # Message shown to the user.
             raise ValueError('The new movie index would not settle in size.')
+        # Expected total size of the file, for progress reporting.
         total = sum(item[2] for item in boxes) - moov_size - (following[2] if following else 0) + len(moov) + len(free_box)
+        # Bytes written so far.
         written = 0
+        # Create the target; 'xb' fails if it already exists.
         with open(target, 'xb') as output:
+            # Remove the half-written file if anything goes wrong.
             try:
+                # Copy the boxes that stay in front.
                 for _, start, size, _ in head:
+                    # Jump to the box.
                     file.seek(start)
+                    # Copy it.
                     output.write(file.read(size))
+                    # Count it.
                     written += size
+                # Write the new index and the reserve.
                 output.write(moov + free_box)
+                # Count them.
                 written += len(moov) + len(free_box)
+                # Copy the media data and everything after it.
                 for _, start, size, _ in tail:
+                    # Jump to the box.
                     file.seek(start)
+                    # Bytes of this box left.
                     left = size
+                    # Copy in blocks of 8 MiB (8 << 20).
                     while left:
+                        # Read a block.
                         block = file.read(min(left, 8 << 20))
+                        # End of file before the box ends.
                         if not block:
+                            # Message shown to the user.
                             raise ValueError('The file ended early.')
+                        # Write the block.
                         output.write(block)
+                        # Less left.
                         left -= len(block)
+                        # Count it.
                         written += len(block)
+                        # Report progress, never quite reaching 1 until the check has passed.
                         if update_progress:
+                            # Progress from 0 to 0.99.
                             update_progress(min(0.99, written / max(1, total)))
+            # Catch everything, including a Stop (KeyboardInterrupt and other BaseException subclasses).
             except BaseException:
+                # Close the file first so it can be removed.
                 output.close()
+                # Delete the partial file.
                 os.unlink(target)
+                # Pass the error on.
                 raise
+    # The result must prove itself before the caller trusts it.
     try:
+        # Check the layout, reserve, samples and index.
         _check_fast_start(source, target, reserve)
+    # Any failure removes the file.
     except BaseException:
+        # Delete it.
         os.unlink(target)
+        # Pass the error on.
         raise
+    # Report done.
     if update_progress:
+        # Progress 1.0.
         update_progress(1.0)
+    # Tell the caller the file was written.
     return True
 
 
+# The start position of each item when the items follow each other, where each item's size is its third element.
 def _positions(items):
+    # Running position and the output.
     cursor, result = 0, []
+    # Visit each item.
     for item in items:
+        # Record its start.
         result.append(cursor)
+        # Add its size.
         cursor += item[2]
+    # Hand back the list.
     return result
 
 
+# Prove that a web-optimised file is right: movie index in front, reserve present, same samples, same index apart from
+# offsets. Raises ValueError, in plain words, on a difference.
 def _check_fast_start(source, target, reserve):
+    # The layout must report fast start.
     if not library.movie_layout(target)['fast_start']:
+        # Message shown to the user.
         raise ValueError('The web-optimised file does not have its movie index in front.')
+    # The reserve behind the index must be at least what was asked for.
     if reserve_after_index(target) < reserve:
+        # Message shown to the user.
         raise ValueError('The web-optimised file lacks its reserve.')
+    # Every track's sample sizes and bytes must be equal.
     if _digest_tracks(source) != _digest_tracks(target):
+        # Message shown to the user.
         raise ValueError('The web-optimised file does not hold the same samples.')
+    # The rest of the index must be equal once offsets are ignored.
     if _plain_index(source) != _plain_index(target):
+        # Message shown to the user.
         raise ValueError('The web-optimised file changed the movie index.')
 
 
 # Files that hide pictures (docs/plans/hidden-pictures.md, #151).
 
 # The playing speed an edit list entry gives when it is the normal one, as a 16.16 fixed point number.
+# Normal playing speed in an edit-list entry, as a 16.16 fixed-point number: 0x10000 is 1.0.
 NORMAL_SPEED = 0x10000
 # What an ISO media file (MP4, M4V, MOV, 3GP, 3G2) may start with.
+# What an ISO media file (MP4, M4V, MOV, 3GP, 3G2) may start with: the type of its first top-level box (after 4 size bytes).
 FIRST_BOXES = {b'ftyp', b'moov', b'mdat', b'wide', b'free', b'skip', b'pnot', b'uuid'}
 
 
+# plain_damage re-raises low-level parsing errors from this function as ValueError saying the movie index is damaged.
+# Read a track's edit list with the playing speed. Output: [(duration in movie ticks, media time, speed)], empty when
+# there is no edit list. Version 1 entries are 20 bytes; version 0 entries 12 bytes; media time -1 is an empty edit.
+# Unlike _edits this also keeps the rate field (the playing speed).
 @plain_damage('movie index of the file')
 def edit_entries(track):
     """[(duration in movie ticks, media time, speed)] of a track, empty when it has no edit list."""
+    # The edit list box if the track has an edit box.
     elst = _children(track[b'edts']).get(b'elst') if track.get(b'edts') else None
+    # No edit list.
     if not elst:
+        # Nothing to return.
         return []
+    # Entry format and width by version (the unsigned 32-bit times of version 0 and the signed media time in both).
     form, size = ('>QqI', 20) if elst[0] == 1 else ('>IiI', 12)
+    # Unpack each entry.
     return [struct.unpack_from(form, elst, 8 + size * number)
             for number in range(struct.unpack_from('>I', elst, 4)[0])]
 
 
+# Open a file and return the boxes of its movie index (a list of (name, payload)), or None when the file does not
+# start like an MP4, M4V, MOV or the like. Raises ValueError for a damaged index.
 def read_movie(path):
     """The boxes of a file's movie index, or None for a file that is not MP4, M4V, MOV or the like."""
+    # Open the file.
     with open(path, 'rb') as file:
+        # The first 8 bytes: size and type of the first box.
         header = file.read(8)
+        # Too short, or not one of the expected first boxes.
         if len(header) < 8 or header[4:8] not in FIRST_BOXES:
+            # Not an ISO media file.
             return None
+        # Read the index (the third element of the result).
         return library.mp4_movie_index(file)[2]
 
 
+# The track number ('track ID') from the track header: 4 bytes at byte 12 in version 0, byte 20 in version 1.
 def _track_number(track):
+    # The track header.
     header = track[b'tkhd']
+    # Unpack the number.
     return struct.unpack_from('>I', header, 20 if header[0] == 1 else 12)[0]
 
 
+# Numbers of the tracks that other tracks use as chapter pictures or names ('chap' references inside 'tref'), which are
+# not video anybody watches. Input: the list from _tracks. Output: a set of track numbers.
 def _chapter_pictures(tracks):
     """The numbers of the tracks that hold chapter pictures or names, which are not video anybody watches."""
+    # Output set.
     result = set()
+    # Visit each track.
     for _, _, boxes in tracks:
+        # A track reference box ('tref') holds typed lists of track numbers.
         for kind, value in library.atoms(boxes.get(b'tref', b'')):
+            # The 'chap' type means chapter tracks.
             if kind == b'chap':
+                # Unpack the list of 32-bit track numbers (ignoring stray bytes).
                 result.update(struct.unpack(f'>{len(value) // 4}I', value[:len(value) // 4 * 4]))
+    # Hand back the set.
     return result
 
 
+# For a fragmented file, find the earliest display time, in media ticks, of a track's pictures in the first movie
+# fragment ('moof') that holds any, or None. Fragmented files do not list pictures in the movie index. Inputs: file
+# path, track number and the track's default sample duration. Walks the 'traf', 'tfhd', 'tfdt' and 'trun' boxes.
 def _first_fragment_time(path, number, defaults):
     """The earliest display time, in media ticks, of a track's pictures in the first fragment that holds any, or
     None when that cannot be read. defaults holds the track's default sample duration from the movie index.
     """
+    # Open the file.
     with open(path, 'rb') as file:
+        # Walk the top-level boxes.
         for kind, offset, length, header in library.find_boxes(file, 0, file.seek(0, 2)):
+            # Only movie fragments.
             if kind != b'moof':
+                # Skip others.
                 continue
+            # Jump to the fragment's payload.
             file.seek(offset + header)
+            # Visit each box inside the fragment.
             for name, fragment in library.atoms(file.read(length - header)):
+                # Only track fragments ('traf').
                 if name != b'traf':
+                    # Skip others.
                     continue
+                # Its child boxes, kept in order.
                 parts = list(library.atoms(fragment))
+                # And as a dict.
                 boxes = dict(parts)
+                # The track fragment header ('tfhd').
                 head = boxes.get(b'tfhd', b'')
+                # It must be for the wanted track (track ID at byte 4).
                 if len(head) < 8 or struct.unpack_from('>I', head, 4)[0] != number:
+                    # Skip other tracks.
                     continue
+                # The header's flags (3 bytes after the version byte).
                 flags = int.from_bytes(head[1:4], 'big')
+                # Default sample duration from the movie index.
                 duration = defaults
+                # Flag 0x8: a default sample duration is given.
                 if flags & 0x8:
+                    # Its position: after any base data offset (flag 0x1, 8 bytes) and sample description index (flag 0x2, 4 bytes).
                     at = 8 + (8 if flags & 0x1 else 0) + (4 if flags & 0x2 else 0)
+                    # Read it.
                     duration = struct.unpack_from('>I', head, at)[0]
+                # Decode time clock, 0 unless a base media decode time is given.
                 clock = 0
+                # The 'tfdt' box gives it.
                 if b'tfdt' in boxes:
+                    # The box.
                     box = boxes[b'tfdt']
+                    # 64-bit in version 1, 32-bit in version 0.
                     clock = struct.unpack_from('>Q' if box[0] == 1 else '>I', box, 4)[0]
+                # No picture seen yet.
                 earliest = None
+                # Visit the track run boxes ('trun').
                 for inner, run in parts:
+                    # Only those.
                     if inner != b'trun':
+                        # Skip others.
                         continue
+                    # The run's flags say which fields each sample has.
                     flags = int.from_bytes(run[1:4], 'big')
+                    # The number of samples in the run.
                     count = struct.unpack_from('>I', run, 4)[0]
+                    # Position of the first sample entry: after a data offset (flag 0x1) and a first sample flags field (flag 0x4).
                     at = 8 + (4 if flags & 0x1 else 0) + (4 if flags & 0x4 else 0)
+                    # Visit each sample.
                     for _ in range(count):
+                        # Its duration: the default.
                         length_here = duration
+                        # Flag 0x100: each sample has its own duration.
                         if flags & 0x100:
+                            # Read it.
                             length_here = struct.unpack_from('>I', run, at)[0]
+                            # Move on.
                             at += 4
+                        # Skip the sample size (flag 0x200) and sample flags (flag 0x400) fields.
                         at += (4 if flags & 0x200 else 0) + (4 if flags & 0x400 else 0)
+                        # The composition time offset.
                         shift = 0
+                        # Flag 0x800: each sample has one.
                         if flags & 0x800:
+                            # Read it (signed).
                             shift = struct.unpack_from('>i', run, at)[0]
+                            # Move on.
                             at += 4
+                        # This picture's display time.
                         time = clock + shift
+                        # Keep the earliest.
                         earliest = time if earliest is None else min(earliest, time)
+                        # Advance the decode clock.
                         clock += length_here
+                # The first fragment with pictures decides.
                 if earliest is not None:
+                    # Report it.
                     return earliest
+    # No fragment held any.
     return None
 
 
+# For a fragmented file, say whether its edit list does more than play the whole track once. The index does not list
+# the pictures, so anything else counts as hiding some. Inputs: the path, movie boxes, track number, edit entries and
+# the movie timescale. Output: True or False.
 def _fragments_hide(path, movie, number, entries, movie_scale):
     """Whether a fragmented file's edit list does more than play the whole track once. Its movie index does not
     list the pictures, so anything else counts as hiding some, because the app cannot tell.
     """
+    # Edits that play media.
     real = [entry for entry in entries if entry[1] != -1]
+    # No edit list: nothing is hidden.
     if not entries:
+        # Report it.
         return False
+    # More or fewer than one real edit.
     if len(real) != 1:
+        # Report it.
         return True
+    # The only real edit.
     duration, media, _ = real[0]
+    # The movie extends box 'mvex' children.
     extends = dict(library.atoms(dict(movie)[b'mvex']))
+    # An edit with a length.
     if duration:
         # A length is only the whole track when it reaches the length the file declares for itself.
+        # The movie extends header gives the whole fragmented length.
         whole = extends.get(b'mehd')
+        # Not given.
         if not whole:
+            # Report it.
             return True
+        # The declared length (64-bit in version 1).
         declared = struct.unpack_from('>Q' if whole[0] == 1 else '>I', whole, 4)[0]
+        # The edit plus any empty edits, with a margin of one millisecond, must reach it.
         if duration + sum(each[0] for each in entries if each[1] == -1) + movie_scale // 1000 + 1 < declared:
+            # Report it.
             return True
+    # The track's default sample duration from its 'trex' box (at byte 12), or 0.
     default = next((struct.unpack_from('>I', value, 12)[0] for kind, value in library.atoms(dict(movie)[b'mvex'])
                     if kind == b'trex' and struct.unpack_from('>I', value, 4)[0] == number), 0)
+    # Earliest display time in the first fragment.
     earliest = _first_fragment_time(path, number, default)
+    # Hidden when it cannot be read, or the edit starts after the earliest picture.
     return earliest is None or media > earliest
 
 
 # The formats of a sample description for HEVC and for H.264 video.
 HEVC_FORMATS = {b'hvc1', b'hev1', b'dvh1', b'dvhe'}
+# H.264 formats: avc1 and avc3 (plain AVC) and dva1 and dvav (Dolby Vision on AVC).
 H264_FORMATS = {b'avc1', b'avc3', b'dva1', b'dvav'}
 # HEVC picture types that nothing can decode when decoding starts at the keyframe they follow (RASL).
+# HEVC unit types 8 and 9: the two kinds of random-access skipped leading pictures.
 HEVC_SKIPPED_LEADING = {8, 9}
+# H.264 unit type 5: an IDR (instantaneous decoder refresh) picture, a restart nothing before it is needed after.
 H264_RESTART = 5
 
 
+# Find where chosen samples lie in the file. Input: a sample table and a set of wanted sample numbers (from 0).
+# Output: {sample number: (place in the file, size)}. Reads only the tables.
 def _sample_places(table, wanted):
     """{sample number: (place in the file, size)} of the wanted samples, counted from 0."""
+    # Sample sizes box.
     sizes = table[b'stsz']
+    # Uniform size (0 when each differs).
     uniform = struct.unpack_from('>I', sizes, 4)[0]
+    # Size of a sample: the uniform size, or read from the list (starting at byte 12); lambda is a small unnamed function.
     size = lambda number: uniform or struct.unpack_from('>I', sizes, 12 + 4 * number)[0]
+    # Wide (64-bit) chunk offsets?
     wide = b'co64' in table
+    # The chunk offset table.
     chunks = table[b'co64' if wide else b'stco']
+    # Number of chunks.
     count = struct.unpack_from('>I', chunks, 4)[0]
+    # Sample-to-chunk rows: (first chunk, samples per chunk, description).
     runs = [struct.unpack_from('>III', table[b'stsc'], 8 + 12 * number)
             for number in range(struct.unpack_from('>I', table[b'stsc'], 4)[0])]
+    # Output, running sample number and the last one wanted.
     result, number, last = {}, 0, max(wanted)
+    # Each row applies to a range of chunks.
     for position, (first, per_chunk, _) in enumerate(runs):
+        # Chunks to the next row's start, or all the rest.
         following = runs[position + 1][0] if position + 1 < len(runs) else count + 1
+        # Visit each chunk (numbered from 1).
         for chunk in range(first, following):
+            # Offset of the chunk: 8 bytes or 4 bytes per entry, entries start at byte 8.
             place = struct.unpack_from('>Q' if wide else '>I', chunks, 8 + (8 if wide else 4) * (chunk - 1))[0]
+            # Visit each sample.
             for _ in range(per_chunk):
+                # Past the last one wanted: done.
                 if number > last:
+                    # Hand back the result.
                     return result
+                # A wanted sample.
                 if number in wanted:
+                    # Remember where it is and how large.
                     result[number] = place, size(number)
+                # The next sample follows straight after.
                 place += size(number)
+                # Next sample number.
                 number += 1
+    # Hand back the places.
     return result
 
 
+# Generator over the unit types of one H.264 or HEVC sample. Each unit follows its own length (length_size bytes,
+# big-endian). 'kind' is 'h264' or anything else for HEVC. Yields the unit type numbers. Stops at a zero length.
 def _unit_types(data, length_size, kind):
     """The types of the units of one H.264 or HEVC sample, each of which follows its length."""
+    # Position in the sample data.
     at = 0
+    # While a whole length field and one more byte remain.
     while at + length_size < len(data):
+        # Read the length big-endian.
         length = int.from_bytes(data[at:at + length_size], 'big')
+        # A zero or negative length means damage or padding.
         if length <= 0:
+            # Stop.
             return
+        # The unit header byte.
         head = data[at + length_size]
+        # H.264: the type is the low 5 bits; HEVC: bits 1 to 6 (shift right one, mask 6 bits).
         yield head & 0x1F if kind == 'h264' else head >> 1 & 0x3F
+        # Move to the next unit.
         at += length_size + length
 
 
@@ -1742,84 +3149,152 @@ def _unit_types(data, length_size, kind):
 MPEG4_VISUAL = 0x20
 
 
+# Find the object type in an 'esds' (MPEG-4 elementary stream descriptor) box payload: the kind of stream it describes.
+# Output: the number, or None when it cannot be found.
 def _object_type(esds):
     """The kind of stream an esds box describes, or None."""
+    # Skip the 4 version/flags bytes.
     at = 4
+    # While a tag and a length byte remain.
     while at + 2 <= len(esds):
+        # The descriptor tag (3 = ES descriptor, 4 = decoder configuration).
         tag = esds[at]
+        # Move on.
         at += 1
         # A descriptor's length takes one byte for each seven bits.
+        # Skip extra length bytes while the top bit says more follow.
         while at < len(esds) - 1 and esds[at] & 0x80:
+            # Move on.
             at += 1
+        # Skip the last length byte.
         at += 1
+        # Tag 4 holds the object type as its first byte.
         if tag == 4:
+            # Report it (when it exists).
             return esds[at] if at < len(esds) else None
+        # Anything but tag 3, or too short.
         if tag != 3 or at + 3 > len(esds):
+            # Cannot be read.
             return None
+        # The ES descriptor's flags (after the 2-byte ES ID).
         flags = esds[at + 2]
+        # Skip the ID, the flags, and the dependency field when flagged.
         at += 3 + (2 if flags & 0x80 else 0)
+        # A URL string is present.
         if flags & 0x40:
+            # Skip its length byte and string.
             at += 1 + esds[at]
+        # Skip the OCR stream id when flagged.
         at += 2 if flags & 0x20 else 0
+    # Not found.
     return None
 
 
+# Find the pictures stored after the first stored picture (a keyframe) but shown before it, and which cannot be
+# decoded because they need pictures from before that keyframe (an "open GOP" cut). Inputs: the path, the track's
+# boxes and the display times. Output: a set of picture numbers, empty when it cannot be told. Reads sample bytes.
 def _undecodable_leading(path, boxes, times):
     """The numbers of the pictures that are stored after the first stored picture, a keyframe, but shown before it,
     and that cannot be decoded because they need pictures from before that keyframe (an "open GOP" cut). No player
     shows them, whatever the edit list says. Empty when that cannot be told.
     """
+    # The sample table.
     table = _table(boxes)
+    # The sync sample tables (keyframes): 'stss', and 'stps' for partial syncs.
     listed = [table[kind] for kind in (b'stss', b'stps') if kind in table]
+    # Numbers of the keyframes (stored from 0).
     syncs = {number - 1 for box in listed
              for number in struct.unpack_from(f'>{struct.unpack_from(">I", box, 4)[0]}I', box, 8)}
+    # Without pictures, or when the first picture is not a keyframe, nothing can be said.
     if not times or b'stss' in table and 0 not in syncs:
+        # Report it.
         return set()
+    # The number of the next keyframe, or the end.
     following = min((number for number in syncs if number), default=len(times))
+    # Pictures stored after the first one but displayed before it.
     leading = [number for number in range(1, following) if times[number][0] < times[0][0]]
+    # Without such pictures or without sizes nothing can be said.
     if not leading or b'stsz' not in table:
+        # Report it.
         return set()
+    # The first sample description entry.
     entry = table[b'stsd'][8:]
+    # Its format code (4 bytes at byte 4).
     form = entry[4:8]
+    # Where the first picture and the leading ones lie in the file.
     places = _sample_places(table, {0, *leading})
+    # Open the file for reading.
     with open(path, 'rb') as file:
+        # Inner function: read one sample's bytes.
         def sample(number):
+            # Where it is.
             place, size = places[number]
+            # Jump there.
             file.seek(place)
+            # Read it.
             return file.read(size)
 
+        # H.264 and HEVC.
         if form in HEVC_FORMATS or form in H264_FORMATS:
+            # Which of the two.
             kind = 'hevc' if form in HEVC_FORMATS else 'h264'
             # The visual sample description holds 78 bytes before its own boxes.
+            # The boxes inside the sample description: skip its 8-byte header and the 78 bytes.
             setup = dict(library.atoms(entry[8 + 78:struct.unpack_from('>I', entry)[0]]))
+            # The length-field size from the decoder configuration ('hvcC' at byte 21, 'avcC' at byte 4), low 2 bits plus 1.
             length_size = (setup[b'hvcC'][21] if kind == 'hevc' else setup[b'avcC'][4]) % 4 + 1
+            # H.264.
             if kind == 'h264':
                 # Nothing after a restart picture (IDR) can need a picture from before it.
+                # An IDR unit in the first picture means all leading pictures stand alone.
                 if H264_RESTART in _unit_types(sample(0), length_size, kind):
+                    # Report none.
                     return set()
+                # Otherwise all the leading pictures count as undecodable.
                 return set(leading)
+            # HEVC: check each leading picture's unit types.
             result = set()
+            # Visit each.
             for number in leading:
+                # Unit types below 32 are picture slices.
                 types = [unit for unit in _unit_types(sample(number), length_size, kind) if unit < 32]
+                # All slices are of the skippable kind.
                 if types and all(unit in HEVC_SKIPPED_LEADING for unit in types):
+                    # Count it.
                     result.add(number)
+            # Hand back the set.
             return result
         # MPEG-2 and MPEG-4 Part 2 say in a group header whether the pictures before its first keyframe stand alone:
         # the header's start code, where the flags are after it, and the "closed" and "broken" bits.
+        # The first picture's bytes.
         first = sample(0)
+        # The MPEG-2 group-of-pictures start code, the flags' offset and the closed and broken bit masks.
         headers = [(b'\x00\x00\x01\xb8', 7, 0x40, 0x20)]
+        # 'mp4v' may hold MPEG-4 Part 2.
         if form == b'mp4v':
+            # The boxes inside the sample description.
             setup = dict(library.atoms(entry[8 + 78:struct.unpack_from('>I', entry)[0]]))
+            # Is it MPEG-4 Part 2?
             if _object_type(setup.get(b'esds', b'')) == MPEG4_VISUAL:
+                # Its group-of-VOP start code and masks.
                 headers = [(b'\x00\x00\x01\xb3', 6, 0x20, 0x10)]
+        # Look for the header.
         for code, place, closed, broken in headers:
+            # Find the start code.
             at = first.find(code)
+            # Found and long enough.
             if at >= 0 and len(first) > at + place:
+                # The flag byte.
                 flags = first[at + place]
+                # The leading pictures are undecodable when the group is not closed or is broken.
                 return set(leading) if flags & broken or not flags & closed else set()
+    # Nothing could be told.
     return set()
 
 
+# plain_damage re-raises low-level parsing errors from this function as ValueError saying the movie index is damaged.
+# Read the edit lists of each video track of an MP4, M4V, MOV, 3GP or 3G2 file and say what is kept from view (#151).
+# Output: a list with one dict per video track (see the docstring). Chapter picture tracks are skipped.
 @plain_damage('movie index of the file')
 def hidden_pictures(path):
     """What each video track of an MP4, M4V, MOV, 3GP or 3G2 file keeps from view, read from its index alone.
@@ -1829,62 +3304,108 @@ def hidden_pictures(path):
     hidden pictures cannot be counted), edits [(seconds, media time in seconds or -1, speed)]}. A file of another
     kind gives an empty list. Raises ValueError, KeyError, IndexError or struct.error for a damaged index.
     """
+    # The movie index.
     movie = read_movie(path)
+    # Not an ISO media file.
     if movie is None:
+        # Nothing to report.
         return []
+    # Movie timescale.
     movie_scale = _timed(dict(movie)[b'mvhd'])[0]
+    # The tracks.
     tracks = _tracks(movie)
+    # Tracks that hold chapter pictures.
     chapters = _chapter_pictures(tracks)
+    # File size, used to reject impossible picture counts.
     size = os.path.getsize(path)
+    # Output list.
     result = []
+    # Visit each track.
     for number, (_, handler, boxes) in enumerate(tracks):
+        # Only video that is not a chapter picture track.
         if handler != b'vide' or _track_number(boxes) in chapters:
+            # Skip others.
             continue
+        # Media timescale.
         scale = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
+        # Both clocks must be non-zero.
         if not movie_scale or not scale:
+            # Message shown to the user.
             raise ValueError('A clock in the movie index is zero.')
+        # Number of pictures from the size table.
         count = sample_count(_table(boxes))
+        # A count above the file size is impossible.
         if count is None or count > size:
+            # Message shown to the user.
             raise ValueError('The file cannot hold the number of pictures its index lists.')
+        # Edit entries with speeds.
         entries = edit_entries(boxes)
+        # Entries that play media.
         real = [entry for entry in entries if entry[1] != -1]
+        # Fragmented files have a 'mvex' box.
         fragmented = b'mvex' in dict(movie)
+        # Display times and durations.
         times = sample_times(boxes)
+        # Whether the hidden pictures cannot be counted.
         unknown = False
+        # Pictures no edit shows.
         unshown = []
+        # A fragmented file's edit list may hide pictures.
         if fragmented and _fragments_hide(path, movie, _track_number(boxes), entries, movie_scale):
+            # The count cannot be known.
             unknown = True
+        # Some edits play media.
         if real:
             # In media ticks. A single edit without a length plays to the end.
+            # Media ranges played; the range's end is None for an open-ended edit.
             ranges = [(media, None if not duration and len(real) == 1 else
                        math.ceil(media + Fraction(duration * scale, movie_scale)))
                       for duration, media, _ in real]
+            # A fragmented file's edits play to the end.
             if fragmented:
+                # Open every range.
                 ranges = [(media, None) for media, _ in ranges]
+            # Check each picture.
             for picture, (time, length) in enumerate(times):
+                # The picture's end time (at least one tick).
                 last = time + max(length, 1)
+                # A picture is shown when it overlaps any range.
                 if not any(last > begin and (end is None or time < end) for begin, end in ranges):
+                    # Remember the unshown picture.
                     unshown.append(picture)
+        # Only empty edits.
         elif entries:
             # Only empty edits: nothing of the track is played.
+            # Every picture is unshown.
             unshown = range(len(times))
+        # Number of unshown pictures.
         hidden = len(unshown)
+        # Some are unshown.
         if real and hidden:
+            # Leading pictures that nothing can decode are not hidden pictures worth reporting.
             try:
+                # Take them off the count.
                 hidden -= len(_undecodable_leading(path, boxes, times).intersection(unshown))
+            # The track's setup or places cannot be read.
             except (ValueError, KeyError, IndexError, struct.error):
                 # Their setup or places cannot be read, so they stay counted.
+                # Leave the count.
                 pass
+        # Add this track's facts.
         result.append({
             'track': number, 'kind': 'video', 'pictures': len(times), 'hidden': hidden, 'stretches': len(real),
             'speed_change': any(rate != NORMAL_SPEED for _, _, rate in real), 'unknown': unknown,
             'edits': [(Fraction(duration, movie_scale), -1 if media == -1 else Fraction(media, scale), rate)
                       for duration, media, rate in entries]})
+    # Hand back the list.
     return result
 
 
+# True when one entry of hidden_pictures is a track that keeps something from view: hidden pictures, several stretches,
+# a speed change or a fragmented file whose pictures cannot be counted.
 def hides(track):
     """Whether one entry of hidden_pictures is a track that keeps something from view."""
+    # bool() turns the combined test into True or False.
     return bool(track['hidden'] or track['stretches'] > 1 or track['speed_change'] or track['unknown'])
 
 
@@ -1892,6 +3413,9 @@ def hides(track):
 TRACK_KINDS = {b'soun': 'sound', b'sbtl': 'subtitle', b'text': 'subtitle', b'subt': 'subtitle', b'clcp': 'subtitle'}
 
 
+# plain_damage re-raises low-level parsing errors from this function as ValueError saying the movie index is damaged.
+# List the tracks other than video whose edit lists play more than one stretch or at another speed (#160). FFmpeg's
+# copy of such a track does not keep it as the file plays it. Output: a list of dicts (see the docstring).
 @plain_damage('movie index of the file')
 def uneven_tracks(path):
     """The tracks other than video whose edit lists play more than one stretch, or play at another speed (#160).
@@ -1902,82 +3426,142 @@ def uneven_tracks(path):
     fragmented), hidden (0), edits [(seconds, media time in seconds or -1, speed)]}. A file that is not MP4, M4V,
     MOV or the like gives an empty list. Raises ValueError, KeyError, IndexError or struct.error for a damaged index.
     """
+    # The movie index.
     movie = read_movie(path)
+    # Not an ISO media file.
     if movie is None:
+        # Nothing to report.
         return []
+    # The tracks.
     tracks = _tracks(movie)
+    # Chapter tracks.
     chapters = _chapter_pictures(tracks)
+    # Output list.
     result = []
+    # Visit each track.
     for number, (_, handler, boxes) in enumerate(tracks):
+        # Only tracks other than video and chapters.
         if handler == b'vide' or _track_number(boxes) in chapters:
+            # Skip others.
             continue
+        # Edit entries with speeds.
         entries = edit_entries(boxes)
+        # Entries that play media.
         real = [entry for entry in entries if entry[1] != -1]
+        # True when any plays at another speed.
         speed = any(rate != NORMAL_SPEED for _, _, rate in real)
+        # One stretch at normal speed is not listed.
         if len(real) < 2 and not speed:
+            # Skip the track.
             continue
+        # Movie timescale.
         movie_scale = _timed(dict(movie)[b'mvhd'])[0]
+        # Media timescale.
         scale = _timed(_children(boxes[b'mdia'])[b'mdhd'])[0]
+        # Both clocks must be non-zero.
         if not movie_scale or not scale:
+            # Message shown to the user.
             raise ValueError('A clock in the movie index is zero.')
+        # Add this track's facts.
         result.append({
             'track': number, 'kind': TRACK_KINDS.get(handler, 'other'), 'stretches': len(real),
             'speed_change': speed, 'unknown': b'mvex' in dict(movie), 'hidden': 0,
             'edits': [(Fraction(duration, movie_scale), -1 if media == -1 else Fraction(media, scale), rate)
                       for duration, media, rate in entries]})
+    # Hand back the list.
     return result
 
 
+# Say how many seconds later every sample of one track of the copy is than in the source. Inputs: the two tracks'
+# boxes. Output: a Fraction of seconds. Raises ValueError (plain words, meant to follow 'because') when the two do not
+# hold the same samples at the same times.
 def _same_timing(source, copy):
     """How many seconds later every sample of one track of the copy is than in the source. Raises ValueError when
     the two do not hold the same samples at the same times.
     """
+    # The media timescale of each track.
     scales = [_timed(_children(boxes[b'mdia'])[b'mdhd'])[0] for boxes in (source, copy)]
+    # Whether the source is a subtitle or chapter track.
     text = _is_text(_children(source[b'mdia'])[b'hdlr'][8:12], source)
+    # Without composition offsets the time tables can be compared as runs.
     if all(b'ctts' not in _table(boxes) for boxes in (source, copy)):
         # Runs of equal lengths, since uncompressed sound holds one sample for each moment of it.
         # FFmpeg ends a subtitle track with an empty sample that lasts no time, beside any it already has.
+        # Runs in seconds, dropping empty-length runs for text tracks.
         runs = [[(count, Fraction(length, scale)) for count, length in _merged(_runs(_table(boxes)[b'stts']))
                  if length or not text]
                 for boxes, scale in zip((source, copy), scales)]
+        # Identical runs: no shift.
         if runs[0] == runs[1]:
+            # Zero.
             return Fraction(0)
         # A writer may give the last sample another length.
+        # Inner function: the runs without the last sample.
         def without_last(held):
+            # The last run.
             count, length = held[-1]
+            # The runs with one fewer in the last one.
             return _merged(held[:-1] + [(count - 1, length)])
+        # Everything else must equal.
         if all(runs) and without_last(runs[0]) == without_last(runs[1]):
+            # Zero.
             return Fraction(0)
+        # Otherwise they differ.
         raise ValueError('its samples are timed differently')
+    # With composition offsets compare each sample's times.
     old, new = (sample_times(boxes) for boxes in (source, copy))
+    # The numbers of samples must match.
     if len(old) != len(new) or not old:
+        # Message shown to the user.
         raise ValueError('it holds another number of samples')
+    # The shift of the first sample in seconds.
     shift = Fraction(new[0][0], scales[1]) - Fraction(old[0][0], scales[0])
+    # Compare each sample.
     for (time, length), (other, width) in zip(old, new):
+        # Cross-multiplying avoids division: the shift must be the same for every sample, and each length the same (except the last).
         if (other * scales[0] - time * scales[1] != shift * scales[0] * scales[1]
                 or width * scales[0] != length * scales[1] and (time, length) != old[-1]):
+            # Message shown to the user.
             raise ValueError('its samples are timed differently')
+    # The shift.
     return shift
 
 
+# Rewrite an 'mvhd' or 'tkhd' payload in version 1 (64-bit times) so that a long duration fits. Inputs: the box name and
+# payload. Output: the new payload. A version 1 header is returned unchanged.
 def _long_header(kind, header):
     """An mvhd or tkhd in the form with 64-bit times, which a long duration needs."""
+    # Already version 1.
     if header[0] == 1:
+        # Nothing to change.
         return header
+    # Creation and modification times (32-bit each).
     created, changed = struct.unpack_from('>II', header, 4)
+    # New start: version 1, the flags, and the times widened to 64 bits.
     start = b'\x01' + header[1:4] + struct.pack('>QQ', created, changed)
+    # Movie header.
     if kind == b'mvhd':
+        # Timescale and duration.
         scale, duration = struct.unpack_from('>II', header, 12)
+        # Widen the duration to 64 bits and keep the rest.
         return start + struct.pack('>IQ', scale, duration) + header[20:]
+    # Track header: track number, reserved, duration.
     number, reserved, duration = struct.unpack_from('>III', header, 12)
+    # Widen the duration and keep the rest.
     return start + struct.pack('>IIQ', number, reserved, duration) + header[24:]
 
 
+# Build a version-1 edit box ('edts' with 'elst') from [(duration, media time, speed)], keeping each entry's speed.
 def _full_edit_box(entries):
+    # Each entry as '>QqI': 8-byte duration, 8-byte signed media time and 4-byte speed.
     body = b''.join(struct.pack('>QqI', *entry) for entry in entries)
+    # elst payload: version 1 and zero flags, the entry count, then the entries.
     return library.box(b'edts', library.box(b'elst', bytes([1, 0, 0, 0]) + struct.pack('>I', len(entries)) + body))
 
 
+# Give a copy's movie boxes the source's edit lists. Inputs: old and new movie boxes (source and copy) and sources, the
+# map from copy track number to source track number. Output: the new list of boxes. Raises ValueError, in plain words,
+# when an edit cannot be carried exactly. Does not write any file.
 def carried_movie(old, new, sources):
     """The copy's movie boxes with the source's edit lists. old and new are the two lists of movie boxes, and sources
     maps the number of a track in the copy to the number of the source track it copies.
@@ -1986,91 +3570,168 @@ def carried_movie(old, new, sources):
     such as a chapter track, keeps its own edits, counted in that clock. Raises ValueError, in plain words, when an
     edit cannot be carried exactly.
     """
+    # The source's movie timescale (the copy takes it).
     scale = _timed(dict(old)[b'mvhd'])[0]
+    # The copy's timescale.
     previous = _timed(dict(new)[b'mvhd'])[0]
+    # Tracks of both.
     originals, copies = _tracks(old), _tracks(new)
+    # The planned edits per track position, with an optional explicit duration.
     planned = {}
+    # Visit each track of the copy.
     for number, (position, handler, boxes) in enumerate(copies):
+        # Its own edits.
         held = edit_entries(boxes)
+        # A track that copies nothing, such as a chapter track.
         if number not in sources:
+            # It keeps its own edits.
             if held:
+                # Counted in the new clock.
                 planned[position] = [(round(Fraction(duration * scale, previous)), media, rate)
                                      for duration, media, rate in held], None
+            # Without edits.
             else:
+                # Its duration position in the track header.
                 at, width = _track_duration_place(boxes[b'tkhd'])
+                # Its duration.
                 length = struct.unpack_from(width, boxes[b'tkhd'], at)[0]
+                # Counted in the new clock.
                 planned[position] = [], round(Fraction(length * scale, previous))
+            # Next track.
             continue
+        # The source track it copies.
         _, kind, source = originals[sources[number]]
+        # The kinds of track must match.
         if kind != handler:
+            # Message shown to the user.
             raise ValueError(f'track {number + 1} is of another kind than the one it copies')
+        # Work out the shift between the source and the copy.
         try:
+            # Compare them.
             shift = _same_timing(source, boxes)
+        # Re-word the problem.
         except ValueError as error:
+            # Message shown to the user.
             raise ValueError(f'track {number + 1} could not be matched with the source, because {error}') from error
+        # Media timescales of the source and of the copy.
         clocks = [_timed(_children(each[b'mdia'])[b'mdhd'])[0] for each in (source, boxes)]
+        # Edits for the copy.
         entries = []
+        # Visit each of the source's edits.
         for duration, media, rate in edit_entries(source):
+            # Empty edits have no media time.
             if media != -1:
+                # The media time in the copy's own clock.
                 moved = (Fraction(media, clocks[0]) + shift) * clocks[1]
+                # It must be a whole number of ticks and not negative.
                 if moved.denominator != 1 or moved < 0:
+                    # Message shown to the user.
                     raise ValueError(f'an edit of track {number + 1} cannot be written exactly')
+                # Whole ticks.
                 media = int(moved)
+            # Add the edit.
             entries.append((duration, media, rate))
+        # With edits.
         if entries:
+            # Plan them.
             planned[position] = entries, None
+        # Without edits the track plays whole.
         else:
+            # The source's duration position.
             at, width = _track_duration_place(source[b'tkhd'])
+            # Plan an empty list and the source's duration.
             planned[position] = [], struct.unpack_from(width, source[b'tkhd'], at)[0]
+    # Track lengths: sum of the edits, or the explicit duration.
     lengths = {position: sum(entry[0] for entry in entries) if entries else length
                for position, (entries, length) in planned.items()}
+    # The movie lasts as long as its longest track.
     total = max(lengths.values())
+    # Output boxes.
     result = []
+    # Visit each box.
     for position, (kind, payload) in enumerate(new):
+        # The movie header.
         if kind == b'mvhd':
+            # Make it version 1.
             payload = _long_header(kind, payload)
+            # Write the source's clock and the total length.
             payload = payload[:20] + struct.pack('>IQ', scale, total) + payload[32:]
+        # A track.
         elif kind == b'trak':
+            # Rebuilt children.
             rebuilt = []
+            # The edits.
             entries = planned[position][0]
+            # Visit each child.
             for name, value in library.atoms(payload):
+                # The old edit list.
                 if name == b'edts':
+                    # Drop it.
                     continue
+                # The track header.
                 if name == b'tkhd':
+                    # Make it version 1.
                     value = _long_header(name, value)
+                    # Write the track's length.
                     value = value[:28] + struct.pack('>Q', lengths[position]) + value[36:]
+                # Write the box.
                 rebuilt.append(library.box(name, value))
+                # The new edit list goes straight after the track header.
                 if name == b'tkhd' and entries:
+                    # Write it.
                     rebuilt.append(_full_edit_box(entries))
+            # Join.
             payload = b''.join(rebuilt)
+        # Add the box.
         result.append((kind, payload))
+    # Hand back the boxes.
     return result
 
 
+# Write the source's edit lists into destination, a copy of its tracks made without them, in place (the file is
+# opened 'r+b' and only its movie index is written again). Inputs: paths and sources (see carried_movie). The copy's
+# movie index must be at its end, as FFmpeg writes it. Raises ValueError otherwise.
 def carry_edits(source, destination, sources):
     """Write the source's edit lists into destination, a copy of its tracks made without them, in place.
 
     sources maps the number of a track in destination to the number of the source track it copies. The copy's movie
     index must be at its end, as FFmpeg writes it, so only the index is written again.
     """
+    # The source's movie index.
     old = read_movie(source)
+    # No index.
     if old is None:
+        # Message shown to the user.
         raise ValueError('The source has no movie index.')
+    # Open the copy for reading and writing.
     with open(destination, 'r+b') as file:
+        # Its index, and whether it is at the end of the file.
         offset, at_end, new = library.mp4_movie_index(file)
+        # An index in the middle would need the data moved.
         if not at_end:
+            # Message shown to the user.
             raise ValueError('The copy\'s movie index is not at its end.')
+        # Build the new index.
         index = library.box(b'moov', library.encode_boxes(carried_movie(old, new, sources)))
+        # Go to where the old index started.
         file.seek(offset)
+        # Write the new one.
         file.write(index)
+        # Cut off anything left over if the new index is shorter.
         file.truncate()
 
 
+# For every stream of a file, the (size, hash) of each stored sample, read with ffprobe and without the edit lists.
+# Output: {track number: [(size, hash)]}.
 def _stored(ffprobe, path):
     """{track number: [(size, hash)]} of every stored sample, read without the edit lists."""
+    # Output dict.
     result = {}
+    # Visit each packet.
     for packet in _packets(ffprobe, path, True):
+        # Group by stream, creating the list when first seen.
         result.setdefault(packet['stream_index'], []).append((packet['size'], packet.get('data_hash')))
+    # Hand back the grouped samples.
     return result
 
 
@@ -2079,38 +3740,65 @@ PCM_FORMATS = {b'sowt', b'twos', b'in24', b'in32', b'fl32', b'fl64', b'lpcm', b'
                b'ulaw', b'alaw'}
 
 
+# Hash all the stored bytes of one track with ffmpeg, ignoring edit lists. Output: the hash as text (SHA-256).
+# Raises subprocess.CalledProcessError when ffmpeg fails. See https://ffmpeg.org/ffmpeg.html
 def _track_bytes(ffmpeg, path, number):
     """A hash of all the stored bytes of one track, read without the edit lists."""
+    # Command: quiet, no stdin, ignore edit lists, read the file, pick the track.
     command = [ffmpeg, '-v', 'error', '-nostdin', '-ignore_editlist', '1', '-i', str(path), '-map', f'0:{number}',
                '-c', 'copy', '-f', 'hash', '-hash', 'sha256', 'pipe:1']
+    # Run it, capture the output and strip the end of line.
     return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip()
 
 
+# Check a copy made without edit lists and then given the source's: every copied track holds the source's samples and
+# plays the same stretches of them. Raises ValueError, in plain words, naming the track. Runs ffprobe/ffmpeg.
 def verify_carried(source, destination, sources, ffprobe, ffmpeg):
     """Raise unless every copied track holds the source's samples and plays the same stretches of them."""
+    # The two movie indexes.
     old, new = read_movie(source), read_movie(destination)
+    # Their tracks.
     originals, copies = _tracks(old), _tracks(new)
+    # Their movie timescales.
     scales = [_timed(dict(movie)[b'mvhd'])[0] for movie in (old, new)]
+    # Stored samples of each file.
     held, written = _stored(ffprobe, source), _stored(ffprobe, destination)
+    # Check each copied track.
     for number, origin in sources.items():
+        # Text tracks.
         if _is_text(originals[origin][1], originals[origin][2]):
+            # Both sample lists.
             for samples in (held.get(origin, []), written.get(number, [])):
                 # An empty subtitle sample holds two bytes. Those at the end only say that nothing follows.
+                # Trailing empty samples.
                 while samples and samples[-1][0] in ('2', 2):
+                    # Remove it.
                     samples.pop()
+        # Uncompressed (PCM) sound is compared as one hash of all its bytes, not packet by packet. Reason not recorded.
         if (originals[origin][1] == b'soun'
                 and _table(originals[origin][2]).get(b'stsd', b'')[12:16] in PCM_FORMATS):
+            # Compare a hash of all stored bytes.
             same = bool(held.get(origin)) and (_track_bytes(ffmpeg, source, origin)
                                                == _track_bytes(ffmpeg, destination, number))
+        # Otherwise compare the lists.
         else:
+            # Compare the lists.
             same = bool(held.get(origin)) and held[origin] == written.get(number)
+        # They must match.
         if not same:
+            # Message shown to the user.
             raise ValueError(f'track {number + 1} does not hold the same stored samples as the source')
+        # The source and copy boxes.
         boxes = originals[origin][2], copies[number][2]
+        # Shift between them.
         shift = _same_timing(*boxes)
+        # Media clocks.
         clocks = [_timed(_children(each[b'mdia'])[b'mdhd'])[0] for each in boxes]
+        # What each track plays: (length in seconds, media time in seconds, speed).
         played = [[(Fraction(duration, scale), -1 if media == -1 else Fraction(media, clock) + moved, rate)
                    for duration, media, rate in edit_entries(each)]
                   for each, scale, clock, moved in zip(boxes, scales, clocks, (shift, 0))]
+        # They must match.
         if played[0] != played[1]:
+            # Message shown to the user.
             raise ValueError(f'the edit list of track {number + 1} differs from the source\'s')
