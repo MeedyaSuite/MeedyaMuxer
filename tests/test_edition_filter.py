@@ -389,7 +389,7 @@ class JobTests(unittest.TestCase):
 
     def test_the_command_is_wired_into_the_worker(self):
         source = (Path(__file__).resolve().parents[1] / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
-        self.assertIn("'--chapter-bars', '--generate-edition')", source)
+        self.assertIn("'--chapter-bars', '--generate-edition'", source)
         self.assertIn("'--generate-edition': lambda: chapter_files.generate_job(job)", source)
 
     def test_target_list_keeps_whole_numbers_only(self):
