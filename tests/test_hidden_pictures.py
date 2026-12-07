@@ -341,7 +341,9 @@ class HiddenPictureTests(unittest.TestCase):
         # Read its edit list.
         track = mp4_edits.hidden_pictures(trimmed)[0]
         # "unknown" means the number of hidden pictures cannot be told; that must count as hiding.
-        self.assertTrue(track['unknown'] and mp4_edits.hides(track))
+        self.assertTrue(track['unknown'], 'the count of hidden pictures must be marked unknown')
+        # Unknown counts as hiding.
+        self.assertTrue(mp4_edits.hides(track), 'an unknown count of hidden pictures must count as hiding')
         # MOV output must be refused with a message about fragments.
         self.refused(trimmed, 'fragments-out.mov', ('fragments',))
 

@@ -135,8 +135,8 @@ class Jobs(unittest.TestCase):
         Path(self.folder, 'Caf\u00e9_joined.mkv').write_bytes(b'kept')
         # The second name uses a combining accent and different capitals: it must be recognised as the same file.
         for name in ('Caf\u00e9_joined.mkv', 'cafe\u0301_JOINED.mkv'):
-            # Either wording is accepted: the worker may say the name is not unused or that it already exists.
-            self.assertRegex(self.join(name), 'unused|already exists')
+            # Both spellings get the same plain refusal asking for an unused path (measured; the old test also accepted "already exists").
+            self.assertEqual(self.join(name), 'Choose an unused MKV, MP4 or MOV output path.')
         # The original file still holds 'kept'.
         self.assertEqual(Path(self.folder, 'Caf\u00e9_joined.mkv').read_bytes(), b'kept')
 
