@@ -4,8 +4,8 @@
 // The pure rules. Nothing here draws a window, reads a setting or touches a file: the inputs are plain values (what the
 // worker found in the file, and what the person chose) and the outputs are plain values (applies, cannot tell, or does
 // not apply with a reason; and for a batch, whether to enable the option and what to say). The rules are checked by
-// tests/option_rules_check.swift, built with this file by tests/test_option_rules.py. The panels (WP4) will call them;
-// nothing in this file is wired into a view yet.
+// tests/option_rules_check.swift, built with this file by tests/test_option_rules.py. The Options panels in
+// MacRemuxHelperApp.swift call them (WP4).
 //
 // Standing rules this file follows (plan docs for #388, section 2 and 3):
 //   - When the app cannot tell, the option stays enabled (`.unknown`).
@@ -348,6 +348,8 @@ enum OptionRules {
     static let lookupNeedsPackage = "Turn on Save Tagged Media and Sidecars to look up catalog metadata."
     /// Artwork: lookup off or package off.
     static let artworkNeedsLookup = "Turn on Look Up Catalog Metadata to download artwork."
+    /// Trickplay: package off or trimmed.
+    static let trickplayNeedsPackage = "Turn on Save Tagged Media and Sidecars to make previews."
     /// Picture shape for MP4 and MOV.
     static let shapeMKVOnly = "MP4 and MOV keep every picture shape; this choice is for MKV only."
     /// Speaker setting with no ALAC.
@@ -429,7 +431,10 @@ enum OptionRules {
             if facts.trimmed || !choice.package || !choice.lookup { return .doesNotApply(artworkNeedsLookup) } // chain
             return .applies
         case .trickplay:
-            return facts.hasMotionVideo ? .applies : .doesNotApply(noVideoForPreviews) // needs a moving video
+            if !facts.hasMotionVideo { return .doesNotApply(noVideoForPreviews) } // needs a moving video
+            // Previews are made only as part of the package (the worker builds them with the tags and sidecars).
+            if facts.trimmed || !choice.package { return .doesNotApply(trickplayNeedsPackage) }
+            return .applies
         case .channels:
             return facts.programmeCount > 1 ? .applies : .doesNotApply(oneChannel) // only recordings with several
         case .pictureShape:
@@ -488,8 +493,9 @@ enum OptionRules {
     /// MKV: captions are written into the video; one scan decides, so there is no per-language matching.
     private static func mkvCaptions(facts: OptionFacts, choice: OptionChoice) -> Applicability {
         let caps = facts.capabilities // capability words
-        if !choice.keepSubtitles { return .doesNotApply(keepOffForCaptions) } // needs Keep on
+        // No subtitles is said first: Keep Subtitles is itself greyed for such a file, so "turn it on" would be a dead end.
         if !caps.contains("subtitle") { return .doesNotApply(noSubtitlesForCaptions) } // says so first
+        if !choice.keepSubtitles { return .doesNotApply(keepOffForCaptions) } // needs Keep on
         if !facts.hasMotionVideo { return .doesNotApply(noVideoForCaptions) } // needs a moving video
         if caps.contains("mkv-cea-source") {
             // Eligible. If the short scan failed, the full scan at run time protects existing captions.
