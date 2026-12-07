@@ -16,6 +16,8 @@ import hashlib
 import re
 # sys gives the import path and the running interpreter.
 import sys
+# shutil.rmtree removes the scratch folders; shutil.which finds clang.
+import shutil
 # tempfile makes throw-away folders for stand-in programs.
 import tempfile
 # unittest is the test framework.
@@ -56,8 +58,10 @@ def stand_in(folder, name, version):
 class ChoiceTests(unittest.TestCase):
     # Make a scratch folder with empty 'bundled' and 'installed' tool folders.
     def setUp(self):
-        # Scratch root. NOTE: never deleted by this test class.
+        # Scratch root, deleted after each test.
         self.folder = Path(tempfile.mkdtemp(prefix='mkv-bundle-'))
+        # Remove the folder and everything in it when the test ends (shutil is imported at the top of the file).
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
         # Stands for the app's own tool folder.
         self.bundled = self.folder / 'bundled'
         # Stands for a user-installed tool folder.
@@ -288,7 +292,6 @@ class QtImportCheckTests(unittest.TestCase):
     # Helper: compiles a tiny C object file that references the given symbol names. Returns its Path; skips the test without a C compiler.
     def object_file(self, symbols):
         # Find the compiler.
-        import shutil
         # Run it.
         import subprocess
         # Locate clang.
@@ -297,8 +300,10 @@ class QtImportCheckTests(unittest.TestCase):
         if clang is None:
             # Skip.
             self.skipTest('no C compiler')
-        # Scratch folder (NOTE: not deleted).
+        # Scratch folder, deleted when the test ends.
         folder = Path(tempfile.mkdtemp(prefix='qt-imports-'))
+        # Remove it afterwards.
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         # C source file.
         source = folder / 'stand_in.c'
         # Declare each symbol as an external function and call it, so the object imports them.

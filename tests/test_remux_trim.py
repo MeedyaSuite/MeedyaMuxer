@@ -1518,8 +1518,10 @@ class AppContractTests(unittest.TestCase):
     # lists). Expects success and a 2 s result. A failure means the real app's job format is no longer accepted.
     @unittest.skipUnless(READY, 'FFmpeg with x264 and MKVToolNix are needed')
     def test_a_job_made_exactly_as_the_app_makes_it_runs(self):
-        # NOTE: this temporary folder is made with mkdtemp and never removed, so each run leaves files behind.
+        # A temporary folder, removed when the test ends.
         folder = Path(tempfile.mkdtemp(dir=tempfile.gettempdir()))
+        # Remove it and its contents afterwards.
+        self.addCleanup(media.shutil.rmtree, folder, ignore_errors=True)
         # A source clip.
         clip = media.make_clip(folder / 'app.mp4', media.H264, 0)
         # The job with the app's own key names and time format (h:mm:ss.fff).

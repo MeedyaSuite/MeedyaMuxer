@@ -174,8 +174,8 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(!session.locked, "unlock clears locked")
     // An edit after unlock...
     edit(session)
-    // ...must change the document (the message text says 'refused' but the check is that it differs).
-    expect(session.document != before, "a change after unlock was refused")
+    // ...must change the document, so the failure message says the change was NOT applied.
+    expect(session.document != before, "a change after unlock was not applied")
 
     // What a save does when the file is read again: with edits to keep, the window's list stays.
     // A raw string (#"..."#) of the JSON a helper would send: an empty document, format mkv, no problems.

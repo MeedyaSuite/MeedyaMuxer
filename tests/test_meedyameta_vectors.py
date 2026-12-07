@@ -10,7 +10,9 @@ import json
 from pathlib import Path
 # sys.path lets the test import the worker modules.
 import sys
-# tempfile makes the scratch folder for the byte patterns of the fingerprint vectors.
+# shutil.rmtree removes the scratch folders.
+import shutil
+# tempfile makes the scratch folder for the byte patterns of the fingerprint vectors and the scratch manifests.
 import tempfile
 # unittest is the test framework used by the whole project.
 import unittest
@@ -151,6 +153,8 @@ class Matching(unittest.TestCase):
                     document['entries'].append(copy)
                     # Write it to a scratch file.
                     scratch = tempfile.mkdtemp(prefix='mm-match-')
+                    # Remove the folder when the test ends.
+                    self.addCleanup(shutil.rmtree, scratch, ignore_errors=True)
                     # The path.
                     path = Path(scratch) / 'conflict.meedyameta'
                     # Write.

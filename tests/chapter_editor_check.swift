@@ -439,8 +439,8 @@ struct ChapterEditorCheck {
         expect(ChapterClock.label(3_723_456_789_000) == "1:02:03.456", "label cuts to milliseconds")
         // Parse hours, minutes, seconds and milliseconds.
         expect(ChapterClock.parse("1:02:03.456") == 3_723_456_000_000, "parse h:mm:ss.mmm")
-        // A comma works as the decimal mark. NOTE: the check's first comparison (value - 0) is the same as the second, so the 'or' adds nothing.
-        expect(ChapterClock.parse("02:03,5") == 123_500_000_000 - 0 || ChapterClock.parse("02:03,5") == 123_500_000_000, "parse mm:ss with a comma")
+        // A comma works as the decimal mark: 02:03,5 is 2 minutes 3.5 seconds.
+        expect(ChapterClock.parse("02:03,5") == 123_500_000_000, "parse mm:ss with a comma")
         // Nine decimals are kept exactly.
         expect(ChapterClock.parse("0:00:01.123456789") == 1_123_456_789, "nine decimals")
         // Texts that must be refused: empty, no colon, minutes or seconds of 60 or more, a trailing point, ten decimals, a minus sign.
