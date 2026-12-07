@@ -2243,8 +2243,8 @@ private struct AnalysisChoices: Equatable {
 }
 
 /// Identifies the destination for file selection and drag-and-drop.
+// One case per tab of the main window; the raw string is stored as the last tab used.
 private enum WorkflowTab: String {
-    // One case per tab of the main window; the raw string is stored as the last tab used.
     case remuxing, joining, queue, properties, metadata
 }
 
