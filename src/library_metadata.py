@@ -5501,8 +5501,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         # A request to stop waits while the finished folder is put in place. Inside: mkdir() without exist_ok fails when the
         # folder already exists, so nothing is replaced; then each finished item is moved in with a same-drive rename.
         with job_control.unstoppable():
-            # Make the package folder: mkdir (without exist_ok) fails if it exists, so nothing is replaced.
-            output.mkdir()
+            output.mkdir()  # Make the package folder: mkdir (without exist_ok) fails if it exists, so nothing is replaced.
             # Move each finished item into the output folder.
             for item in staging.iterdir():
                 # rename is a same-drive move, so each item appears whole.
