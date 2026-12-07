@@ -544,6 +544,8 @@ private struct QueueOptions {
     var lookup = true
     var trickplay = true
     var catalogArtwork = true
+    /// Look Up Music (MusicBrainz) for an audio export. Off unless the person ticks it (#391).
+    var musicLookup = false
     var renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
     var renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
     var renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
@@ -568,7 +570,7 @@ private struct QueueOptions {
                      aac: aac, audioChanges: audioChanges, addALAC: addALAC, addFLAC: addFLAC,
                      speakerFallback: effectiveSpeakerFallback, overwrite: overwrite,
                      trashSource: trashSourceAfterExport, package: package, lookup: lookup,
-                     catalogArtwork: catalogArtwork, trickplay: trickplay)
+                     catalogArtwork: catalogArtwork, musicLookup: musicLookup, trickplay: trickplay)
     }
 
     /// A copy of these options with every on/off choice switched off that the rules say cannot change anything for this
@@ -593,6 +595,7 @@ private struct QueueOptions {
         if !sent.package { copy.package = false } // trimmed
         if !sent.lookup { copy.lookup = false } // needs the package
         if !sent.catalogArtwork { copy.catalogArtwork = false } // needs the lookup
+        if !sent.musicLookup { copy.musicLookup = false } // not an audio output
         if !sent.trickplay { copy.trickplay = false } // no moving video, or no package
         return copy
     }
@@ -1127,6 +1130,8 @@ private struct QueueOptionControls: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                option("Look Up Music (MusicBrainz)", \.musicLookup, .musicLookup,
+                       help: "Search MusicBrainz for this song or album and add its tags and cover picture. Only the artist, title and album names are sent. A song that is not a clear match is left as it is.")
                 Text("The original file is always kept.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -2116,6 +2121,7 @@ final class Workflow: ObservableObject {
             if let left = info.leftOut?[selected.format], !left.isEmpty {
                 choices.append("Leaves out " + left.joined(separator: ", "))
             }
+            if selected.musicLookup { choices.append("Music lookup") }
             choices.append("Original kept")
             return choices.joined(separator: " · ")
         }
@@ -3414,7 +3420,7 @@ final class Workflow: ObservableObject {
                                accept_metadata_loss: LossNotice.ids(agreed),
                                accept_losses: agreed,
                                speaker_fallback: selected.effectiveSpeakerFallback,
-                               lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
+                               lookup: selected.isAudio ? selected.musicLookup : selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
                                replace_stereo_dolby: AudioSettings.replacesStereoDolby,
                                hdr_streams: hdr, auro_detected: auroDetected(source).sorted(),
                                auro_unchecked: auroNotChecked(source).sorted(),

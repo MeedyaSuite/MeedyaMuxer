@@ -233,6 +233,8 @@ struct OptionChoice: Equatable {
     var lookup = true
     /// Download Catalog Artwork.
     var catalogArtwork = true
+    /// Look Up Music (MusicBrainz). Off by default: a person asks for it on the files they want tagged (#391, D-245).
+    var musicLookup = false
     /// Generate Jellyfin Trickplay.
     var trickplay = true
 }
@@ -269,7 +271,7 @@ enum Applicability: Equatable {
 /// "strip-hdr10plus").
 enum RemuxOption: Equatable {
     case format, renameVideo, renameAudio, renameSubtitles, keepSubtitles, cea608, cea708, hdr(String)
-    case aac, audioChanges, alac, flac, replaceSources, trashSource, package, lookup, catalogArtwork, trickplay
+    case aac, audioChanges, alac, flac, replaceSources, trashSource, package, lookup, catalogArtwork, musicLookup, trickplay
     case channels, pictureShape, speakerFallback
 }
 
@@ -357,6 +359,10 @@ enum OptionRules {
     static let lookupNeedsPackage = "Turn on Save Tagged Media and Sidecars to look up catalog metadata."
     /// Artwork: lookup off or package off.
     static let artworkNeedsLookup = "Turn on Look Up Catalog Metadata to download artwork."
+    /// Music lookup: not an audio export.
+    static let musicLookupAudioOnly = "Music lookup is for audio exports (M4A, MP3, OGG, FLAC). Videos are not searched in MusicBrainz here."
+    /// The audio output formats a music lookup applies to (the same four as `MediaTypes.audioOutputs` in the app).
+    static let musicFormats: Set<String> = ["M4A", "MP3", "OGG", "FLAC"]
     /// Trickplay: package off or trimmed.
     static let trickplayNeedsPackage = "Turn on Save Tagged Media and Sidecars to make previews."
     /// Picture shape for MP4 and MOV.
@@ -439,6 +445,9 @@ enum OptionRules {
         case .catalogArtwork:
             if facts.trimmed || !choice.package || !choice.lookup { return .doesNotApply(artworkNeedsLookup) } // chain
             return .applies
+        case .musicLookup:
+            // Only an audio output is looked up as music; a video is never searched in MusicBrainz by accident (D-245).
+            return OptionRules.musicFormats.contains(choice.format) ? .applies : .doesNotApply(musicLookupAudioOnly)
         case .trickplay:
             if !facts.hasMotionVideo { return .doesNotApply(noVideoForPreviews) } // needs a moving video
             // Previews are made only as part of the package (the worker builds them with the tags and sidecars).
@@ -616,6 +625,7 @@ enum OptionRules {
         gate(.package, \.package) // no trim
         gate(.lookup, \.lookup) // needs the package
         gate(.catalogArtwork, \.catalogArtwork) // needs lookup
+        gate(.musicLookup, \.musicLookup) // needs an audio output
         gate(.trickplay, \.trickplay) // needs a moving video
         return sent
     }

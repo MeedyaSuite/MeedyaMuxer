@@ -513,6 +513,16 @@ Lookup runs on its own wherever a file is tagged from a catalog: a single **Remu
 - **The Run Log** records, for every file, which catalogs were searched, what each found (for example "3 close matches: ..."), why a question was asked, and what was applied or left out.
 - **Look Up & Tag…** in the Metadata tab stays fully manual.
 
+### Music lookup (MusicBrainz)
+
+An audio export (M4A, MP3, OGG or FLAC) can be looked up in **MusicBrainz**, a free, open music database. It is switched on for each audio file with **Look Up Music (MusicBrainz)**, which is off until you tick it, in the queue options for that file (or the Batch Defaults). It is shown for audio formats only: a video is never searched in MusicBrainz by accident.
+
+- **What is sent.** Only the artist, title and album names the file already carries or its file name suggests, and its length, ISRC code or MusicBrainz ID when it has them. The file itself, its name and its folder are never sent. No key or account is needed.
+- **Limits.** The app makes at most one request a second, and MusicBrainz is used here for non-commercial use. Nothing is looked up in the background.
+- **Settings.** **Settings**, under **Catalogs**, in **Automatic Lookup**, has a **MusicBrainz (music)** tick box, ticked by default. Unticking it stops every music lookup.
+- **Credit.** Music data comes from MusicBrainz (https://musicbrainz.org) and is public domain (CC0). Cover pictures come from the Cover Art Archive, and each picture has its own licence. The credit is a link in **Settings** and **Credits**, and the Run Log says "Music data from MusicBrainz".
+- **When it is not sure.** The same rules as other lookups apply (see above). A song or album that is not a clear match is left as it is, and a lookup that fails never stops the export.
+
 ### A track's language
 
 In **Edit**, each track has a **Language** box. Start typing and a list of suggestions appears under the box: type `port` and it offers Portuguese and its regional forms, type `pt-` and it lists `pt-BR`, `pt-PT` and the other Portuguese tags, type `eng` (the three-letter code many files store) and it offers English. Each row shows the name, the language's own name for itself and the tag it puts in the box. Use **Down** and **Up** to move along the list, **Return** to take the row, **Escape** to close the list. Nothing is taken until you move to a row, so Return keeps what you typed. A tag you have used lately comes first in its group. You can still type any tag yourself, such as `x-private`; it is checked as before, and a red mark with the reason shows when it is not valid.

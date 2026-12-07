@@ -66,6 +66,10 @@ enum CatalogChoices {
     static let uncertainKey = "catalog.uncertain"
     static let episodeKey = "catalog.episodeProviders"
     static let movieKey = "catalog.movieProviders"
+    /// The music catalogs the person ticked: a list of names, today only "musicbrainz" (#391, D-243, D-246).
+    static let musicKey = "catalog.musicProviders"
+    /// The one music catalog's name, as the worker reads it in `catalog_settings['music']`.
+    static let musicBrainzName = "musicbrainz"
 
     static func mode(in store: SettingsStore) -> LookupMode {
         (store.object(forKey: modeKey) as? String).flatMap(LookupMode.init(rawValue:)) ?? .automatic
@@ -86,6 +90,16 @@ enum CatalogChoices {
         if let providers { store.set(providers.map(\.rawValue), forKey: key) } else { store.removeObject(forKey: key) }
     }
 
+    /// Whether MusicBrainz is ticked. It needs no key, so it is ticked until the person unticks it (D-217, D-243).
+    static func musicBrainzOn(in store: SettingsStore) -> Bool {
+        guard let names = store.object(forKey: musicKey) as? [String] else { return true }
+        return names.contains(musicBrainzName)
+    }
+
+    static func setMusicBrainz(_ on: Bool, in store: SettingsStore) {
+        store.set(on ? [musicBrainzName] : [String](), forKey: musicKey)
+    }
+
     /// What the worker is sent (not secret: the keys stay in the Keychain). `skipAll` is true after the person chose
     /// "Skip all uncertain files in this run" for the run in progress.
     static func workerPayload(in store: SettingsStore, skipAll: Bool) -> [String: Any] {
@@ -93,6 +107,8 @@ enum CatalogChoices {
                                       "skipAll": skipAll]
         if let episode = providers(episode: true, in: store) { payload["episode"] = episode.map(\.rawValue) }
         if let movie = providers(episode: false, in: store) { payload["movie"] = movie.map(\.rawValue) }
+        // Always sent, so the worker never has to guess: ["musicbrainz"] when ticked, an empty list when not.
+        payload["music"] = musicBrainzOn(in: store) ? [musicBrainzName] : [String]()
         return payload
     }
 

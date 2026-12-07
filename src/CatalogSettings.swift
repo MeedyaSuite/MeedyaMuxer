@@ -159,6 +159,20 @@ private final class CatalogSettingsModel: ObservableObject {
     }
 }
 
+/// The words and web addresses for crediting MusicBrainz and the Cover Art Archive, in one place so Settings, Credits
+/// and the Metadata tab say the same thing (D-243, D-246).
+enum CatalogCredit {
+    /// The credit line.
+    static let musicLine = "Music data from MusicBrainz"
+    /// MusicBrainz's home page.
+    static let musicBrainzURL = URL(string: "https://musicbrainz.org/")!
+    /// What the music lookup sends and under what terms, in plain words.
+    static let musicCaption = "Looks up songs and albums in MusicBrainz, a free service that needs no key. Only the artist, title and album names "
+        + "are sent, with the length, ISRC code or MusicBrainz ID when the file has them; never the file, its name or its folder. "
+        + "The app makes at most one request a second, and MusicBrainz is used here for non-commercial use. Cover pictures come from the Cover Art Archive. "
+        + "MusicBrainz data is public domain (CC0); cover art has its own licences. A music lookup is switched on for each audio export in the queue."
+}
+
 /// The choices for automatic lookup: how it starts, which catalogs it searches for episodes and for films, and what it
 /// does when it is not sure (D-213 to D-217). A catalog without its key or data folder is dimmed with the reason.
 private struct AutomaticLookupSettings: View {
@@ -207,6 +221,19 @@ private struct AutomaticLookupSettings: View {
         }
     }
 
+    /// MusicBrainz for songs and albums: ticked unless the person unticks it (D-243). It needs no key.
+    private var musicRow: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Music, search").font(.headline)
+            Toggle("MusicBrainz (music)", isOn: Binding(get: { _ = refresh; return CatalogChoices.musicBrainzOn(in: store) },
+                                                       set: { CatalogChoices.setMusicBrainz($0, in: store); refresh += 1 }))
+            Text(CatalogCredit.musicCaption)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     var body: some View {
         Section("Automatic Lookup") {
             Picker("When a lookup runs", selection: $mode) {
@@ -222,6 +249,7 @@ private struct AutomaticLookupSettings: View {
                 .foregroundStyle(.secondary)
             column("TV episodes, search", episode: true)
             column("Films, search", episode: false)
+            musicRow
             Text("Order of precedence: Apple TV, TheTVDB, TMDB, IMDb. Apple TV's values win; the others fill gaps and add their IDs. "
                  + "Look Up & Tag in the Metadata tab always stays manual.")
                 .font(.callout)
@@ -263,6 +291,7 @@ struct CatalogSettings: View {
             }
             SettingNote(summary: "IMDb uses local title.basics and title.episode TSV or TSV.GZ datasets.")
             Link("Download IMDb datasets", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
+            Link(CatalogCredit.musicLine, destination: CatalogCredit.musicBrainzURL)
             AutomaticLookupSettings(configured: [
                 .apple: true,
                 .tvdb: !model.credentials.key.trimmingCharacters(in: .whitespaces).isEmpty,
@@ -290,6 +319,12 @@ struct CatalogCredits: View {
                 }
             }
             Text("This product uses the TMDB API but is not endorsed or certified by TMDB.")
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Link(CatalogCredit.musicLine, destination: CatalogCredit.musicBrainzURL)
+            Text("Cover pictures from the Cover Art Archive. MusicBrainz data is public domain (CC0); cover art has its own licences.")
+                .font(.footnote)
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

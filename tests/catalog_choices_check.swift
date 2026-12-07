@@ -29,6 +29,17 @@ struct CatalogChoicesCheck {
         payload = CatalogChoices.workerPayload(in: store, skipAll: true)
         expect((payload["episode"] as? [String]) == ["apple", "tmdb"] && payload["skipAll"] as? Bool == true, "order and skip-all")
 
+        // MusicBrainz is ticked until the person unticks it, and the worker is always told which.
+        expect(CatalogChoices.musicBrainzOn(in: store), "MusicBrainz is ticked by default")
+        expect((payload["music"] as? [String]) == ["musicbrainz"], "the payload names MusicBrainz when ticked")
+        CatalogChoices.setMusicBrainz(false, in: store)
+        expect(!CatalogChoices.musicBrainzOn(in: store), "unticking MusicBrainz is remembered")
+        expect((CatalogChoices.workerPayload(in: store, skipAll: false)["music"] as? [String]) == [], "the payload is empty when unticked")
+        store.set(["junk"], forKey: CatalogChoices.musicKey)
+        expect(!CatalogChoices.musicBrainzOn(in: store), "a list without musicbrainz means off")
+        CatalogChoices.setMusicBrainz(true, in: store)
+        expect(CatalogChoices.musicBrainzOn(in: store), "ticking it again is remembered")
+
         // "Always Use These" is accepted only with this run's token.
         let line = "MEEDYA_REMEMBER_CATALOGS=TOKEN:{\"episode\": [\"tvdb\", \"apple\"]}"
         expect(!CatalogChoices.remember(line: line, token: "OTHER", in: store), "a wrong token is refused")

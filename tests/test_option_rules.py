@@ -191,7 +191,7 @@ class WiringRules(unittest.TestCase):
         panel = body_of('private struct QueueOptionControls')
         for rule in ('.renameVideo', '.renameAudio', '.renameSubtitles', '.keepSubtitles', '.cea608', '.cea708', '.aac',
                      '.audioChanges', '.alac', '.flac', '.replaceSources', '.trashSource', '.package', '.lookup',
-                     '.catalogArtwork', '.trickplay'):
+                     '.catalogArtwork', '.musicLookup', '.trickplay'):
             self.assertIn(rule, panel, rule)
 
     def test_the_view_local_checks_the_rules_replaced_are_gone(self):

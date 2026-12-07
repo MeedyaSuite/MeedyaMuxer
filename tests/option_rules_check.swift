@@ -262,6 +262,18 @@ struct OptionRulesCheck {
         noLookup.lookup = false
         expect(judge(.catalogArtwork, sameMP4, noLookup) == .doesNotApply(OptionRules.artworkNeedsLookup), "artwork needs lookup on")
         expect(judge(.catalogArtwork, sameMP4) == .applies, "artwork applies")
+        // Music lookup: only for an audio output, and off until ticked (#391).
+        var audioChoice = OptionChoice()
+        audioChoice.format = "M4A"
+        expect(OptionChoice().musicLookup == false, "music lookup is off by default")
+        expect(OptionRules.applicability(of: .musicLookup, facts: sameMP4, choice: audioChoice) == .applies, "music lookup applies to M4A")
+        expect(OptionRules.applicability(of: .musicLookup, facts: sameMP4, choice: OptionChoice()) == .doesNotApply(OptionRules.musicLookupAudioOnly),
+               "music lookup does not apply to MP4")
+        var ticked = audioChoice
+        ticked.musicLookup = true
+        expect(OptionRules.effective(ticked, facts: sameMP4).musicLookup, "a ticked music lookup is sent for audio")
+        ticked.format = "MKV"
+        expect(!OptionRules.effective(ticked, facts: sameMP4).musicLookup, "and switched off for a video format")
 
         // --- Channels, picture shape, format -----------------------------------------------------------------------------
         expect(judge(.channels, facts(#"{"programmes":[{"number":1},{"number":2}]}"#)) == .applies, "two channels")

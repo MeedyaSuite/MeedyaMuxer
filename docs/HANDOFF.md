@@ -17,6 +17,11 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 7 Decem
 - **Chapter times to the nanosecond (#390, D-235, D-236, D-278):** WP1 to WP6 are built (worker rounding, writers, editor,
   players, join chapters kept exact, Run Log note when FFmpeg rounds a remux). The editor always shows nine places; the
   output's rounding shows only in the "saved as" note. Not yet done: an Opus review (WP8); the app has not been launched.
+- **MusicBrainz music lookup (#391, D-242 to D-246):** the worker side is built (client, matching, record, tag writers,
+  cover art, job wiring). The app side (WP7) is built: the **MusicBrainz (music)** tick in Settings, Catalogs (ticked by
+  default, sent as `music`), the per-file **Look Up Music (MusicBrainz)** tick for audio exports (off by default, sent as
+  `lookup`), the credit links, and the User Guide section. Not yet done: the Metadata tab "Look Up & Tag…" for music,
+  concert-video tagging in joins (both listed in #435), an Opus review, and launching the app.
 - **Known failing test:** `join_speed` aud (#364).
 - **Waits on the owner:** the click-throughs and deletions listed in the tracker (#299, #302, #303, #295, #253, #275,
   #286, #196, #283); whether FFmpeg should later be bundled; any move to `beta`, `release-candidate` or `main`, any tag.
