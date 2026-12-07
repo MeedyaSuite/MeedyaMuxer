@@ -158,8 +158,7 @@ class NewInputTests(unittest.TestCase):
 
     def test_f4v_and_divx_copy_to_every_output(self):
         # Scenario: F4V and DivX files copy everywhere. A failure means those formats were wrongly refused or fail the check.
-        # (The lines above the row are the table of expected results.)
-        self.check({'x.f4v': (OK, OK, OK), 'x.divx': (OK, OK, OK)})
+            self.check({'x.f4v': (OK, OK, OK), 'x.divx': (OK, OK, OK)})
 
     def test_dv_and_vp9_and_av1_in_the_outputs_that_can_hold_them(self):
         # Scenario: DV only goes to MKV; VP9 and AV1 go to MKV and MP4 but not MOV. A failure means the container limits
