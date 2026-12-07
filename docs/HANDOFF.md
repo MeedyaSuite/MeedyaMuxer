@@ -18,4 +18,5 @@ origin/main:docs/HANDOFF.md`); this file replaces it only on this branch, so exp
   packages: #352 to #358 (L1 to L7); #360 holds what was left out (peak bit rate over stated maximum, View-menu entries).
 - **No CI:** the repository has no continuous-integration job, so the decisions shape check (`check_decisions_recorded.py` from the decisions starter) runs only by hand.
 - **Review fixes:** the Opus review of 854a8d5 was fixed in the commits after it (D-196); the smaller findings are one tracker issue linked to #349.
+- **Long lines (D-197):** the text views wrap with a hanging indent by default; a Settings choice and a toolbar choice switch to sideways scrolling. Measured in a window that was never shown; not seen in the running app.
 - **Waits on the owner:** review, PR and merge (not done by the builder); no release is built from this branch.

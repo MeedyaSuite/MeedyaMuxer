@@ -67,7 +67,7 @@ struct PropertiesMeasureKey: PreferenceKey {
 /// Sizes the view uses, kept apart so that a check can read them.
 enum PropertiesLayout {
     static let labelPadding: CGFloat = 12
-    static let valueLimit = 400
+    static let valueLimit = 2000   // the model's own cap on a value: nothing is hidden behind a button
     static let noticeLimit = 3
 
     /// The width of the label column: the longest label in the model, as drawn, within 120 to 280 points.
@@ -124,6 +124,7 @@ struct PropertiesControls: View {
     @Binding var show: PropertiesShow
     @Binding var showSources: Bool
     @Binding var sidebarShown: Bool
+    @Binding var longLines: PropertiesLongLines
     let matches: Int?
     @FocusState private var searching: Bool
 
@@ -141,6 +142,7 @@ struct PropertiesControls: View {
             .pickerStyle(.segmented).labelsHidden().frame(width: 330)
             .help("The grouped view, or the tool's own report")
             .accessibilityLabel("View")
+            if mode != .grouped { PropertiesLongLinesPicker(choice: $longLines) }
             if mode == .grouped {
                 TextField("Search", text: $search)
                     .textFieldStyle(.roundedBorder)
@@ -209,7 +211,7 @@ struct PropertiesBody: View {
             })
             Divider()
             Text(verbatim: model.statusLine(progress: progress))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 .padding(.horizontal, 12).padding(.vertical, 6)
                 .accessibilityLabel("Sources: \(model.statusLine(progress: progress))")
         }

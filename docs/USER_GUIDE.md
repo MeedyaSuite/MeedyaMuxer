@@ -439,6 +439,10 @@ If a tool fails, runs out of time or is missing, the notices say which, and the 
 
 ### Find, copy and save
 
+### Long lines
+
+In the **MediaInfo**, **FFprobe** and **Measurements** views a line longer than the window **wraps**: it breaks at spaces (and at " / " in encoder settings), and the next part starts under the value, never under the label, so nothing is cut off. A long word with no break is split at the window's edge. Choose **Scroll sideways** instead to keep every line whole with a scroll bar. The choice is beside **View** when a text view is shown, and in **Settings** under **General** (**Long lines in the Properties text views**); both change the same setting. Wrapping is the default. **Copy Report**, **Save Report…** and **Find** always use the tool's own lines, so wrapping never changes what is copied or saved. In the grouped view a long value wraps in its row and is shown in full.
+
 **Find** (**Command-F**) searches the view and counts the matches. **Copy Report** copies the report as text at the level shown. **Save Report…** (**Command-S**) writes a text file or a JSON file; choose which in the save window. The JSON format is described in docs/properties-json.md. In a MediaInfo or FFprobe view, Save writes that tool's own output. Right-click a fact to copy its value, or every tool's value for it, and right-click a group or section to copy it. **Expand All** and **Collapse All** are in the **Show** menu.
 
 ### Measure whole file
@@ -717,7 +721,7 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
 Every Settings tab has a question-mark button that opens this topic, and every window of the app that has features of its own (the chapter editor, the trim player and a file's options) has one that opens its topic.
 
-- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Keep the Mac awake while processing** (on by default); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
+- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Keep the Mac awake while processing** (on by default); **Long lines in the Properties text views** (**Wrap** by default, or **Scroll sideways**; see **Long lines** under Properties); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
 - **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format and an audio export. They affect only jobs added afterwards (see **Output names** under Remuxing).
 - **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
 - **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).

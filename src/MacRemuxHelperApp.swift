@@ -120,6 +120,7 @@ private struct GeneralSettings: View {
     @AppStorage(AwakeKeeper.key) private var keepAwake = true
     @AppStorage(CompletionChoice.key) private var whenFinished = CompletionChoice.nothing.rawValue
     @AppStorage(CompletionChoice.alsoIfFailedKey) private var alsoIfFailed = false
+    @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
     @ObservedObject private var automation = AutomationModel.shared
 
     /// Why Sleep, Restart and Shut down are greyed out, with the way to allow them.
@@ -162,6 +163,13 @@ private struct GeneralSettings: View {
                     + "cancel it. Never after a stopped queue, and never while a chapter or metadata change is unsaved. It "
                     + "also happens on battery. The first time, macOS asks whether MeedyaMuxer may control System Events "
                     + "(Privacy & Security, Automation); if you say no, nothing happens and the Run Log says why.")
+            Picker("Long lines in the Properties text views", selection: $longLines) {
+                ForEach(PropertiesLongLines.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
+            }
+            .help("The MediaInfo, FFprobe and Measurements views of the Properties tab. Wrap is the default.")
+            explain("Wrap breaks a long line at spaces (and at \" / \" in encoder settings) and starts the next part under the "
+                    + "value, so nothing is cut off. Scroll sideways keeps every line whole and adds a scroll bar. Copy and Save "
+                    + "always keep each line whole. The same choice is in the Properties tab, beside View.")
             Divider()
             switch place {
             case .applications:
@@ -4964,73 +4972,6 @@ private struct QueueEditorSelection: Identifiable {
     var id: URL { source }
 }
 
-/// Shows selectable worker output and follows new entries when enabled.
-/// A selectable report with the standard macOS find bar.
-private struct ReportView: NSViewRepresentable {
-    let text: String
-
-    /// The report currently on screen, for the Find command.
-    static weak var current: NSTextView?
-
-    static func find() {
-        guard let view = current else { return }
-        view.window?.makeFirstResponder(view)
-        let command = NSMenuItem()
-        command.tag = NSTextFinder.Action.showFindInterface.rawValue
-        view.performTextFinderAction(command)
-    }
-
-    /// Leaves dropped files to the window, which opens them.
-    private final class Report: NSTextView {
-        override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [] }
-        override func updateDragTypeRegistration() { unregisterDraggedTypes() }
-    }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let endless = CGFloat.greatestFiniteMagnitude
-        let view = Report(frame: .zero)
-        view.isEditable = false
-        view.isRichText = false
-        view.drawsBackground = false
-        view.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        view.textColor = .labelColor
-        view.textContainerInset = NSSize(width: 6, height: 8)
-        // Long lines scroll sideways, as report columns must not wrap.
-        view.isHorizontallyResizable = true
-        view.isVerticallyResizable = true
-        view.maxSize = NSSize(width: endless, height: endless)
-        view.textContainer?.widthTracksTextView = false
-        view.textContainer?.containerSize = NSSize(width: endless, height: endless)
-        view.usesFindBar = true
-        view.isIncrementalSearchingEnabled = true
-        view.setAccessibilityLabel("Media report")
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.documentView = view
-        Self.current = view
-        return scroll
-    }
-
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? NSTextView else { return }
-        Self.current = view
-        guard view.string != text else { return }
-        // Added measurements keep the reader's place. A different report starts at the top.
-        if !view.string.isEmpty, text.hasPrefix(view.string), let storage = view.textStorage {
-            let added = String(text.dropFirst(view.string.count))
-            storage.append(NSAttributedString(string: added, attributes: [
-                .font: view.font ?? .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular),
-                .foregroundColor: NSColor.labelColor]))
-        } else {
-            view.string = text
-            view.scroll(.zero)
-        }
-    }
-}
-
 /// Menu bar commands for opening files, moving between tabs and running jobs.
 private struct AppCommands: Commands {
     @ObservedObject var workflow: Workflow
@@ -5048,7 +4989,7 @@ private struct AppCommands: Commands {
             Button("Find in Report") {
                 // The grouped view has its own search field; the raw views use the text find bar.
                 if workflow.propertiesMode == .grouped { NotificationCenter.default.post(name: .propertiesFocusSearch, object: nil) }
-                else { ReportView.find() }
+                else { PropertiesTextView.find() }
             }
             .keyboardShortcut("f")
             .disabled(workflow.tab != .properties || !workflow.hasPropertiesReport)
@@ -5139,6 +5080,8 @@ private struct DestinationHeightKey: PreferenceKey {
 /// Defines the main workflow window and macOS Settings scene.
 @main
 struct MacRemuxHelperApp: App {
+    /// Shared with the Settings choice of the same name (D-197).
+    @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
     @ObservedObject private var automation = AutomationModel.shared
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var workflow = Workflow.shared
@@ -5827,6 +5770,7 @@ struct MacRemuxHelperApp: App {
             PropertiesControls(level: $workflow.propertiesLevel, mode: $workflow.propertiesMode, search: $workflow.propertiesSearch,
                                show: $workflow.propertiesShow, showSources: $workflow.propertiesShowSources,
                                sidebarShown: $workflow.propertiesSidebarShown,
+                               longLines: Binding(get: { PropertiesLongLines.value(of: longLines) }, set: { longLines = $0.rawValue }),
                                matches: workflow.propertiesModel.map { $0.matchCount(level: workflow.propertiesLevel, search: workflow.propertiesSearch, show: workflow.propertiesShow) })
             HStack {
                 Text("Measure whole file:")
@@ -5877,7 +5821,7 @@ struct MacRemuxHelperApp: App {
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("File properties")
                 } else {
-                    ReportView(text: propertiesText)
+                    PropertiesTextView(text: propertiesText, wrap: PropertiesLongLines.value(of: longLines) == .wrap)
                         .accessibilityLabel("Media report")
                 }
             }
@@ -5890,7 +5834,7 @@ struct MacRemuxHelperApp: App {
     /// Command-F: the grouped view's search field, or the text find bar of a raw view.
     private func findInReport() {
         if workflow.propertiesMode == .grouped { NotificationCenter.default.post(name: .propertiesFocusSearch, object: nil) }
-        else { ReportView.find() }
+        else { PropertiesTextView.find() }
     }
 
     private var propertiesText: String { workflow.propertiesText }
