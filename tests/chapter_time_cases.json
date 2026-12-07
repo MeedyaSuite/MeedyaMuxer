@@ -1,0 +1,18 @@
+{
+  "about": "Shared cases for chapter time rounding (D-235, #390). Each case: a time typed as text, the whole nanoseconds it means, the output it is saved to, the nanoseconds the file holds (savedNs), and what the editor shows (shown). alwaysNine true is the setting that shows the exact stored time to nine places. The Python worker test (tests/test_chapter_time_rounding.py) reads this file now; the Swift editor checks read it later (package WP3 of #390). Halves go to the later unit.",
+  "cases": [
+    {"name": "MKV keeps every nanosecond", "input": "0:00:41.174000123", "ns": 41174000123, "output": "mkv", "alwaysNine": false, "savedNs": 41174000123, "shown": "0:00:41.174000123"},
+    {"name": "WebM keeps every nanosecond", "input": "0:00:41.174000123", "ns": 41174000123, "output": "webm", "alwaysNine": false, "savedNs": 41174000123, "shown": "0:00:41.174000123"},
+    {"name": "MP3 exactly halfway goes later", "input": "0:00:41.1745", "ns": 41174500000, "output": "mp3", "alwaysNine": false, "savedNs": 41175000000, "shown": "0:00:41.175"},
+    {"name": "MP3 just under halfway goes earlier", "input": "0:00:41.174499999", "ns": 41174499999, "output": "mp3", "alwaysNine": false, "savedNs": 41174000000, "shown": "0:00:41.174"},
+    {"name": "MP3 shown exactly when the setting is on", "input": "0:00:41.174499999", "ns": 41174499999, "output": "mp3", "alwaysNine": true, "savedNs": 41174000000, "shown": "0:00:41.174499999"},
+    {"name": "FLAC rounds to thousandths", "input": "1:00:00.0006", "ns": 3600000600000, "output": "flac", "alwaysNine": false, "savedNs": 3600001000000, "shown": "1:00:00.001"},
+    {"name": "Ogg whole thousandth is unchanged", "input": "0:00:02.5", "ns": 2500000000, "output": "ogg", "alwaysNine": false, "savedNs": 2500000000, "shown": "0:00:02.500"},
+    {"name": "MP4 half a tick goes to the next tick", "input": "0:00:00.00005", "ns": 50000, "output": "mp4", "alwaysNine": false, "savedNs": 55556, "shown": "0:00:00.000055556"},
+    {"name": "MP4 just over one tick", "input": "0:00:00.000055556", "ns": 55556, "output": "mp4", "alwaysNine": false, "savedNs": 55556, "shown": "0:00:00.000055556"},
+    {"name": "MP4 a 24000/1001 picture time", "input": "0:00:41.708041666", "ns": 41708041666, "output": "mp4", "alwaysNine": false, "savedNs": 41708044444, "shown": "0:00:41.708044444"},
+    {"name": "M4A whole millisecond is exact", "input": "0:00:01.174", "ns": 1174000000, "output": "m4a", "alwaysNine": false, "savedNs": 1174000000, "shown": "0:00:01.174000000"},
+    {"name": "MOV shown exactly when the setting is on", "input": "0:00:41.708041666", "ns": 41708041666, "output": "mov", "alwaysNine": true, "savedNs": 41708044444, "shown": "0:00:41.708041666"},
+    {"name": "comma and short form parse the same", "input": "0:41,5", "ns": 41500000000, "output": "mkv", "alwaysNine": false, "savedNs": 41500000000, "shown": "0:00:41.500000000"}
+  ]
+}
