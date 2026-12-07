@@ -7985,7 +7985,7 @@ struct MacRemuxHelperApp: App {
     }
 
     /// The shared options, and the jobs that stopped or are waiting, in the middle part that takes the remaining room.
-    // Middle part of the Remuxing column; the result builder (@ViewBuilder) lets it list several sibling views. Reads Workflow only.
+    /// Middle part of the Remuxing column; the result builder (@ViewBuilder) lets it list several sibling views. Reads Workflow only.
     @ViewBuilder private var batchContent: some View {
         // Show the Batch Defaults box only when there are input files.
         if !workflow.sources.isEmpty {
@@ -8306,7 +8306,7 @@ struct MacRemuxHelperApp: App {
     }
 
     /// The name a file in the list will be saved under, editable unless it replaces its original.
-    // Parameters: source is the listed input file; output is its planned output (name, extension, errors, and whether it replaces the original). Shows fixed text for replacements, or an editable name field otherwise.
+    /// Parameters: source is the listed input file; output is its planned output (name, extension, errors, and whether it replaces the original). Shows fixed text for replacements, or an editable name field otherwise.
     @ViewBuilder private func outputName(of source: URL, _ output: PlannedOutput) -> some View {
         // When the output replaces the original, the name cannot be edited, so show it as plain text.
         if output.replaces {
@@ -8336,7 +8336,7 @@ struct MacRemuxHelperApp: App {
     }
 
     /// Show waiting jobs with each job’s saved settings and removal action.
-    // Parameter expanded: true lets the list take the height of all rows; false shows a short window of one or two rows (see the frame below).
+    /// Parameter expanded: true lets the list take the height of all rows; false shows a short window of one or two rows (see the frame below).
     private func pendingQueue(expanded: Bool = false) -> some View {
         // Vertical stack.
         VStack(alignment: .leading, spacing: 4) {
@@ -8404,7 +8404,7 @@ struct MacRemuxHelperApp: App {
 
     // Gives the main action button its prominent look: the new glass style on macOS 26 and later, the bordered prominent style on earlier systems.
     /// Apply the shared appearance and sizing to the main workflow action.
-    // Parameter button: the already built button to style. Returns the styled button.
+    /// Parameter button: the already built button to style. Returns the styled button.
     @ViewBuilder
     private func primaryWorkflowButton(_ button: Button<Text>) -> some View {
         // Compile-time check: only compilers from Swift 6.2 know .glassProminent, so older toolchains skip that code entirely.
@@ -8433,7 +8433,7 @@ struct MacRemuxHelperApp: App {
     }
 
     /// The right-click list of a clip's lossless audio tracks, to choose which are treated as Auro-3D.
-    // Parameter entry: the join clip being right-clicked. Returns a submenu whose items mark which lossless audio tracks to treat as Auro-3D (a 3D audio format carried inside ordinary tracks and easily damaged by lossy re-encoding, so it is protected).
+    /// Parameter entry: the join clip being right-clicked. Returns a submenu whose items mark which lossless audio tracks to treat as Auro-3D (a 3D audio format carried inside ordinary tracks and easily damaged by lossy re-encoding, so it is protected).
     private func auroMenu(_ entry: JoinClip) -> some View {
         // Submenu with this title.
         Menu("Treat as Auro-3D") {
@@ -8485,7 +8485,7 @@ struct MacRemuxHelperApp: App {
     }
 
     /// Changing between time and frame entry clears typed values, which would otherwise change meaning.
-    // Binding for the Time/Frame choice in Joining.
+    /// Binding for the Time/Frame choice in Joining.
     private var joinUnitChoice: Binding<String> {
         // Getter returns the stored unit.
         Binding(get: { workflow.joinUnit },
@@ -8494,7 +8494,7 @@ struct MacRemuxHelperApp: App {
     }
 
     /// Scrolls as a whole when the window is shorter than its controls and the list's minimum need (D-185).
-    // The Joining tab; wraps the content so it scrolls when the window is too short for the controls plus the list's minimum height of 660 points.
+    /// The Joining tab; wraps the content so it scrolls when the window is too short for the controls plus the list's minimum height of 660 points.
     private var joiningPane: some View {
         // Builds the content inside ScrollsWhenCramped.
         ScrollsWhenCramped(minimumHeight: 660) { joiningContent }
@@ -8884,7 +8884,7 @@ struct MacRemuxHelperApp: App {
     }
 
     /// The grouped Properties view, or one tool's own report, for the selected file.
-    // Properties tab; scrolls when the window is shorter than 440 points of content.
+    /// Properties tab; scrolls when the window is shorter than 440 points of content.
     private var propertiesPane: some View {
         // Builds the content inside the scrolling wrapper.
         ScrollsWhenCramped(minimumHeight: 440) { propertiesContent }
@@ -9072,7 +9072,7 @@ struct MacRemuxHelperApp: App {
     // NOTE: the attribute @ViewBuilder is followed by a doc comment before the declaration. Harmless to the compiler, but unusual placement.
     @ViewBuilder
     /// Shows the file picker or its loaded viewer inside the assigned tab.
-    // Metadata tab: shows the editor once a document is loaded, otherwise the file picker pane.
+    /// Metadata tab: shows the editor once a document is loaded, otherwise the file picker pane.
     private var metadataPane: some View {
         // If a metadata document is loaded...
         if let document = workflow.metadataDocument {
@@ -9161,7 +9161,7 @@ struct MacRemuxHelperApp: App {
     }
 
     /// Align a live metric with its label and keep changing digits stable.
-    // Small label-over-value block for one live metric. Parameters: label is the caption, value is the text (monospaced digits so changing numbers do not jitter). Returns the stacked view.
+    /// Small label-over-value block for one live metric. Parameters: label is the caption, value is the text (monospaced digits so changing numbers do not jitter). Returns the stacked view.
     private func stat(_ label: String, _ value: String) -> some View {
         // Vertical stack that lays its children out top to bottom.
         VStack(alignment: .leading, spacing: 4) {
@@ -9175,14 +9175,14 @@ struct MacRemuxHelperApp: App {
     }
 
     /// Format elapsed or media time consistently for queue statistics.
-    // Formats whole seconds as hours:minutes:seconds. Parameter seconds: the count. Returns text such as 1:02:03 using Duration formatting.
+    /// Formats whole seconds as hours:minutes:seconds. Parameter seconds: the count. Returns text such as 1:02:03 using Duration formatting.
     private func formatJobTime(_ seconds: Int) -> String {
         // Duration.seconds wraps the count; .time(pattern:) formats it.
         Duration.seconds(seconds).formatted(.time(pattern: .hourMinuteSecond))
     }
 
     /// Keeps waiting jobs above a separate view of the active job’s statistics.
-    // Queue tab: waiting jobs on top and the current job statistics below, split by a draggable divider (VSplitView).
+    /// Queue tab: waiting jobs on top and the current job statistics below, split by a draggable divider (VSplitView).
     private var queuePane: some View {
         // Vertical split view.
         VSplitView {
