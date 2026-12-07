@@ -127,7 +127,7 @@ class InventoryRules(unittest.TestCase):
         # A source with no messages has none to lose.
         self.assertEqual(inventory.unit_losses((empty, set()), ('MD5=2', set())), [])
 
-    # Scenario: raw H.264 data is split at the 00 00 01 start codes, with a zero byte allowed before. A failure means units are cut in the wrong places.
+    # Scenario: raw H.264 data is split at the 00 00 01 start codes (the first unit follows a four byte code). A failure means units are cut in the wrong places.
     def test_units_are_split_at_start_codes(self):
         # Two units: a type-7 unit (0x67, a parameter set) 'abc' and a type-8 unit (0x68) 'de'.
         data = b'\x00\x00\x00\x01\x67abc\x00\x00\x01\x68de'
