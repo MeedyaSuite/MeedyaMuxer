@@ -969,307 +969,535 @@ def mp4_track_properties(path):
             'language_boxes': [(key, value) for key, value in atoms(boxes[b'mdia'])
                                if key in {b'mdhd', b'elng'}],
         }
+    # Return the per-track snapshot dictionary.
     return result
 
 
+# write_mp4_track_properties(path, updates): write playback preferences into the native track boxes. updates maps a track ID to a dict that may hold: 'enabled' (0/1 flag in the track header), 'group' (alternate group), 'volume', 'language' (a pair: ISO 639-2 legacy code and a longer language tag), any key of MP4_EDITABLE_CHARACTERISTICS (tag present or not) and any key of MP4_EDITABLE_REFERENCES (target track ID or None to remove).
+# Media samples and sample entries are never moved. If the movie index is not at the end of the file, the new index is appended at the end and the old one is renamed 'free'. Raises ValueError for an index that cannot be moved safely, an ambiguous layout or a track that cannot be matched. Side effect: writes to the file.
 def write_mp4_track_properties(path, updates):
     """Write playback preferences without moving media samples or changing sample entries."""
+    # Nothing to change means nothing to do.
     if not updates:
+        # Leave without opening the file.
         return
+    # Open for in-place editing.
     with Path(path).open('r+b') as file:
+        # Find the index and whether it is at the end of the file.
         offset, at_end, movie = mp4_movie_index(file)
+        # When the index will move to the end, drop its 'free' padding children; otherwise keep all children.
         movie = [(kind, payload) for kind, payload in movie if not (not at_end and kind == b'free')]
+        # A compressed ('cmov') or fragmented ('mvex') index cannot be safely relocated.
         if not at_end and any(kind in {b'cmov', b'mvex'} for kind, _ in movie):
+            # Refuse such a file.
             raise ValueError('This MP4 movie index cannot be safely moved.')
+        # Track which IDs were matched.
         found = set()
+        # Walk movie children with positions.
         for index, (kind, payload) in enumerate(movie):
+            # Tracks only.
             if kind != b'trak':
+                # Skip others.
                 continue
+            # Parse the track's children.
             track = list(atoms(payload))
+            # Read the track ID.
             track_id, _ = mp4_track_header(track)
+            # Ignore tracks without an update.
             if track_id not in updates:
+                # Skip them.
                 continue
+            # Remember this ID was matched.
             found.add(track_id)
+            # The changes requested for this track.
             change = updates[track_id]
+            # These four child boxes are rewritten, so each must appear at most once.
             for box_type in (b'tkhd', b'mdia', b'udta', b'tref'):
+                # Count children of this type.
                 if sum(key == box_type for key, _ in track) > 1:
+                    # More than one makes the edit ambiguous: refuse.
                     raise ValueError('Track has an ambiguous MP4 metadata layout.')
+            # Dict of the track's children for lookup and replacement.
             boxes = dict(track)
+            # Mutable copy of the track header so single fields can be patched.
             header = bytearray(boxes[b'tkhd'])
+            # Offsets of group and volume in this header version.
             group, volume = track_header_offsets(header)
+            # Is a new enabled flag requested?
             if 'enabled' in change:
+                # Clear bit 0 of the flags byte (track_enabled) and set it from the request.
                 header[3] = (header[3] & ~1) | change['enabled']
+            # Is a new alternate group requested?
             if 'group' in change:
+                # Write the 16-bit big-endian group number.
                 struct.pack_into('>H', header, group, change['group'])
+            # Is a new volume requested?
             if 'volume' in change:
+                # Write the signed 16-bit volume (8.8 fixed point, 0x0100 is full volume).
                 struct.pack_into('>h', header, volume, change['volume'])
+            # Put the changed header back as bytes.
             boxes[b'tkhd'] = bytes(header)
+            # Is a language change requested?
             if 'language' in change:
+                # language is the extended tag; legacy is the three-letter ISO 639-2 code.
                 language, legacy = change['language']
+                # Parse the media box children.
                 media = list(atoms(boxes[b'mdia']))
+                # Mutable copy of the media header.
                 mdhd = bytearray(dict(media)[b'mdhd'])
+                # Only versions 0 and 1 exist.
                 if mdhd[0] not in (0, 1):
+                    # Refuse others.
                     raise ValueError('Unsupported MP4 media header.')
+                # The legacy language field packs three letters, each (letter - 0x60) in 5 bits, at bit positions 10, 5 and 0.
                 packed = sum((ord(char) - 96) << shift for char, shift in zip(legacy, (10, 5, 0)))
+                # Write it into the media header (offset 32 for version 1, 20 for version 0).
                 struct.pack_into('>H', mdhd, 32 if mdhd[0] else 20, packed)
+                # Replace the media header and drop any old extended language ('elng') box.
                 media = [(key, bytes(mdhd) if key == b'mdhd' else value) for key, value in media if key != b'elng']
+                # Add the new elng box: 4 zero bytes (version/flags), the language tag and a terminating zero byte.
                 media.append((b'elng', bytes(4) + language.encode('ascii') + b'\0'))
+                # Rebuild the media box.
                 boxes[b'mdia'] = encode_boxes(media)
 
+            # Apply tag and reference changes.
             for key, value in change.items():
+                # Is this a characteristic name?
                 if key in MP4_EDITABLE_CHARACTERISTICS:
+                    # The 'tagc' value that name stands for.
                     tag = MP4_EDITABLE_CHARACTERISTICS[key]
+                    # The original tag has an older spelling that must also be removed.
                     aliases = {tag, LEGACY_ORIGINAL_TRACK_TAG} if key == 'original' else {tag}
+                    # Keep every user data entry except tagc entries of this characteristic.
                     user = [(name, data) for name, data in atoms(boxes.get(b'udta', b''))
                             if name != b'tagc' or data.rstrip(b'\0') not in aliases]
+                    # A true value means the tag should be present.
                     if value:
+                        # Add it.
                         user.append((b'tagc', tag))
+                    # Rebuild user data.
                     boxes[b'udta'] = encode_boxes(user)
+                # Is this a track reference name?
                 elif key in MP4_EDITABLE_REFERENCES:
+                    # The 4-character reference type.
                     tag = MP4_EDITABLE_REFERENCES[key]
+                    # Keep every reference except the type being replaced.
                     refs = [(name, data) for name, data in atoms(boxes.get(b'tref', b'')) if name != tag]
+                    # None means remove the reference.
                     if value is not None:
+                        # Add a reference holding the 32-bit target track ID.
                         refs.append((tag, struct.pack('>I', value)))
+                    # Rebuild the reference box.
                     boxes[b'tref'] = encode_boxes(refs)
+            # The four child boxes this function manages.
             managed = {b'tkhd', b'mdia', b'udta', b'tref'}
+            # Rebuild the track: replace managed children with the edited versions and keep the others as they were.
             written = [(key, boxes[key] if key in managed else value) for key, value in track]
+            # Add udta or tref when the track did not have one before.
             written.extend((key, boxes[key]) for key in (b'udta', b'tref')
                            if key in boxes and all(existing != key for existing, _ in track))
+            # Store the track back, leaving out udta and tref boxes that ended up empty.
             movie[index] = kind, encode_boxes((key, value) for key, value in written
                                                if value or key not in {b'udta', b'tref'})
+        # All requested tracks must have been found.
         if found != updates.keys():
+            # Refuse a partial match.
             raise ValueError('Could not match all edited tracks.')
+        # In place: go to the old index. Otherwise go to the end of the file (seek whence 2).
         file.seek(offset if at_end else 0, 0 if at_end else 2)
+        # Write the complete new index.
         file.write(box(b'moov', encode_boxes(movie)))
+        # At the end of the file the index may have shrunk.
         if at_end:
+            # Remove leftover bytes.
             file.truncate()
         else:
+            # Old index moved: seek to its type field, skipping the 4-byte size.
             file.seek(offset + 4)
+            # Rename it to 'free' so players skip it; the bytes stay so no offsets change.
             file.write(b'free')
 
 
 # A date as MP4 and MOV count it, in seconds from 1904, or None when they cannot hold it.
+# mp4_time(text): convert an ISO date-time text to MP4 time (whole seconds since 1 January 1904 UTC). Returns None when the text cannot be parsed, the date is not representable, or it has a fractional second. Pure function.
 def mp4_time(text):
+    # Try to parse.
     try:
+        # datetime.fromisoformat does not accept a trailing Z on Python 3.9, so it is turned into +00:00.
         when = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    # Not a valid date.
     except ValueError:
+        # Report "cannot hold it".
         return None
+    # No time zone given.
     if not when.tzinfo:
+        # Treat it as UTC.
         when = when.replace(tzinfo=timezone.utc)
+    # Seconds between the MP4 epoch and the date.
     seconds = (when - datetime(1904, 1, 1, tzinfo=timezone.utc)).total_seconds()
     # A fraction of a second has no place here.
+    # Valid MP4 times are positive and fit in 32 bits; fractions are refused so nothing is silently rounded.
     return int(seconds) if 0 < seconds <= 0xffffffff and seconds == int(seconds) else None
 
 
 # Set the creation date of chosen tracks, given by their number, without moving anything.
+# write_mp4_track_dates(path, dates): set the creation time of tracks (the modification time field is left as it was). dates maps a track ID to an MP4 time (see mp4_time). Both the track header and the media header get the new creation time. The index size must not change; raises ValueError if it does. Side effect: rewrites the index in place.
 def write_mp4_track_dates(path, dates):
+    # header(value, when): return a copy of a tkhd/mdhd payload with its creation time set to when.
     def header(value, when):
+        # Keep the 4 version/flags bytes, write the creation time (8 bytes for version 1, 4 for version 0), then keep everything after it (from the modification time on).
         return value[:4] + struct.pack('>Q' if value[0] else '>I', when) + value[12 if value[0] else 8:]
 
+    # Open for in-place editing.
     with Path(path).open('r+b') as file:
+        # Find the index.
         offset, _, movie = mp4_movie_index(file)
+        # Walk movie children with positions.
         for position, (kind, value) in enumerate(movie):
+            # Tracks only.
             if kind != b'trak':
+                # Skip others.
                 continue
+            # Parse the track.
             children = list(atoms(value))
+            # The track header payload.
             top = dict(children)[b'tkhd']
+            # Look up this track's new time using its ID (offset 20 in version 1, 12 in version 0).
             when = dates.get(struct.unpack_from('>I', top, 20 if top[0] == 1 else 12)[0])
+            # No date for this track.
             if when is None:
+                # Skip it.
                 continue
+            # Rebuilt children are collected here.
             changed = []
+            # Walk the track's children.
             for child, payload in children:
+                # Track header?
                 if child == b'tkhd':
+                    # Set its times.
                     payload = header(payload, when)
+                # Media box?
                 elif child == b'mdia':
+                    # Set the times in its media header and leave other children alone.
                     payload = encode_boxes((k, header(v, when) if k == b'mdhd' else v) for k, v in atoms(payload))
+                # Keep the child.
                 changed.append((child, payload))
+            # Store the rebuilt track.
             movie[position] = kind, encode_boxes(changed)
+        # Build the new index.
         updated = box(b'moov', encode_boxes(movie))
+        # Go to the old index.
         file.seek(offset)
+        # The first 4 bytes are the old size; it must equal the new one.
         if struct.unpack('>I', file.read(4))[0] != len(updated):
+            # Refuse a size change, since nothing may move.
             raise ValueError('Writing the track dates changed the movie index size.')
+        # Back to the index start.
         file.seek(offset)
+        # Write the new index.
         file.write(updated)
 
 
 # Read track IDs and native flags from MKVToolNix JSON.
+# mkv_track_properties(path, identify='mkvmerge'): ask MKVToolNix (mkvmerge -J) to list the tracks of a Matroska file as JSON. Returns the list of track dicts. Raises CalledProcessError if the tool fails. Side effect: runs a subprocess.
 def mkv_track_properties(path, identify='mkvmerge'):
+    # Run the tool with check=True so a failure raises, capturing its output.
     result = subprocess.run([identify, '-J', str(path)], check=True, capture_output=True)
+    # Parse the JSON and return its 'tracks' list.
     return json.loads(result.stdout)['tracks']
 
 
 # Encode a value as an iTunes data box with its storage type.
+# data(value, kind=1): build an iTunes 'data' box. kind is the type code (1 means UTF-8 text, 13 JPEG, 14 PNG, 27 BMP). A text value is encoded as UTF-8. The payload starts with the 32-bit type and a 32-bit locale of 0. Returns bytes.
 def data(value, kind=1):
+    # Text values need encoding.
     if isinstance(value, str):
+        # Encode as UTF-8.
         value = value.encode('utf-8')
+    # Wrap type, locale and value in a 'data' box.
     return box(b'data', struct.pack('>II', kind, 0) + value)
 
 
 # Build an iTunes freeform tag from its domain, name and value.
+# freeform(label, value, domain=...): build the payload of an iTunes freeform ('----') tag: a 'mean' box (domain, with 4 version/flags bytes), a 'name' box (label) and a 'data' box (value). Returns bytes.
 def freeform(label, value, domain=b'org.meedyasuite.metadata'):
+    # The domain box.
     return (box(b'mean', bytes(4) + domain) +
+            # The label box and the value box.
             box(b'name', bytes(4) + label.encode()) + data(value))
 
 
 # MP4 and MOV hold cover pictures without names, so the names are kept in this tag beside them.
+# The tag name under which the cover names are stored.
 COVER_DETAILS_LABEL = 'Cover Attachments'
+# Leading bytes of JPEG, PNG and BMP files with the iTunes data type code for each (13, 14, 27).
 COVER_TYPES = ((b'\xff\xd8', 13), (b'\x89PNG\r\n\x1a\n', 14), (b'BM', 27))
 
 
+# _cover_type(picture): return the iTunes type code for a picture from its leading bytes. Raises ValueError if it is not JPEG, PNG or BMP.
 def _cover_type(picture):
+    # Find the first matching signature.
     kind = next((kind for start, kind in COVER_TYPES if picture.startswith(start)), None)
+    # No match.
     if kind is None:
+        # Refuse unsupported images.
         raise ValueError('MP4 and MOV cover pictures must be JPEG, PNG or BMP.')
+    # Return the code.
     return kind
 
 
 # Apple software reads only the first metadata box in the user data, so the iTunes-style one goes first.
+# apple_metadata_first(body): reorder user data children so the iTunes-style 'meta' box (handler type 'mdir') comes before any other 'meta' box. Returns the same list if there is not exactly one or it is already first. Pure function.
 def apple_metadata_first(body):
+    # Find meta boxes whose version/flags are zero and whose handler type is 'mdir'.
     apple = [(kind, value) for kind, value in body
              if kind == b'meta' and value[:4] == bytes(4)
              and dict(atoms(value[4:])).get(b'hdlr', b'')[8:12] == b'mdir']
+    # Only reorder when exactly one such box exists.
     if len(apple) != 1:
+        # Otherwise leave as is.
         return body
+    # Everything except that box.
     others = [entry for entry in body if entry != apple[0]]
+    # Position of the first other meta box.
     first = next((index for index, (kind, _) in enumerate(others) if kind == b'meta'), None)
+    # No other meta box means the order is already fine.
     if first is None:
+        # Leave as is.
         return body
+    # Place the Apple box before the first other meta box.
     return others[:first] + apple + others[first:]
 
 
 # Add items (box type, content) to the iTunes-style list of a staged MP4, MOV or M4A, beside what it already holds.
 # An item of a type that is already there is replaced only when replace is true.
+# write_mp4_tags(path, items, replace=False): add (box type, content) items to the iTunes-style tag list ('ilst') of a staged MP4, MOV or M4A. A type already present is replaced only when replace is true; freeform ('----') items are always added.
+# Requires a movie index at the end of the file. Raises ValueError for an ambiguous layout. Side effect: rewrites the index in place.
 def write_mp4_tags(path, items, replace=False):
+    # Open for in-place editing.
     with Path(path).open('r+b') as file:
+        # Find the index.
         offset, at_end, movie = mp4_movie_index(file)
+        # Only a tail index can grow.
         if not at_end:
+            # Refuse otherwise.
             raise ValueError('Tags require a staged tail movie index.')
+        # Positions of the movie-level user data boxes.
         wrappers = [index for index, (kind, _) in enumerate(movie) if kind == b'udta']
+        # More than one is ambiguous.
         if len(wrappers) > 1:
+            # Refuse it.
             raise ValueError('Multiple movie metadata containers need manual review.')
+        # The children of the user data, or an empty list.
         body = list(atoms(movie[wrappers[0]][1])) if wrappers else []
+        # Positions of iTunes-style meta boxes (handler 'mdir').
         apple = [index for index, (kind, value) in enumerate(body)
                  if kind == b'meta' and dict(atoms(value[4:])).get(b'hdlr', b'')[8:12] == b'mdir']
+        # More than one is ambiguous.
         if len(apple) > 1:
+            # Refuse it.
             raise ValueError('Ambiguous iTunes-style MP4 metadata.')
+        # Use the existing meta children, or a new handler and empty list.
         meta = (list(atoms(body[apple[0]][1][4:])) if apple
                 else [(b'hdlr', bytes(8) + b'mdirappl' + bytes(9)), (b'ilst', b'')])
+        # The tags already held.
         held = list(atoms(dict(meta).get(b'ilst', b'')))
+        # Item types that will be replaced when replace is true (freeform items are never matched by type).
         names = {kind for kind, _ in items if kind != b'----'}
+        # Keep held tags, dropping those being replaced.
         listed = [(kind, value) for kind, value in held if not (replace and kind in names)]
+        # Types that remain.
         have = {kind for kind, _ in listed}
+        # Add the new items that are freeform or whose type is not already there.
         listed.extend((kind, value) for kind, value in items if kind == b'----' or kind not in have)
+        # Rebuild the meta children with the new list.
         meta = [(kind, value) for kind, value in meta if kind != b'ilst'] + [(b'ilst', encode_boxes(listed))]
+        # Meta is a full box: 4 zero version/flags bytes then its children.
         updated = b'meta', bytes(4) + encode_boxes(meta)
+        # Did a meta box exist?
         if apple:
+            # Replace it.
             body[apple[0]] = updated
         else:
+            # Otherwise add one.
             body.append(updated)
+        # Rebuild the user data with the Apple meta box first.
         wrapper = b'udta', encode_boxes(apple_metadata_first(body))
+        # Did user data exist?
         if wrappers:
+            # Replace it.
             movie[wrappers[0]] = wrapper
         else:
+            # Otherwise add one.
             movie.append(wrapper)
+        # Go to the index start.
         file.seek(offset)
+        # Write the new index.
         file.write(box(b'moov', encode_boxes(movie)))
+        # Remove trailing bytes.
         file.truncate()
 
 
 # Write every cover picture into a staged MP4 or MOV, with the name and description each one had.
+# write_mp4_covers(path, pictures, details): put all cover pictures into the 'covr' tag, in order (the first is the front cover), and keep each picture's name and description in a freeform tag with a SHA-256 of the picture so they are only trusted while they still match. pictures is a list of bytes; details a list of dicts.
+# Requires a tail movie index. Raises ValueError for an ambiguous layout or an unsupported picture type. Side effect: rewrites the index in place.
 def write_mp4_covers(path, pictures, details):
+    # Open for in-place editing.
     with Path(path).open('r+b') as file:
+        # Find the index.
         offset, at_end, movie = mp4_movie_index(file)
+        # Only a tail index can grow.
         if not at_end:
+            # Refuse otherwise.
             raise ValueError('Cover pictures require a staged tail movie index.')
+        # Positions of movie-level user data boxes.
         wrappers = [index for index, (kind, _) in enumerate(movie) if kind == b'udta']
+        # More than one is ambiguous.
         if len(wrappers) > 1:
+            # Refuse it.
             raise ValueError('Multiple movie metadata containers need manual review.')
+        # Children of the user data.
         body = list(atoms(movie[wrappers[0]][1])) if wrappers else []
+        # Positions of iTunes-style meta boxes.
         apple = [index for index, (kind, value) in enumerate(body)
                  if kind == b'meta' and dict(atoms(value[4:])).get(b'hdlr', b'')[8:12] == b'mdir']
+        # More than one is ambiguous.
         if len(apple) > 1:
+            # Refuse it.
             raise ValueError('Ambiguous iTunes-style MP4 metadata.')
+        # Use the existing meta children, or start a new one.
         meta = (list(atoms(body[apple[0]][1][4:])) if apple
                 else [(b'hdlr', bytes(8) + b'mdirappl' + bytes(9)), (b'ilst', b'')])
+        # Add a SHA-256 of each picture to its details so a later read can tell they belong together.
         record = [dict(entry, sha256=hashlib.sha256(picture).hexdigest())
                   for picture, entry in zip(pictures, details)]
+        # Keep held tags except old covers and old cover details.
         items = [(kind, value) for kind, value in atoms(dict(meta).get(b'ilst', b''))
                  if kind != b'covr' and not (kind == b'----' and dict(atoms(value)).get(b'name', b'')[4:]
                                              == COVER_DETAILS_LABEL.encode())]
+        # Add one 'covr' tag holding a data box per picture, with the type code for that image.
         items.append((b'covr', b''.join(data(picture, _cover_type(picture)) for picture in pictures)))
+        # Only store details when some picture has a name or description.
         if any(details):
+            # Store the details as JSON text in a freeform tag.
             items.append((b'----', freeform(COVER_DETAILS_LABEL, json.dumps(record, ensure_ascii=False))))
+        # Rebuild meta children.
         meta = [(kind, value) for kind, value in meta if kind != b'ilst'] + [(b'ilst', encode_boxes(items))]
+        # Meta is a full box.
         updated = b'meta', bytes(4) + encode_boxes(meta)
+        # Did a meta box exist?
         if apple:
+            # Replace it.
             body[apple[0]] = updated
         else:
+            # Otherwise add one.
             body.append(updated)
+        # Rebuild user data.
         wrapper = b'udta', encode_boxes(apple_metadata_first(body))
+        # Did user data exist?
         if wrappers:
+            # Replace it.
             movie[wrappers[0]] = wrapper
         else:
+            # Otherwise add one.
             movie.append(wrapper)
+        # Go to the index start.
         file.seek(offset)
+        # Write the new index.
         file.write(box(b'moov', encode_boxes(movie)))
+        # Remove trailing bytes.
         file.truncate()
 
 
 # Every cover picture of an MP4 or MOV file, in order.
+# file_pictures(path): read every cover picture from an MP4/MOV file in order. Read-only. Returns a list of bytes.
 def file_pictures(path):
+    # Open read-only.
     with Path(path).open('rb') as file:
+        # inspect_mp4(file)[3] is the iTunes-style meta; mp4_pictures reads its covers.
         return mp4_pictures(inspect_mp4(file)[3])
 
 
 # A packaged file must hold the chosen front picture and every other picture, each with its kept name.
+# verify_cover_pictures(source, output, cover): check that a packaged file kept the right pictures: the chosen front cover first and the source's pictures after, each with its name. Raises ValueError if the pictures or names do not match. Read-only.
 def verify_cover_pictures(source, output, cover):
+    # Read the source's pictures and kept names.
     before, names = file_pictures(source), mp4_cover_details(source)
+    # Work out the expected order of the pictures.
     order = list(range(len(before))) if cover is None else front_cover_order(before, cover)
+    # Build the expected list (None marks the new cover) and compare it with what the output holds.
     if file_pictures(output) != [cover if place is None else before[place] for place in order]:
+        # A mismatch means the write failed.
         raise ValueError('Apple tag or cover readback failed.')
+    # Only check names if any exist.
     if any(names):
+        # Read the names from the output.
         written = mp4_cover_details(output)
+        # Count must match, and each kept picture must have its original details.
         if len(written) != len(order) or any(
                 place is not None and entry != names[place] for place, entry in zip(order, written)):
+            # Report names that were not kept.
             raise ValueError('The cover picture names could not be kept.')
 
 
 # Every cover picture in an iTunes-style metadata box, in order. The first is the front cover.
+# mp4_pictures(meta): list the picture bytes of every 'covr' data box in meta; each entry starts with 8 bytes (type and locale) that are cut off.
 def mp4_pictures(meta):
+    # Return the payload after the 8-byte data header of each data box under covr.
     return [entry[8:] for kind, value in atoms(dict(meta).get(b'ilst', b'')) if kind == b'covr'
             for name, entry in atoms(value) if name == b'data']
 
 
 # The names and descriptions kept for the cover pictures, in picture order. Empty unless they still match.
 @plain_damage('movie index of the file')
+# mp4_cover_details(path): read the saved cover names and descriptions. Returns [] unless the JSON matches the pictures held (count and SHA-256). Read-only. Raises a plain message on a damaged index through plain_damage.
 def mp4_cover_details(path):
+    # Open read-only.
     with Path(path).open('rb') as file:
+        # inspect_mp4 returns five values; the fourth (meta) is needed here.
         _, _, _, meta, _ = inspect_mp4(file)
+    # The pictures and a record placeholder.
     pictures, record = mp4_pictures(meta), []
+    # Look at each tag in the list.
     for kind, value in atoms(dict(meta).get(b'ilst', b'')):
+        # Freeform tags only.
         if kind == b'----':
+            # Parse the freeform children.
             item = dict(atoms(value))
+            # Is this the cover details tag?
             if item.get(b'name', b'')[4:] == COVER_DETAILS_LABEL.encode():
+                # Decode the JSON stored after the 8-byte data header.
                 record = json.loads(item.get(b'data', b'')[8:].decode('utf-8'))
+    # Reject a record that is not a list, has a different count, or whose entries do not match the pictures.
     if (not isinstance(record, list) or len(record) != len(pictures)
             or any(not isinstance(entry, dict) or entry.pop('sha256', None) != hashlib.sha256(picture).hexdigest()
                    for entry, picture in zip(record, pictures))):
+        # Not trustworthy: return nothing.
         return []
+    # Return the details; the SHA-256 values were removed in the check.
     return record
 
 
+# front_cover_order(pictures, cover): see the docstring; returns the positions to keep.
 def front_cover_order(pictures, cover):
     """The earlier pictures, by position, in the order they follow a new front picture.
 
     None stands for the new picture. A picture already held further back moves to the front instead of
     being held twice. The earlier front picture is never removed.
     """
+    # Positions of existing pictures.
     order = list(range(len(pictures)))
+    # New cover equals the current front picture.
     if pictures and pictures[0] == cover:
+        # Keep the existing order.
         return order
+    # New cover equals a later picture.
     if cover in pictures:
+        # Where it is.
         found = pictures.index(cover)
+        # Move it to the front, then keep the rest in order.
         return [found, *order[:found], *order[found + 1:]]
+    # Brand new cover: None marks it, followed by every existing picture.
     return [None, *order]
 
 
