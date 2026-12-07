@@ -8,8 +8,6 @@ import bz2  # compresses sample data as a Matroska header-compression track woul
 from pathlib import Path
 # shutil copies files.
 import shutil
-# subprocess: imported but not used below.
-import subprocess
 # sys: edits the import search path.
 import sys
 # tempfile: scratch folders.

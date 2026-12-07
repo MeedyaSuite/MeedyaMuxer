@@ -6,8 +6,6 @@ is installed and FFmpeg can make a one-second sound file (generated, never owner
 import json
 # Path: object-style file paths that work from any current folder.
 from pathlib import Path
-# re: imported for text matching (not used directly below).
-import re
 # shutil: finds programs on PATH and copies files.
 import shutil
 # subprocess: runs ffmpeg, mkvpropedit and mkvmerge.

@@ -22,8 +22,6 @@ import json
 from pathlib import Path
 # re matches the "Finished: Check n of m" log lines.
 import re
-# subprocess is imported but not used directly in this file (NOTE: unused import).
-import subprocess
 # sys.path is extended below so src/ and tests/ modules can be imported.
 import sys
 # tempfile makes the folder for generated clips.

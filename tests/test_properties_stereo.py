@@ -6,8 +6,6 @@ mkvmerge when those programs are installed. Real MV-HEVC encoding is not attempt
 layout measured on an Apple-style file, not a decoder."""
 # json parses FFprobe's output.
 import json
-# os.environ is read to find the tools.
-import os
 # struct packs the big-endian box fields.
 import struct
 # subprocess runs FFmpeg and mkvmerge to make the Matroska files.

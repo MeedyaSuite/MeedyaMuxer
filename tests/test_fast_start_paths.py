@@ -6,8 +6,6 @@
 (D-116, #225, package F2). Generated clips only; nothing is played and no app is launched."""
 # io.StringIO captures printed output.
 import io
-# json is imported but not used directly in this file.
-import json
 # os is used to change the environment setting.
 import os
 # shutil copies files and removes folders.

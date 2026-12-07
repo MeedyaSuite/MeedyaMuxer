@@ -18,8 +18,6 @@ from pathlib import Path
 import re
 # shutil.which finds the optional hdr10plus_tool and dovi_tool programs.
 import shutil
-# subprocess is imported but not used here (NOTE: unused import; test_exact_sections.run is used instead).
-import subprocess
 # sys.path is edited below so src/ and tests/ modules import.
 import sys
 # tempfile gives the class a throw-away folder.
@@ -37,8 +35,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lossless
 # media_fixtures says where FFmpeg is.
 import media_fixtures as media
-# remux_helper is imported but not used directly in this file (NOTE: unused import).
-import remux_helper as worker
 # Helpers from test_exact_sections: READY (the tools are present), pictures (hash of each picture), run (run a tool and return its output), sections_joined (the worker's join of chosen sections) and decoding_complaints.
 from test_exact_sections import READY, pictures, run, sections_joined, decoding_complaints
 

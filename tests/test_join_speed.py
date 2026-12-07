@@ -21,8 +21,6 @@ import os
 from pathlib import Path
 # shutil finds mkvmerge on the PATH, checks free disk space and deletes the scratch folder.
 import shutil
-# subprocess is imported but not used directly in this file (the helpers in media_fixtures run the tools).
-import subprocess
 # sys gives sys.path for imports and sys.stderr for the timing report.
 import sys
 # tempfile makes the scratch folder every test class works in.

@@ -5,8 +5,6 @@ the rules and countdown of the finish action on a fake clock. Nothing is ever pu
 System Events is never asked. HOME and TMPDIR must be scratch folders when this runs."""
 # Path handles file locations portably.
 from pathlib import Path
-# re is imported for pattern matching helpers.
-import re
 # shutil.which finds the swiftc compiler on the PATH.
 import shutil
 # subprocess runs the Swift compiler and the compiled check programs.

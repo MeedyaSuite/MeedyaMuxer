@@ -4,10 +4,6 @@
 """A real Apple submission cannot be tested here. These tests run tools/notarize_release.zsh with small stand-in
 programs for xcrun, ditto and spctl, and check which commands run, in which order and with which flags, what is
 printed and recorded, and that a missing profile skips notarisation without failing the build."""
-# json is imported but never used in this file (NOTE: unused import).
-import json
-# os is imported but never used in this file (NOTE: unused import).
-import os
 # Path builds the repo, script and scratch-folder locations.
 from pathlib import Path
 # re matches the order of logged commands and pulls names out of the build script text.

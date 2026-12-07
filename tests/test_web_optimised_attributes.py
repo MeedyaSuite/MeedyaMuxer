@@ -27,8 +27,6 @@ sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(ROOT / 'tests'))
 # Helpers that generate clips and run FFmpeg (noqa E402: the import must follow the sys.path change).
 import media_fixtures as media  # noqa: E402
-# Imported for parity with the sibling tests; not used directly in this file.
-import mp4_edits  # noqa: E402
 # The remux worker (probe, layout_step, replace_verified_source, file_revision).
 import remux_helper as worker  # noqa: E402
 # The module under test: the in-place web-optimising step (optimise).

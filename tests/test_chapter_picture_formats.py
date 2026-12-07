@@ -30,8 +30,6 @@ import chapter_files
 import chapter_fixtures as fx
 # The picture store and the PNG helpers.
 import chapter_pictures as pictures
-# Image size and format rules (imported for completeness).
-import image_rules as rules
 # Makes generated test pictures in each format and finds ImageMagick and swiftc.
 import picture_fixtures as pf
 

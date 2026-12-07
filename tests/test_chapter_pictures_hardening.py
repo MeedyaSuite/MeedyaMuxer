@@ -7,8 +7,6 @@
 import glob
 # Path builds file paths.
 from pathlib import Path
-# struct is imported but not used in this file (see NOTE list).
-import struct
 # subprocess runs ffmpeg to make test pictures.
 import subprocess
 # sys extends the import path.

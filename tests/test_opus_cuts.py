@@ -18,8 +18,6 @@ from pathlib import Path
 import shutil
 # struct.unpack reads the pre-skip number out of the Opus header bytes.
 import struct
-# subprocess is imported but only media.run is used here (NOTE: unused import).
-import subprocess
 # sys.path is edited below so src/ and tests/ modules import.
 import sys
 # tempfile.mkdtemp makes the scratch folder.

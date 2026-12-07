@@ -4,8 +4,6 @@
 writes it). Saving it to MP4 or MOV writes one description per shape; the stereo-box check must not call that a change."""
 # Path builds file paths portably.
 from pathlib import Path
-# Imported but not used in this file.
-import shutil
 # sys.path is edited below so project modules can be imported.
 import sys
 # tempfile gives scratch folders that are deleted afterwards.

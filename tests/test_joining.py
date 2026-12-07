@@ -21,7 +21,6 @@ FFmpeg with x265 and MKVToolNix.
 # io.StringIO stands in for stdout so printed text can be captured.
 # array holds compact typed number arrays (used when building raw sample data).
 # json decodes the machine-readable lines the worker prints for the app.
-from array import array
 # math supplies numeric helpers for the signal tests.
 # contextlib supplies helpers for with-statements.
 # os gives file-system access and environment values.
@@ -29,7 +28,6 @@ import contextlib
 # Path is the object-style file path.
 # Counter counts how often each item occurs.
 # shutil finds tools on the PATH and copies or deletes files.
-from collections import Counter
 # struct packs and unpacks binary numbers when building test data.
 # Fraction is exact rational arithmetic, used for times so there is no floating-point rounding.
 # subprocess runs the worker as a separate program in one test.

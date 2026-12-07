@@ -7,8 +7,6 @@ src/MacRemuxHelperApp.swift is read as text to prove both pickers and the restor
 HOME and TMPDIR must be scratch folders when this runs. The program part needs swiftc."""
 # Path builds file locations.
 from pathlib import Path
-# re searches the Swift source text.
-import re
 # shutil.which finds swiftc.
 import shutil
 # subprocess builds and runs the check program.

@@ -5,8 +5,6 @@
 import hashlib
 # Path handles file locations portably.
 from pathlib import Path
-# shutil is imported for file helpers shared with the other test modules.
-import shutil
 # subprocess runs ImageMagick to make a large noisy picture.
 import subprocess
 # sys lets us extend the import path.

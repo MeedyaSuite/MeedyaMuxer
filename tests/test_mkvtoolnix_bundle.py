@@ -12,8 +12,6 @@ because a build takes minutes.
 """
 # hashlib computes SHA-256 digests to compare with the pinned checksums.
 import hashlib
-# NOTE: os is imported but never used in this file.
-import os
 # re parses the build script and Python sources as text.
 import re
 # sys gives the import path and the running interpreter.

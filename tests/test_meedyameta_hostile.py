@@ -20,8 +20,7 @@ import os
 from pathlib import Path
 # random with a fixed seed makes the fuzzer repeatable.
 import random
-# resource and subprocess measure the peak memory of the biggest cases in a child process.
-import resource
+# subprocess runs the biggest cases in a child process.
 import subprocess
 # shutil removes the scratch folders.
 import shutil

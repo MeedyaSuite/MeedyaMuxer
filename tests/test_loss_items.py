@@ -9,8 +9,6 @@ import json
 from pathlib import Path
 # shutil.which finds mkvmerge and mkvpropedit on PATH.
 import shutil
-# subprocess: imported but not used below.
-import subprocess
 # sys: edits the import search path.
 import sys
 # tempfile: scratch folders.

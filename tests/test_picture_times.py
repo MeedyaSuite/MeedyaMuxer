@@ -13,8 +13,6 @@ import json
 from pathlib import Path
 # random.Random(seed) makes a repeatable set of test timestamps.
 import random
-# re is used for regular-expression assertions on the Swift source text.
-import re
 # shutil.which finds the tools on PATH.
 import shutil
 # subprocess runs swiftc, FFmpeg and the check program.

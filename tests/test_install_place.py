@@ -4,11 +4,9 @@
 folder. This test refuses to run it anywhere else, and source checks hold that the check never names the app's real
 Applications folder or the live system (which would use the real Trash). The app is never launched. HOME and TMPDIR must
 be scratch folders when this runs. Skipped without swiftc."""
-# Standard library imports: Path for file paths, re (unused here), shutil to find swiftc, subprocess to build and run the Swift check,
+# Standard library imports: Path for file paths, shutil to find swiftc, subprocess to build and run the Swift check,
 # sys for the import path, tempfile for scratch folders, unittest as the framework.
 from pathlib import Path
-# NOTE: re is imported but never used in this file (dead import); left alone because only comments may change.
-import re
 # shutil.which finds the swiftc compiler on the PATH.
 import shutil
 # subprocess runs uname, the Swift compiler and the compiled check program.

@@ -4,7 +4,6 @@
 
 """Made-up track data for every rule, then one real run on a generated clip with an SCC caption file and ffmpeg."""
 import json  # Reads the JSON the inspection returns.
-import os  # Checks and removes paths.
 from pathlib import Path  # Builds file paths.
 import shutil  # Finds programs on PATH.
 import subprocess  # Runs ffmpeg and ffprobe.

@@ -5,8 +5,6 @@ tests/preference_guard.py checks that nothing appeared in the real ~/Library/Pre
 measured by tests/test_player_layout.py. HOME and TMPDIR must be scratch folders when this runs."""
 # Path builds file locations; used below to find the repo, src folder and temp files.
 from pathlib import Path
-# re is imported but this module never calls it (NOTE: unused import).
-import re
 # shutil.which finds swiftc on PATH so the Swift tests can be skipped when it is missing.
 import shutil
 # subprocess runs uname, swiftc and the compiled check program.

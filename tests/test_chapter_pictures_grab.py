@@ -6,8 +6,6 @@
 import hashlib
 # Path builds file paths.
 from pathlib import Path
-# shutil is imported but not used in this file (see NOTE list).
-import shutil
 # struct.pack builds the binary EXIF block for the rotation test.
 import struct
 # subprocess runs ffmpeg.

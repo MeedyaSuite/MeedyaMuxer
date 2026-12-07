@@ -12,8 +12,6 @@ HOME and TMPDIR must be scratch folders when this runs. Skipped without swiftc."
 import shutil
 # subprocess runs swiftc and the compiled check program.
 import subprocess
-# sys is imported for completeness (not used below).
-import sys
 # tempfile makes the scratch folder for the build.
 import tempfile
 # unittest is the test framework.

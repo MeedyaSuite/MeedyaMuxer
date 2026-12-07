@@ -3,8 +3,6 @@
 """Real FFmpeg and MKVToolNix on small generated clips, in a temporary folder. Nothing is played."""
 # Fraction does exact ratio arithmetic (no rounding), used to convert between time scales.
 from fractions import Fraction
-# Imported for completeness of the file's helpers; not used by any test here.
-import os
 # Path builds file names.
 from pathlib import Path
 # shutil.copyfile copies the base clip before it is edited.

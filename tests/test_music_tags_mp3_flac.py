@@ -30,8 +30,8 @@ import chapter_sound
 import library_metadata as library
 # media_fixtures says where FFmpeg is.
 import media_fixtures as media
-# Helpers that build ID3 frames and tags byte by byte (frame, tag, text, txxx); REC, REL, GRP and ART are MusicBrainz ids that are imported but never used here (NOTE: unused imports).
-from test_music_record import frame, tag, text, txxx, REC, REL, GRP, ART
+# Helpers that build ID3 frames and tags byte by byte (frame, tag, text, txxx).
+from test_music_record import frame, tag, text, txxx
 # full_record builds a complete music record and COMPARED lists the fields that must survive a write and read back.
 from test_music_tags_mp4_mkv import full_record, COMPARED
 

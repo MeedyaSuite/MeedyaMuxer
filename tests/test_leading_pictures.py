@@ -34,8 +34,8 @@ import media_fixtures as media
 import mp4_edits
 # The main worker module under test.
 import remux_helper as worker
-# Shared helpers from another test file: make a clip, list decoded pictures, run a command, join sections.
-from test_exact_sections import make, pictures, run, sections_joined
+# Shared helpers from another test file: list decoded pictures, run a command, join sections.
+from test_exact_sections import pictures, run, sections_joined
 
 # True only when every tool these tests need is present: x265, x264 and mkvmerge.
 READY = media.has_encoder('libx265') and media.has_encoder('libx264') and bool(shutil.which('mkvmerge'))

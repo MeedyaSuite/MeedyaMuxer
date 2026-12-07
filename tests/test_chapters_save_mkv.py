@@ -10,8 +10,6 @@
 import copy
 # Path builds file paths.
 from pathlib import Path
-# shutil is imported but not used directly in this module.
-import shutil
 # subprocess runs mkvextract, mkvpropedit and the command line worker.
 import subprocess
 # sys gives the import path and the Python interpreter path.

@@ -5,14 +5,10 @@ the HEVC completeness mark, joins that refuse different placement offsets, and w
 are put back. Real FFmpeg is used for the blank-name file; the rest is built from described clips and small files."""
 # Fraction: exact trim times without floating-point error.
 from fractions import Fraction
-# hashlib: imported but not used below.
-import hashlib
 # Path: object-style file paths that work from any current folder.
 from pathlib import Path
 # struct packs the binary fields of MP4 atoms.
 import struct
-# subprocess: imported but not used below.
-import subprocess
 # sys: edits the import search path.
 import sys
 # tempfile: scratch folders.

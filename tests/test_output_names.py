@@ -6,8 +6,6 @@ dictionary in memory. HOME and TMPDIR must be scratch folders when this runs."""
 import io
 # json reads the shared table of file-name cases (tests/output_name_cases.json).
 import json
-# os is imported but never used here (NOTE: unused import).
-import os
 # Path builds file locations.
 from pathlib import Path
 # shutil.which finds swiftc so the Swift test can be skipped without it.

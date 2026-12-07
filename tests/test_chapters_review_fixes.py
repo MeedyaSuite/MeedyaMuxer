@@ -7,8 +7,6 @@
 """Generated files only: bulk changes with infinite, enormous or zero-divided numbers, UIDs the app cannot hold, line and
 paragraph separators in names, the folder an edited remux output is staged in, a staging cleanup that must not touch the
 published file's mode, and a FLAC file that starts with an ID3 tag."""
-# NOTE: hashlib is imported but never used in this module (an unused import).
-import hashlib
 # os provides chmod and hard links for the cleanup test.
 import os
 # Path builds file paths.

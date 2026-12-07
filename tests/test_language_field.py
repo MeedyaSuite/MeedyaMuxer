@@ -10,8 +10,6 @@ HOME and TMPDIR must be scratch folders when this runs. Skipped without swiftc."
 import json
 # Path: object-style file paths that work from any current folder.
 from pathlib import Path
-# re: imported for text matching (not used by the tests below).
-import re
 # shutil.which finds swiftc on PATH; None means the compiled tests are skipped.
 import shutil
 # subprocess: runs uname and the Swift compiler.

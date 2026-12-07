@@ -7,8 +7,6 @@
 from array import array
 # json writes the job and parses the check line.
 import json
-# Imported but not used in this file.
-import math
 # os.environ is copied to build a scratch HOME.
 import os
 # Path builds file paths portably.

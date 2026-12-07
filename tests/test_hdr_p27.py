@@ -16,8 +16,6 @@ from fractions import Fraction
 import json
 # Path builds the scratch-folder file paths.
 from pathlib import Path
-# subprocess runs the external tools.
-import subprocess
 # sys.path is extended below.
 import sys
 # tempfile makes the scratch folder.

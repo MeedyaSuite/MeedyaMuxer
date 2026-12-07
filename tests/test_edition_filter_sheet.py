@@ -5,9 +5,8 @@ of src/EditionFilterSheet.swift and the hooks in src/ChapterEditor.swift: the sa
 ends off), the five-second guard, the shared rule for typed values, the menu entries, the extra column and the labels for
 VoiceOver. The job and reply shapes are checked against the real worker in tests/test_chapter_editor_contract.py, and the
 Undo step in tests/test_chapter_editor_session.py."""
-# Path builds file paths; re is imported for pattern work; unittest is the test framework.
+# Path builds file paths; unittest is the test framework.
 from pathlib import Path
-import re
 import unittest
 
 # The Swift sources live in src/, one folder up from this tests/ folder; resolve() makes the path absolute first.

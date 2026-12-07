@@ -18,8 +18,6 @@ import os
 from pathlib import Path
 # shutil.disk_usage reports free space and shutil.rmtree deletes folders.
 import shutil
-# NOTE: subprocess is imported but not used in this file (dead import); left alone because only comments may change.
-import subprocess
 # sys.path is edited next and sys.stderr shows the measured sizes.
 import sys
 # tempfile makes scratch folders.

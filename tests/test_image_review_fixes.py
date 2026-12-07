@@ -3,17 +3,13 @@
 """Generated files only. Every test here failed on the code as it was before these fixes (measured against a scratch copy of
 the old source) and passes now. Real FFmpeg and FFprobe; the picture helper is built from src/image_prepare.swift into a scratch
 folder. No app is launched."""
-# NOTE: base64 and shutil are imported but never used in this file (dead imports); left alone because only comments may change.
-# Standard library imports come first, one per line; base64 is not used.
-import base64
+# Standard library imports come first, one per line.
 # io gives StringIO, used to capture what the worker prints.
 import io
 # os gives os.environ, patched so each run gets its own HOME folder.
 import os
 # Path is the object-style file path used for every folder and file here.
 from pathlib import Path
-# shutil is not used (see the NOTE above).
-import shutil
 # subprocess runs the real ffmpeg and magick programs that build the test media.
 import subprocess
 # sys lets the next lines put the project folders at the front of the import search path.

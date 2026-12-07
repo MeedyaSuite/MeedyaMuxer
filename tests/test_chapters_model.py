@@ -9,8 +9,6 @@
 """Generated clips only; real FFmpeg and MKVToolNix. Nothing is played and no app is launched."""
 # Fraction gives exact rational numbers, used for stretch factors and frame rates (no rounding drift).
 from fractions import Fraction
-# copy is imported but not used in this module.
-import copy
 # json parses the worker's JSON output and builds jobs.
 import json
 # Path builds file paths.

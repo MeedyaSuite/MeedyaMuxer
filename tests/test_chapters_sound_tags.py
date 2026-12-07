@@ -13,16 +13,12 @@ import hashlib
 from pathlib import Path
 # struct packs the binary numbers of ID3 frames and FLAC blocks.
 import struct
-# subprocess is imported but not used in this module.
-import subprocess
 # sys gives the import path.
 import sys
 # tempfile makes the throwaway folder shared by the tests.
 import tempfile
 # unittest is the test framework.
 import unittest
-# patch is imported but not used in this module.
-from unittest.mock import patch
 
 # Make src importable without installing.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -38,8 +34,6 @@ import chapter_saving as saving
 import chapters
 # Detects FFmpeg.
 import media_fixtures as media
-# The worker module, imported but not used directly in this file.
-import remux_helper as worker
 
 
 # Build one raw ID3v2 frame: 4-letter identifier, 4-byte size, 2 flag bytes, then the body.
