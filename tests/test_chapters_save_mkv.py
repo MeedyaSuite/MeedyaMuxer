@@ -272,6 +272,56 @@ class SaveMkvTests(unittest.TestCase):
         self.assertEqual(self.saver.leftovers(path), [])
         self.assertEqual(list(self.saver.trash.iterdir()), [])
 
+    # WP-5 of #392: the saved editions are read back and compared with what was meant to be written ----------------
+    def test_a_tampered_ordered_edition_is_refused_and_the_original_is_kept(self):
+        # The writer is fed chapter XML whose second range starts 1 nanosecond late; the read-back must catch it.
+        path = self.rich('swapped.mkv', fx.ORDERED_SWAPPED)
+        before = saving.sha(path)
+        real = chapters.export_xml
+
+        def tampered(document):
+            return real(document).replace('00:00:00.000000000', '00:00:00.000000001', 1)
+        with patch.object(chapters, 'export_xml', tampered):
+            with self.assertRaisesRegex(ValueError, 'start time.*Nothing was changed'):
+                self.saver.save(path, lambda d: d['editions'][0]['chapters'][0]['names'][0].update(name='Part B2'))
+        self.assertEqual(saving.sha(path), before)
+        self.assertEqual(self.saver.leftovers(path), [])
+        self.assertEqual(list(self.saver.trash.iterdir()), [])
+
+    def test_a_good_ordered_save_reads_back_with_the_same_ids_flags_and_exact_times(self):
+        path = self.rich('swapped.mkv', fx.ORDERED_SWAPPED)
+        document = self.saved(path, lambda d: d['editions'][0]['chapters'][0]['names'][0].update(name='Part B2'))
+        edition = document['editions'][0]
+        self.assertTrue(edition['ordered'])
+        self.assertEqual(edition['uid'], 9001)
+        self.assertEqual([(c['uid'], c['start'], c['end']) for c in edition['chapters']],
+                         [(9101, 2 * NS, 4 * NS), (9102, 0, 2 * NS)])
+        self.assertTrue(document['editions'][1]['default'])
+
+    def test_verify_editions_names_each_kind_of_difference(self):
+        from xml.etree import ElementTree
+        base = fx.ORDERED_SWAPPED
+        root = lambda text: ElementTree.fromstring(text)
+        chapter_save.verify_editions(root(base), root(base))
+        cases = {
+            'different ID': base.replace('<EditionUID>9001', '<EditionUID>9005'),
+            'ordered setting': base.replace('<EditionFlagOrdered>1', '<EditionFlagOrdered>0'),
+            'default setting': base.replace('<EditionFlagDefault>0', '<EditionFlagDefault>1', 1),
+            'hidden setting': base.replace('<EditionFlagHidden>0', '<EditionFlagHidden>1', 1),
+            'end time': base.replace('00:00:04.000000000', '00:00:03.999999999'),
+            'different names': base.replace('Part A', 'Part Z'),
+            'links to a different': base.replace('<ChapterUID>9102</ChapterUID>', '<ChapterUID>9102</ChapterUID>'
+                                                 '<ChapterSegmentUID>00112233445566778899aabbccddeeff</ChapterSegmentUID>'),
+            'holds 1 chapters': base.replace(base[base.index('<ChapterAtom>', base.index('Part B') ):
+                                                   base.index('</ChapterAtom>', base.index('Part A')) + 14], ''),
+        }
+        for expected, changed in cases.items():
+            with self.subTest(expected=expected):
+                with self.assertRaisesRegex(ValueError, expected + '.*Nothing was changed'):
+                    chapter_save.verify_editions(root(base), root(changed))
+        with self.assertRaisesRegex(ValueError, '1 chapter sets but 2'):
+            chapter_save.verify_editions(root(base), root(base[:base.index('<EditionEntry>', 60) ] + '</Chapters>'))
+
     def test_refused_without_the_agreement_or_after_the_file_changed(self):
         path = self.rich()
         with self.assertRaisesRegex(ValueError, 'replaces the file'):

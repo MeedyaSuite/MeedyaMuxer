@@ -260,6 +260,96 @@ def identification(path, tools):
     return data
 
 
+# The tags that hold a link to another file's segment (the specification calls it ChapterSegmentUUID and mkvextract
+# writes ChapterSegmentUID; both spellings are accepted).
+SEGMENT_TAGS = ('ChapterSegmentUID', 'ChapterSegmentUUID', 'ChapterSegmentEditionUID')
+
+
+def _text_of(element, tag):
+    # The trimmed text of the first child with this tag, or None when the child is missing.
+    child = element.find(tag)
+    return None if child is None else (child.text or '').strip()
+
+
+def _flag_of(element, tag):
+    # A yes/no child as 0 or 1. A missing flag counts as 0, so a file that leaves a flag out and one that writes 0 agree.
+    return 1 if _text_of(element, tag) not in (None, '', '0') else 0
+
+
+def _time_of(element, tag):
+    # A chapter time in whole nanoseconds, or None when the chapter has no such time. Both sides use the same parser,
+    # so 00:00:41.174000000 and 0:41.174 are equal and one nanosecond of difference is not.
+    text = _text_of(element, tag)
+    return None if not text else chapters.parse_time(text)
+
+
+def _titles_of(element, wrapper, tag):
+    # The titles of an edition or chapter in stored order (text only; languages are compared by `_canonical`).
+    return [(_text_of(display, tag) or '') for display in element.findall(wrapper)]
+
+
+def _chapter_problems(wanted, found, where, webm):
+    # Walk the chapters of one level in order; return the plain-English differences found (empty when equal).
+    problems = []
+    wanted_atoms, found_atoms = wanted.findall('ChapterAtom'), found.findall('ChapterAtom')
+    if len(wanted_atoms) != len(found_atoms):
+        return [f'{where} holds {len(found_atoms)} chapters in the copy but {len(wanted_atoms)} were asked for']
+    for number, (want, got) in enumerate(zip(wanted_atoms, found_atoms), 1):
+        here = f'{where}, chapter {number}'
+        # The ID is compared only when the intended chapter states one (fill_uids gives every editable chapter one).
+        if _text_of(want, 'ChapterUID') and _text_of(want, 'ChapterUID') != _text_of(got, 'ChapterUID'):
+            problems.append(f'{here} has a different ID')
+        # The start and the end, exactly, in nanoseconds.
+        for tag, word in (('ChapterTimeStart', 'start'), ('ChapterTimeEnd', 'end')):
+            if _time_of(want, tag) != _time_of(got, tag):
+                problems.append(f'{here} has a different {word} time')
+        # Hidden and enabled flags (enabled is 1 unless written as 0); WebM cannot hold either.
+        if not webm:
+            if _flag_of(want, 'ChapterFlagHidden') != _flag_of(got, 'ChapterFlagHidden'):
+                problems.append(f'{here} has a different hidden setting')
+            if (_text_of(want, 'ChapterFlagEnabled') == '0') != (_text_of(got, 'ChapterFlagEnabled') == '0'):
+                problems.append(f'{here} has a different enabled setting')
+        # The names, in stored order.
+        if _titles_of(want, 'ChapterDisplay', 'ChapterString') != _titles_of(got, 'ChapterDisplay', 'ChapterString'):
+            problems.append(f'{here} has different names')
+        # The link to another file's segment and edition.
+        if any((_text_of(want, tag) or '').lower() != (_text_of(got, tag) or '').lower() for tag in SEGMENT_TAGS):
+            problems.append(f'{here} links to a different file or edition')
+        # Nested chapters: the same walk, one level down.
+        problems += _chapter_problems(want, got, here, webm)
+    return problems
+
+
+def verify_editions(intended, written, webm=False):
+    """Compare the editions that were meant to be written (`intended`, a root XML element) with the ones read back from
+    the copy (`written`). Checks edition by edition: how many there are, their order, their IDs, the ordered, default
+    and hidden flags, their titles, and every chapter (ID, start and end exactly in nanoseconds, names, flags, linked
+    file and edition). Raises ValueError in plain words naming the first three differences. It runs on a staged copy,
+    so a failure publishes nothing and the original is untouched (D-119, D-240, #392 WP-5). A WebM file cannot hold the
+    ordered, default or hidden flags or the IDs (WEBM_DROPPED), so those are not compared for it."""
+    wanted, found = intended.findall('EditionEntry'), written.findall('EditionEntry')
+    if len(wanted) != len(found):
+        raise ValueError(f'The copy holds {len(found)} chapter sets but {len(wanted)} were asked for. Nothing was changed.')
+    problems = []
+    for number, (want, got) in enumerate(zip(wanted, found), 1):
+        where = f'Chapter set {number}'
+        # The set's place in the list is its order, so a wrong ID at a place also shows a changed order.
+        if not webm and _text_of(want, 'EditionUID') and _text_of(want, 'EditionUID') != _text_of(got, 'EditionUID'):
+            problems.append(f'{where} has a different ID, or the sets are in a different order')
+        if not webm:
+            for tag, word in (('EditionFlagOrdered', 'ordered'), ('EditionFlagDefault', 'default'),
+                              ('EditionFlagHidden', 'hidden')):
+                if _flag_of(want, tag) != _flag_of(got, tag):
+                    problems.append(f'{where} has a different {word} setting')
+            if _titles_of(want, 'EditionDisplay', 'EditionString') != _titles_of(got, 'EditionDisplay', 'EditionString'):
+                problems.append(f'{where} has a different title')
+        problems += _chapter_problems(want, got, where, webm)
+    if problems:
+        shown = '; '.join(problems[:3]) + (f' (and {len(problems) - 3} more)' if len(problems) > 3 else '')
+        raise ValueError('The chapters written into the copy are not the chapters that were asked for: ' + shown +
+                         '. Nothing was changed.')
+
+
 # Input: the original path, the staged copy, the chapter document, the tools, a progress callback and whether the file is
 # WebM. Output: the staged path. Writes the chapters with mkvpropedit, reads them back with mkvextract, and checks the
 # chapters, the track/tag/attachment list and every packet. Raises ValueError, with "Nothing was changed.", on any
@@ -301,6 +391,10 @@ def stage_matroska(source, staged, document, tools, say=None, webm=False):
     # Chapters were meant to be written.
     if document['editions']:
         # They must exist and match the intended ones after normalising (see _canonical).
+        # WP-5 (#392): sets, order, IDs, flags, titles and every time are checked on their own first so the message
+        # says what differs; the whole-tree check below still runs after it.
+        if written:
+            verify_editions(intended, safe_xml.fromstring(written), webm)
         if not written or _canonical(safe_xml.fromstring(written), webm) != _canonical(intended, webm):
             # Refuse.
             raise ValueError('The chapters written into the copy are not the chapters that were asked for. '
