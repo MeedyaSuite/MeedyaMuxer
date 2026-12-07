@@ -2715,7 +2715,40 @@ private struct ChapterTreeView: View {
 
 // MARK: - The details pane
 
-/// A time typed as text, with Set from Player. Committed on Return or when the field loses the keyboard.
+/// The setting for typed values (D-237, #393): whether a value the person typed is applied when the box loses the keyboard
+/// (they click or tab elsewhere), as well as on Return. On by default; Escape always cancels the edit.
+enum TypedValueSetting {
+    // The name the setting is stored under in the app's preferences.
+    static let applyOnFocusLossKey = "ApplyTypedValueOnFocusLoss"
+    // The value used until the person changes it: apply on losing the keyboard.
+    static let applyOnFocusLossDefault = true
+
+    /// What a box does when it loses the keyboard. Pure, so a test can check it without a window.
+    enum OnFocusLoss: Equatable {
+        // Nothing was typed that differs from the stored value.
+        case nothing
+        // Apply the typed text exactly as Return would.
+        case apply
+        // The setting is off: put the stored value back so the box never shows a value that was not applied.
+        case revert
+    }
+
+    /// Decides what losing the keyboard does.
+    /// - Parameters:
+    ///   - typed: the text in the box.
+    ///   - stored: the text the model shows for the value.
+    ///   - setting: true when the setting says to apply on losing the keyboard.
+    /// - Returns: `.nothing` when the text equals the stored value, otherwise `.apply` (setting on) or `.revert` (setting off).
+    static func onFocusLoss(typed: String, stored: String, setting: Bool) -> OnFocusLoss {
+        // Same text: nothing to apply and nothing to put back.
+        if typed == stored { return .nothing }
+        // Different text: apply it, or drop it, according to the setting.
+        return setting ? .apply : .revert
+    }
+}
+
+/// A time typed as text, with Set from Player. Committed on Return, or (setting, on by default, D-237) when the field loses
+/// the keyboard. Escape cancels and puts the old value back. A bad value gets the same message either way.
 // A text box for a time with an optional "Set from Player" button.
 private struct ChapterTimeField: View {
     // The field's label, also used for VoiceOver.
@@ -2739,6 +2772,12 @@ private struct ChapterTimeField: View {
     @State private var bad = false
     // Whether the field has the keyboard.
     @FocusState private var focused: Bool
+    // The setting: apply a typed value when the field loses the keyboard (D-237). On unless the person turned it off.
+    @AppStorage(TypedValueSetting.applyOnFocusLossKey) private var applyOnFocusLoss = TypedValueSetting.applyOnFocusLossDefault
+
+    // The one way a typed value is applied, for Return and for losing the keyboard alike, so the two never differ:
+    // commit the text; a refused value shows the message and keeps what was typed.
+    private func submit() { bad = !commit(draft) }
 
     // SwiftUI calls `body` to get the field's content.
     var body: some View {
@@ -2757,7 +2796,9 @@ private struct ChapterTimeField: View {
                     // A read-only chapter cannot be edited.
                     .disabled(readOnly)
                     // On Return: try to commit; `bad` is true when it failed.
-                    .onSubmit { bad = !commit(draft) }
+                    .onSubmit { submit() }
+                    // On Escape: drop the edit and show the stored value again (nothing is applied).
+                    .onExitCommand { draft = text; bad = false }
                     // The label VoiceOver reads for the field.
                     .accessibilityLabel(title)
                 // Only show the button when an action was supplied.
@@ -2784,13 +2825,21 @@ private struct ChapterTimeField: View {
         .onAppear { draft = text }
         // When the model's value changes, show it unless the person is typing; clear any error.
         .onChange(of: text) { new in if !focused { draft = new }; bad = false }
-        // When the field loses focus, commit what was typed.
+        // When the field loses the keyboard, apply or drop what was typed, as the setting says.
         .onChange(of: focused) { now in
-            // Only if it differs from the model.
-            if !now && draft != text {
-                // Commit it; if invalid, put back the model's value.
-                if commit(draft) { bad = false } else { draft = text; bad = false }
+            // Only when it has just lost the keyboard.
+            guard !now else { return }
+            // Apply (same path as Return, so a bad value shows the same message), drop it, or do nothing.
+            switch TypedValueSetting.onFocusLoss(typed: draft, stored: text, setting: applyOnFocusLoss) {
+            case .apply: submit()
+            case .revert: draft = text; bad = false
+            case .nothing: break
             }
+        }
+        // If the view goes away while still holding the keyboard (another chapter chosen, the window closed), apply the
+        // edit now, from this view's own chapter, so it is not lost; the closure still holds the chapter it was made for.
+        .onDisappear {
+            if focused, applyOnFocusLoss, draft != text { submit() }
         }
     }
 }
@@ -3369,6 +3418,8 @@ private struct ChapterDetailView: View {
                              },
                              // Set from the player when it is ready.
                              setFromPlayer: live ? { if let time = player.startTime() { session.setTimes(path, start: time, name: "Set Chapter Start") } } : nil)
+                // One field per chapter and per unit, so an edit still pending can only reach the chapter it was typed for (D-237).
+                .id("start-\(usesFrames)-\(String(describing: path))")
             // The end field; an empty end is allowed and means "until the next chapter".
             ChapterTimeField(title: usesFrames ? "End (last picture)" : "End", text: shown(chapter.end, end: true),
                              // No hint; an empty end is allowed.
@@ -3384,6 +3435,8 @@ private struct ChapterDetailView: View {
                              },
                              // Set from the player when ready.
                              setFromPlayer: live ? { if let time = player.endTime() { session.setTimes(path, end: .some(time), name: "Set Chapter End") } } : nil)
+                // The same for the end field.
+                .id("end-\(usesFrames)-\(String(describing: path))")
         }
         // The picture section (defined elsewhere): choose, show and remove the chapter's picture.
         ChapterPictureSection(session: session, path: path, editable: editable, useShownFrame: live ? { model.useShownFrame(session) } : nil)
