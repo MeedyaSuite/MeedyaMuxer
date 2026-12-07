@@ -2009,8 +2009,8 @@ def build_notices(sources, sections, problems, scan_numbers, mismatches):
         if source['id'] == 'scan':
             # The scan source has no state notice here.
             continue
-        # The source's own message, with its name in front, or empty text. NOTE: the failed and timed-out sentences below already start with the name, so it can appear twice.
-        message = f'{source["name"]}: {source["message"]}' if source['message'] else ''
+        # The source's own message, with its name in front unless it already starts with the name (the tool's messages usually do), or empty text.
+        message = (source['message'] if source['message'].startswith(source['name']) else f'{source["name"]}: {source["message"]}') if source['message'] else ''
         # State 'failed': the program ran and returned an error.
         if source['state'] == 'failed':
             # Severity 'worth knowing', with the tool's message.
