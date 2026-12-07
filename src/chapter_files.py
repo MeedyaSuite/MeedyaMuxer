@@ -475,6 +475,10 @@ def read_document(path, tools, picture_folder=None):
     else:
         document = read_vorbis(path)
     info = probe_summary(path, tools)
+    # F5 of #392: FFprobe states the length to the microsecond, but a Matroska file holds whole nanoseconds, and a
+    # chapter end worked out from the end of the file must be exact. mkvmerge -J gives it; no answer keeps FFprobe's.
+    if suffix in MATROSKA:
+        info['duration'] = exact_duration(path, tools) or info['duration']
     info.update(format=kind, notes=notes, size=path.stat().st_size, revision=revision(path))
     return document, info
 
@@ -774,6 +778,94 @@ def bars_job(job):
     return chapter_pictures.bars_preview(folder, job['picture'])
 
 
+# The UIDs a job says tags point at (the app or worker read them with `tag_targets_of`); only whole numbers are kept.
+def _target_list(job):
+    """The `tagTargets` of a job as a list of whole numbers (a missing or malformed value gives an empty list)."""
+    # A job without the field, or with something that is not a list, has no targets to avoid.
+    values = job.get('tagTargets') if isinstance(job, dict) else None
+    # Keep whole numbers only (bool is an int in Python, so it is named and refused).
+    return [value for value in values if isinstance(value, int) and not isinstance(value, bool)] \
+        if isinstance(values, list) else []
+
+
+def exact_duration(path, tools):
+    """The exact length of a Matroska file in whole nanoseconds from `mkvmerge -J`, or None when it cannot be read.
+
+    FFprobe prints the length to six decimals (microseconds), so a chapter end worked out from the end of the file
+    would be off by up to 999 ns (F5 of #392). MKVToolNix states the length as a whole number of nanoseconds
+    (container.properties.duration). Needs tools['mkvmerge']; any failure gives None so the caller can fall back."""
+    # Without mkvmerge there is no exact value.
+    if not tools.get('mkvmerge'):
+        # The caller falls back to the FFprobe length.
+        return None
+    # Any failure to run or read the tool is "not known", never a crash.
+    try:
+        # -J prints the identification of the file as JSON; the path is absolute so it is never read as an option.
+        data = json.loads(_run([tools['mkvmerge'], '-J', str(Path(path).expanduser().absolute())]))
+        # The length in nanoseconds, as a JSON whole number.
+        value = data['container']['properties']['duration']
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+        # Unknown, not wrong.
+        return None
+    # Only a positive whole number is a length.
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def tag_targets_of(path, tools):
+    """The chapter and edition UIDs the tags of a Matroska file point at (a sorted list; empty when none or unreadable).
+
+    Used so that a new UID never equals one a tag already aims at (F4 of #392). Needs tools['mkvextract']."""
+    # No MKVToolNix, or not a Matroska file: nothing can be read, so nothing is avoided.
+    if not tools.get('mkvextract') or Path(path).suffix.lower() not in MATROSKA:
+        # An empty list is the safe answer.
+        return []
+    # A failure to read the tags must not stop the job; the random 64-bit UIDs make a clash very unlikely anyway.
+    try:
+        # `mkvextract <file> tags -` prints the tags as XML on standard output.
+        data = _run([tools['mkvextract'], str(Path(path).expanduser().absolute()), 'tags', '-'])
+    except (ValueError, OSError, subprocess.SubprocessError):
+        # Nothing read.
+        return []
+    # The parser lives with the model so that every reader of tags agrees.
+    return sorted(chapters.tag_target_uids(data))
+
+
+def generate_job(job):
+    """`--generate-edition`: build an ordered chapter set from a filter and say what it would be (D-239, D-240).
+
+    job: {'document', 'request' (see edition_filter), 'source' (the media file; optional), 'duration' (ns; optional)}.
+    Returns {'edition', 'preview', 'problems'} and changes nothing on disk or in the document: the app adds the set
+    only when the person presses Add. A WebM document is refused because WebM does not keep the ordered flag.
+    When 'source' is a Matroska file the exact length (`exact_duration`) and the tag targets are read from it."""
+    # The editing code that holds the rules lives in its own module.
+    import edition_filter
+    # The document is the app's JSON; refuse a shape the model cannot read before anything uses it.
+    document = job['document']
+    # Same validation as every other chapter job.
+    validate_shape(document)
+    # WebM drops EditionFlagOrdered (see matroska_keep WEBM_DROPPED), so a generated set could not be kept.
+    source = job.get('source')
+    if document.get('origin') == 'webm' or (isinstance(source, str) and source.lower().endswith('.webm')):
+        # A plain reason, as the plan for #392 requires.
+        raise ValueError('A WebM file does not keep ordered chapter sets, so one cannot be made for it.')
+    # The file's length and tag targets, when the file and the tools are there.
+    duration, targets = job.get('duration'), _target_list(job)
+    # Only a real file is read; anything else leaves the values from the job.
+    if isinstance(source, str) and source and Path(source).is_file():
+        # The tools the worker found itself (never the caller's).
+        tools = job.get('tools') or {}
+        # The exact length wins over a rounded one from the app.
+        duration = exact_duration(source, tools) or duration
+        # Add the UIDs tags point at to any the job already named.
+        targets = sorted(set(targets) | set(tag_targets_of(source, tools)))
+    # The length must be a whole number or absent.
+    if isinstance(duration, bool) or not (duration is None or isinstance(duration, int)):
+        # Refuse text, floats and the like rather than do inexact sums with them.
+        raise ValueError('The length of the file must be a whole number of nanoseconds.')
+    # The generator is pure: it returns the set, a preview and the problems.
+    return edition_filter.generate(document, job.get('request') or {}, duration, targets)
+
+
 def modify_job(job):
     """`--modify-chapters`: one bulk change of the editor's menu, done here so the app and the worker agree on it.
 
@@ -814,7 +906,7 @@ def modify_job(job):
             raise ValueError('Choose the chapter to add sub-chapters to.')
         step = round(_exact(job['stepMs'], 'The step') * 1_000_000) if job.get('stepMs') else None
         chapters.generate_sub_chapters(node, step, job.get('parts'), job.get('pattern', 'Chapter {n}'),
-                                       job.get('language', 'und'), chapters.used_uids(document))
+                                       job.get('language', 'und'), chapters.used_uids(document, _target_list(job)))
     elif action == 'remove-pictures':
         chapters.apply_fix(document, {'fix': 'remove-pictures', 'path': [], 'edition': number})
     elif action == 'first-frames':
@@ -826,7 +918,7 @@ def modify_job(job):
             raise ValueError('There are no chapters to take pictures for.')
         chapter_pictures.first_frames(document, source, job['pictureFolder'], _tools(job), origin='frame')
     elif action == 'duplicate-edition':
-        editions.insert(number + 1, chapters.duplicate(edition, chapters.used_uids(document)))
+        editions.insert(number + 1, chapters.duplicate(edition, chapters.used_uids(document, _target_list(job))))
         editions[number + 1]['default'] = False
     elif action == 'duplicate-chapter':
         if node is None:
@@ -834,7 +926,7 @@ def modify_job(job):
         siblings = edition['chapters']
         for position in path[:-1]:
             siblings = siblings[position]['children']
-        siblings.insert(path[-1] + 1, chapters.duplicate(node, chapters.used_uids(document)))
+        siblings.insert(path[-1] + 1, chapters.duplicate(node, chapters.used_uids(document, _target_list(job))))
     else:
         raise ValueError('Unknown chapter action.')
     return {'document': document}

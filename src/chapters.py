@@ -438,10 +438,58 @@ def count_chapters(document):
     return sum(1 for _ in every_chapter(document))
 
 
-def used_uids(document):
+def used_uids(document, tag_targets=()):
+    """Every UID the document uses, plus the UIDs that tags in the file point at (`tag_targets`, F4 of #392, D-240).
+
+    A new UID must avoid the tag targets too: a chapter or edition that was given a UID some tag already points at
+    would silently pick that tag up. `tag_targets` is any iterable of whole numbers (see `tag_target_uids`); zero
+    and missing values are ignored, as they are for the document's own UIDs."""
+    # UIDs of the editions themselves (a missing one reads as None and is dropped below).
     uids = {edition.get('uid') for edition in document['editions']}
+    # UIDs of every chapter at every depth.
     uids.update(chapter.get('uid') for *_, chapter, _ in every_chapter(document))
+    # UIDs that tags aim at; whole numbers only, so a stray text value cannot join the set.
+    uids.update(uid for uid in tag_targets if isinstance(uid, int) and not isinstance(uid, bool))
+    # Zero means "none yet" and is never a used UID.
     return {uid for uid in uids if uid}
+
+
+def tag_target_uids(tags_xml):
+    """The chapter and edition UIDs that tags point at, from the XML `mkvextract <file> tags -` prints (a set of ints).
+
+    Reads only the chapter and edition targets inside each `Targets` element. mkvextract writes them as `ChapterUID`
+    and `EditionUID` (measured with MKVToolNix 104.0); the longer EBML names `TagChapterUID` and `TagEditionUID` are
+    accepted as well. Every other element is ignored. Empty or unreadable input gives an empty set, because a file
+    with no tags (or tags this reader cannot parse) has nothing to avoid. Reads the XML only through safe_xml (D-092)."""
+    # Bytes or text; empty input means no tags.
+    if not tags_xml or not str(tags_xml).strip():
+        # Nothing to avoid.
+        return set()
+    # Text is turned into bytes the XML parser accepts.
+    data = tags_xml.encode('utf-8') if isinstance(tags_xml, str) else tags_xml
+    # A tags file that cannot be parsed is treated as having no targets rather than failing a save.
+    try:
+        # safe_xml refuses entity tricks; a byte-order mark at the start (mkvextract writes one) is removed first.
+        root = safe_xml.fromstring(data.removeprefix(b'\xef\xbb\xbf').strip())
+    except (ElementTree.ParseError, LookupError, UnicodeError, ValueError):
+        # Nothing readable, nothing to avoid.
+        return set()
+    # The targets found.
+    found = set()
+    # Each Targets element lists what one tag applies to.
+    for targets in root.iter('Targets'):
+        # Look at its direct children only.
+        for element in targets:
+            # Compare the plain tag name (these files have no namespaces).
+            if element.tag in ('ChapterUID', 'EditionUID', 'TagChapterUID', 'TagEditionUID'):
+                # Only a whole decimal number is a UID.
+                text = (element.text or '').strip()
+                # isdigit() is True for text such as '12'; the range test keeps it a valid 64-bit UID.
+                if text.isdigit() and 0 < int(text) < 2 ** 64:
+                    # Remember it.
+                    found.add(int(text))
+    # The set of UIDs a new chapter or edition must not take.
+    return found
 
 
 def new_uid(used, rng=None):
@@ -454,9 +502,12 @@ def new_uid(used, rng=None):
             return uid
 
 
-def fill_uids(document, rng=None):
-    """Give a UID to every edition and chapter that has none; keep every existing one."""
-    used = used_uids(document)
+def fill_uids(document, rng=None, tag_targets=()):
+    """Give a UID to every edition and chapter that has none; keep every existing one.
+
+    `tag_targets` (see `used_uids`) are UIDs the new ones must also avoid."""
+    # Every UID already taken, including the ones tags point at (F4 of #392).
+    used = used_uids(document, tag_targets)
     for edition in document['editions']:
         edition['uid'] = edition.get('uid') or new_uid(used, rng)
     for *_, chapter, _ in every_chapter(document):

@@ -29695,7 +29695,9 @@ def run_chapter_command(mode, argument):
                    '--chapter-bars': lambda: chapter_files.bars_job(job),
                    '--import-chapters': lambda: chapter_files.import_job(job),
                    '--export-chapters': lambda: chapter_files.export_job(job),
-                   '--modify-chapters': lambda: chapter_files.modify_job(job)}
+                   '--modify-chapters': lambda: chapter_files.modify_job(job),
+                   # Build an ordered chapter set from a filter and return it with a preview; nothing is written (D-239).
+                   '--generate-edition': lambda: chapter_files.generate_job(job)}
         # Run the chosen command and keep its result.
         result = runners[mode]()
     # Print the JSON result on the one line the app reads.
@@ -29705,7 +29707,7 @@ def run_chapter_command(mode, argument):
 # The chapter commands the app may send; dispatch() uses this list to choose run_chapter_command.
 CHAPTER_COMMANDS = ('--read-chapters', '--check-chapters', '--import-chapters', '--export-chapters',
                     '--modify-chapters', '--save-chapters', '--language-tags', '--check-language', '--chapter-picture',
-                    '--chapter-bars')
+                    '--chapter-bars', '--generate-edition')
 
 
 # Replace a file with a copy that has the edited chapters (plan section 6.4). The person has agreed to the original
