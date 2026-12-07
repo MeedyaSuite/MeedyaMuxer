@@ -338,14 +338,15 @@ class SettingTests(unittest.TestCase):
     # Scenario: stored values of none, valid and invalid. A failure means a missing or unknown stored value would not
     # fall back to "longest" (D-049's default).
     def test_no_stored_value_and_unknown_values_mean_longest(self):
-        # Each row is [stored value, resulting setting].
+        # Each row is [stored value, resulting setting]: never saved, the three valid choices, then an old name ('newest') and an empty text that must migrate to the default.
         self.assertEqual(self.lines('setting'), [['none', 'longest'], ['longest', 'longest'], ['first', 'first'],
                                                  ['ask', 'ask'], ['newest', 'longest'], ['', 'longest']])
 
-    # Scenario: the text the app sends for each setting. A failure means the worker could be sent a word it does not
-    # understand (the third column of each row is what is sent; "ask" and unknown values become "longest" or a number).
+    # Scenario: inputs longest, first, ask, choose:2 (valid for 2 shapes), choose:3 (too high), choose:0 and choose:x
+    # (invalid). A failure means the worker could be sent a choice it rejects; "ask" and out-of-range or non-numeric
+    # picks must fall back to "longest".
     def test_the_worker_is_told_a_shape_it_understands(self):
-        # Third column of each row is the value sent to the worker.
+        # Third column of each row is the value sent to the worker (rows in the order listed in the check program).
         self.assertEqual([row[2] for row in self.lines('worker')],
                          ['longest', 'first', 'longest', 'choose:2', 'longest', 'longest', 'longest'])
 
