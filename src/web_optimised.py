@@ -1,6 +1,11 @@
 # Put the movie index of a new MP4, M4A or MOV file in front of its media data, when the setting is on (D-116, #225).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
+# How it fits: optimise(path, ...) is called from remux_helper.py (the step before publishing) and from
+# chapter_save.py. The real work (reading the box layout, rewriting with the index first, and checking the result) is
+# in mp4_edits.py; this file only decides whether to run it, checks free space, and makes the swap safe. A "fast-start"
+# or "web-optimised" file has its moov box (the movie index) before the mdat box (the media), so a player can start
+# playing before the whole file has downloaded. https://developer.apple.com/documentation/quicktime-file-format/movie_atoms
 """One step, run last on every output path, after every in-place index edit and before the file is published.
 
 The setting "Make MP4 and MOV files web-optimised" reaches the worker as MEEDYA_WEB_OPTIMISED=1 or 0 (default 1).
@@ -8,103 +13,188 @@ The rewrite goes to a hidden file beside the file, is checked by `mp4_edits.make
 file with one rename. When the volume has no room for it, or the file cannot be rewritten, the file is kept as it is,
 the Run Log says why, and the job does not fail: the optimisation is a convenience, never a reason to lose a copy.
 """
+# os: environment variable, file descriptors, rename and delete (https://docs.python.org/3/library/os.html).
 import os
+# pathlib: file paths as objects (https://docs.python.org/3/library/pathlib.html).
 from pathlib import Path
+# secrets: random hex for the temporary file name (https://docs.python.org/3/library/secrets.html).
 import secrets
+# shutil: disk_usage reports free space (https://docs.python.org/3/library/shutil.html).
 import shutil
+# stat: file flag constants such as UF_IMMUTABLE (https://docs.python.org/3/library/stat.html).
 import stat
 
+# DAMAGE is a tuple of exception classes meaning "the input file is damaged"; caught so a bad index never fails a job.
 from damaged_input import DAMAGE
+# library_metadata: shared MP4 helpers (here copy_file_attributes).
 import library_metadata as library
+# mp4_edits: layout checks and the fast-start rewrite.
 import mp4_edits
 
 # Room needed on the volume besides the file itself: 2 % of its size and 256 MB.
+# The rewrite needs a whole second copy of the file, so the check asks for the file size plus this margin.
 EXTRA_FRACTION = 0.02
+# 256 MB in bytes (256 * 1024 * 1024).
 EXTRA_BYTES = 256 * 1024 * 1024
 
 
+# Whether the setting is on. Input: the MEEDYA_WEB_OPTIMISED environment variable set by the app (see the header).
+# Output: True unless it is exactly "0"; an unset variable means on (the default).
 def enabled():
+    # environ.get returns the default "1" when the variable is missing.
     return os.environ.get('MEEDYA_WEB_OPTIMISED', '1') != '0'
 
 
+# Format a byte count as decimal gigabytes with one decimal place for messages. Input: bytes. Output: text such as "1.5 GB".
 def gigabytes(size):
+    # 1e9 bytes = 1 GB (decimal, as macOS shows sizes).
     return f'{size / 1e9:.1f} GB'
 
 
+# Free space required to rewrite a file safely: its size, plus 2 percent, plus 256 MB. Input: path of the file.
+# Output: bytes (int). Raises OSError if the file cannot be stat-ed.
 def needed_space(path):
+    # Current size of the file in bytes.
     size = Path(path).stat().st_size
+    # Size plus the margin, as a whole number.
     return int(size * (1 + EXTRA_FRACTION)) + EXTRA_BYTES
 
 
+# Turn an exception into words for the Run Log. Input: the exception. Output: a short message without a trailing full stop.
 def plain(error):
     """The reason in words a person can read: a damaged-file fault has no useful text of its own."""
+    # These carry readable text already (for example "No space left on device").
     if isinstance(error, (ValueError, OSError)):
+        # rstrip removes trailing dots and spaces so the caller can add its own full stop; an empty text gets a default.
         return str(error).rstrip('. ') or 'the file could not be rewritten'
+    # Any other fault (the DAMAGE family) has no useful text of its own.
     return 'the movie index of the file is damaged and could not be read'
 
 
+# Force a file's (or a folder's) data to the disk. Input: path of a file or folder. Raises OSError on failure.
+# Why: the rename below must not become durable before the new file's bytes do, or a power cut could leave a
+# short file under the real name.
 def flush_to_disk(path):
     """Make the bytes of a file (or the entry in a folder) reach the disk before the next step relies on them."""
+    # A read-only descriptor is enough for fsync, and works for folders too.
     descriptor = os.open(path, os.O_RDONLY)
+    # try/finally guarantees the descriptor is closed.
     try:
+        # Ask the system to write everything for this file to the physical disk (on macOS this reaches the drive, though not necessarily its cache).
         os.fsync(descriptor)
+    # Runs whether or not fsync raised.
     finally:
+        # Release the descriptor.
         os.close(descriptor)
 
 
+# Delete a temporary file and never raise. Input: path. Output: none. Side effect: removes the file; if macOS file
+# flags (immutable or append-only) block deletion it clears those flags and tries once more.
 def remove_quietly(path):
     """Delete a temporary file, whatever its flags, and never raise: cleanup must not turn a kept file into a failure."""
+    # First attempt: a plain delete.
     try:
+        # unlink removes one file name.
         os.unlink(path)
+        # Deleted; nothing more to do.
         return
+    # Already gone (for example the rewrite never started or the rename moved it).
     except FileNotFoundError:
+        # Nothing to clean.
         return
+    # Another problem, possibly a locked file; try again below after clearing flags.
     except OSError:
+        # Fall through to the second attempt.
         pass
+    # Second attempt.
     try:
+        # chflags exists on macOS and BSD but not on every platform.
         if hasattr(os, 'chflags'):
+            # Current flags of the file itself (lstat does not follow a link).
             flags = os.lstat(path).st_flags
+            # Clear the user-immutable and user-append flags, keeping all other flags.
             os.chflags(path, flags & ~(stat.UF_IMMUTABLE | stat.UF_APPEND), follow_symlinks=False)
+        # Retry the delete.
         os.unlink(path)
+    # Give up silently: a stray hidden temporary file is better than failing a job whose output is already safe.
     except OSError:
+        # Nothing more to do.
         pass
 
 
+# Choose a name for the rewrite file. Input: path (a Path). Output: a Path in the same folder like ".mm-1a2b3c4d5e6f.tmp".
 def temporary_name(path):
     """A short hidden name in the same folder: the source's own name can already fill the 255 bytes a name may have."""
+    # 6 random bytes give 12 hex characters, so two jobs never clash. Same folder keeps the later rename on one volume (atomic).
     return path.with_name(f'.mm-{secrets.token_hex(6)}.tmp')
 
 
+# Make a file web-optimised if the setting allows it. Inputs: path (the finished output); say (a function that takes one
+# line for the Run Log, default does nothing); update_progress (optional progress callback passed to the rewrite);
+# free_bytes (override for the free-space figure, used by tests); setting (True or False overrides the environment
+# setting, None means read it). Output: 'done' (rewritten), 'already' (index was already first), 'off' (setting off),
+# 'no room' (not enough free space) or 'kept' (a problem, so the file is left as it was). Side effects: a hidden temporary
+# file is written then renamed over path, and removed in every case. It does not raise for file problems (D-116).
 def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None):
     """Make the file at path web-optimised. Returns one of 'done', 'already', 'off', 'no room' or 'kept'."""
+    # A do-nothing logger when none is given (lambda: a small unnamed function).
     say = say or (lambda text: None)
+    # Respect the explicit setting argument first, otherwise the environment; off means leave everything alone.
     if not (enabled() if setting is None else setting):
+        # Nothing was done.
         return 'off'
+    # Accept strings or Paths.
     path = Path(path)
+    # Look at the file before copying it; a damaged index is reported, not raised.
     try:
+        # How many bytes of free-box padding to leave after the index (bigger for video) so small later edits fit in place.
         reserve = mp4_edits.reserve_for(path)
+        # Index already in front with enough reserve: nothing to do.
         if mp4_edits.already_web_optimised(path, reserve):
+            # Report that nothing needed changing.
             return 'already'
+    # The star unpacks the DAMAGE tuple into the exception list. These are all "could not read the file" problems.
     except (ValueError, OSError, *DAMAGE) as error:
+        # Tell the person why.
         say(f'Not web-optimised: {plain(error)}')
+        # The file stays as it is.
         return 'kept'
+    # Bytes the rewrite needs.
     needed = needed_space(path)
+    # Free bytes on the volume holding the file (or the test override).
     free = free_bytes if free_bytes is not None else shutil.disk_usage(path.parent).free
+    # Not enough room for a second copy.
     if free < needed:
+        # Say how much is needed and available. The next line of text is the continuation of the same message.
         say(f'Not web-optimised: needs {gigabytes(needed)} free, {gigabytes(free)} free. '
             'The file was saved with its index at the end.')
+        # Keep the file as it is; the job does not fail.
         return 'no room'
+    # Where the rewritten copy will be built.
     temporary = temporary_name(path)
+    # The finally clause below removes the temporary file whatever happens.
     try:
+        # Writes and checks the new file; returns False without writing when it turns out to be fast-start already.
         if not mp4_edits.make_fast_start(path, temporary, reserve, update_progress):
+            # Nothing to swap.
             return 'already'
+        # Copy dates, permissions and extended attributes so the swap does not change how the file looks in Finder.
         library.copy_file_attributes(path, temporary)
+        # Make the new bytes durable before the rename.
         flush_to_disk(temporary)
+        # One atomic rename over the original: at every moment the path holds a complete file, old or new.
         os.replace(temporary, path)
+        # Make the rename itself durable by flushing the folder entry.
         flush_to_disk(path.parent)
+    # Any failure leaves the original in place because os.replace never ran, or ran completely.
     except (ValueError, OSError, *DAMAGE) as error:
+        # Report it.
         say(f'Not web-optimised: {plain(error)}. The file was saved with its index at the end.')
+        # Keep the file as it is.
         return 'kept'
+    # Always runs, including after a return above.
     finally:
+        # Remove the leftover temporary copy if it still exists (after a successful replace it no longer does).
         remove_quietly(temporary)
+    # The file now has its index in front.
     return 'done'
