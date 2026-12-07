@@ -801,6 +801,7 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
         if status == SURE:
             # Say which entry is sure.
             note(f'{provider.name}: sure match {chosen.get("id")} ({label(kind, chosen)}).')
+        # Several close matches.
         elif status == 'ask':
             # Several close matches, which will be offered: log the first three, with a mark when there are more.
             note(f'{provider.name}: {len(options)} close matches: ' +

@@ -168,6 +168,7 @@ def read_messages(stderr):
         found = MESSAGE.search(line)
         # Not a level-tagged message: skip it.
         if not found:
+            # Go to the next line.
             continue
         # Unpack the two captured groups: the level word and the message text.
         level, text = found.groups()
@@ -209,6 +210,7 @@ def say_damage(damaged):
     shown = ', '.join(f'{float(time):.2f} s' for time in times[:10]) + (f' and {len(times) - 10} more' if len(times) > 10 else '')
     # When some times are unknown, add a phrase for them (joined with 'and' when there are known times too).
     if unknown:
+        # Add the phrase for the unknown times.
         shown = (shown + ' and ' if times else '') + f'{unknown} place(s) whose time is not known'
     # The final sentence says the file was not altered, so a user is not led to think the damage was fixed.
     return (f'The recording is damaged at {shown}. It is copied exactly as received: nothing was removed or '
@@ -231,6 +233,7 @@ def timing_repair(times, tolerance=1):
     for number in range(len(times) - 1):
         # A frame without a time cannot be checked, so give up rather than guess.
         if times[number][0] is None or times[number + 1][0] is None:
+            # Refuse to guess: the caller reports that the repair is not possible.
             raise ValueError('a frame has no time')
         # Different times: this frame is fine.
         if times[number][0] != times[number + 1][0]:
@@ -238,6 +241,7 @@ def timing_repair(times, tolerance=1):
             continue
         # Nothing precedes the first frame (or its predecessor has no length), so the repair cannot be computed.
         if number == 0 or times[number - 1][1] is None:
+            # The first frame has nothing before it to measure from.
             raise ValueError('the first frame shares its time')
         # Repair: this frame starts where the previous (already repaired) one ends, which is what the setts filter does.
         new[number] = new[number - 1] + times[number - 1][1]

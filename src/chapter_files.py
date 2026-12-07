@@ -1404,6 +1404,7 @@ def exact_duration(path, tools):
         data = json.loads(_run([tools['mkvmerge'], '-J', str(Path(path).expanduser().absolute())]))
         # The length in nanoseconds, as a JSON whole number.
         value = data['container']['properties']['duration']
+    # The duration could not be read.
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         # Unknown, not wrong.
         return None
@@ -1423,6 +1424,7 @@ def tag_targets_of(path, tools):
     try:
         # `mkvextract <file> tags -` prints the tags as XML on standard output.
         data = _run([tools['mkvextract'], str(Path(path).expanduser().absolute()), 'tags', '-'])
+    # mkvextract failed or the output is not valid.
     except (ValueError, OSError, subprocess.SubprocessError):
         # Nothing read.
         return []

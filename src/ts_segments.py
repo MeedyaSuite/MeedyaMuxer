@@ -201,6 +201,7 @@ def scan(data):
         if not control & 1:
             # Remember the counter and move on; nothing to check or read.
             last[pid] = counter
+            # Go to the next packet.
             continue
         # A break is a counter that neither repeats (a legal duplicate) nor goes up by one (mod 16), unless
         # the packet flagged the discontinuity itself.
@@ -340,6 +341,7 @@ def find_cuts(path):
         try:
             # Length 0 maps the whole file, read-only.
             data = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+        # An empty file cannot be mapped.
         except ValueError:
             # mmap raises ValueError for an empty file; there is nothing to cut.
             return None

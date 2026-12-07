@@ -169,6 +169,7 @@ def main() -> int:
 
     # Check 1: the folder must exist. `is False` is used throughout this file instead of `not`, as the repository's check style.
     if os.path.isdir(folder) is False:
+        # Report that the register folder is missing, and why it matters.
         print(
             f"FAIL: {DECISIONS} is not there. It is the one register of decisions the "
             f"owner has made, and the rule in ~/.claude/CLAUDE.md says it is searched "
@@ -179,6 +180,7 @@ def main() -> int:
         return 1
     # Check 7 needs the index, so its absence is a failure on its own.
     if os.path.isfile(index_path) is False:
+        # Report the missing index.
         print(f"FAIL: {INDEX} is not there, so nothing lists the decisions.")
         # Fail: nothing lists the decisions.
         return 1
@@ -190,6 +192,7 @@ def main() -> int:
     )
     # An empty folder means the register is missing its content.
     if len(names) == 0:
+        # Report that the folder has no decision files.
         print(f"FAIL: {DECISIONS} holds no decision files.")
         # Fail.
         return 1
@@ -209,6 +212,7 @@ def main() -> int:
         match = re.match(r"^#\s+(D-(\d{3}))\s+·\s+(.+?)\s*$", body.split("\n")[0])
         # A first line in the wrong shape cannot be cited by number.
         if match is None:
+            # Report the file whose first line has the wrong shape.
             problems.append(
                 f"{name}: its first line is not `# D-NNN · a title`, so nothing can "
                 f"cite it by number."
@@ -219,12 +223,14 @@ def main() -> int:
         number = match.group(1)
         # The file name must begin with the same three digits and a hyphen, so the folder sorts in decision order.
         if re.match(r"^" + match.group(2) + r"-", name) is None:
+            # Report the file name that does not start with its number.
             problems.append(
                 f"{name}: the file name does not start with its own number "
                 f"({match.group(2)}), so the folder cannot be read in order."
             )
         # Check 3: a number seen already means two files claim it.
         if number in rows:
+            # Report the reused number.
             problems.append(
                 f"{number} appears twice ({name} and {rows[number]['file']}). A number "
                 f"must never be reused: reusing one is how a supersession silently "
@@ -245,15 +251,18 @@ def main() -> int:
         for part in REQUIRED:
             # Plain substring test.
             if part not in body:
+                # Report the missing label.
                 problems.append(f"{number} ({name}) has no {part} — a record nobody can follow.")
         # Case-insensitive test that the file either rules something out or is superseded.
         if any(part.lower() in body.lower() for part in EITHER) is False:
+            # Report a file that neither rules anything out nor is superseded.
             problems.append(
                 f"{number} ({name}) says neither what it rules out nor that it has been "
                 f"superseded. One or the other is what makes a record usable."
             )
         # Every decision must carry its date.
         if "**Date:**" not in body:
+            # Report the missing date.
             problems.append(f"{number} ({name}) has no date.")
 
         # Check 4 and 5, forward direction: for each "Supersedes" line, look at the numbers it names.
@@ -262,9 +271,11 @@ def main() -> int:
             for other in re.findall(r"D-\d{3}", cited):
                 # Check 4: the named decision must exist.
                 if other not in rows:
+                    # Report a supersession that points at nothing.
                     problems.append(f"{number} says it supersedes {other}, which is not a decision here.")
                 # Check 5: the named decision must say it has been superseded (a two-way link).
                 elif "superseded" not in str(rows[other]["body"]).lower():
+                    # Report a one-way supersession.
                     problems.append(
                         f"{number} supersedes {other}, but {other} does not say so. A one-way "
                         f"link is how two live answers end up on record for one question."
@@ -273,9 +284,11 @@ def main() -> int:
         for other in SUPERSEDED_BY.findall(body):
             # The superseding decision must exist.
             if other not in rows:
+                # Report a superseded-by pointer to a missing decision.
                 problems.append(f"{number} says it is superseded by {other}, which is not a decision here.")
             # And it must mention this number back.
             elif number not in str(rows[other]["body"]):
+                # Report that the superseding decision does not name this one back.
                 problems.append(f"{number} says {other} supersedes it, but {other} does not name it back.")
 
     # The index must list every file, and name no file that is not there.
@@ -287,6 +300,7 @@ def main() -> int:
     for number in sorted(rows):
         # A plain substring test is enough: the index lists each D-number.
         if number not in index_text:
+            # Report a decision missing from the index.
             problems.append(
                 f"{number} is not listed in {INDEX}. An index that has quietly stopped "
                 f"listing everything is the same fault as no index."
@@ -295,12 +309,14 @@ def main() -> int:
     for cited in re.findall(r"\]\((\d{3}-[a-z0-9-]+\.md)\)", index_text):
         # A link to a missing file.
         if cited not in names:
+            # Report a link to a file that is not there.
             problems.append(f"{INDEX} links to {cited}, which is not in the folder.")
 
     # The highest decision number, for the report line (default 0 when there are no rows).
     highest = max((int(number.split("-")[1]) for number in rows), default=0)
     # Check 6: the count may only grow.
     if len(rows) < MINIMUM_ROWS:
+        # Report that the register has shrunk.
         problems.append(
             f"{len(rows)} decision(s) found, below MINIMUM_ROWS "
             f"({MINIMUM_ROWS}). The register is APPEND-ONLY, so this can only mean "
@@ -335,6 +351,7 @@ def main() -> int:
             if NUMBER_NEARBY.search(window) is None:
                 # Count it for the report.
                 drift += 1
+                # Report the instruction-file line that has no decision number near it.
                 problems.append(
                     f"{relative} line {index_no + 1} states a dated decision by the owner "
                     f"with no D-NNN number within two lines, so a reader cannot reach the "

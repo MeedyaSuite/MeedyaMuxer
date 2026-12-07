@@ -247,6 +247,7 @@ def _keep_projection(host, mkvmerge, source, output):
     """Copy the source's projection and turn settings to the section where they differ (D-043)."""
     # Source settings, and compare to the section's.
     wanted = _projection(host, mkvmerge, source)
+    # The section already has the same settings.
     if wanted == _projection(host, mkvmerge, output):
         # Nothing to do when they already match.
         return

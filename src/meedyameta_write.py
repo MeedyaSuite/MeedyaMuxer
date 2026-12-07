@@ -66,6 +66,7 @@ _KINDS = ('entry', 'media', 'tag', 'edition', 'chapter', 'picture', 'attachment'
 class WriteRefused(Exception):
     """The manifest was not written. `reason` is a short code, `message` plain words that end by saying nothing was changed."""
 
+    # Store the code and the sentence for the person; the first line of the docstring explains them.
     def __init__(self, reason, message):
         # The code, for tests and logs.
         self.reason = reason
@@ -80,6 +81,7 @@ class NewAsset:
 
     Make one with `NewAsset.from_bytes` or `NewAsset.from_file`; `key` is the `sha256:` key the entry refers to it by."""
 
+    # Stores the key, mime type, decoded size and claims, plus the optional data, path and head arguments exactly as given.
     def __init__(self, key, mime, size, claims, data=None, path=None, head=b''):
         # The key: `sha256:` plus the hex SHA-256 of the bytes.
         self.key = key
@@ -176,6 +178,7 @@ class WriteResult:
     # Plain record.
     __slots__ = ('path', 'action', 'entry_id', 'omitted', 'size', 'assets')
 
+    # Fills each slot from the keyword arguments, as the Facts class in meedyameta.py does.
     def __init__(self, **found):
         # Fill every slot.
         for name in self.__slots__:

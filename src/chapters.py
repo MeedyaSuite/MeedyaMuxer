@@ -207,6 +207,7 @@ def per_second(output):
     try:
         # Return the number of units per second for a known output name.
         return PER_SECOND[output]
+    # The output name is not one of the known formats.
     except KeyError:
         # "from None" hides the internal KeyError, which would only confuse the person reading the message.
         raise ValueError(f'"{output}" is not a chapter output format.') from None
@@ -702,6 +703,7 @@ def tag_target_uids(tags_xml):
     try:
         # safe_xml refuses entity tricks; a byte-order mark at the start (mkvextract writes one) is removed first.
         root = safe_xml.fromstring(data.removeprefix(b'\xef\xbb\xbf').strip())
+    # The tags could not be parsed.
     except (ElementTree.ParseError, LookupError, UnicodeError, ValueError):
         # Nothing readable, nothing to avoid.
         return set()
@@ -1146,7 +1148,9 @@ def _rounding_collisions(problems, document, output):
         return
     # How many of the format's units make a second, and the words that name one unit in the message.
     per_sec = per_second(output)
+    # The singular unit used in the message: a thousandth of a second, or 1/90,000 of a second for the 90 kHz clock.
     unit = 'a thousandth of a second' if per_sec == 1000 else '1/90,000 of a second'
+    # The plural form of the same unit for the message.
     plural = 'thousandths of a second' if per_sec == 1000 else '1/90,000 of a second'
     # The saved start of each written chapter, in units. MP4 files start their first chapter at 0 (D-090).
     keys = [0 if output in MP4_FAMILY and position == 0 else units(chapter['start'], per_sec)
@@ -1595,6 +1599,7 @@ def losses_for(document, output):
             phrases.append(f'chapter set {number + 1} ({name}) left out')
     # Every set is ordered, so nothing is written as plain marks and there is nothing more to report.
     if first is None:
+        # Return the phrases and notes collected so far.
         return phrases, notes
     # Its shown chapters (not hidden, not disabled).
     kept = [chapter for chapter in first['chapters'] if not (chapter.get('hidden') or not chapter.get('enabled', True))]
@@ -1761,6 +1766,7 @@ def plain_edition(document):
     for number, edition in enumerate(document['editions']):
         # An ordered set is never written as plain marks.
         if not edition.get('ordered'):
+            # Return this set's number and the set itself.
             return number, edition
     # Every set is ordered (or there are none): nothing can be written as plain marks.
     return None, None

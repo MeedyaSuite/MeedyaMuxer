@@ -73,6 +73,7 @@ def find(data, path, start=0, end=None):
         if kind == path[0]:
             # At the end of the path keep the box; otherwise look inside it (its contents start after its header).
             found += [(at, size)] if len(path) == 1 else find(data, path[1:], body(data, at), at + size)
+    # All the boxes found.
     return found
 
 
@@ -245,6 +246,7 @@ def problems(before, after):
     results for the same tracks in the same order."""
     # Cannot compare: say nothing.
     if before is None or after is None or len(before) != len(after):
+        # Nothing to compare.
         return []
     # Sentences, returned at the end.
     lines = []

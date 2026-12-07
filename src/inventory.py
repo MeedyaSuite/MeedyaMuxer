@@ -204,6 +204,7 @@ def file_losses(before, after):
     if programmes > 1:
         # Say how many.
         found.append(f'{programmes} programmes, which are mixed into one file')
+    # Return the list of messages.
     return found
 
 

@@ -152,6 +152,7 @@ def attempt_stages(sections, quicktime, mkvtoolnix, opus):
     joined = int(sum(map(_newest, sections)) * COPY_MARGIN)
     # Bytes of section files that will stand in staging when the sections are appended.
     standing = sum(map(_newest_staged, sections))
+    # Only when MKVToolNix is the joiner.
     if mkvtoolnix:
         # FFmpeg's append, which cannot take a re-compressed start or Opus pre-roll, appends the sections as they
         # were before MKVToolNix's copies, so where it can be reached they are kept until MKVToolNix has succeeded.
@@ -176,6 +177,7 @@ def attempt_stages(sections, quicktime, mkvtoolnix, opus):
                 after += _newest_staged(section)
         # MKVToolNix writes the joined file while the sections are still held.
         stages.append(('appending the sections', retained + joined))
+        # FFmpeg's append can be used as a fallback only in this case.
         if reachable:
             # Fallback: FFmpeg's append would need every section plus the joined file twice over.
             stages.append(('appending with FFmpeg, if MKVToolNix\'s result does not pass the checks', held + 2 * joined))
@@ -186,6 +188,7 @@ def attempt_stages(sections, quicktime, mkvtoolnix, opus):
         stages.append(('appending the sections', held + 2 * joined))
         # Only the sections remain.
         after = held
+    # Only when the output is an MP4 or MOV file.
     if quicktime:
         # The joined MKV, the export, and the export's rewrite into a web-optimised layout.
         stages.append(('writing the MP4 or MOV file', after + 3 * joined))

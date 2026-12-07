@@ -756,6 +756,7 @@ def prepare(path, role, fmt='jpeg', crop=None, detect_bars=False, kind=None, fac
         try:
             # bytes of the file the helper wrote.
             data = out.read_bytes()
+        # The file could not be read.
         except OSError:
             # The helper said success but wrote nothing readable.
             raise PictureRefused(DAMAGED) from None

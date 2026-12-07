@@ -48,7 +48,9 @@ def size_of(path):
             total += size_of(entry.path) if entry.is_dir(follow_symlinks=False) else info.st_size
     # Return what was counted so far; an approximate size is fine for display.
     except OSError:
+        # Ignore the error; the total counted so far is used.
         pass
+    # The size counted in bytes.
     return total
 
 

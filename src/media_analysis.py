@@ -1041,6 +1041,7 @@ class FrameClock:
     # packets is the stream's table (or None); number is the current packet index; before is the bytes of earlier
     # packets; within is time already used inside this packet; elapsed is the running time when there is no table.
     def __init__(self, packets):
+        # Keeps the packet list and four running counters: the packet number, bytes before this packet, time used inside it and elapsed time.
         self.packets, self.number, self.before, self.within, self.elapsed = packets, 0, 0, 0.0, 0.0
 
     # Return the file time for the frame starting at the given byte offset and lasting duration seconds. Frames must

@@ -302,6 +302,7 @@ def parse(tag):
     subtags = text.lower().split('-')
     # Each subtag must be 1 to 8 letters or digits (RFC 5646 section 2.1); fullmatch must match the whole string.
     if not all(re.fullmatch(r'[a-z0-9]{1,8}', part) for part in subtags):
+        # Refuse the tag with a plain sentence.
         _fail('A language tag is plain letters and digits joined by hyphens, each part 1 to 8 characters, '
               'such as en-ZA.')
     # Rebuilt lower-case tag, used to look up grandfathered tags.

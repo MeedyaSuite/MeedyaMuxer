@@ -82,9 +82,11 @@ def ac3_flags(frame):
         acmod = bits.take(3)
         # cmixlev (2 bits, centre mix level) is present when there is a centre channel (acmod odd, but not 1 = mono).
         if acmod & 1 and acmod != 1:
+            # Skip 2 bits: cmixlev (centre mix level) is present but not needed.
             bits.take(2)
         # surmixlev (2 bits) is present when there is a surround channel (acmod bit 2 set).
         if acmod & 4:
+            # Skip 2 bits: surmixlev (surround mix level) is present but not needed.
             bits.take(2)
         # dsurmod is stated only in 2/0 mode; otherwise None.
         dsurmod = bits.take(2) if acmod == 2 else None
@@ -171,6 +173,7 @@ def eac3_flags(frame):
             # Skip chanmap.
             bits.take(16)
         if bits.take(1):                  # mixmdate: a block of mixing information, not read here
+            # The mixing block is not read, so the flags cannot be told.
             return UNREADABLE
         # Start from "nothing stated"; the keys match `ac3_flags` so `describe` and `compare` treat both codecs alike.
         flags = {'dsurmod': None, 'dsurexmod': None, 'dheadphonmod': None, 'acmod': acmod}
@@ -214,7 +217,9 @@ def dts_flags(frame):
         return {'amode': amode, 'extension': DTS_EXTENSIONS.get(extension_id, f'kind {extension_id}') if extension else None,
                 # The DTS-HD substream sync word, searched for after the first 4 bytes so the core's own sync is not matched; > 0 means found.
                 'substream': frame.find(DTS_HD_SYNC, 4) > 0}
+    # The DTS frame could not be searched (ValueError).
     except ValueError:
+        # Nothing could be read.
         return UNREADABLE
 
 

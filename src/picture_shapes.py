@@ -60,6 +60,7 @@ def ratio(text):
         top, bottom = str(text).split(':')
         # Fraction(int, int) keeps the ratio exact, so 4:3 stays 4/3 and later comparisons have no rounding error; int() raises ValueError on non-numbers.
         value = Fraction(int(top), int(bottom))
+    # The ratio text was not two whole numbers, or the second was zero.
     except (ValueError, ZeroDivisionError):
         # Return None: the file did not give a usable shape, and callers treat that as 'unknown' rather than a mistake.
         return None
@@ -184,6 +185,7 @@ def distinct(runs):
         shape['seconds'] += run['end'] - run['start']
         # Remember each run of this shape so the notice can say where the shape is shown.
         shape['runs'].append(run)
+    # The dictionary of shapes.
     return shapes
 
 

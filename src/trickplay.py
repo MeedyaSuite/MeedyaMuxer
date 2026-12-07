@@ -11,6 +11,7 @@
 # math: ceil for the expected sheet count; pathlib: folders and file names; subprocess: run FFmpeg; tempfile: a scratch
 # file for FFmpeg's error text.
 # math: ceil rounds the sheet count up.
+# math.ceil rounds a number up to the next whole number (https://docs.python.org/3/library/math.html).
 import math
 # Path: build folder and file paths.
 from pathlib import Path

@@ -116,6 +116,7 @@ def strict_load(raw):
         text = raw.decode('utf-8', errors='strict')
     # Convert Python's decode error into the spec's reason code.
     except UnicodeDecodeError:
+        # Raise the refusal with the reason code for invalid UTF-8.
         raise Refused('bad-utf8')
     # Refuse overly nested files before json.loads recurses into them.
     if depth_scan(text) > MAX_DEPTH:
@@ -199,6 +200,7 @@ def strict_load(raw):
                 stack.extend(item.values())
     # Run the UTF-8 check over the whole parsed document.
     try:
+        # Encoding every string finds a lone surrogate, which raises UnicodeEncodeError.
         surrogates(doc)
     # A string held a lone surrogate.
     except UnicodeEncodeError:
@@ -274,21 +276,27 @@ class Validator:
         """True when `value` is of JSON Schema type `kind`; bool is not an integer here, unlike in Python."""
         # JSON object maps to a Python dict.
         if kind == 'object':
+            # True for a dict.
             return isinstance(value, dict)
         # JSON array maps to a Python list.
         if kind == 'array':
+            # True for a list.
             return isinstance(value, list)
         # JSON string maps to a Python str.
         if kind == 'string':
+            # True for a str.
             return isinstance(value, str)
         # JSON integer maps to int, but not bool.
         if kind == 'integer':
+            # True for an int that is not a bool.
             return isinstance(value, int) and not isinstance(value, bool)
         # JSON true/false map to bool.
         if kind == 'boolean':
+            # True for a bool.
             return isinstance(value, bool)
         # JSON null maps to None.
         if kind == 'null':
+            # True only for None.
             return value is None
         # An unknown type name means the schema outgrew this validator: stop loudly.
         raise SystemExit(f'check_meedyameta_vectors: type {kind!r} is not implemented here')
@@ -463,6 +471,7 @@ def main():
         try:
             # On success the document is available and no refusal happened.
             doc = strict_load(raw)
+            # No refusal.
             refused = None
         # The parse refused the file: remember the reason instead of stopping.
         except Refused as error:
