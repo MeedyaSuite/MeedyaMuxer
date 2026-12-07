@@ -8,7 +8,7 @@
 // PREFIX.frames: for every decoded picture (8-bit 4:2:0): its time, the MD5 of the whole picture and
 // the MD5 of its brightness plane alone. Apple's colour planes need not match other decoders' byte for
 // byte, so compare whole pictures only between Apple decodes.
-// PREFIX.pcm: the first sound track, mono 16-bit at the track's own rate.
+// PREFIX.pcm: the chosen sound track (the first without SOUND), mono 16-bit at the track's own rate.
 // PREFIX.blocks: for each decoded block of sound, its time and its number of samples, so that sound
 // can be placed where the file says it belongs.
 // PREFIX.chapters: every chapter AVFoundation reads: its start, its end and its name, with tabs between.
@@ -179,9 +179,12 @@ func chapters(_ asset: AVURLAsset) async throws -> String {
         }
         // Dump mode needs FILE and PREFIX, and optionally the sound track number.
         guard args.count == 3 || args.count == 4 else { fail("Use: applecheck FILE PREFIX [SOUND]") }
-        // Which sound track to dump, counted from 0. NOTE: a SOUND value that is not a number silently becomes 0, and the header line
-        // 'PREFIX.pcm: the first sound track' is out of date now that SOUND can pick another track.
-        let wanted = args.count == 4 ? Int(args[3]) ?? 0 : 0
+        // Which sound track to dump, counted from 0; a SOUND value that is not a whole number of 0 or more is refused rather than read as 0.
+        var wanted = 0
+        if args.count == 4 {
+            guard let number = Int(args[3]), number >= 0 else { fail("SOUND must be a track number counted from 0, not \(args[3])") }
+            wanted = number
+        }
         // Open the file as an asset.
         let asset = AVURLAsset(url: URL(fileURLWithPath: args[1]))
         // Any failure below ends the program through `fail`.

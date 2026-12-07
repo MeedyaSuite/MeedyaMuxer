@@ -151,11 +151,13 @@ def main(argv=None):
         # A 60-second limit so a stalled connection cannot hang the release step. The with-statement closes the connection. The address is fixed, HTTPS only.
         with urllib.request.urlopen(URL, timeout=60) as reply:   # HTTPS only: the address above is fixed
             # Read at most one byte more than the limit so an oversized reply can be detected without downloading it all.
-            new_text = reply.read(MAX_BYTES + 1).decode('utf-8')
-        # More than the limit arrived.
-        if len(new_text) > MAX_BYTES:
-            # Refuse. NOTE: len() counts characters after decoding, while the read limit counts bytes, so the comparison is slightly loose for non-ASCII text (the registry is mostly ASCII).
+            raw = reply.read(MAX_BYTES + 1)
+        # More than the limit arrived; the length is in bytes, the unit of the limit, before any decoding.
+        if len(raw) > MAX_BYTES:
+            # Refuse.
             raise ValueError('The download is larger than expected.')
+        # Within the limit: decode it.
+        new_text = raw.decode('utf-8')
     # Run the safety checks.
     try:
         # Raises ValueError if the new file is not a sane successor.
