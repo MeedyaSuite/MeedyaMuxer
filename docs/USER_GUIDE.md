@@ -70,6 +70,14 @@ This is a pre-release build. What it does, and what was and was not tried:
 
 **Advanced…** asks about each choice in turn for a single file: track order, track names, added audio, captions, lyrics, presets, and **Tag and Package**.
 
+### Options that do not apply to a file
+
+An option is available only when it can change something for the file. When it cannot, the control is greyed out, and the reason is shown beside it and as a tooltip when you point at it, for example "Turn on Keep Subtitles and Captions to add CEA." Nothing is cleared: the setting you chose stays as it was, and the app simply does not use it for that file. If the app cannot tell yet whether an option applies, the option stays available.
+
+**CEA-608** and **CEA-708** are judged separately, each by language (see **Subtitles and captions** below). A caption track of that kind that already exists in the same language is not duplicated; the Run Log says so, for example "English CEA-608 already present, not added."
+
+**Batch Defaults** keeps an option on when it applies to at least one file that uses the defaults. A caption then says **Applies to 2 of 5 files.** and the tooltip lists the files it does not apply to, each with its reason, up to five names and then "and N more". When it applies to none of them, the option is greyed out with the reason. **Edit Options…** on a file shows the same reasons for that file alone.
+
 ### Track names
 
 **Rename Video Tracks**, **Rename Audio Tracks** and **Rename Subtitle and Caption Tracks** write names from the language, format and layout. Leave them off to keep the existing names. Set the usual choice in **Settings**, under **Track Titles**. A made-up audio title says, for example, `English · Dolby Digital Plus 5.1 Surround`: it does not add "(Side)" or "(Back)", because that only says how the two rear channels are labelled. A speaker group that really differs, such as "wide" or "top", is kept in words. Titles already in a file are never rewritten unless you choose to rename that kind of track.
