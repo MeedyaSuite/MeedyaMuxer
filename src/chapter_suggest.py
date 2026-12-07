@@ -38,6 +38,7 @@ NS = 1_000_000_000
 BIN_NS = 10_000_000
 # Confidence bands as numbers, so two sources agreeing can add 1 to the rank; NAMES maps the number back for the UI.
 RANKS = {'low': 1, 'medium': 2, 'high': 3}
+# Reverse lookup of RANKS: the number back to the word the sheet shows.
 NAMES = {1: 'low', 2: 'medium', 3: 'high'}
 # The three independent kinds of evidence plus the regular 'every' marks (which are not evidence, only a grid).
 # Their order here is the order settings_from() keeps them in, whatever order the caller sent.
@@ -75,6 +76,7 @@ def _number(value, name, low, high, whole=False):
     """A number inside limits (never a bool); ValueError with a plain sentence otherwise."""
     # Reject bools, non-numbers, NaN and out-of-range values in one test; the message names the setting and its limits.
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or not low <= value <= high:
+        # The sentence names the setting and the allowed range so the person knows what to change.
         raise ValueError(f'{name} must be a number from {low} to {high}.')
     # Whole-number settings come back as int (the nanosecond ranges), everything else as float.
     return int(value) if whole else float(value)
@@ -92,6 +94,7 @@ def settings_from(given):
     s.update({key: given[key] for key in DEFAULTS if key in given})
     # The sources must be a list of known names; anything else is an error rather than being guessed at.
     if (not isinstance(s['sources'], list) or any(item not in SOURCES for item in s['sources'])):
+        # An unknown or wrongly typed source list is refused rather than guessed at.
         raise ValueError('The sources to look at are not recognised.')
     # Rebuild the list in the fixed SOURCES order and without duplicates.
     s['sources'] = [item for item in SOURCES if item in s['sources']]
@@ -99,6 +102,7 @@ def settings_from(given):
     s['sensitivity'] = _number(s['sensitivity'], 'The sensitivity', 0.01, 1.0)
     # Gaps are in seconds, up to a day, and 0 means 'no minimum gap'.
     s['gapSceneSeconds'] = _number(s['gapSceneSeconds'], 'The gap between chapters', 0, 86400)
+    # The silence gap uses the same limits as the scene gap (0 to one day) but is its own setting.
     s['gapSilenceSeconds'] = _number(s['gapSilenceSeconds'], 'The gap between chapters', 0, 86400)
     # Silence level in dB relative to full scale: 0 is the loudest possible, -100 is effectively nothing.
     s['silenceDb'] = _number(s['silenceDb'], 'The silence level', -100, 0)
@@ -114,27 +118,36 @@ def settings_from(given):
     s['flashDistance'] = _number(s['flashDistance'], 'The flash distance', 0, 255)
     # Caps on the work the merge has to do: candidates per source, then rows in the final list.
     s['maxCandidates'] = _number(s['maxCandidates'], 'The candidate limit', 1, 100_000, True)
+    # The final list may hold at most this many rows (1 to 100,000).
     s['maxRows'] = _number(s['maxRows'], 'The row limit', 1, 100_000, True)
     # Only 'end' (first picture after the black) and 'start' (first black picture) are meaningful.
     if s['blackAt'] not in ('end', 'start'):
+        # Any other blackAt value is refused with a plain sentence.
         raise ValueError('Black chapters go at the end or at the start of the black.')
     # aboutCount and everyParts are optional whole counts; None leaves them off.
     for name in ('aboutCount', 'everyParts'):
+        # Only a count that was given is checked; None stays None (meaning 'not set').
         if s[name] is not None:
+            # A count from 1 to 10,000 as a whole number.
             s[name] = _number(s[name], 'The count', 1, 10_000, True)
     # The step in minutes may be fractional (0.1 is six seconds) but not zero, which would never advance.
     if s['everyMinutes'] is not None:
+        # Convert and range-check the optional step.
         s['everyMinutes'] = _number(s['everyMinutes'], 'The step in minutes', 0.1, 100_000)
     # The range is optional; when given it is an integer nanosecond time up to 2**62 (kept inside 64-bit signed storage).
     for name in ('rangeStartNs', 'rangeEndNs'):
+        # Only a range end that was given is checked.
         if s[name] is not None:
+            # Whole nanoseconds from 0 up to 2**62.
             s[name] = _number(s[name], 'The range', 0, 2 ** 62, True)
     # Name pattern and language are free text from the sheet; cap their length so a huge string cannot reach the document.
     if not isinstance(s['pattern'], str) or len(s['pattern']) > 500 or not isinstance(s['language'], str) \
             or len(s['language']) > 100:
+        # Tell the person the pattern or language is not usable (wrong type or too long).
         raise ValueError('The name pattern or language is not usable.')
     # Coerce the two switches to real booleans (the sheet may send 0/1).
     s['showWeak'], s['startRow'] = bool(s['showWeak']), bool(s['startRow'])
+    # The checked, completed settings dict.
     return s
 
 
@@ -144,12 +157,14 @@ def settings_from(given):
 # Format a nanosecond length as seconds with one decimal for the reason text shown beside a suggestion.
 def _sentence(ns):
     """Seconds with one decimal for a reason line: '2.0 s'."""
+    # f-string with `:.1f` formats the seconds value with one decimal place.
     return f'{ns / NS:.1f} s'
 
 
 # Format a length for a note: whole minutes from two minutes up, otherwise whole seconds.
 def _clock(ns):
     """Hours, minutes and seconds for a note: '41 min'."""
+    # Whole minutes from two minutes up, otherwise whole seconds; round() gives the nearest whole number.
     return f'{round(ns / NS / 60)} min' if ns >= 120 * NS else f'{round(ns / NS)} s'
 
 
@@ -170,9 +185,11 @@ def nearest(times, ns):
     place = bisect_left(times, ns)
     # ns is at or before the first picture: nothing earlier exists.
     if place == 0:
+        # Nothing earlier than the first picture: use the first.
         return times[0]
     # ns is after every picture: nothing later exists.
     if place == len(times):
+        # Nothing later than the last picture: use the last.
         return times[-1]
     # The two neighbours that bracket ns.
     before, after = times[place - 1], times[place]
@@ -186,6 +203,7 @@ def to_sample(ns, rate):
     """The whole sample nearest to a time, as nanoseconds; milliseconds when the rate is not known."""
     # No sample rate known: round to the nearest millisecond instead.
     if not rate:
+        # Round to the nearest whole millisecond, then scale back to nanoseconds.
         return round(Fraction(ns, 1_000_000)) * 1_000_000
     # ns * rate / NS is the sample number; rounding it, then dividing by rate and scaling back gives the sample's time in ns.
     return round(Fraction(round(Fraction(ns * rate, NS)), rate) * NS)
@@ -209,17 +227,23 @@ def _run_ends(flags):
     """[(first, last)] index runs of consecutive true flags."""
     # `first` is None while not inside a run, else the index where the current run began.
     runs, first = [], None
+    # enumerate gives each flag with its position.
     for index, flag in enumerate(flags):
         # A true flag outside a run starts a new run here.
         if flag and first is None:
+            # Remember where this run began.
             first = index
         # A false flag inside a run closes it at the previous index.
         elif not flag and first is not None:
+            # Close the run at the previous position and save it.
             runs.append((first, index - 1))
+            # Not inside a run any more.
             first = None
     # The list ended inside a run: close it at the last index.
     if first is not None:
+        # Close the final open run at the last index.
         runs.append((first, len(flags) - 1))
+    # The list of (first, last) pairs.
     return runs
 
 
@@ -231,7 +255,9 @@ class _Candidate:
 
     # Plain attribute storage: no validation, the source functions below build these from checked settings.
     def __init__(self, ns, source, rank, strength, reason, gap_ns, weak=False):
+        # Tuple assignment stores the first four values on the object.
         self.ns, self.source, self.rank, self.strength = ns, source, rank, strength
+        # And the remaining three.
         self.reason, self.gap_ns, self.weak = reason, gap_ns, weak
         # Not yet taken by any merged row.
         self.used = False
@@ -278,10 +304,14 @@ def scene_candidates(signals, s):
             continue
         # Rate the cut: High from HIGH_SCORE up, Medium from the sensitivity up, otherwise Low (a weak one).
         if value >= HIGH_SCORE:
+            # Strong score: High confidence.
             rank = 3
+        # Not High: check the person's sensitivity.
         elif value >= s['sensitivity']:
+            # The sensitivity is reached but not the High score: Medium.
             rank = 2
         else:
+            # Between 75 per cent of the sensitivity and the sensitivity: Low (a weak candidate).
             rank = 1
         # Add the candidate; it is weak exactly when it is rank 1.
         found.append(_Candidate(times[index], 'scene', rank, value, reason, gap, rank == 1))
@@ -297,6 +327,7 @@ def _quiet_share(signals, first_ns, last_ns, level):
     levels, origin = signals.levels, signals.header.get('startNs') or 0
     # No loudness data at all: nothing is quiet.
     if not levels:
+        # No loudness data: nothing is quiet.
         return 0
     # First bin that overlaps the range (floor division, never below 0).
     a = max((first_ns - origin) // BIN_NS, 0)
@@ -323,11 +354,13 @@ def black_candidates(signals, s):
     for first, last in _run_ends([value >= s['blackPercent'] for value in black]):
         # A run that reaches the very last picture has no picture after it to put a chapter on, so it is skipped.
         if last + 1 >= len(times):
+            # Skip this run.
             continue
         # Length of the run is measured to the first picture after it, so it spans the whole black stretch.
         length = times[last + 1] - times[first]
         # Too short to count.
         if length < minimum:
+            # Skip this run: too short.
             continue
         # How much of the run was also quiet; only checked when sound levels exist.
         quiet = _quiet_share(signals, times[first], times[last + 1], s['silenceDb']) if signals.levels else 0
@@ -340,6 +373,7 @@ def black_candidates(signals, s):
         # Rank 3 (High) with silence, else 2 (Medium). Strength grows with run length, reaching 0.99 at 10 s.
         found.append(_Candidate(ns, 'black', 3 if silent else 2, 1.0 if silent else min(length / (10 * NS), 0.99),
                                 reason, gap))
+    # All black candidates.
     return found
 
 
@@ -360,11 +394,13 @@ def silence_candidates(signals, s):
     for first, last in _run_ends([value < s['silenceDb'] for value in levels]):
         # A run that touches the end of the file has no restart of sound to mark, so skip it.
         if last + 1 >= len(levels):
+            # Skip this run.
             continue
         # Run length in nanoseconds: bins in the run times 10 ms.
         length = (last - first + 1) * BIN_NS
         # Compare in milliseconds so that exactly 2.0 s counts as 2.0 s.
         if length // 1_000_000 < wanted:
+            # Skip this run: shorter than wanted.
             continue
         # Time at which the sound starts again: the start of the bin after the run.
         end = origin + (last + 1) * BIN_NS
@@ -372,8 +408,10 @@ def silence_candidates(signals, s):
         lead = min(round(s['leadInSeconds'] * NS), length // 2)
         # A silence at least twice the minimum is rated High; a shorter one Medium.
         double = length >= 2 * round(s['silenceSeconds'] * NS)
+        # Medium (2) or High (3 when twice the minimum) rank; strength grows with length and reaches 0.99 at 20 s.
         found.append(_Candidate(end - lead, 'silence', 3 if double else 2, min(length / (20 * NS), 0.99),
                                 f'Silence {_sentence(length)}', gap))
+    # All silence candidates.
     return found
 
 
@@ -383,16 +421,19 @@ def every_candidates(signals, s, range_start, range_end):
     """Regular marks over the range: every N minutes, or N equal parts."""
     # Neither option chosen: no regular marks.
     if s['everyMinutes'] is None and s['everyParts'] is None:
+        # No regular option set: no marks.
         return []
     # Length of the range in nanoseconds.
     length = range_end - range_start
     # Empty or reversed range: nothing to mark.
     if length <= 0:
+        # An empty or reversed range: no marks.
         return []
     # Step as an exact Fraction: range / parts, or minutes converted to ns (limit_denominator keeps it tidy).
     step = Fraction(length, s['everyParts']) if s['everyParts'] else Fraction(s['everyMinutes'] * 60 * NS).limit_denominator(1000)
     # NS // 100 is 10 ms; anything smaller would flood the list.
     if step < NS // 100:
+        # A step under 10 ms is refused with a plain sentence.
         raise ValueError('That step would make far too many chapters.')
     # `at` walks along the range in exact arithmetic; `number` counts the marks (and stops runaway loops).
     found, at, number = [], Fraction(range_start), 0
@@ -408,6 +449,7 @@ def every_candidates(signals, s, range_start, range_end):
         at += step
         # Count this mark.
         number += 1
+    # All regular marks.
     return found
 
 
@@ -420,6 +462,7 @@ def _snap(signals, ns):
     the nearest whole sample (a sound-only file). Picture-based suggestions already are picture times."""
     # Pictures exist: use the picture at or before the time (so the chapter is on a real frame).
     if signals.times:
+        # The picture at or before the time, so the chapter sits on a real frame.
         return at_or_before(signals.times, ns)
     # Sound-only file: snap to the nearest whole sample using the stored sound rate (0 if unknown).
     return to_sample(ns, signals.header.get('soundRate') or 0)
@@ -430,6 +473,7 @@ def _snap(signals, ns):
 def _radius(a, b):
     """How close (strictly closer than) two candidates must be to be merged: the shared gap of one source, the smaller gap
     across two. "At least N between chapters" means two chapters exactly N apart are both kept."""
+    # Same source: its own gap; different sources: the smaller of the two gaps.
     return a.gap_ns if a.source == b.source else min(a.gap_ns, b.gap_ns)
 
 
@@ -450,6 +494,7 @@ def _merge(candidates, signals):
     for anchor in sorted(candidates, key=lambda item: (-item.rank, -item.strength, item.ns)):
         # Already absorbed by an earlier anchor.
         if anchor.used:
+            # Skip it: already taken.
             continue
         # Mark the anchor taken so it is not absorbed again.
         anchor.used = True
@@ -461,7 +506,9 @@ def _merge(candidates, signals):
             other = candidates[place]
             # Absorb it if still free and strictly closer than the radius, or at exactly the same time.
             if not other.used and (abs(other.ns - anchor.ns) < _radius(anchor, other) or other.ns == anchor.ns):
+                # Mark the neighbour as taken.
                 other.used = True
+                # And add it to this row.
                 members.append(other)
         # Which distinct kinds of evidence are present (the 'every' grid does not count as evidence).
         independent = {m.source for m in members if m.source in ('scene', 'black', 'silence')}
@@ -483,6 +530,7 @@ def _cap(found, limit, notes, what):
     """Keep the strongest `limit` candidates and say so when some were dropped."""
     # Under the limit: nothing to drop.
     if len(found) <= limit:
+        # The merged rows, in strength order (suggest() sorts them by time later).
         return found
     # Tell the person, with the advice that actually reduces the count.
     notes.append(f'More than {limit:,} {what} were found, so only the strongest are kept. Raise the sensitivity or '
@@ -516,9 +564,11 @@ def suggest(signals, settings=None, existing=()):
     end = min(ends) if ends else None
     # Fall back to the last picture plus one picture length.
     if end is None and signals.times:
+        # No end anywhere: use the last picture plus one picture length.
         end = signals.times[-1] + (header.get('frameNs') or 0)
     # Last resort for a sound-only file: the number of loudness bins times 10 ms.
     if end is None:
+        # No pictures either: use the number of 10 ms bins as the length.
         end = (header.get('startNs') or 0) + len(signals.levels) * BIN_NS
     # All candidates from all sources before merging.
     candidates = []
@@ -528,25 +578,36 @@ def suggest(signals, settings=None, existing=()):
     wanted = s['sources']
     # Scene changes need pictures; without them say so rather than stay silent.
     if 'scene' in wanted:
+        # Scene changes need pictures; with them, find the candidates.
         if pictures:
+            # Also get the number of flashes set aside.
             found, flashes = scene_candidates(signals, s)
+            # Add them, limited to the strongest maxCandidates (with a note if some were dropped).
             candidates += _cap(found, s['maxCandidates'], notes, 'scene changes')
         else:
+            # Without pictures, say why nothing was suggested from this source.
             notes.append('This file has no pictures, so scene changes cannot be suggested.')
     # Black pictures need pictures too.
     if 'black' in wanted:
+        # Black runs also need pictures.
         if pictures:
+            # Add them, limited like the scene candidates.
             candidates += _cap(black_candidates(signals, s), s['maxCandidates'], notes, 'black runs')
         else:
+            # Without pictures, say why.
             notes.append('This file has no pictures, so black pictures cannot be suggested.')
     # Silence needs readable sound.
     if 'silence' in wanted:
+        # Silences need readable sound.
         if sound:
+            # Add them, limited like the others.
             candidates += _cap(silence_candidates(signals, s), s['maxCandidates'], notes, 'silences')
         else:
+            # Without readable sound, say why.
             notes.append('This file has no sound that could be read, so silence cannot be suggested.')
     # Regular marks need neither pictures nor sound, only the range.
     if 'every' in wanted:
+        # Add the regular marks over the range.
         candidates += every_candidates(signals, s, start, end)
     # The part of the file that the signals cover and the person asked for.
     covered = header.get('pictureUntilNs'), header.get('soundUntilNs')
@@ -554,25 +615,35 @@ def suggest(signals, settings=None, existing=()):
     candidates = [c for c in candidates if start <= c.ns <= end]
     # If the analysis was stopped early, tell the person how much of the file the suggestions cover.
     if header.get('partial'):
+        # Which of the two covered-until times exist.
         until = [value for value in covered if value is not None]
+        # At least one exists.
         if until:
+            # The earlier of the two is how far every source was read.
             notes.append(f'Stopped early: these suggestions cover the first {_clock(min(until) - start)} only.')
     # Merge nearby candidates into rows.
     rows = _merge(candidates, signals)
     # A row is weak when all its members were weak or when its final rank is Low.
     for row in rows:
+        # Weak if all members were weak, or if the final rank is Low.
         row['weak'] = row['weak'] or row['rank'] == 1
     # 'About N chapters': keep the N strongest rows.
     if s['aboutCount']:
+        # Keep only the strongest N rows when the person asked for 'about N chapters'.
         rows = sorted(rows, key=lambda row: (-row['rank'], -row['strength'], row['ns']))[:s['aboutCount']]
     # Hard cap on the list length, again keeping the strongest.
     if len(rows) > s['maxRows']:
+        # Say the list was shortened.
         notes.append(f'More than {s["maxRows"]} chapters were found, so only the strongest are shown.')
+        # And keep the strongest maxRows.
         rows = sorted(rows, key=lambda row: (-row['rank'], -row['strength'], row['ns']))[:s['maxRows']]
     # Offer a chapter at the very start of the file, when the range starts at 0, no row is already there and the file has data.
     if s['startRow'] and start == 0 and (pictures or sound):
+        # The time of the first picture, or 0 for a sound-only file.
         first = signals.times[0] if pictures else 0
+        # Add a start row only when nothing is already at or before the first picture.
         if not any(row['ns'] <= first for row in rows):
+            # Rank 3 (High) and strength 1.0 so it is always ticked and never hidden.
             rows.append({'ns': first, 'sources': ['start'], 'reasons': ['Start of the file'], 'rank': 3,
                          'strength': 1.0, 'weak': False})
     # Time order for display and for naming.
@@ -583,10 +654,13 @@ def suggest(signals, settings=None, existing=()):
     tolerance = tolerance or TOLERANCE_NO_PICTURES_NS
     # `kept` is the final list; `hidden` counts weak rows not shown.
     kept, hidden = [], 0
+    # Decide for each row whether it is shown, and fill in its display fields.
     for row in rows:
         # Weak rows are hidden unless the person asked for them.
         if row['weak'] and not s['showWeak']:
+            # Count the hidden weak rows.
             hidden += 1
+            # Do not list it.
             continue
         # Convert the numeric rank into 'low', 'medium' or 'high' for the UI.
         row['confidence'] = NAMES[row['rank']]
@@ -594,11 +668,13 @@ def suggest(signals, settings=None, existing=()):
         row['alreadyChapter'] = any(abs(row['ns'] - value) <= tolerance for value in existing)
         # Pre-tick rows that are not already chapters and are at least Medium confidence.
         row['ticked'] = not row['alreadyChapter'] and row['rank'] > 1
+        # Keep this row.
         kept.append(row)
     # Number the rows in time order using the person's name pattern.
     kept = name_rows(kept, s['pattern'])
     # The internal ranking fields are not part of the result.
     for row in kept:
+        # Remove the internal ranking keys; the sheet does not need them (tuple expression runs both pops).
         row.pop('rank'), row.pop('strength')
     # Totals for the sheet header.
     counts = {'total': len(kept), 'high': sum(r['confidence'] == 'high' for r in kept),
@@ -606,6 +682,7 @@ def suggest(signals, settings=None, existing=()):
               'low': sum(r['confidence'] == 'low' for r in kept), 'hiddenWeak': hidden, 'flashes': flashes,
               'alreadyChapters': sum(r['alreadyChapter'] for r in kept)}
 
+    # rows: the suggestions; counts: totals for the sheet; notes: sentences to show.
     return {'rows': kept, 'counts': counts, 'notes': notes}
 
 
@@ -617,6 +694,7 @@ def name_rows(rows, pattern, first=1):
     for number, row in enumerate(sorted(rows, key=lambda item: item['ns']), first):
         # str.replace for each placeholder; the formatted forms zero-pad (f-string :02d / :03d).
         row['name'] = pattern.replace('{n}', str(number)).replace('{nn}', f'{number:02d}').replace('{nnn}', f'{number:03d}')
+    # The same list, now with names.
     return rows
 
 
@@ -629,12 +707,15 @@ def check_target(edition):
     one (D-119)."""
     # Not a dict means the set number pointed at nothing.
     if not isinstance(edition, dict):
+        # Not a dict: the set number pointed at nothing.
         raise ValueError('That chapter set does not exist.')
     # A set linked from another file is read-only; chapters.READ_ONLY_REASON is the shared sentence.
     if edition.get('readOnly'):
+        # A set linked from another file is read-only (D-119).
         raise ValueError(chapters.READ_ONLY_REASON)
     # An ordered set plays parts in order, so detected points do not fit.
     if edition.get('ordered'):
+        # An ordered set cannot take detected points (D-234, D-238).
         raise ValueError(ORDERED_REFUSAL)
 
 
@@ -653,6 +734,7 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     # Reject a non-integer (or bool) set number, a missing list, or a number out of range.
     if not isinstance(edition_number, int) or isinstance(edition_number, bool) or not isinstance(editions, list) \
             or not 0 <= edition_number < len(editions):
+        # Bad set number.
         raise ValueError('That chapter set does not exist.')
     # The chosen set.
     edition = editions[edition_number]
@@ -660,6 +742,7 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     check_target(edition)
     # Only 'keep' and 'replace' exist.
     if mode not in ('keep', 'replace'):
+        # Any other mode is refused.
         raise ValueError('Existing chapters are kept or replaced.')
     # `target` is the list rows go into; `parent` is the chapter they go inside (None for the top level).
     target, parent = edition['chapters'], None
@@ -667,6 +750,7 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     for position in parent_path:
         # Each position must be a real integer index into the current list.
         if not isinstance(position, int) or isinstance(position, bool) or not 0 <= position < len(target):
+            # A parent position that does not exist.
             raise ValueError('That chapter does not exist.')
         # Descend: this chapter becomes the parent.
         parent = target[position]
@@ -676,16 +760,20 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     rows = [row for row in rows if isinstance(row, dict)]
     # Every row needs a non-negative integer time within the format limit and a text name.
     for row in rows:
+        # A row must be a time within limits and a name.
         if isinstance(row.get('ns'), bool) or not isinstance(row.get('ns'), int) or row['ns'] < 0 \
                 or row['ns'] > chapters.LARGEST_TIME or not isinstance(row.get('name'), str):
+            # One plain sentence for every kind of bad row.
             raise ValueError('A suggested chapter needs a time in nanoseconds and a name.')
     # Refuse to exceed the editor's chapter limit (counting those that remain after a replace is not done here, so it is strict).
     if len(target) + len(rows) > chapters.MAX_CHAPTERS:
+        # Refuse to exceed the editor's chapter limit.
         raise ValueError('That would make more chapters than the editor can hold.')
     # How many chapters 'replace' will remove (reported to the caller).
     replaced = len(target) if mode == 'replace' else 0
     # Replace mode empties the list first; `del target[:]` clears it in place so other references stay valid.
     if mode == 'replace':
+        # Empty the list in place.
         del target[:]
     # UIDs already in use anywhere in the document, so the new ones are unique.
     used = chapters.used_uids(document)
@@ -694,6 +782,7 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
              for row in sorted(rows, key=lambda item: item['ns'])]
     # Append, then re-sort the list so the new chapters take their places in time order.
     target.extend(fresh)
+    # Keep the list in time order.
     chapters.sort_chapters(target)
     # End limit for the last new chapter: the explicit end, else the parent's end when it has one.
     limit = end_ns if end_ns is not None else (parent['end'] if parent and parent.get('end') is not None else None)
@@ -712,11 +801,13 @@ def _set_ends(target, fresh, limit):
     for place, chapter in enumerate(target):
         # Only chapters that were just added get an end; existing ones keep theirs.
         if id(chapter) not in fresh:
+            # Skip chapters that already existed: they keep their own end.
             continue
         # The next chapter's start, or the limit when this is the last one.
         following = target[place + 1]['start'] if place + 1 < len(target) else limit
         # Only a later time makes a valid end.
         if following is not None and following > chapter['start']:
+            # Set the end.
             chapter['end'] = following
 
 
@@ -730,6 +821,7 @@ def suggest_job(job):
     {'document', 'edition', 'rows', 'mode', 'language', 'parentPath', 'endNs'} returns {'document', 'replaced'}."""
     # The job must be a dict decoded from JSON.
     if not isinstance(job, dict):
+        # A job that is not a dict is refused.
         raise ValueError('The chapter job is not in the expected form.')
     # 'add' mode: edit a chapter document and hand it back.
     if job.get('action') == 'add':
@@ -737,6 +829,7 @@ def suggest_job(job):
         document = job.get('document')
         # It must be a dict.
         if not isinstance(document, dict):
+            # 'add' needs a document.
             raise ValueError('The chapter document is missing.')
         # All fields are optional with defaults; parentPath arrives as a list and is turned into a tuple.
         replaced = add_to_document(document, job.get('edition', 0), job.get('rows') or [], job.get('mode', 'keep'),
@@ -749,12 +842,14 @@ def suggest_job(job):
     folder, key = job.get('cache'), job.get('key')
     # Refuse a missing folder or a key that could be a path (isalnum rejects slashes and dots).
     if not isinstance(folder, str) or not folder or not isinstance(key, str) or not key.isalnum():
+        # The folder and key must be given and the key must be letters and digits only.
         raise ValueError('The analysis results were not named.')
     # Start times (ns) of chapters that already exist.
     existing = job.get('existing') or []
     # Must be a list of integers (not bools) and not longer than the editor can hold.
     if not isinstance(existing, list) or len(existing) > chapters.MAX_CHAPTERS or \
             any(isinstance(item, bool) or not isinstance(item, int) for item in existing):
+        # The existing chapter times must be a list of whole numbers.
         raise ValueError('The existing chapter times are not usable.')
     # Read the stored analysis; chapter_signals.load raises ValueError for a missing or damaged one.
     signals = chapter_signals.load(folder, key)
@@ -762,4 +857,5 @@ def suggest_job(job):
     result = suggest(signals, job.get('settings'), existing)
     # Tell the app whether the analysis stopped early.
     result['partial'] = bool(signals.header.get('partial'))
+    # The suggestions, plus whether the analysis stopped early.
     return result

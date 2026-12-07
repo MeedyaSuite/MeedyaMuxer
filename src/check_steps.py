@@ -66,7 +66,9 @@ class Reporter:
     def __init__(self, report=None, phase=None, fraction=None, clock=time.monotonic, beat=True):
         # `or` picks the default no-op when the caller passed None.
         self.report = report or (lambda text: None)
+        # Same pattern for the stage callback.
         self.phase = phase or (lambda text: None)
+        # And for the bar callback.
         self.fraction = fraction or (lambda value: None)
         # Time source (replaceable in tests).
         self.clock = clock
@@ -88,8 +90,11 @@ class Reporter:
     # Start the watcher thread once (a second call does nothing). daemon=True means the thread never keeps the worker alive.
     def start(self):
         """Start the helper thread that looks for silent steps and sends the alive line."""
+        # Only start the thread once.
         if self.thread is None:
+            # daemon=True: the thread ends with the worker.
             self.thread = threading.Thread(target=self._watch, daemon=True)
+            # Begin running _watch.
             self.thread.start()
 
     # Stop the watcher: set the event, wait up to 5 seconds for the thread to end, then forget it.
@@ -97,13 +102,17 @@ class Reporter:
         """Stop the helper thread."""
         # Wakes the thread at once, instead of waiting out the TICK delay.
         self.stop.set()
+        # A thread exists.
         if self.thread:
+            # Wait up to five seconds for it to finish.
             self.thread.join(timeout=5)
+            # Forget it.
             self.thread = None
 
     # Watcher thread body. Event.wait(TICK) sleeps TICK seconds and returns True early only when stop is set, so the loop
     # ends cleanly on close().
     def _watch(self):
+        # Loop until the stop event is set; wait() doubles as the one-second sleep.
         while not self.stop.wait(TICK):
             # One look at the job's state.
             self.tick()
@@ -123,6 +132,7 @@ class Reporter:
             step = self.active
             # No step running: only the alive line was due.
             if not step:
+                # Nothing more to do on this tick.
                 return
             # Current time from the (possibly fake) clock.
             now = self.clock()
@@ -148,6 +158,7 @@ class Reporter:
         # silent: seconds since the last real progress. The result is base + (1 - base) * CREEP_TOP * silent / (silent + expected),
         # with expected floored at 0.001 so the division is never by zero.
         silent = now - step['moved']
+        # base + (1 - base) * CREEP_TOP * silent / (silent + expected).
         return step['base'] + (1 - step['base']) * CREEP_TOP * silent / (silent + max(step['expected'], 0.001))
 
     # Move a step's share of its slice forward (never backward, never past 1.0) and tell the bar if it moved enough.
@@ -176,6 +187,7 @@ class Reporter:
     # Side effects: replaces `active` (the old one is kept as 'outer'), names the stage and writes a 'Started:' line. Returns the step.
     def enter(self, words, low, high, size=None, number=None):
         """Begin a step. number is (n, of) to name 'check n of m'."""
+        # Hold the lock so the watcher cannot change the step while it is built.
         with self.lock:
             # Start time of the step.
             now = self.clock()
@@ -194,12 +206,14 @@ class Reporter:
             self.phase(label)
             # And the Run Log.
             self.report(f'Started: {label}')
+            # Return the new step.
             return step
 
     # End a step. ok=False means it ended by an error or stop; quiet=True leaves the bar where it is and learns no speed.
     # Side effects: may move the bar to the end of the slice, update the learned rate, write the Run Log line, restore `active`.
     def leave(self, step, ok=True, quiet=False):
         """End a step: the bar goes to the end of its slice, the speed is learned and the Run Log says how long it took."""
+        # Hold the lock while the step ends.
         with self.lock:
             # How long the step took.
             seconds = self.clock() - step['began']
@@ -217,6 +231,7 @@ class Reporter:
             self.report(f'{"Finished" if ok else "Stopped"}: {step["label"]} ({seconds:.1f} s)')
             # Restore the outer step only if this step is still the current one.
             if self.active is step:
+                # The outer step becomes the running step again.
                 self.active = step.get('outer')
 
 
@@ -228,29 +243,39 @@ def begin(report=None, phase=None, fraction=None, **options):
     global current
     # End any earlier job first so its thread is stopped.
     end()
+    # The new job's Reporter.
     current = Reporter(report, phase, fraction, **options)
+    # Start its watcher thread.
     current.start()
+    # Return the Reporter.
     return current
 
 
 # Stop the watcher and forget the job; afterwards every helper in this module does nothing.
 def end():
     """Finish the job's checks."""
+    # Rebind the module-level `current`.
     global current
+    # Only if a job exists.
     if current:
+        # Stop its thread.
         current.close()
+        # Forget it.
         current = None
 
 
 # Swap the bar callback while a job is running. Returns the previous callback (for scale() to restore), or None with no job.
 def rescale(fraction):
     """Change where the bar value goes (a part of the job that has a bar of its own scale). Returns the one before."""
+    # No job.
     if not current:
+        # With no job there is no previous callback.
         return None
     # The old callback, to hand back.
     before = current.fraction
     # None means 'move no bar'.
     current.fraction = fraction or (lambda value: None)
+    # The old callback.
     return before
 
 
@@ -269,6 +294,7 @@ def scale(fraction):
     finally:
         # If the job ended or was replaced inside the block, do not touch the new one.
         if reporter and current is reporter:
+            # Put the old callback back.
             reporter.fraction = before
 
 
@@ -281,7 +307,9 @@ def check(words, low=0.0, high=1.0, size=None, number=None):
     reporter = current
     # No job: run the block with nothing recorded, and return.
     if not reporter:
+        # Run the caller's block with no step recorded.
         yield None
+        # Nothing more to do.
         return
     # Begin the step.
     step = reporter.enter(words, low, high, size, number)
@@ -307,6 +335,7 @@ def units(done, total):
     reporter = current
     # Nothing to do without a job or with a useless total (also avoids dividing by zero).
     if not reporter or not total or total <= 0:
+        # Nothing to report: no job or no usable total.
         return
     # Hold the lock because the watcher thread may be creeping the same step.
     with reporter.lock:
@@ -332,6 +361,7 @@ def plan(low, high, items):
         found.append((words, at, end_at, (number, len(items))))
         # The next slice starts where this one ended.
         at = end_at
+    # The list of steps.
     return found
 
 
@@ -348,6 +378,7 @@ def finish(step, ok=True, quiet=False):
     """End a check begun with start(). A step of None (no job running) is ignored. quiet leaves the bar where it is."""
     # Both must hold: a step to end and a job to end it in.
     if step is not None and current:
+        # End the step.
         current.leave(step, ok, quiet)
 
 
@@ -362,6 +393,7 @@ class Sequence:
 
     # Split the slice by weight; the third item of each tuple (bytes) is kept apart in `sizes`.
     def __init__(self, low, high, items):
+        # Slices of the range, by weight.
         self.steps = plan(low, high, [(words, weight) for words, weight, _ in items])
         # Sizes in the same order as the steps (None where the size is unknown).
         self.sizes = [size for _, _, size in items]

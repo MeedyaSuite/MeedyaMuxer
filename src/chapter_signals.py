@@ -59,7 +59,9 @@ from fractions import Fraction
 # Sibling modules: chapter_files runs ffprobe and reads the picture times; chapters has the time conversion helpers;
 # job_progress prints the worker's progress lines the app reads.
 import chapter_files
+# Chapter-document helpers (time conversion).
 import chapters
+# Progress lines for the app.
 import job_progress
 
 # Constants. Format and limits of the signal store are fixed here so that readers and writers agree.
@@ -79,9 +81,13 @@ LOOK_HEIGHT = 360
 BLACK_LEVEL = 32
 # Limits: a store keeps at most this many results, bytes and entries; a file holds at most this many pictures or bins.
 MAX_ENTRIES = 20
+# Total size of all stores: 500 MiB (500 * 1024 * 1024 bytes).
 MAX_BYTES = 500 * 1024 * 1024
+# Largest picture count accepted for one analysis (about 33 hours at 25 pictures a second).
 MAX_FRAMES = 3_000_000
+# Largest loudness-bin count accepted: 36,000,000 times 10 ms is 100 hours.
 MAX_BINS = 36_000_000
+# Largest header text accepted when reading a store: 1,000,000 bytes.
 MAX_HEADER = 1_000_000
 # Text FFmpeg prints is cut here; real output is about 22 bytes a picture, so this is well above any file.
 TEXT_CAP = 512 * 1024 * 1024
@@ -97,7 +103,9 @@ SUFFIXES = ('.chapsig', '.chapsig-partial')
 # Plain sentences shown to the person when a part of the file cannot be read (D-146: say plainly what is not possible).
 REFUSE_PICTURES = ('The pictures of this file could not be read, so scene changes cannot be suggested. '
                    'Silence can still be used.')
+# Shown when only the sound is lost.
 REFUSE_SOUND = 'The sound of this file could not be read, so silence cannot be suggested.'
+# Shown when neither could be read.
 REFUSE_BOTH = 'This file could not be analysed, so no chapters can be suggested from it.'
 
 # Set by a stop request (SIGTERM, SIGINT); the analysis loops look at it every few hundredths of a second.
@@ -125,6 +133,7 @@ def install_stop_handler():
     stop_requested.clear()
     # signal.signal() only works in the main thread (Python raises ValueError elsewhere), so other threads skip it.
     if threading.current_thread() is not threading.main_thread():
+        # Not the main thread: leave the handlers alone.
         return
 
     # The handler: a signal handler receives (signal number, frame); `*_` accepts and ignores both.
@@ -134,6 +143,7 @@ def install_stop_handler():
 
     # Same handler for a terminate request and for Ctrl-C.
     for number in (signal.SIGTERM, signal.SIGINT):
+        # Install the handler for this signal.
         signal.signal(number, request)
 
 
@@ -145,7 +155,9 @@ def _whole(value, name, low=0, high=2 ** 62):
     """An integer inside limits, never a bool; ValueError with a plain sentence otherwise."""
     # bool is a subclass of int in Python, so True would otherwise pass; refuse it explicitly.
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        # Plain sentence naming the field.
         raise ValueError(f'{name} is not a usable number.')
+    # The checked value.
     return value
 
 
@@ -156,17 +168,21 @@ def _cache_folder(value):
     # Must be a non-empty text, no NUL byte (which would truncate a C path) and absolute, because a relative path would depend on
     # the worker's current folder.
     if not isinstance(value, str) or not value or '\x00' in value or not os.path.isabs(value):
+        # Not a usable absolute path.
         raise ValueError('The folder for the analysis results was not given.')
     # Convert the text to a Path.
     folder = Path(value)
     # A link could point anywhere; refuse it. NOTE: this test and the mkdir below are not one atomic step.
     if folder.is_symlink():
+        # A link is refused.
         raise ValueError('The folder for the analysis results cannot be a link.')
     # parents=True makes missing parent folders; exist_ok=True accepts an existing folder; mode 0o700 is owner-only.
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The path exists but is something other than a folder.
     if not folder.is_dir():
+        # Not a folder.
         raise ValueError('The folder for the analysis results is not a folder.')
+    # The usable folder.
     return folder
 
 
@@ -177,16 +193,19 @@ def check_job(job):
     sound track index or None, threads, stall seconds)."""
     # The job arrives as decoded JSON, which could be any type.
     if not isinstance(job, dict):
+        # Not a dict.
         raise ValueError('The chapter job is not in the expected form.')
     # The media file name as text.
     source = job.get('source')
     # Refuse missing, empty or NUL-containing paths.
     if not isinstance(source, str) or not source or '\x00' in source:
+        # No usable file name.
         raise ValueError('Choose a media file to analyse.')
     # expanduser handles a leading ~; absolute() makes it absolute without resolving links.
     path = Path(source).expanduser().absolute()
     # The file must be an existing regular file.
     if not path.is_file():
+        # The file is missing.
         raise ValueError('The file to analyse does not exist.')
     # Range start, default 0 (the start of the file).
     start = _whole(job.get('startNs', 0), 'The start of the range')
@@ -196,6 +215,7 @@ def check_job(job):
     end = None if end is None else _whole(end, 'The end of the range')
     # An empty or reversed range makes no sense.
     if end is not None and end <= start:
+        # The range is empty or reversed.
         raise ValueError('The end of the range must come after its start.')
     # Optional sound track (ffprobe stream number); None means 'pick the first sound track'.
     track = job.get('soundTrack')
@@ -229,12 +249,16 @@ def probe_sound(path, tools):
         if stream.get('codec_type') == 'audio':
             # ffprobe gives the sample rate as text (or none); a bad value becomes 0.
             try:
+                # int() of the text; a missing value becomes 0 through `or 0`.
                 rate = int(stream.get('sample_rate') or 0)
+            # Text that is not a number (or an odd type).
             except (TypeError, ValueError):
+                # Treat as unknown.
                 rate = 0
             # A rate outside 1..1,000,000 Hz is treated as unknown (0). The language tag is cut to 35 characters.
             found.append({'index': stream['index'], 'rate': rate if 0 < rate <= 1_000_000 else 0,
                           'language': str(stream.get('tags', {}).get('language', ''))[:35]})
+    # The sound tracks found.
     return found
 
 
@@ -247,7 +271,9 @@ def tool_version(tools):
         text = chapter_files._run([tools['ffmpeg'], '-version'], limit=20, cap=1024 * 1024)
         # First line only, undecodable bytes replaced, cut to 200 characters.
         return text.split(b'\n', 1)[0].decode(errors='replace')[:200]
+    # ffmpeg missing, too slow or its output too large.
     except (ValueError, OSError):
+        # An empty version text, so the cache key still works.
         return ''
 
 
@@ -290,7 +316,9 @@ def _from_little(data, code):
     items.frombytes(data)
     # Swap back on a big-endian machine.
     if sys.byteorder == 'big':
+        # Reverse each item's bytes in place.
         items.byteswap()
+    # The array of numbers.
     return items
 
 
@@ -304,6 +332,7 @@ PARTS = (('times', 'q'), ('scene', 'H'), ('black', 'B'), ('signature', 's'), ('l
 # Path of the store for a key; `partial` picks the '.chapsig-partial' suffix used for a stopped run.
 def store_path(folder, key, partial=False):
     """Where the result with this key lives in the cache folder."""
+    # Index 1 is '.chapsig-partial' and index 0 is '.chapsig'.
     return Path(folder) / (key + SUFFIXES[1 if partial else 0])
 
 
@@ -332,12 +361,14 @@ def write_store(path, header, times, scene, black, signature, levels):
             out.write(MAGIC + struct.pack('<I', len(text)) + text)
             # Then each piece, in PARTS order.
             for name, _ in PARTS:
+                # Write this piece's bytes.
                 out.write(pieces[name])
         # Atomic rename into the final name.
         os.replace(temporary, path)
     finally:
         # After a successful rename the temporary no longer exists; this removes it only after a failure.
         if temporary.exists():
+            # Remove the left-over temporary file.
             temporary.unlink()
 
 
@@ -348,7 +379,9 @@ class Signals:
 
     # Store the six values as attributes; nothing is checked here (read_store does that).
     def __init__(self, header, times, scene, black, signature, levels):
+        # Header, picture times, scene scores and black per cents.
         self.header, self.times, self.scene, self.black = header, times, scene, black
+        # Grey signatures and loudness levels.
         self.signature, self.levels = signature, levels
 
 
@@ -361,19 +394,23 @@ def read_store(path):
         with open(path, 'rb') as source:
             # Refuse anything that is not a regular file (checked on the open descriptor, so it cannot change between test and use).
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                # Not a plain file.
                 raise ValueError('not a file')
             # The first bytes must be the magic text.
             if source.read(len(MAGIC)) != MAGIC:
+                # Wrong first bytes.
                 raise ValueError('not a store')
             # '<I' reads a little-endian unsigned 32-bit integer; the tuple has one item.
             (length,) = struct.unpack('<I', source.read(4))
             # A header over 1 MB is a sign of a damaged or hostile file.
             if length > MAX_HEADER:
+                # Header too large.
                 raise ValueError('header too large')
             # JSON bytes to a Python object.
             header = json.loads(source.read(length))
             # The header must be a dict of this version.
             if not isinstance(header, dict) or header.get('version') != VERSION:
+                # A store from another version.
                 raise ValueError('another version')
             # The byte sizes of the parts that were written.
             sizes = header['sizes']
@@ -381,21 +418,27 @@ def read_store(path):
             blobs = {}
             # Read the parts in the fixed order.
             for name, code in PARTS:
+                # The recorded size of this part.
                 size = sizes[name]
                 # Sizes must be non-negative whole numbers, at most 8 GiB, before they are used to read.
                 if not isinstance(size, int) or size < 0 or size > 2 ** 33:
+                    # A size that is not a sensible whole number.
                     raise ValueError('bad size')
                 # Read exactly that many bytes.
                 data = source.read(size)
                 # A shorter read means the file ends early.
                 if len(data) != size:
+                    # The file ended early.
                     raise ValueError('short file')
+                # Keep the bytes.
                 blobs[name] = data
             # Anything left after the last part is also an error.
             if source.read(1):
+                # Bytes after the last part.
                 raise ValueError('extra bytes')
     # Every way a damaged store can fail becomes the same plain message; the original error is chained with `from error`.
     except (OSError, struct.error, KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+        # One plain message for every kind of damage; `from error` keeps the cause for debugging.
         raise ValueError('The saved analysis results are damaged or from another version.') from error
     # Picture times: signed 64-bit integers.
     times = list(_from_little(blobs['times'], 'q'))
@@ -409,6 +452,7 @@ def read_store(path):
     count = len(times)
     # All per-picture parts must agree in length, and the signature must be 144 bytes a picture.
     if len(scene) != count or len(black) != count or len(blobs['signature']) != count * SIGNATURE:
+        # The parts disagree in length.
         raise ValueError('The saved analysis results are damaged or from another version.')
     # Return the checked data.
     return Signals(header, times, scene, black, blobs['signature'], levels)
@@ -421,6 +465,7 @@ def load(folder, key):
     none. The file is touched, so the least recently used one is removed first."""
     # False first, then True: a complete result is preferred.
     for partial in (False, True):
+        # Where this key's file would be.
         path = store_path(folder, key, partial)
         # A link is never followed.
         if path.is_file() and not path.is_symlink():
@@ -428,7 +473,9 @@ def load(folder, key):
             result = read_store(path)
             # Touch the file: the 'last used' time for least-recently-used trimming.
             os.utime(path)
+            # The checked store.
             return result
+    # Neither a complete nor a partial store exists.
     raise ValueError('The analysis results are not there any more. Analyse the file again.')
 
 
@@ -436,6 +483,7 @@ def load(folder, key):
 # work folders are skipped because they do not end with a store suffix.
 def _entries(folder):
     """(path, size, modified time) of every store in the folder; links and other things are ignored."""
+    # The collected (path, size, mtime) rows.
     rows = []
     # One level only; no sub-folders are walked.
     for item in Path(folder).iterdir():
@@ -443,12 +491,17 @@ def _entries(folder):
         if item.name.endswith(SUFFIXES) and not item.is_symlink():
             # The file may disappear between listing and stat; skip it then.
             try:
+                # Size and modified time of the file.
                 info = item.stat()
+            # The file vanished or cannot be read.
             except OSError:
+                # Skip it.
                 continue
             # Only regular files are counted.
             if stat.S_ISREG(info.st_mode):
+                # Keep it.
                 rows.append((item, info.st_size, info.st_mtime))
+    # The rows.
     return rows
 
 
@@ -461,23 +514,31 @@ def trim_cache(folder, keep=None, entries=MAX_ENTRIES, size=MAX_BYTES):
     rows = sorted(_entries(folder), key=lambda row: row[2])
     # Total size of all stores.
     total = sum(row[1] for row in rows)
+    # The removed paths.
     removed = []
     # `bytes_` has a trailing underscore to avoid hiding the built-in name bytes.
     for path, bytes_, _ in rows:
         # Stop as soon as both limits are met.
         if len(rows) - len(removed) <= entries and total <= size:
+            # Both limits are met: stop.
             break
         # Skip the protected entry.
         if keep is not None and path == Path(keep):
+            # Do not delete the protected store.
             continue
         # A failed delete (already gone, permission) is skipped, not fatal.
         try:
+            # Delete the file.
             path.unlink()
+        # Could not delete it.
         except OSError:
+            # Skip it and carry on.
             continue
         # Count the space freed only after a successful delete.
         total -= bytes_
+        # Record the deletion.
         removed.append(path)
+    # The removed paths.
     return removed
 
 
@@ -486,13 +547,19 @@ def clear_cache(folder):
     """The Clear button: remove every store (and nothing else) from the folder. Returns how many were removed."""
     # Count of files deleted.
     count = 0
+    # Each store in the folder.
     for path, _, _ in _entries(folder):
         # A failed delete is not counted and not fatal.
         try:
+            # Delete the file.
             path.unlink()
+            # Count it.
             count += 1
+        # Could not delete it.
         except OSError:
+            # Ignore it and carry on.
             pass
+    # How many were removed.
     return count
 
 
@@ -500,6 +567,7 @@ def clear_cache(folder):
 # deletes folders whose name starts with WORK_PREFIX. Links are never followed. Errors are ignored.
 def sweep_leftovers(folder, age=LEFTOVER_AGE):
     """Remove working folders that an earlier worker left behind when it was killed (older than `age` seconds)."""
+    # Each item in the cache folder.
     for item in Path(folder).iterdir():
         # Only real folders with our prefix; a link or another name is never touched.
         if item.name.startswith(WORK_PREFIX) and item.is_dir() and not item.is_symlink():
@@ -508,7 +576,9 @@ def sweep_leftovers(folder, age=LEFTOVER_AGE):
                 if time.time() - item.stat().st_mtime > age:
                     # ignore_errors=True so one stubborn file does not stop the sweep.
                     shutil.rmtree(item, ignore_errors=True)
+            # Could not read its time.
             except OSError:
+                # Leave it alone.
                 pass
 
 
@@ -553,11 +623,13 @@ def _range_arguments(start, end):
     arguments = []
     # A start of 0 needs no option.
     if start:
+        # Skip to the start of the range before decoding.
         arguments += ['-ss', _seconds(start)]
     # end is None means 'to the end of the file'.
     if end is not None:
         # -t takes a length, not an end time, so the start is subtracted.
         arguments += ['-t', _seconds(end - start)]
+    # The option list (empty for the whole file).
     return arguments
 
 
@@ -574,16 +646,21 @@ def _watch(process, files, expected, progress, stall):
     while process.poll() is None:
         # A stop request ends the process and returns at once.
         if stop_requested.is_set():
+            # Stop request: end the process.
             _end(process)
+            # Report a stop.
             return 'stopped'
         # Total bytes written so far across all watched files.
         size = sum(_size(item) for item in files)
         # Output grew: restart the stall timer.
         if size != last_size:
+            # Remember the new size and the time of this growth.
             last_size, last_growth = size, time.monotonic()
         # No growth for more than `stall` seconds: end the process and fail with a plain message.
         elif time.monotonic() - last_growth > stall:
+            # No growth for too long: end the process.
             _end(process)
+            # Plain sentence naming the stall limit.
             raise ValueError(f'The analysis made no progress for {stall} seconds, so it was stopped.')
         # The caller's estimate of how far through the job is.
         fraction = expected()
@@ -600,8 +677,11 @@ def _watch(process, files, expected, progress, stall):
 # Size of a file in bytes, 0 if it does not exist yet (FFmpeg creates its output a moment after start).
 def _size(path):
     try:
+        # st_size is the file's length in bytes.
         return os.stat(path).st_size
+    # The file does not exist yet.
     except OSError:
+        # Count it as zero.
         return 0
 
 
@@ -615,6 +695,7 @@ def _end(process):
         process.wait(timeout=2)
     # Still running: force it.
     except subprocess.TimeoutExpired:
+        # Politely first, forcefully if needed.
         process.kill()
         # Collect the exit status so no zombie process remains.
         process.wait()
@@ -644,11 +725,13 @@ def parse_picture_stats(path, cap=TEXT_CAP):
     read = 0
     # Open as bytes and decode each line ourselves, so odd bytes cannot cause a decoding error.
     with open(path, 'rb') as text:
+        # Reading a binary file line by line; each line is bytes.
         for raw in text:
             # Count the line including its newline.
             read += len(raw)
             # Over the cap: stop reading.
             if read > cap:
+                # More text than any real file can produce.
                 raise ValueError('The picture analysis printed more than expected, so it was stopped.')
             # Decode as ASCII with replacement for any other byte; strip whitespace.
             line = raw.decode('ascii', errors='replace').strip()
@@ -656,9 +739,11 @@ def parse_picture_stats(path, cap=TEXT_CAP):
             if line.startswith('frame:'):
                 # Refuse more pictures than MAX_FRAMES.
                 if len(scene) >= MAX_FRAMES:
+                    # Over the picture limit.
                     raise ValueError('This file has more pictures than can be analysed.')
                 # Start each picture with 0, replaced if the value lines follow.
                 scene.append(0)
+                # Black percentage until a value line replaces it.
                 black.append(0)
             # The score line belongs to the latest picture; `and scene` ignores a stray line before any 'frame:'.
             elif line.startswith('lavfi.scene_score=') and scene:
@@ -666,7 +751,9 @@ def parse_picture_stats(path, cap=TEXT_CAP):
                 scene[-1] = _unit(line.split('=', 1)[1])
             # The percentage of black pixels.
             elif line.startswith('lavfi.blackframe.pblack=') and black:
+                # Replace with the black per cent.
                 black[-1] = _percent(line.split('=', 1)[1])
+    # The two lists, one entry per picture.
     return scene, black
 
 
@@ -675,10 +762,13 @@ def parse_picture_stats(path, cap=TEXT_CAP):
 def _unit(text):
     """A score 0 to 1 as a 16-bit whole number; anything unreadable is 0."""
     try:
+        # Text to a float; text that is not a number raises ValueError.
         value = float(text)
     # float() raises ValueError for text that is not a number.
     except ValueError:
+        # Unreadable becomes 0.
         return 0
+    # Clamp to 0..1, scale to 0..65535, and treat NaN as 0.
     return round(min(max(value, 0.0), 1.0) * 65535) if value == value else 0
 
 
@@ -686,9 +776,13 @@ def _unit(text):
 def _percent(text):
     """A whole per cent 0 to 100; anything unreadable is 0."""
     try:
+        # float() first, because the text may be '3.5'; int() then drops the fraction.
         value = int(float(text))
+    # Unreadable text or infinity.
     except (ValueError, OverflowError):
+        # Becomes 0.
         return 0
+    # Clamp to 0..100.
     return min(max(value, 0), 100)
 
 
@@ -700,19 +794,27 @@ def parse_levels(path, cap=TEXT_CAP):
     levels = []
     # Bytes read so far.
     read = 0
+    # Read the sound text as bytes.
     with open(path, 'rb') as text:
+        # One line at a time.
         for raw in text:
+            # Count the bytes read.
             read += len(raw)
+            # Over the size cap.
             if read > cap:
+                # Stop with a plain sentence.
                 raise ValueError('The sound analysis printed more than expected, so it was stopped.')
+            # Decode and trim.
             line = raw.decode('ascii', errors='replace').strip()
             # Only the RMS level lines matter.
             if line.startswith('lavfi.astats.Overall.RMS_level='):
                 # Refuse more than 36 million blocks (about 100 hours).
                 if len(levels) >= MAX_BINS:
+                    # Over the bin limit.
                     raise ValueError('This file has more sound than can be analysed.')
                 # Text after the '=' converted to tenths of a dB.
                 levels.append(_tenths(line.split('=', 1)[1]))
+    # One entry per 10 ms block.
     return levels
 
 
@@ -721,12 +823,15 @@ def parse_levels(path, cap=TEXT_CAP):
 def _tenths(text):
     """dB text as whole tenths of a dB between -1000 and 0; '-inf', 'nan' and rubbish are silence."""
     try:
+        # Text to a float.
         value = float(text)
+    # Not a number.
     except ValueError:
         # Not a number at all.
         return -1000
     # `value != value` is True only for NaN; a level below -100 dB (including -inf) is also treated as silence.
     if value != value or value < -100:
+        # Silence.
         return -1000
     # Levels above 0 dB are clamped to 0 (rounding noise); the result is in tenths.
     return round(min(value, 0.0) * 10)
@@ -744,10 +849,13 @@ def _plan(hasp, hass, seconds):
     steps = [('list', 'Listing the pictures', 'read', max(int(seconds), 1))] if hasp else []
     # Picture pass: weight ten times the length.
     if hasp:
+        # The picture pass is ten times the weight of the sound pass.
         steps.append(('pictures', 'Looking at the pictures', 'read', max(int(seconds * 10), 1)))
     # Sound pass.
     if hass:
+        # The sound pass.
         steps.append(('sound', 'Listening to the sound', 'read', max(int(seconds), 1)))
+    # The list of steps.
     return steps
 
 
@@ -766,6 +874,7 @@ def analyse(job, tools, progress=True):
     nothing was read. ValueError carries one plain sentence when the file cannot be analysed."""
     # Both tool paths must be given.
     if not isinstance(tools, dict) or not tools.get('ffmpeg') or not tools.get('ffprobe'):
+        # Both ffmpeg and ffprobe paths are needed.
         raise ValueError('The media tools were not given to the job.')
     # Check the job and unpack its numbers.
     path, folder, start, end, track, threads, stall = check_job(job)
@@ -779,6 +888,7 @@ def analyse(job, tools, progress=True):
     chosen = next((item for item in sounds if item['index'] == track), None) if track is not None else None
     # Asked for a track that does not exist.
     if track is not None and chosen is None:
+        # The asked-for track is not in the file.
         raise ValueError('That sound track does not exist.')
     # Default to the first sound track when none was asked for.
     chosen = chosen or (sounds[0] if sounds else None)
@@ -786,6 +896,7 @@ def analyse(job, tools, progress=True):
     video_index = info['videoIndex'] if info['hasVideo'] else None
     # No pictures and no sound: nothing to analyse.
     if video_index is None and chosen is None:
+        # Nothing to analyse.
         raise ValueError(REFUSE_BOTH)
     # Length of the file in seconds (as ffprobe reports it).
     duration = info['duration']
@@ -801,15 +912,19 @@ def analyse(job, tools, progress=True):
     if cached.is_file() and not cached.is_symlink():
         # A damaged store is not fatal: fall through and measure again.
         try:
+            # Read and validate the stored result.
             found = read_store(cached)
+            # Mark it recently used.
             os.utime(cached)
             # Mark it recently used and answer without running FFmpeg.
             return _answer(key, found, True, False, summary_notes)
         # read_store raises ValueError for a damaged file.
         except ValueError:
+            # The stored file is damaged: measure again.
             pass
     # mkdtemp creates a unique private folder; mode is then set to owner-only.
     work = Path(tempfile.mkdtemp(prefix=WORK_PREFIX, dir=folder))
+    # Owner-only permissions for the work folder.
     os.chmod(work, 0o700)
     # The progress helper, if one was started.
     tracker = None
@@ -819,6 +934,7 @@ def analyse(job, tools, progress=True):
         seconds = max(((range_end or 0) - start) / NS, 1)
         # Progress lines are optional (tests turn them off).
         if progress:
+            # Weights follow the steps; True/False say which streams exist.
             tracker = job_progress.begin(_plan(video_index is not None, chosen is not None, seconds))
         # True if a stop request ended the picture pass.
         stopped = False
@@ -836,6 +952,7 @@ def analyse(job, tools, progress=True):
             except ValueError as error:
                 # With no sound either, the whole job fails with one sentence.
                 if chosen is None:
+                    # Join the two sentences so the person sees why nothing could be read.
                     raise ValueError(REFUSE_PICTURES + ' ' + str(error)) from error
                 # Otherwise carry on with sound only, and note why.
                 summary_notes.append(REFUSE_PICTURES)
@@ -854,6 +971,7 @@ def analyse(job, tools, progress=True):
             except ValueError as error:
                 # With no pictures either, fail.
                 if video_index is None:
+                    # Join the two sentences so the person sees why nothing could be read.
                     raise ValueError(REFUSE_BOTH + ' ' + str(error)) from error
                 # Otherwise carry on with pictures only, and note why.
                 summary_notes.append(REFUSE_SOUND)
@@ -863,6 +981,7 @@ def analyse(job, tools, progress=True):
         stopped = stopped or sound_stopped
         # Stopped with nothing read: report a stop, not an empty result.
         if stopped and not times and not levels:
+            # A stop with nothing read.
             raise Stopped('Stopped at your request.')
         # Everything the later steps need to know about this analysis, stored with the numbers.
         header = {'source': str(path), 'startNs': start, 'endNs': range_end, 'duration': duration,
@@ -883,6 +1002,7 @@ def analyse(job, tools, progress=True):
     finally:
         # End the progress helper first.
         if tracker is not None:
+            # Stop the progress helper.
             job_progress.end()
         # Always remove the work folder, even after an error or a stop.
         shutil.rmtree(work, ignore_errors=True)
@@ -916,6 +1036,7 @@ def _pictures(path, tools, index, start, end, threads, stall, work, progress):
     all_times = chapter_files.frame_times(path, tools, index)
     # No pictures at all.
     if not all_times:
+        # The file lists no pictures.
         raise ValueError('The picture list of the file is empty.')
     # Convert to whole nanoseconds.
     ns_times = [chapters.seconds_to_ns(item) for item in all_times]
@@ -927,9 +1048,11 @@ def _pictures(path, tools, index, start, end, threads, stall, work, progress):
     expected = last - first
     # The range holds no picture.
     if expected <= 0:
+        # The range contains no pictures.
         raise ValueError('There are no pictures in the chosen range.')
     # Refuse an unreasonably large count.
     if expected > MAX_FRAMES:
+        # More pictures than the limit.
         raise ValueError('This file has more pictures than can be analysed.')
     # Tell the progress lines the picture pass has begun.
     job_progress.step('pictures')
@@ -949,6 +1072,7 @@ def _pictures(path, tools, index, start, end, threads, stall, work, progress):
                        job_progress.inner if progress else None, stall)
     # A finished run with a failure exit code is an error; a stopped run is judged below.
     if state == 'done' and process.returncode:
+        # FFmpeg ended with an error.
         raise ValueError('FFmpeg could not read the pictures.')
     # Read the printed numbers.
     scene, black = parse_picture_stats(stats)
@@ -960,11 +1084,13 @@ def _pictures(path, tools, index, start, end, threads, stall, work, progress):
     if state == 'done':
         # A larger difference means FFmpeg and the list disagree about the pictures: refuse rather than guess.
         if abs(count - expected) > max(2, expected // 100):
+            # FFmpeg's count and the file's list differ too much.
             raise ValueError(f'FFmpeg gave {count} pictures where the file lists {expected}.')
         # Never more than listed.
         count = min(count, expected)
     # A stopped run with nothing read returns an empty, stopped result.
     elif count == 0:
+        # Nothing was read before the stop.
         return [], [], [], b'', True
     # Cut everything to `count` pictures so the lists have equal length.
     return (ns_times[first:first + count], scene[:count], black[:count], signature[:count * SIGNATURE],
@@ -992,6 +1118,7 @@ def _sound(path, tools, index, start, end, range_end, stall, work, progress):
                        job_progress.inner if progress else None, stall)
     # Fail on an error exit after a normal finish.
     if state == 'done' and process.returncode:
+        # FFmpeg ended with an error.
         raise ValueError('FFmpeg could not read the sound.')
     # Parse the printed text; the second item says whether a stop request ended the run.
     return parse_levels(stats), state == 'stopped'
