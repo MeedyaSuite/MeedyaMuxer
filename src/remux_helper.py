@@ -1998,115 +1998,222 @@ def check_uneven_output(source_tracks, output):
 # What Apple's copy of a file with spatial audio did not carry over: each audio track's language (the three-letter
 # code and a regional one such as en-GB) and the chapter list. Measured on generated files, it keeps both (P18); this
 # proves it for each file and names anything missing, so that D-032 can ask the user.
+# Inputs: source/partial are the paths before and after the copy; before/after are their ffprobe JSON results.
+# Returns a list of plain-English names of what was lost (empty list means nothing was lost). Raises nothing itself.
+# The caller (copy_spatial_movie) hands this list to agree_to_losses, which asks the user (D-032).
+# ffprobe reference: https://ffmpeg.org/ffprobe.html
 def apple_copy_losses(source, before, partial, after):
+    # Collects the names of everything that did not survive the copy.
     lost = []
+    # Audio streams of the original file only, in file order (codec_type is ffprobe's name for the kind of track).
     old_audio = [stream for stream in before['streams'] if stream['codec_type'] == 'audio']
+    # Audio streams of the copy, in the same order, so the two lists can be paired up by position.
     new_audio = [stream for stream in after['streams'] if stream['codec_type'] == 'audio']
+    # Regional languages (such as en-GB) live in a title-like tag that ffprobe does not show as 'language', so they are
+    # read separately.
     old_regional, new_regional = source_title_languages(source, before), source_title_languages(partial, after)
+    # zip pairs old and new tracks by position; enumerate(..., 1) numbers them from 1 as the user would count them.
     for number, (old, new) in enumerate(zip(old_audio, new_audio), 1):
+        # Compare the three-letter language code; a track with no tag counts as 'und' (undetermined) on both sides.
         if user_tags(old).get('language', 'und') != user_tags(new).get('language', 'und'):
+            # Record the loss in words the user will see in the agreement question.
             lost.append(f'the language of audio track {number}')
+        # Same three-letter code, so compare the regional variant (looked up by each file's own stream index).
         elif old_regional.get(old['index']) != new_regional.get(new['index']):
+            # Record the regional-language loss.
             lost.append(f'the regional language of audio track {number}')
 
+    # Inner helper: the chapters of one movie as a list of (start second, title) pairs that can be compared.
     def chapter_list(movie):
+        # Round each start time to 2 decimals (a Fraction is exact, so tiny format differences do not count) and pair it
+        # with the title.
         return [(round(Fraction(chapter['start_time']), 2), user_tags(chapter).get('title', ''))
+                # ffprobe's 'chapters' key is missing when there are none, so .get gives an empty list.
                 for chapter in movie.get('chapters', [])]
 
+    # Compare the whole chapter lists of the original and the copy.
     if chapter_list(before) != chapter_list(after):
+        # A different list means chapters were lost or changed.
         lost.append('the chapters')
+    # Hand back the list of losses.
     return lost
 
 
 # Copy every track of a file with Apple spatial audio into MOV or MP4 using macOS, then prove nothing changed.
+# Copies every track of an Apple spatial-audio file into a MOV or MP4 using macOS's own tool, so nothing is re-encoded,
+# and then proves
+# that nothing changed (same tracks, same compressed data, same links, same edits). Inputs: source and destination
+# paths, report (a
+# function that shows a message to the user) and update_progress (optional function taking 0.0 to 1.0).
+# Returns a message saying how many tracks were saved. Raises RuntimeError when a check fails, so the half-made file is
+# never kept.
+# Side effects: runs the macOS audio copy tool, makes a staging folder next to the destination, then publishes the
+# finished file.
 def copy_spatial_movie(source, destination, report, update_progress=None):
+    # Make the source path absolute and the destination a Path object (pathlib:
+    # https://docs.python.org/3/library/pathlib.html).
     source, destination = Path(source).resolve(), Path(destination)
+    # Only Apple sources (M4V, MP4, MOV) and QuickTime-style outputs (MOV, MP4) are allowed for this copy; the rule is
+    # stated in the error.
     if source.suffix.lower() not in audio_export.APPLE_SOURCES or destination.suffix.lower() not in QUICKTIME_EXTENSIONS:
+        # Refuse early, before any work is done, with a message the user can act on.
         raise RuntimeError('Apple spatial audio is copied to MOV or MP4, from M4V, MP4 or MOV.')
+    # lexists is true even for a broken link, so nothing existing is ever overwritten.
     if os.path.lexists(destination):
+        # Stop: the user must choose a new name.
         raise RuntimeError('That output already exists. Choose a new name.')
+    # Probe (ffprobe) the source once; its result is the reference the copy is compared against.
     before = probe(source)
+    # Remember which pictures (cover art style video tracks) are hidden or shown, so the copy can be checked for the
+    # same.
     pictures = picture_edits(source)
+    # Remember tracks whose edit lists are uneven, to check the copy keeps them.
     uneven = uneven_edits(source)
+    # Make a private staging folder beside the destination; the with-statement removes it even if an error is raised.
     with job_control.staging('.meedya-apple-', destination.parent) as stage:
+        # The working copy is made inside the staging folder, with the same extension as the destination.
         partial = Path(stage, f'copy{destination.suffix.lower()}')
+        # A MOV output from a source that already is a QuickTime file can be a byte-for-byte copy.
         if partial.suffix == '.mov' and is_quicktime_file(source):
             # The source already is a QuickTime movie, so an exact copy keeps absolutely everything.
+            # Tell the user which kind of copy is being made.
             report('Copying the whole file exactly, as it is already a QuickTime movie…')
+            # Copy the bytes unchanged.
             shutil.copyfile(source, partial)
+            # Read both files fully (shallow=False) and compare content; a mismatch means a bad copy.
             if not filecmp.cmp(source, partial, shallow=False):
+                # Fail loudly: a copy that differs must not be published.
                 raise RuntimeError('The copy differs from the source.')
         else:
+            # Tell the user which copy method is used (macOS keeps Apple spatial audio and timed data).
             report('Copying every track with macOS, which keeps Apple spatial audio and timed data…')
+            # Run it with the 'copy' action on all tracks ('all'); run() raises if the tool fails.
             run(apple_audio_copy(), 'copy', str(source), str(partial), 'all')
+        # Carry over the recording details (such as date and device tags) that a plain copy does not keep.
         keep_recording_details(source, partial, report)
+        # Compare the two files, and ask the user to agree to anything lost (agree_to_losses raises if they do not).
         agree_to_losses(apple_copy_losses(source, before, partial, probe(partial)), report,
                         'Choose another output, or agree to leave these out.')
+        # Rewrite the layout so playback can start before the whole file is read (the moov atom at the front).
         optimise_layout(partial, report)
+        # Only report progress when the caller gave a progress function.
         if update_progress:
+            # 60 percent: the copy is made, the checks are still to come.
             update_progress(0.6)
+        # Tell the user the proof step has begun.
         report('Verifying every track, link and packet…')
+        # Ask macOS to decode every packet; a damaged file fails here.
         run(apple_audio_copy(), 'decode', str(partial))
+        # Probe the copy again for the track comparison.
         written = probe(partial)
+        # For each file list (codec kind, codec tag) per stream; compare the original with the copy.
         kinds = [[(stream['codec_type'], stream.get('codec_tag_string')) for stream in movie['streams']]
                  for movie in (before, written)]
+        # Different track kinds or codecs means the copy is not the same set of tracks.
         if kinds[0] != kinds[1]:
+            # Refuse to publish it.
             raise RuntimeError('The copy does not have the same tracks.')
+        # Hash the compressed packets of each file; they must match, which proves nothing was re-encoded.
         if packet_hashes(source) != packet_hashes(partial):
+            # Refuse to publish a copy that changed the compressed data.
             raise RuntimeError('The copy does not hold the same compressed data.')
+        # Compare which tracks are linked together (for example, alternates) and which are enabled.
         if library.track_links(source) != library.track_links(partial):
+            # Refuse if links or enabled flags changed.
             raise RuntimeError('The copy changed how the tracks are linked or which ones play.')
+        # Check hidden (not shown by default) pictures stayed hidden, by track number.
         check_hidden_output(pictures, partial, [track['track'] for track in pictures or ()])
+        # Check the uneven edit lists survived in the copy.
         check_uneven_output(uneven, partial)
+        # Count stored pieces (samples) after the end of playback that the copy dropped; only count where the copy has
+        # fewer.
         short = sum(old - new for old, new in zip(stored_pieces(source), stored_pieces(partial)) if old > new)
+        # If any were dropped, tell the user how to avoid it.
         if short:
             report(f'{short} stored piece(s) after the end of playback were not carried over. Choose MOV to keep '
                    'them.')
+        # Block stop requests while the file moves into place, so a half-published file cannot be left behind.
         with job_control.unstoppable():
+            # Publish the finished copy atomically to its final name.
             library.publish_file(partial, destination)
+    # Final message for the user: track count and where the file is.
     return f'Saved and verified {len(before["streams"])} tracks without re-encoding.\n{destination}'
 
 
 # Hash one track's copied data in a form that does not depend on the container.
+# Input: file path and one ffprobe stream. Output: an MD5 text (ffmpeg -f md5 prints it). Raises if ffmpeg fails.
 def track_digest(path, stream):
+    # ffmpeg command: quiet (-v error), never read the keyboard (-nostdin), map the one stream, copy it without
+    # re-encoding.
     command = (tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream["index"]}', '-c', 'copy',
+               # COMMON_FORM adds codec-specific options that turn different containers' storage into one common form;
+               # md5 goes to stdout (pipe:1).
                *plain_copy.COMMON_FORM.get(stream.get('codec_name'), ()), '-f', 'md5', 'pipe:1')
+    # Run and strip the trailing newline.
     return run(*command).strip()
 
 
 # Hash a track's decoded samples as 32-bit PCM, for sound that is reformatted rather than copied byte for byte.
+# Uses SHA-256 (ffmpeg -f hash) so the same sound gives the same value whatever the source encoding.
 def decoded_digest(path, stream):
+    # Same quiet ffmpeg start as track_digest, mapped to one stream.
     return run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream["index"]}',
+               # Decode to 32-bit little-endian PCM and hash with sha256 to stdout.
                '-c:a', 'pcm_s32le', '-f', 'hash', '-hash', 'sha256', 'pipe:1').strip()
 
 
+# Digests for several tracks at once: {stream index: digest}. 'decoded' is an optional set of indexes to hash by decoded
+# sound.
 def track_digests(path, tracks, decoded=None):
+    # Use the decoded hash for the indexes listed in 'decoded', the container-independent hash for the others.
     return {stream['index']: decoded_digest(path, stream) if decoded and stream['index'] in decoded
             else track_digest(path, stream) for stream in tracks}
 
 
 # First and last time, number of pieces and number without a time, for every track.
+# Output: {stream index: (first time, last time, packet count, packets without a time)}, times as exact Fractions.
+# 'generate' asks ffmpeg to invent missing times (+genpts). Raises when ffprobe exits with an error.
 def track_times(path, generate=False):
+    # ffprobe lists every packet (-show_packets) but only the stream number and presentation time, as simple
+    # 'key=value|' lines.
     command = [tool('ffprobe'), '-v', 'error', *(('-fflags', '+genpts') if generate else ()), '-show_packets',
                '-show_entries', 'packet=stream_index,pts_time', '-of', 'compact=p=0', str(path)]
+    # Start with no tracks seen.
     times = {}
+    # Temporary file to catch ffprobe's error text without filling a pipe.
     with tempfile.TemporaryFile(mode='w+t') as errors:
+        # Start ffprobe; read its output line by line so a huge file is never held in memory.
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            # One line per packet.
             for line in process.stdout:
+                # Turn 'a=b|c=d' into a dict, splitting only at the first '=' of each piece.
                 fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+                # Skip lines that name no stream.
                 if 'stream_index' not in fields:
                     continue
+                # Per stream: [first time, last time, packet count, packets without time]; created on first sight.
                 entry = times.setdefault(int(fields['stream_index']), [None, None, 0, 0])
+                # Count this packet.
                 entry[2] += 1
+                # ffprobe writes N/A when a packet has no time.
                 if fields.get('pts_time', 'N/A') == 'N/A':
+                    # Count it as untimed.
                     entry[3] += 1
+                    # Move to the next packet; there is no time to compare.
                     continue
+                # Parse the time text as an exact fraction (no rounding error).
                 when = Fraction(fields['pts_time'])
+                # Keep the earliest time.
                 entry[0] = when if entry[0] is None else min(entry[0], when)
+                # Keep the latest time.
                 entry[1] = when if entry[1] is None else max(entry[1], when)
+            # Wait for ffprobe to end; the walrus operator (:=) stores the exit status and tests it at once.
             if status := process.wait():
+                # Rewind the error file so it can be read from the start.
                 errors.seek(0)
+                # Raise an error that names the tool, status and its message.
                 raise command_failure(command[0], status, errors.read())
+    # Convert each list to a tuple (cannot be changed by mistake).
     return {index: tuple(entry) for index, entry in times.items()}
 
 
@@ -2117,8 +2224,11 @@ JOIN_INVENTORY_ADVICE = 'Choose MKV as the output, which can hold them.'
 JOIN_INVENTORY_ADVICE_FOR_MKV = 'Join the clips again, or make them again so that the output does not lose them.'
 
 
+# The two HDR10 items, as ffprobe names them in side data.
 HDR_STREAM_ITEMS = ('Mastering display metadata', 'Content light level metadata')
 # The values each of those items must state.
+# Table: for each item the numbers it must state before it is trusted (red/green/blue/white coordinates and luminance,
+# or the two light levels).
 HDR_ITEM_VALUES = {'Mastering display metadata': ('red_x', 'red_y', 'green_x', 'green_y', 'blue_x', 'blue_y',
                                                    'white_point_x', 'white_point_y', 'max_luminance', 'min_luminance'),
                    'Content light level metadata': ('max_content', 'max_average')}
@@ -2126,19 +2236,33 @@ HDR_ITEM_VALUES = {'Mastering display metadata': ('red_x', 'red_y', 'green_x', '
 
 # HDR10 messages (mastering display, content light level) that an HEVC stream states in its first picture and its
 # container does not, as FFprobe's side data items (F9, #83, P27).
+# Returns the list of HDR10 side data items that the video states inside itself but its container's tags do not.
+# Inputs: file path and one ffprobe video stream. Raises if ffprobe fails. HDR reference:
+# https://www.itu.int/rec/T-REC-H.265
 def in_stream_hdr(path, stream):
+    # Only HEVC or H.264 motion video can carry these messages; anything else has nothing to find.
     if stream.get('codec_name') not in {'hevc', 'h264'} or not is_motion_video(stream):
+        # Nothing to find.
         return []
+    # Which of the two items the container does NOT already state.
     missing = set(HDR_STREAM_ITEMS) - {item.get('side_data_type') for item in stream.get('side_data_list', [])}
+    # If the container states both, nothing needs reading from the stream.
     if not missing:
+        # Return the empty list.
         return []
+    # Read only the first frame (%+#1) of the video as JSON, asking just for its side data; this keeps the cost small.
     frames = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                             '-read_intervals', '%+#1', '-show_frames', '-show_entries', 'frame=side_data_list',
                             '-of', 'json', str(path))).get('frames', [])
     # An item that does not state every value is left alone: half a description is not written as a whole one.
+    # An item that does not state every value is left alone: half a description is not written as a whole one.
+    # The required value names for each item.
     needed = HDR_ITEM_VALUES
     # A content light level of 0 and 0 means "unknown" (x265 writes it with HDR10 and no maximum). Matroska readers
+    # A content light level of 0 and 0 means "unknown" (x265 writes it with HDR10 and no maximum). Matroska readers
     # drop it and it says nothing, so it is neither written nor predicted (#177).
+    # drop it and it says nothing, so it is neither written nor predicted (#177).
+    # Keep each missing item from the first frame only, that states all its values, and is not the 0/0 light level.
     return [item for frame in frames[:1] for item in frame.get('side_data_list', [])
             if item.get('side_data_type') in missing
             and all(key in item for key in needed[item['side_data_type']])
@@ -2150,82 +2274,160 @@ def in_stream_hdr(path, stream):
 # distinct payloads of SEI type 137, mastering display, and 144, content light level). More than one in either means
 # the details change during the file (#193, D-097). FFmpeg writes only the SEI units to a pipe, in pieces; a damaged or
 # unreadable stream gives what could be read.
+# SEI payload types: 137 is mastering display colour volume, 144 is content light level.
 HDR_SEI_TYPES = {137: 'mastering', 144: 'light'}
+# SEI NAL unit number and header size per codec: H.264 uses type 6 and a 1-byte header; HEVC uses 39 and a 2-byte
+# header.
 SEI_UNIT = {'h264': (6, 1), 'hevc': (39, 2)}
 
 
+# Splits one SEI unit into messages and returns [(kind, payload bytes)] for the HDR kinds only. Never reads past the
+# unit.
 def sei_hdr_payloads(unit, header):
+    # The unit may hold several messages; only types in HDR_SEI_TYPES are kept.
     """The HDR10 payloads in one SEI NAL unit (header bytes included): [(kind, bytes)]. Reads at most the unit."""
+    # Bytes of the unit with emulation prevention removed.
     body = bytearray()
+    # Count of zero bytes just seen in a row.
     zeros = 0
+    # Walk the bytes after the NAL header.
     for byte in unit[header:]:
         # An emulation prevention byte (00 00 03) is not part of the data.
+        # An emulation prevention byte (00 00 03) is not part of the data.
+        # Two zeros then 3 means the 3 was inserted by the encoder to avoid a fake start code.
         if zeros >= 2 and byte == 3:
+            # Forget the zeros and skip this byte.
             zeros = 0
+            # Skip the inserted byte.
             continue
+        # Keep the real data byte.
         body.append(byte)
+        # Count another zero in a row, or reset to zero for any other byte.
         zeros = zeros + 1 if byte == 0 else 0
+    # Collected messages and the read position.
     found, position = [], 0
+    # Loop until the data ends or only the trailing marker (0x80, the RBSP stop bit) is left.
     while position < len(body) and not (body[position] == 0x80 and position == len(body) - 1):
+        # Message type and size, both start at zero.
         kind = size = 0
+        # Each 0xFF byte adds 255 to the type (the SEI type is written as a run of 255s plus a last byte).
         while position < len(body) and body[position] == 0xFF:
+            # Add 255.
             kind += 255
+            # Step past it.
             position += 1
+        # Data ended mid-header: stop; the message is incomplete.
         if position >= len(body):
+            # Give up on the rest.
             break
+        # The last, smaller byte finishes the type.
         kind += body[position]
+        # Step past it.
         position += 1
+        # Same scheme for the size: a run of 0xFF bytes.
         while position < len(body) and body[position] == 0xFF:
+            # Add 255.
             size += 255
+            # Step past it.
             position += 1
+        # Data ended mid-header: stop.
         if position >= len(body):
+            # Give up on the rest.
             break
+        # The last byte finishes the size.
         size += body[position]
+        # Step past it.
         position += 1
+        # The message claims more bytes than exist: damaged, stop.
         if position + size > len(body):
+            # Give up on the rest.
             break
+        # Only the HDR message types are of interest.
         if kind in HDR_SEI_TYPES:
+            # Store (kind name, a copy of the payload bytes).
             found.append((HDR_SEI_TYPES[kind], bytes(body[position:position + size])))
+        # Move to the next message.
         position += size
+    # Hand back every HDR message found.
     return found
 
 
+# Reads every SEI unit of a video track through ffmpeg and returns {'mastering': set of payloads, 'light': set of
+# payloads}.
+# Raises (command_failure) if ffmpeg stops with an error, because a stopped read could have missed a later change
+# (#208).
 def stream_hdr_sets(path, stream):
+    # Distinct values are collected in sets, so a message repeated every picture counts once.
     """The distinct HDR10 messages in the video track, read from every SEI unit of it (D-097)."""
+    # The codec name decides which SEI unit numbers to look for.
     codec = stream.get('codec_name')
+    # Only H.264 and HEVC are handled.
     if codec not in SEI_UNIT:
+        # Empty result for other codecs.
         return {'mastering': set(), 'light': set()}
+    # Unit type and header size for this codec.
     unit_type, header = SEI_UNIT[codec]
+    # Fresh result sets to fill.
     sets = {'mastering': set(), 'light': set()}
+    # Ask ffmpeg to copy the track only, with no decoding.
     command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream["index"]}', '-c', 'copy',
+               # The bitstream filter turns MP4 style units into Annex B (start codes) and keeps only SEI units; output
+               # goes to stdout as raw codec data.
                '-bsf:v', f'{codec}_mp4toannexb,filter_units=pass_types={unit_type}', '-f', codec, '-']
+    # Bytes read but not yet cut into units.
     pending = b''
 
+    # Inner function: cuts a buffer into units at start codes and reads each; returns what is left over to join to the
+    # next piece.
     def take(buffer, last):
         # Units are cut at start codes. The last one may continue in the next piece unless this is the end.
+        # Units are cut at start codes. The last one may continue in the next piece unless this is the end.
+        # Find every 00 00 01 start code position in the buffer (bytes regular expression).
         starts = [found.start() for found in re.finditer(b'\x00\x00\x01', buffer)]
+        # Pair each start with the next start; at the end of data the last unit runs to the buffer's end.
         for begin, end in zip(starts, starts[1:] + ([len(buffer)] if last else [])):
+            # Take the unit's bytes after the 3-byte start code and drop trailing zero padding.
             unit = buffer[begin + 3:end].rstrip(b'\x00')
+            # Unit type: H.264 keeps the low 5 bits of byte 0; HEVC takes bits 1..6 (shift right 1, mask 63). Empty
+            # units have no type.
             kind = None if not unit else ((unit[0] & 31) if header == 1 else ((unit[0] >> 1) & 63))
+            # Only SEI units are examined.
             if kind == unit_type:
+                # Parse the messages inside it.
                 for name, payload in sei_hdr_payloads(unit, header):
+                    # Add the payload to the set for its kind.
                     sets[name].add(payload)
+        # When finished return nothing left; otherwise keep from the last start code (or the last 2 bytes, so a start
+        # code split across pieces is not lost).
         return b'' if last else buffer[starts[-1]:] if starts else buffer[-2:]
 
+    # Temporary file for ffmpeg's error text.
     with tempfile.TemporaryFile() as errors:
+        # Start ffmpeg with its data going to a pipe.
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as process:
+            # Read 1 MiB (1 << 20) at a time until the pipe is empty (walrus assigns and tests in one step).
             while piece := process.stdout.read(1 << 20):
+                # Add the piece to what was left over and process it.
                 pending = take(pending + piece, False)
+            # Process what is left at the very end.
             take(pending, True)
+            # Wait for ffmpeg and read its exit status.
             status = process.wait()
+        # A non-zero status means ffmpeg failed.
         if status:
             # A read that stopped early could have missed a later change, so what it found is not used (#208).
+            # A read that stopped early could have missed a later change, so what it found is not used (#208).
+            # Back to the start of the error text.
             errors.seek(0)
+            # Raise an error naming the tool, the status and its message.
             raise command_failure(command[0], status, errors.read().decode(errors='replace'))
+    # Return the collected sets.
     return sets
 
 
+# Counts how many different sets of HDR details the video states in all.
 def hdr_changes(sets):
+    # Taking the larger count of the two kinds: 0 or 1 means the details never change, 2 or more means they change.
     """How many different sets of details the video states in all: 0 or 1 means they never change."""
     return max(len(sets['mastering']), len(sets['light']))
 
@@ -2234,32 +2436,56 @@ def hdr_changes(sets):
 # (first picture). Two clips whose counted details really differ cannot share one file when at least one states them in
 # its tags: the file can state only one set (D-097, #206). Clips that state them only inside the video are handled by
 # join_hdr, which writes none and says so.
+# Inputs: held (per clip, details in the tags), inside (per clip, details inside the video), label (words for the
+# message).
+# Raises ValueError, in plain English, when the clips state different details, so nothing is joined.
 def refuse_conflicting_hdr(held, inside, label):
+    # If no clip states any in its tags, there is nothing to conflict (join_hdr deals with the in-video case).
     if not any(held):
+        # Nothing to check.
         return
+    # Per clip: use the tags value if there is one, else the in-video value (empty counts as nothing).
     effective = [tags or video for tags, video in zip(held, inside)]
+    # Numbers (from 1) of the clips whose details differ from the first clip's.
     differing = [number for number, other in enumerate(effective, 1) if other != effective[0]]
+    # If any differ, refuse the join.
     if differing:
+        # Message tells the user which clips disagree and what to do.
         raise ValueError(f'The {label} of clip 1 and of clip {differing[0]} state different HDR10 details. A joined '
                          'file can state only one set, so nothing was joined. Join clips that state the same details, '
                          'or remove them from one first.')
 
 
 # The same check before anything is built, from the clips as they are (D-097, #206).
+# Inputs: sources (clip paths) and movies (their ffprobe results). Returns nothing; raises ValueError via
+# refuse_conflicting_hdr.
 def check_join_hdr(sources, movies):
+    # Look at each stream position of the first clip.
     for slot, track in enumerate(movies[0]['streams']):
+        # Only HEVC or H.264 motion video can state HDR10.
         if not is_motion_video(track) or track.get('codec_name') not in {'hevc', 'h264'}:
+            # Skip other kinds of track.
             continue
+        # The same position in every clip, or None where a clip has fewer streams.
         streams = [movie['streams'][slot] if slot < len(movie['streams']) else None for movie in movies]
+        # If any clip lacks a matching video track the clips do not line up; stop (the join will refuse for that reason
+        # elsewhere).
         if any(stream is None or not is_motion_video(stream) for stream in streams):
+            # Nothing more to check here.
             return
+        # Each clip's tag details at this position, as comparable values.
         held = [hdr_key(item for item in stream.get('side_data_list', [])
                         if item.get('side_data_type') in HDR_STREAM_ITEMS) for stream in streams]
+        # If no clip states details in its tags, there is nothing to conflict.
         if not any(held):
+            # Go to the next position.
             continue
         # Only a clip whose tags state nothing needs its video read.
+        # Only a clip whose tags state nothing needs its video read.
+        # For clips with tag details use an empty dict; for the others read the first picture of the video.
         inside = [{} if tags else hdr_key(in_stream_hdr(source, stream))
                   for source, stream, tags in zip(sources, streams, held)]
+        # Compare, and raise if the clips disagree.
         refuse_conflicting_hdr(held, inside, f'video track {slot + 1}')
 
 
@@ -2268,96 +2494,161 @@ def check_join_hdr(sources, movies):
 # as the file's own for each video track slot, and whether remux must not write any (the parts differ, or a part's
 # details change during it). Parts whose containers state different details are refused: the joined file could state
 # only one set, and the first clip's would be written for all of them.
+# Inputs: parts (clip paths), movies (their probe results), report (shows a message). Returns (writes, skip) as
+# described above.
 def join_hdr(parts, movies, report):
+    # writes: details to write per video slot; skip: True when none may be written.
     writes, skip = {}, False
+    # Look at each stream position of the first clip.
     for slot, track in enumerate(movies[0]['streams']):
+        # Only HEVC or H.264 video can carry HDR10 messages.
         if not is_motion_video(track) or track.get('codec_name') not in {'hevc', 'h264'}:
+            # Skip other tracks.
             continue
+        # Per clip: what the tags say, what the video says inside, and which clips change during playback.
         held, inside, changing = [], [], []
+        # Go through the clips with numbers from 1.
         for number, (part, movie) in enumerate(zip(parts, movies), 1):
+            # This clip's stream at the same position.
             stream = movie['streams'][slot]
+            # What its container states.
             held.append(hdr_key(item for item in stream.get('side_data_list', [])
                                 if item.get('side_data_type') in HDR_STREAM_ITEMS))
+            # What its first picture states inside the video.
             found = in_stream_hdr(part, stream)
+            # Store it as comparable values.
             inside.append(hdr_key(found))
+            # Only when the video states details, read all SEI units to see whether they change; more than one set means
+            # a change.
             if found and hdr_changes(stream_hdr_sets(part, stream)) > 1:
+                # Remember which clip changes.
                 changing.append(number)
+        # Words for messages, like 'video track 1'.
         label = f'video track {slot + 1}'
+        # Refuse if the container details disagree.
         refuse_conflicting_hdr(held, inside, label)
+        # If any clip's details change during the clip, no single set can be written.
         if changing:
+            # Tell the user why nothing is written.
             report(f'The HDR10 details inside the {label} of clip {changing[0]} change during the clip, so none is '
                    'written as the file\'s own. The video keeps its own.')
+            # Remember to write none.
             skip = True
+        # If the in-video details differ between clips, no single set is right.
         elif any(other != inside[0] for other in inside[1:]):
+            # Numbers of the clips that differ from clip 1.
             differing = [number for number, other in enumerate(inside, 1) if other != inside[0]]
+            # Tell the user which clip differs.
             report(f'Clip 1 and clip {differing[0]} state different HDR10 details inside their {label}, so none is '
                    'written as the file\'s own. The video of each clip keeps its own.')
+            # Remember to write none.
             skip = True
+        # If all clips agree and state something, use the first clip's details for the joined file.
         elif inside[0]:
+            # Store them for this video slot.
             writes[slot] = in_stream_hdr(parts[0], movies[0]['streams'][slot])
+    # Hand back the details to write and whether to skip.
     return writes, skip
 
 
 # Items as comparable values: {kind: the values it states, as text}. Mastering values are rounded to the steps the
 # standard states them in, since MKV stores them as decimals and MP4 as whole steps.
+# Input: iterable of ffprobe side data items. Output: {kind: tuple of value texts}, so two sets can be compared with ==.
 def hdr_key(items):
+    # For each item make a tuple of its required values, each rounded by comparable_side_data and turned to text.
     return {item['side_data_type']: tuple(str(comparable_side_data(item, True).get(name))
+                                          # The value names come from the HDR_ITEM_VALUES table for that kind.
                                           for name in HDR_ITEM_VALUES[item['side_data_type']])
             for item in items}
 
 
 # Write the details found in a join's video as the MKV's own, and check them (#193).
+# Inputs: output path, writes ({slot: items}), movies (probe results), report. Raises RuntimeError if what was written
+# differs.
+# MKVToolNix (mkvpropedit) edits the file in place. Reference: https://mkvtoolnix.download/doc/mkvpropedit.html
 def write_join_mkv_hdr(output, writes, movies, report):
+    # Without mkvpropedit nothing can be written.
     if not mkv_tool_path('mkvpropedit'):
+        # Say so; the video itself keeps its own details.
         report('MKVToolNix is not installed, so the HDR10 details found inside the video are not written as the '
                'file\'s own. The video itself is unchanged.')
+        # Stop: this is not an error.
         return
+    # The first clip's streams, used to number the video tracks.
     first = movies[0]['streams']
+    # For each slot, its position among the video tracks (count the earlier motion videos, then add 1 because
+    # mkvpropedit counts from 1).
     ranks = {slot: sum(1 for earlier in first[:slot] if is_motion_video(earlier)) + 1 for slot in writes}
+    # Write the details, keyed by that video position.
     write_mkv_hdr(output, {ranks[slot]: items for slot, items in writes.items()}, report)
+    # Read the written file back; keep video tracks that are not attached pictures (cover art).
     written = [stream for stream in probe(output)['streams'] if stream['codec_type'] == 'video'
                and not is_attached(stream)]
+    # For every slot written.
     for slot, items in writes.items():
+        # What the file now states for that track, as comparable values.
         held = hdr_key(item for item in written[ranks[slot] - 1].get('side_data_list', [])
                        if item.get('side_data_type') in HDR_STREAM_ITEMS)
+        # Any kind whose stored values differ from what was meant to be written is a failure.
         if any(held.get(kind) != value for kind, value in hdr_key(items).items()):
+            # Fail so the join is not saved with wrong details.
             raise RuntimeError('The HDR10 details written into the joined MKV are not what was written. Nothing was '
                                'saved.')
 
 
+# Formats a number as short decimal text: six places, trailing zeros and a dot removed, but at least '0'.
 def decimal(value):
+    # Fraction gives an exact value first so text like '0.680' is not affected by binary floats.
     return f'{float(Fraction(value)):.6f}'.rstrip('0').rstrip('.') or '0'
 
 
 # Write those messages as the container's own HDR10 metadata in an MKV: {position among the video tracks: items}.
+# Runs mkvpropedit once per video track and reports what was written. Raises if mkvpropedit fails (run raises).
+# Matroska colour element names: https://www.matroska.org/technical/elements.html
 def write_mkv_hdr(path, writes, report):
+    # Process the video positions in order.
     for position, items in sorted(writes.items()):
+        # The list of mkvpropedit settings for this track.
         edits = []
+        # One item at a time.
         for item in items:
+            # The mastering display item holds colours and brightness.
             if item['side_data_type'] == 'Mastering display metadata':
+                # The red, green and blue corners of the colour triangle.
                 for colour, name in (('red', 'red'), ('green', 'green'), ('blue', 'blue')):
+                    # Matroska names these chromaticity-coordinates-<colour>-x/y; values written as short decimals.
                     edits += [f'chromaticity-coordinates-{name}-x={decimal(item[f"{colour}_x"])}',
                               f'chromaticity-coordinates-{name}-y={decimal(item[f"{colour}_y"])}']
+                # The white point and the brightest/darkest luminance.
                 edits += [f'white-coordinates-x={decimal(item["white_point_x"])}',
                           f'white-coordinates-y={decimal(item["white_point_y"])}',
                           f'max-luminance={decimal(item["max_luminance"])}',
                           f'min-luminance={decimal(item["min_luminance"])}']
+            # Otherwise it is the content light level item.
             else:
+                # Write max content light (MaxCLL) and max frame average light (MaxFALL) as whole numbers.
                 edits += [f'max-content-light={int(item["max_content"])}', f'max-frame-light={int(item["max_average"])}']
+        # Run mkvpropedit on the track (v1 is the first video track) with one --set for each setting.
         run(tool('mkvpropedit'), str(path), '--edit', f'track:v{position}',
             *[part for edit in edits for part in ('--set', edit)])
+    # Tell the user how many video tracks got details.
     report(f'Wrote the HDR10 details found inside {len(writes)} video track(s) as the file\'s own.')
 
 
 # The start time code a track states, such as 01:02:03:04, whatever the capitals of its tag.
+# Input: one ffprobe stream. Output: the time code text, or None.
 def timecode_of(stream):
+    # Search the tags case-insensitively and return the first match, else None.
     return next((value for key, value in stream.get('tags', {}).items() if key.lower() == 'timecode'), None)
 
 
 # QuickTime time code tracks whose time code the video track also states as its tag. Only those can be left out
 # of the copy without losing the time code.
+# Output: set of stream indexes of such time code tracks (codec tag 'tmcd').
 def timecode_track_indices(movie):
+    # The time codes stated by video tracks (None removed by subtracting {None}).
     stated = {timecode_of(stream) for stream in movie['streams'] if stream['codec_type'] == 'video'} - {None}
+    # Time code (tmcd) data tracks whose time code is also stated by a video track.
     return {stream['index'] for stream in movie['streams']
             if stream['codec_type'] == 'data' and stream.get('codec_tag_string') == 'tmcd'
             and timecode_of(stream) in stated}
@@ -2366,51 +2657,92 @@ def timecode_track_indices(movie):
 # What a time code track states besides the time code, the language and the handler's name. The reel name is carried
 # (MOV writes it into the track again, MKV keeps it as a tag of the video; MP4 has no place for it); any other tag
 # is named as a loss (D-032, #177 point 3).
+# Tag names (lower case) that are expected on a time code track; anything else is named as a loss.
 TIMECODE_PLAIN_TAGS = {'timecode', 'language', 'handler_name', 'reel_name'}
 
 
+# Gives {video track index: reel name}. The reel name is the tape or reel label stored on the time code track.
 def timecode_reels(movie):
+    # Start with none.
     """{video track index: reel name} from the time code tracks that go back to the video."""
+    # Look at each track.
     reels = {}
+    # Only time code tracks that point back to a video track.
     for stream in movie['streams']:
+        # Read the reel_name tag, ignoring the capitals of the tag key.
         if stream['index'] in timecode_track_indices(movie):
             reel = {key.lower(): value for key, value in stream.get('tags', {}).items()}.get('reel_name')
+            # Find the video track that states the same time code.
             for video in movie['streams']:
+                # Only when a reel name exists and the time codes match.
                 if reel and video['codec_type'] == 'video' and timecode_of(video) == timecode_of(stream):
+                    # Keep the first reel name given for a video track (setdefault does not overwrite).
                     reels.setdefault(video['index'], reel)
+    # Hand back the table.
     return reels
 
 
+# Gives the names of time code details that cannot be kept in the target format (extension); used for the
+# agree-to-losses question.
 def timecode_losses(movie, extension):
+    # Start with none.
     lost = []
+    # Look at each track.
     for stream in movie['streams']:
+        # Only time code tracks that can be left out.
         if stream['index'] not in timecode_track_indices(movie):
+            # Not one of those; skip.
             continue
+        # Lower-case this track's tags for comparison.
         tags = {key.lower(): value for key, value in stream.get('tags', {}).items()}
+        # Any other tag on the time code track (not in TIMECODE_PLAIN_TAGS) cannot be kept, so name each one as a loss,
+        # sorted for a steady message.
         lost += [f'time code track {stream["index"] + 1}: {key}' for key in sorted(tags.keys() - TIMECODE_PLAIN_TAGS)]
+        # MP4 has no place for a reel name (MOV and MKV do, see TIMECODE_PLAIN_TAGS), so a reel name is a loss only for
+        # .mp4.
         if extension == '.mp4' and tags.get('reel_name'):
+            # Name the reel name so the user sees exactly what is given up.
             lost.append(f'time code track {stream["index"] + 1}: reel name ({tags["reel_name"]})')
+    # Return the list of losses (empty means none).
     return lost
 
 
 # The SEI messages and parameter sets of one video track, read with FFmpeg.
+# Input: file path and one ffprobe video stream. Output: whatever inventory.unit_digests returns (a pair of sets,
+# written first, then parameter sets).
 def video_units(path, stream):
+    # Delegates to the inventory module; run_bytes/run/tool('ffmpeg') are passed in so that module has no import cycle
+    # with this file.
     return inventory.unit_digests(run_bytes, run, tool('ffmpeg'), path, stream['index'], stream['codec_name'])
 
 
 # What the written file no longer holds of the source's tracks, in words (metadata-and-formats E.1 step 1, #70,
 # #96). `pairs` are (source stream, written stream) for the tracks that were copied, not converted. The caller puts
 # the answer through `agree_to_losses`, so that nothing is lost without the user agreeing (D-032).
+# Inputs: source/output paths, pairs of (source stream, written stream), before/after ffprobe results, names (also
+# compare track names), skip_units (stream indexes whose
+# SEI units are not compared) and extra_sets (parameter sets held in other MP4/MOV sample descriptions, by stream
+# index). Returns a list of loss texts.
 def inventory_check(source, output, pairs, before, after, names=False, skip_units=(), extra_sets=None):
+    # Number each pair as the user counts tracks (stream index + 1).
     numbered = [(old, new, old['index'] + 1) for old, new in pairs]
+    # Ask the inventory module what tags, flags and the like differ; user_tags is passed only when track names should be
+    # compared too.
     lost = inventory.losses(numbered, before, after, user_tags if names else None)
+    # Now check the video bitstream details, track by track.
     for old, new, number in numbered:
+        # Only video tracks of a codec the inventory module can read units for, and not those the caller excluded.
         if (old.get('codec_type') == 'video' and old.get('codec_name') in inventory.UNIT_TYPES
                 and old['index'] not in skip_units):
+            # Read the SEI messages and parameter sets that the written file's video track holds.
             written = video_units(output, new)
+            # When the copy keeps other picture descriptions in other places, add those parameter sets too.
             if extra_sets and old['index'] in extra_sets:
+                # Union (|) of the sets: parameter sets are the second item of the pair.
                 written = (written[0], written[1] | extra_sets[old['index']])
+            # Add one loss line for each unit the source had and the written file lacks.
             lost += [f'video track {number}: {item}' for item in inventory.unit_losses(video_units(source, old), written)]
+    # Return every loss found.
     return lost
 
 
@@ -2422,180 +2754,338 @@ def inventory_check(source, output, pairs, before, after, names=False, skip_unit
 # part and part_movie, when given, are the first clip as it was joined (its cut section, or the clip itself): its
 # parameter sets are read from there instead of from the whole source, which is the same packets as were copied but
 # a far smaller read (#188).
+# Inputs: source (first clip path), first (its probe result), output (the joined file), part/part_movie (the first clip
+# as it was joined, if cut).
+# Returns a list of loss texts; empty means nothing was lost. The caller asks the user to agree (D-032). Raises nothing
+# itself.
 def join_inventory_check(source, first, output, part=None, part_movie=None):
+    # Probe the joined file.
     after = probe(output)
+    # Motion video tracks of the first clip (attached pictures such as cover art are not video tracks to compare).
     old = [s for s in first['streams'] if s['codec_type'] == 'video' and not is_attached(s)]
+    # The same kind of tracks in the joined file.
     new = [s for s in after['streams'] if s['codec_type'] == 'video' and not is_attached(s)]
+    # A different number of video tracks is itself the loss.
     if len(old) != len(new):
+        # Say it in one line and stop; nothing else can be compared.
         return [f'{len(old)} video track(s) of the first clip became {len(new)} in the joined file']
+    # Compare the tags and flags of each video track pair; the number is the track as the user counts it.
     lost = inventory.losses([(a, b, a['index'] + 1) for a, b in zip(old, new)], first, after)
+    # If the cut part is known use its video tracks instead (a far smaller read), else None. The backslash continues the
+    # statement.
     held = [s for s in part_movie['streams'] if s['codec_type'] == 'video' and not is_attached(s)] \
         if part is not None and part_movie is not None else None
+    # If the part has a different number of video tracks, ignore the part and fall back to the whole source.
     if held is not None and len(held) != len(old):
+        # Both set to None so the source is read instead.
         held, part = None, None
+    # Look at each video track pair; position is the index in the lists.
     for position, (a, b) in enumerate(zip(old, new)):
+        # Only codecs whose parameter sets the inventory module can read.
         if a.get('codec_name') in inventory.UNIT_TYPES:
+            # wanted is read from the part (or the source) and found from the output: (SEI units, parameter sets) each.
             wanted, found = (video_units(part, held[position]) if held is not None else video_units(source, a),
                              video_units(output, b))
+            # Add a loss for every parameter set the first clip's video had and the join lacks (SEI messages are not
+            # compared, see above).
             lost += [f'video track {a["index"] + 1}: {item}'
                      for item in inventory.unit_losses((found[0], wanted[1]), found)]
+    # Return every loss found.
     return lost
 
 
 # Every packet's time and length, in the stream's own clock, for the listed streams (None when unstated).
+# Inputs: file path and a list of stream indexes. Output: {stream index: [(time, length), ...]} in stream timebase
+# ticks, None where ffprobe says nothing.
+# Raises when ffprobe fails (run raises). +genpts asks ffprobe to make up missing times, so the table lines up with what
+# a player would see.
 def packet_clock(path, indexes):
+    # One ffprobe call for the whole file, printing stream_index, pts and duration for every packet as
+    # 'key=value|key=value' lines.
     text = run(tool('ffprobe'), '-v', 'error', '-fflags', '+genpts', '-show_packets', '-show_entries',
                'packet=stream_index,pts,duration', '-of', 'compact=p=0', str(path))
+    # One empty list per wanted stream.
     found = {index: [] for index in indexes}
+    # Read each output line.
     for line in text.splitlines():
+        # Split 'a=b|c=d' into a dict (split at the first '=' only).
         fields = dict(piece.split('=', 1) for piece in line.split('|') if '=' in piece)
+        # Only keep packets of the wanted streams; a missing stream_index becomes -1 and never matches.
         if int(fields.get('stream_index', -1)) in found:
+            # A small function: text to integer, or None for empty or non-numeric text (such as N/A); lstrip('-') allows
+            # negative numbers.
             number = lambda value: int(value) if value and value.lstrip('-').isdigit() else None
+            # Append (time, length) for this packet to its stream's list.
             found[int(fields['stream_index'])].append((number(fields.get('pts')), number(fields.get('duration'))))
+    # Return the table.
     return found
 
 
 # Sound tracks of a program stream whose frames share a time, with the repaired times that were predicted (C.2).
+# Inputs: source path, before (probe result), tracks (the tracks being copied), report. Output: {stream index: predicted
+# repair} (empty if none).
+# Only MPEG program streams with fixed-size sound frames can be repaired; each skipped track is reported rather than
+# failing.
 def plan_timing_repairs(source, before, tracks, report):
+    # Only a program stream needs this repair.
     if not plain_copy.is_program_stream(before):
+        # Nothing to repair for other file types.
         return {}
+    # Sound tracks of a codec whose frames are all the same length.
     candidates = [track for track in tracks if track['codec_type'] == 'audio'
                   and track.get('codec_name') in plain_copy.FIXED_FRAME_SOUND]
+    # Read every packet time for those tracks once; repairs starts empty.
     clock, repairs = packet_clock(source, [track['index'] for track in candidates]), {}
+    # Check each candidate track.
     for track in candidates:
+        # plain_copy.timing_repair raises ValueError when it cannot prove the slip is a simple one.
         try:
+            # Ask for the predicted corrected times.
             predicted = plain_copy.timing_repair(clock[track['index']])
+        # Catch the refusal to read its message.
         except ValueError as problem:
+            # This message is the one for frames with no time at all.
             if str(problem) == 'a frame has no time':
+                # Tell the user the times are copied as they are.
                 report(f'Sound track {track["index"] + 1} has a frame with no time of its own, so its times could not be '
                        'checked against the frame grid. Its times are copied as they are.')
+            # Any other reason: frames share a time but this is not provably a simple slip.
             else:
+                # Report the reason too.
                 report(f'Sound track {track["index"] + 1} has frames that share a time, and that could not be proved '
                        f'to be a slip in the file ({problem}). Its times are copied as they are.')
+            # Skip this track and go on to the next.
             continue
+        # A prediction exists: record it and say what will be done.
         if predicted:
+            # Store the predicted times for this stream.
             repairs[track['index']] = predicted
+            # Tell the user how many frames are corrected; the sound data is not changed.
             report(f'Sound track {track["index"] + 1}: {len(predicted[1])} frame(s) shared the time of the next '
                    'one. Their times are corrected to the frame grid; the sound data is not changed.')
+    # Return the table of repairs.
     return repairs
 
 
 # The written sound must follow the predicted times (up to the output clock's rounding, 1.5 ms).
+# Inputs: partial (written file), pairs of (source stream, written stream), repairs from plan_timing_repairs. Raises
+# RuntimeError on a mismatch.
+# Check the written file's packet times match the predictions.
 def check_timing_repairs(partial, pairs, repairs):
+    # Look at each copied track.
     for old, new in pairs:
+        # Only tracks that had a repair planned.
         if old['index'] not in repairs:
+            # Skip the rest.
             continue
+        # ffprobe lists the written track's packet times, one per line, as plain numbers (csv=p=0).
         text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(new['index']), '-show_entries',
                    'packet=pts_time', '-of', 'csv=p=0', str(partial))
+        # Exact times as Fractions (no rounding error).
         written = [Fraction(line) for line in text.split()]
+        # The predicted times; item [0] of the pair is the list of times, in transport clock ticks.
         predicted = repairs[old['index']][0]
+        # The number of frames must be the same.
         if len(written) != len(predicted):
+            # Stop with a message naming the track and both counts.
             raise RuntimeError(f'Sound track {old["index"] + 1} has {len(written)} frames instead of {len(predicted)}.')
+        # Compare each frame's time with the prediction.
         for number, (got, wanted) in enumerate(zip(written, predicted)):
+            # The offset from the first frame must match the predicted one (ticks divided by the transport clock (90000
+            # ticks per second)) within 3/2000 s = 1.5 ms.
             if abs((got - written[0]) - Fraction(wanted - predicted[0], plain_copy.TRANSPORT_CLOCK)) > Fraction(3, 2000):
+                # A mismatch means the repair was not written as planned.
                 raise RuntimeError(f'Sound track {old["index"] + 1}: frame {number + 1} is not at its predicted time.')
 
 
 # Copy a transport stream as received. FFmpeg flags damaged packets but still delivers them, so its messages are
 # read instead of stopping at the first one: the damage is reported, and any other error still stops the copy.
+# Inputs: command (the ffmpeg command list) and report. Raises through command_failure for any error that is not just a
+# damaged packet.
 def copy_damaged(command, report):
+    # Run to completion, capturing output as text (capture_output=True gathers stdout and stderr; text=True decodes
+    # them).
     result = subprocess.run(command, capture_output=True, text=True)
+    # Split the error text into messages about damage (kept going) and messages that stop the copy.
     damaged, stopping = plain_copy.read_messages(result.stderr)
+    # A failing status or a stopping message is a real error.
     if result.returncode or stopping:
+        # Raise an error with the stopping messages, or the whole error text if there were none.
         raise command_failure(command[0], result.returncode, '\n'.join(stopping) or result.stderr)
+    # If only damage was seen the file was still made.
     if damaged:
+        # Tell the user which damage was found.
         report(plain_copy.say_damage(damaged))
 
 
 # How the recordings of a spliced transport stream differ in what a join needs to be equal (picture shape, tracks).
+# Inputs: first and other (probe results of two recordings), allow_shape (accept a different picture shape). Returns a
+# list of difference texts (empty = equal).
+# plain_copy.media_tracks keeps only the picture, sound and subtitle tracks, so data tracks do not count.
 def part_differences(first, other, allow_shape=False):
+    # The tracks of each recording.
     old, new = plain_copy.media_tracks(first), plain_copy.media_tracks(other)
+    # Compare the kinds and codec names in order.
     if [(t['codec_type'], t.get('codec_name')) for t in old] != [(t['codec_type'], t.get('codec_name')) for t in new]:
+        # If they differ, return one message naming both lists of codecs.
         return ['the tracks differ: ' + ', '.join(t.get('codec_name', '?') for t in old) + ' then '
                 + ', '.join(t.get('codec_name', '?') for t in new)]
+    # Differences found track by track.
     found = []
+    # Compare the tracks pair by pair, numbered from 1.
     for number, (a, b) in enumerate(zip(old, new), 1):
+        # Fields that make two recordings joinable: for video with allow_shape only the scan type; otherwise also size
+        # and aspect shapes.
         fields = (('field_order',) if allow_shape else
                   ('width', 'height', 'sample_aspect_ratio', 'display_aspect_ratio', 'field_order')) \
             if a['codec_type'] == 'video' else ('sample_rate', 'channels')
+        # Add a text for every field that differs.
         found += [f'track {number} {field.replace("_", " ")} {a.get(field)} then {b.get(field)}'
                   for field in fields if a.get(field) != b.get(field)]
+    # Return the differences.
     return found
 
 
 # The programmes (channels) of a transport stream: [{'number', 'name', 'tags', 'streams'}], in file order.
+# Inputs: file path. Output: list of {'number', 'name', 'tags', 'streams' (stream indexes)} in file order. Raises if
+# ffprobe fails.
+# ffprobe -show_programs lists a transport stream's channels: https://ffmpeg.org/ffprobe.html
 def programme_list(path):
+    # Ask ffprobe for the programs as JSON and decode it.
     data = json.loads(run(tool('ffprobe'), '-v', 'error', '-show_programs', '-of', 'json', str(path)))
+    # The result list.
     found = []
+    # Number from 1 as a fallback when the stream does not give program_num.
     for position, item in enumerate(data.get('programs', []), 1):
+        # Tags may be missing or None, so use an empty dict.
         tags = item.get('tags') or {}
+        # One dict per programme; the number prefers the stream's own program_num.
         found.append({'number': item.get('program_num', position), 'tags': tags,
+                      # The channel name comes from the service_name tag, else a made-up 'Programme N'.
                       'name': tags.get('service_name') or f'Programme {item.get("program_num", position)}',
+                      # The stream indexes that belong to this programme.
                       'streams': [stream['index'] for stream in item.get('streams', [])]})
+    # Return the list.
     return found
 
 
 # The programmes of a transport stream that hold at least one picture or sound track. A recorder may keep the whole
 # multiplex's programme list, with programmes whose tracks were never recorded (#178 S1).
+# Inputs: path and movie (its probe result). Output: the programmes that hold at least one video or audio track.
 def usable_programmes(path, movie):
+    # Map stream index to kind of track.
     kinds = {stream['index']: stream['codec_type'] for stream in movie['streams']}
+    # Keep a programme if any of its streams is audio or video (a recorder may keep programmes whose tracks were never
+    # recorded, #178).
     return [item for item in programme_list(path) if any(kinds.get(index) in ('audio', 'video')
                                                          for index in item['streams'])]
 
 
 # The programme number of a transport stream that holds exactly one programme with tracks, else None.
+# Returns the number of the only usable programme, or None if there are none, several, or the listing fails.
 def only_programme_number(path, movie):
+    # Reading may fail on a broken file; treat that as no answer rather than an error.
     try:
+        # The programmes that hold tracks.
         listing = usable_programmes(path, movie)
+    # Any of these errors means we cannot tell, so give None.
     except (OSError, RuntimeError, ValueError, KeyError):
+        # No answer.
         return None
+    # Exactly one programme whose number is a whole number gives that number; otherwise None.
     return listing[0]['number'] if len(listing) == 1 and isinstance(listing[0]['number'], int) else None
 
 
 # Every programme of a file that holds several, each into its own file (E.1 step 9, F19). The first one chosen is
 # written to the destination itself, the others beside it as "name - programme name". Every file is made and checked
 # in a staging folder first and put in place at the end, so a failure leaves none of them (#178 S1).
+# Inputs: source, destination, report, listing (all programmes), chosen (the ones to save), options (passed to
+# copy_plain, see below).
+# Returns a plain-English message listing the files saved. Raises RuntimeError if a name is taken or too long, or if a
+# copy fails.
+# Side effects: staging folder, files published beside the destination; on any failure the files already published are
+# removed.
 def copy_programmes(source, destination, report, listing, chosen, **options):
+    # The file extension is used again for every extra file.
     suffix = destination.suffix
+    # The path each programme will be saved to.
     targets = []
+    # Go through the chosen programmes in order.
     for position, item in enumerate(chosen):
+        # The first one goes to the destination itself.
         if position == 0:
+            # Use the destination unchanged.
             targets.append(destination)
+            # Next programme.
             continue
+        # The channel name becomes part of a file name, so replace characters that cannot be in one (/ : \) with '-' and
+        # fall back to 'Programme N'.
         safe = re.sub(r'[/:\\]', '-', item['name']).strip() or f'Programme {item["number"]}'
+        # Other programmes go beside the destination as 'name - programme name'.
         targets.append(destination.with_name(f'{destination.stem} - {safe}{suffix}'))
+    # Targets that already exist (lexists also sees broken links), so nothing is overwritten.
     taken = [target for target in targets if os.path.lexists(target)]
     # A disk that ignores capitals, and names longer than a file name may be, would make two files one, or fail late.
+    # A disk that ignores capitals, and names longer than a file name may be, would make two files one, or fail late.
+    # casefold() is the strong lower-casing for comparing names; if two targets share a name ignoring capitals, refuse.
     if taken or len({target.name.casefold() for target in targets}) != len(targets):
+        # Tell the user which names clash.
         raise RuntimeError('An output for one of the programmes already exists or would share a name: '
                            + ', '.join(path.name for path in taken or targets) + '. Choose a new name.')
+    # Most file systems limit a file name to 255 bytes (not characters), so count the encoded bytes.
     if any(len(target.name.encode()) > 255 for target in targets):
+        # Refuse with an actionable message.
         raise RuntimeError('A channel name makes a file name that is too long. Choose a shorter name for the file.')
+    # Tell the user that several files will be written, with each programme's name and target.
     report(f'This file holds {len(listing)} programmes. Each chosen programme is saved as its own file, with only '
            'its own tracks and its own channel name: ' + ', '.join(f'{item["name"]} to {target.name}'
                                                                      for item, target in zip(chosen, targets)) + '.')
+    # Files already placed, to remove again on failure.
     published = []
+    # Take the data_sidecar option out of the options (default True): it is handled here, not per programme.
     keep = options.pop('data_sidecar', True)
+    # Staging folder next to the destination, removed automatically afterwards.
     with job_control.staging('.meedya-programmes-', destination.parent) as folder:
+        # One staging file name per chosen programme.
         staged = [Path(folder, f'{number}{suffix}') for number in range(len(chosen))]
         # The data the copies cannot hold is kept once, from the whole recording, beside the first file (#181).
+        # Write it into the staging folder; keep_data_sidecar returns (staged file, final name, optional count of bytes
+        # that did not fit) or None.
         side = keep_data_sidecar(source, destination, probe(source), keep, report, folder)
+        # Make each programme's file in turn.
         for number, (item, stage) in enumerate(zip(chosen, staged), 1):
+            # Tell the user which programme is being made.
             report(f'Programme {number} of {len(chosen)}: {item["name"]}…')
+            # Copy only this programme's tracks (only=item); splice off and no sidecar here since it is done once above.
             copy_plain(source, stage, report, splice=False, only=item, data_sidecar=None, **options)
+        # Everything is made; now move the files into place.
         try:
+            # Block stop requests while moving files so none is half placed.
             with job_control.unstoppable():
+                # Place each file at its target.
                 for stage, target in zip(staged, targets):
+                    # Publish the file atomically.
                     library.publish_file(stage, target)
+                    # Remember it so it can be undone.
                     published.append(target)
+                # Also publish the data sidecar if there is one.
                 if side and side[0]:
+                    # Place the sidecar at its final path.
                     library.publish_file(side[0], side[1])
+                    # Remember it so it can be undone.
                     published.append(side[1])
+        # BaseException also catches Ctrl-C and exits; this is intentional so partial results are always undone.
         except BaseException:
+            # Undo what was placed.
             for target in published:
+                # Delete the file.
                 target.unlink()
+            # Re-raise the original error unchanged.
             raise
+    # Fail (after the files are saved) if bytes of the recording did not fit the packet layout, so the original is not
+    # trashed (#183).
     refuse_incomplete_sidecar(side)
+    # Message for the user: how many files and where.
     return (f'Saved and verified {len(chosen)} programme(s).\n' + '\n'.join(str(target) for target in targets)
             + (f'\nData the files cannot hold is kept in {side[1]}' if side else ''))
 
@@ -2605,240 +3095,443 @@ def copy_programmes(source, destination, report, listing, chosen, **options):
 # the one the job's choice names, 'longest' by default, with a notice naming where the other is shown.
 # How shapes are read from a file: a television or program stream already shows them picture by picture; an MKV, MP4
 # or MOV shows the container's one value, so its video is read as a raw stream (#215). None where that is not needed.
+# Inputs: movie (probe result), track (one video stream). Output: None when shapes are read picture by picture
+# (transport or program streams), else (ffmpeg path, codec name) so the video is read raw.
+# Only for codecs the picture_shapes module understands.
 def raw_shape_read(movie, track):
+    # Transport and program streams show every picture's shape anywhere, so the raw read is not needed.
     if plain_copy.is_transport_stream(movie) or plain_copy.is_program_stream(movie):
+        # Not needed.
         return None
+    # Else return the tool and codec name to read the raw video stream, but only for supported codecs (#215).
     return (tool('ffmpeg'), track['codec_name']) if track.get('codec_name') in picture_shapes.CODECS else None
 
 
+# Counts picture descriptions (sample entries) in the video tracks of an MP4 or MOV by reading the file's own atoms.
+# Returns the largest count when any video track holds more than one, else None (also None when the file cannot be
+# read). Never raises: failures are logged.
+# Atom reference: https://developer.apple.com/documentation/quicktime-file-format/sample_table_atom
 def picture_descriptions_in(path):
     """The most picture descriptions that any video track of an MP4 or MOV holds, or None when it holds one each (or
     they cannot be counted)."""
+    # Read errors are handled by the broad except below.
     try:
+        # Open the file for reading raw bytes.
         with open(path, 'rb') as file:
+            # Read the movie atom (moov) from the file; only its children are needed.
             _, _, movie = library.mp4_movie_index(file)
+        # Counts of descriptions, one for each video track that holds several.
         found = []
+        # Count the 'trak' (track) atoms in the movie, then look at each by number.
         for number in range(sum(1 for kind, _ in movie if kind == b'trak')):
+            # Find the track's atom list by its number.
             _, track = picture_shapes._track_of(movie, number)
+            # Find the media handler (hdlr) in the track's media atom; bytes 8 to 12 hold the handler type, e.g. b'vide'
+            # for video.
             handler = dict(library.atoms(dict(track)[b'mdia'])).get(b'hdlr', b'')
+            # Skip tracks that are not video.
             if handler[8:12] != b'vide':
+                # Next track.
                 continue
+            # Read the sample table's fourth value, the list of sample descriptions (stsd entries).
             entries = picture_shapes.sample_table(picture_shapes._tables(track)[1])[3]
+            # More than one description means the picture shape or settings change inside the track.
             if len(entries) > 1:
+                # Remember the count.
                 found.append(len(entries))
+    # Any problem reading means the answer is 'cannot tell'.
     except Exception:
+        # Log it with the stack for the maintainer (LOG is the module's logger).
         LOG.info('Picture descriptions of %s could not be counted.', path, exc_info=True)
+        # No answer.
         return None
+    # Largest count seen, or None if no track qualified.
     return max(found) if found else None
 
 
+# Returns a note for the user when the file holds several picture descriptions, or None.
 def several_descriptions_note(path):
+    # The count (or None).
     found = picture_descriptions_in(path)
+    # Nothing to say if there is one description per video track.
     if not found:
+        # No note.
         return None
+    # Message explaining the risk and what to check.
     return (f'This file holds {found} picture descriptions, one for each shape of its picture. Saving it again can '
             'lose what tells them apart (each one\'s picture shape or setup data), so check the new file in a player '
             'that follows them. The pictures themselves are unchanged. Keep the original file if you need each shape.')
 
 
+# Raises ValueError (message for the user) when found is truthy: the file holds several picture descriptions and the
+# output is MP4 or MOV (#215; D-110).
 def refuse_several_descriptions(name, found, extension):
     """MP4 and MOV output of a file whose video holds several picture descriptions (R19-A S3). FFmpeg
     writes the first description only, and Apple players then show every picture in the LAST shape, yet the file
     reads as saved and checked. Refused until each description is carried across (#215; D-110)."""
+    # Only refuse when descriptions were counted.
     if found:
+        # Message names the file, the count, and the safe options (MKV or keeping the original).
         raise ValueError(f'{name} holds {found} picture shapes as separate descriptions. Saving it again as '
                          f'{extension[1:].upper()} would show every part in the last shape. Save it as MKV, or keep the '
                          'original file.')
 
 
+# Inputs: source, partial (the file being written), extension, tracks, before (source probe), choice (which shape MKV
+# should declare), report, stage (staging folder).
+# Returns {source stream index: parameter sets held in other descriptions} so the loss check can account for them.
+# Raises RuntimeError if a shape change cannot be kept in MP4 or MOV.
+# Decision/issue references in this function: #215, D-049, D-087 (see the comment block above raw_shape_read).
 def keep_picture_shapes(source, partial, extension, tracks, before, choice, report, stage):
     # The parameter sets that MP4 and MOV now hold in the other sample descriptions, by source track, for the check
     # that the copy lost none (FFmpeg shows only the first description).
+    # Parameter sets to hand to the later loss check.
     extra = {}
+    # Look up the ffprobe path once.
     ffprobe = tool('ffprobe')
+    # Total length: start time plus duration, as exact fractions (a missing value counts as 0).
     duration = Fraction(before['format'].get('start_time') or 0) + Fraction(before['format'].get('duration') or 0)
+    # Real video tracks, with their positions in the written file; attached pictures (covers) are not video here.
     videos = [(position, track) for position, track in enumerate(tracks)
               if track['codec_type'] == 'video' and not is_attached(track)]
+    # Process each video track; 'number' counts them from 0 among videos.
     for number, (position, track) in enumerate(videos):
+        # How to read raw video for this track, or None.
         raw = raw_shape_read(before, track)
+        # Reading shapes may fail for odd files.
         try:
+            # Find runs of pictures that share a shape over the track's length.
             runs = picture_shapes.runs_of(ffprobe, source, track['index'], duration, raw=raw)
+        # On failure of the read:
         except RuntimeError:
+            # If no raw read was in use there is no fallback.
             if raw is None:
+                # Re-raise the error.
                 raise
             # A file whose container and video do not list the same key pictures (for example one that hides pictures
             # with an edit list) cannot have its shapes placed this way; it is saved as before (#215).
+            # Log the detail for the maintainer.
             LOG.info('Picture shapes of video track %s could not be read from its video.', number + 1, exc_info=True)
+            # Tell the user shapes could not be placed and that the track is saved as before.
             report(f'Video track {number + 1}: where its picture shape changes (if it does) could not be placed, because '
                    'its video and its file do not list the same key pictures. It is saved as before, so any change of '
                    'shape inside it is not carried across as separate descriptions.')
+            # Go to the next video track.
             continue
+        # Collapse the runs to the distinct shapes.
         shapes = picture_shapes.distinct(runs)
+        # Fewer than two shapes means nothing changes.
         if len(shapes) < 2:
+            # Next track.
             continue
+        # Text used in messages.
         label = f'Video track {number + 1}'
+        # If any shape is missing its pixel aspect ratio (index 2) the change cannot be kept.
         if any(shape['shape'][2] is None for shape in shapes):
+            # Tell the user.
             report(f'{label} changes picture shape, but the file does not say what its pixels are shaped like in '
                    'every part, so the change is not kept.')
+            # Next track.
             continue
+        # Tell the user which shapes occur and when.
         report(f'{label} changes picture shape: ' + '; '.join(
             f'{picture_shapes.name_shape(shape["shape"])} at {picture_shapes.times(shape["runs"], shape["shape"])}'
             for shape in shapes) + '.')
+        # MP4 and MOV can hold one description per shape.
         if extension in QUICKTIME_EXTENSIONS:
+            # Find the sample number where each new shape starts.
             starts, _ = picture_shapes.switch_samples(ffprobe, source, track['index'], runs)
+            # Writing the entries may fail.
             try:
+                # Rewrite the written file's descriptions so each shape has its own; returns the number of entries.
                 entries = picture_shapes.write_entries(tool('ffmpeg'), ffprobe, source, track['index'], partial,
                                                        extension, position, runs, starts, stage)
+            # Turn a failure into a clear message.
             except RuntimeError as error:
+                # Say what failed and what to do instead (MKV declares one shape).
                 raise RuntimeError(f'{label} changes picture shape, and {extension[1:].upper()} could not keep the '
                                    f'change: {error} Nothing was saved. MKV declares one shape and can be used '
+                                   # 'from None' hides the inner error chain from the user's message.
                                    'instead.') from None
+            # Tell the user how many descriptions the track now has.
             report(f'{label} now has {entries} sample descriptions, one for each shape, so players that follow the '
                    'change show each part in its own shape.')
+            # Remember the parameter sets in the descriptions, for the later loss check.
             extra[track['index']] = picture_shapes.entry_sets(partial, position)
+            # Next track.
             continue
+        # MKV can state one shape only: choose by the job's choice ('longest' by default).
         kept = picture_shapes.pick(shapes, choice)
+        # Width, height and pixel aspect ratio of the chosen shape.
         width, height, sar = shapes[kept]['shape']
+        # Probe the written file.
         written = probe(partial)
+        # Pixel height of the written video track.
         pixel_height = plain_copy.media_tracks(written)[position]['height']
+        # Display width = height times the picture's aspect (width/height) times pixel aspect, rounded to whole pixels.
         wide = round(pixel_height * Fraction(width, height) * sar)
+        # Set the MKV display size with mkvpropedit; the first video track is v1 (hence number + 1).
+        # https://mkvtoolnix.download/doc/mkvpropedit.html
         run(tool('mkvpropedit'), str(partial), '--edit', f'track:v{number + 1}',
             '--set', f'display-width={wide}', '--set', f'display-height={pixel_height}')
+        # Say which shape was chosen and where the others show.
         report(picture_shapes.notice(shapes, kept))
+    # Return the sets gathered.
     return extra
 
 
 # The programme guide is carried on this PID. Its content goes into the new file's tags, so it is not kept as data.
+# PID (packet identifier) 0x12 is the DVB programme guide (EIT). Its content goes into the new file's tags, so it is not
+# kept as data.
 GUIDE_PID = 0x12
 
 
 # The packets of a transport stream, raw as they are in the file (188 bytes, or 192 with the 4-byte time stamp a Blu-ray
 # file puts in front), as (pid, bytes, offset of the sync byte), in file order. Reads the file in pieces.
+# Inputs: path. Output: (packet size, offset of the sync byte in a packet, where the first packet begins), or None. See
+# also raw_packets just below.
+# Reads the first megabyte only. A transport stream packet is 188 bytes, or 192 with a 4-byte timestamp (Blu-ray); every
+# packet starts with sync byte 0x47.
 def transport_start(path):
     """(packet size, offset of the sync byte in a packet, where the first packet begins) of a transport stream whose
     first bytes may be junk, or None. Four packets in a row must agree (#183 S4)."""
+    # Open the file as raw bytes.
     with open(path, 'rb') as stream:
+        # Read up to 1 MiB (1 << 20) from the start.
         head = stream.read(1 << 20)
+    # Try both packet layouts: (size 188, sync at 0) and (size 192, sync at 4).
     for size, offset in ((188, 0), (192, 4)):
+        # Try each starting position that leaves room for four whole packets.
         for at in range(0, len(head) - offset - 4 * size):
+            # Four sync bytes, one packet apart, must all be present: a lucky single 0x47 is not enough (#183 S4).
             if all(head[at + offset + size * n] == ts_segments.SYNC for n in range(4)):
+                # Found the layout and where it starts.
                 return size, offset, at
+    # Nothing matched.
     return None
 
 
+# Generator (yield) over all packets of a transport stream: (PID, packet bytes, offset of its sync byte), in file order.
+# Inputs: path and skipped (optional one-item list that receives the count of bytes stepped over). Raises RuntimeError
+# if the file is not laid out as a transport stream.
 def raw_packets(path, skipped=None):
     """Every packet of a transport stream as (PID, its bytes, offset of its sync byte), in order. A byte or a piece of
     a packet that does not fit the layout (junk at the start, a stray byte, a cut packet) is stepped over: the reader
     looks for the next sync byte that has another one a packet later, and adds what it passed to skipped[0] (#183 S4)."""
+    # Find the layout first.
     found = transport_start(path)
+    # If the layout cannot be found stop with a message.
     if found is None:
+        # Not a transport stream.
         raise RuntimeError(f'{Path(path).name} is not laid out as a transport stream.')
+    # Unpack the layout.
     size, offset, start = found
+    # The sync byte value (0x47).
     sync = ts_segments.SYNC
+    # Count bytes before the first packet as skipped.
     if skipped is not None:
+        # Add the starting offset.
         skipped[0] += start
+    # Open the file for raw reading.
     with open(path, 'rb') as stream:
+        # Jump to where the first packet begins.
         stream.seek(start)
+        # Working buffer, position in it, and whether the end of the file has been read.
         buffer, at, last = bytearray(), 0, False
+        # Loop until a return.
         while True:
+            # Refill when fewer than three packets are buffered and the file has more.
             if len(buffer) - at < size * 3 and not last:
+                # Read 8192 packets' worth at once.
                 more = stream.read(size * 8192)
+                # Nothing more to read means this was the last piece.
                 last = not more
+                # Drop what was already consumed and add the new bytes.
                 buffer = buffer[at:] + more
+                # Restart from the beginning of the new buffer.
                 at = 0
+            # Less than one whole packet is left: finish.
             if len(buffer) - at < size:
+                # Count the leftover bytes as skipped.
                 if skipped is not None:
+                    # Add them.
                     skipped[0] += len(buffer) - at
+                # End of the generator.
                 return
+            # The sync byte is where expected, so this is a good packet.
             if buffer[at + offset] == sync:
+                # Yield (PID, packet, offset). The PID is the 13 bits made of the low 5 bits of byte 1 and all of byte
+                # 2.
                 yield (buffer[at + offset + 1] & 0x1F) << 8 | buffer[at + offset + 2], bytes(buffer[at:at + size]), offset
+                # Move past this packet.
                 at += size
                 continue
+            # Where to stop searching for a resync point: leave room so a packet that is cut at the buffer's end is not
+            # wrongly judged.
             limit = len(buffer) if last else len(buffer) - size * 2
+            # Start searching just after the bad sync position; resumed means not found yet (-1).
             where, resumed = at + offset + 1, -1
+            # Search for the next sync byte (bytes.find returns -1 if none); the walrus updates 'where' each time.
             while 0 <= (where := buffer.find(sync, where, limit + offset)):
+                # first is where a packet would start, following is where the next sync byte should be.
                 first, following = where - offset, where + size
+                # Accept it if the next packet also starts with a sync byte, or this is the end of the file and a whole
+                # packet fits.
                 if (following < len(buffer) and buffer[following] == sync) or (
                         following >= len(buffer) and last and first + size <= len(buffer)):
+                    # Found the resync point.
                     resumed = first
+                    # Stop searching.
                     break
+                # Try the next sync byte.
                 where += 1
+            # If found, resume from there.
             if resumed >= 0:
+                # Use it.
                 new_at = resumed
+            # Not found and the file is finished: give up on the rest.
             elif last:
+                # Skip everything left.
                 new_at = len(buffer)
+            # Not found yet but more data may come.
             else:
+                # Step at least one byte to avoid looping forever.
                 new_at = max(at + 1, limit)
+            # Count the stepped-over bytes as skipped.
             if skipped is not None:
+                # Add them.
                 skipped[0] += new_at - at
+            # Move the position.
             at = new_at
+            # End of data: stop the generator.
             if last and at >= len(buffer):
                 return
 
 
 # The PIDs that carry the programme maps, from the first PAT in the file.
+# Inputs: path. Output: set of PIDs that carry programme maps (PMT), from the first PAT (programme association table,
+# PID 0) in the file.
+# Raises ValueError if that table is damaged. Reads at most 200000 packets.
 def pmt_pids(path):
+    # The table's bytes as they build up across packets.
     section = None
+    # Read packets with a counter.
     for count, (pid, packet, offset) in enumerate(raw_packets(path)):
+        # Stop looking after 200000 packets.
         if count >= 200000:
+            # Not found in time (falls to the end of the function).
             break
+        # Only PID 0 packets that carry a payload (bit 0x10 of the flags byte).
         if pid != 0 or not packet[offset + 3] & 0x10:
+            # Next packet.
             continue
         # The payload follows the adaptation field, when the packet has one (#195).
+        # The payload normally starts after the 4-byte packet header.
         start = offset + 4
+        # Bit 0x20 says an adaptation field is present.
         if packet[offset + 3] & 0x20:
+            # Its first byte is its length; skip it and its length byte.
             start += 1 + packet[offset + 4]
+        # The packet's payload up to its end (188 bytes).
         body = packet[start:offset + 188]
+        # Bit 0x40 of byte 1 marks the start of a new section.
         if packet[offset + 1] & 0x40:
+            # No payload.
             if not body:
+                # Next packet.
                 continue
+            # The first payload byte is a pointer; skip it and what it points past.
             body = body[1 + body[0]:]
+            # The shortest valid section is 8 bytes.
             if len(body) < 8:
+                # Report the damaged table in plain words.
                 raise ValueError('The programme table of the transport stream is damaged (its first packet is too short).')
+            # Start collecting the section.
             section = bytearray(body)
+        # Not a start but we are already collecting.
         elif section is not None:
+            # Append this packet's payload.
             section += body
+        # Nothing to continue.
         else:
+            # Next packet.
             continue
         # The table may run over several packets: read on until all of its length has arrived.
+        # Section length is 12 bits: the low 4 bits of byte 1 and all of byte 2.
         length = (section[1] & 0x0F) << 8 | section[2]
+        # Not all here yet.
         if len(section) < 3 + length:
+            # Wait for the next packet.
             continue
+        # Entries start after the 8-byte header and stop before the 4-byte checksum.
         entries = bytes(section[8:3 + length - 4])
+        # Each entry is 4 bytes: a programme number (2 bytes) and a 13-bit PID; collect the PIDs.
+        # Skip programme number 0, which points to the network table, not to a programme.
         return {(entries[at + 2] & 0x1F) << 8 | entries[at + 3] for at in range(0, len(entries) - 3, 4)
                 if entries[at] << 8 | entries[at + 1]}
+    # No programme table was found in the first 200000 packets (or the loop ended): return an empty set.
     return set()
 
 
 # A second reader of the same packets, built differently from raw_packets (it searches for the sync bytes instead of
 # stepping by the packet size): how many packets each of some PIDs has (#183 S4).
+# Inputs: path and pids (the PIDs to count). Output: {pid: number of packets}. It is a cross-check for raw_packets,
+# built a different way (#183 S4).
+# Uses a memory-mapped file (mmap, https://docs.python.org/3/library/mmap.html) so the whole file is searched without
+# loading it into memory.
 def counts_by_search(path, pids):
+    # Find the packet layout.
     found = transport_start(path)
+    # Start every wanted PID at zero.
     counts = {pid: 0 for pid in pids}
+    # Not laid out as a transport stream.
     if found is None:
+        # Return all zeros.
         return counts
+    # Packet size, offset of the sync byte and where the first packet starts.
     size, offset, start = found
+    # Open the file and map it read-only; both are closed when the with-statement ends.
     with open(path, 'rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        # Start at the first sync byte.
         where = start + offset
+        # Search for the next 0x47 byte (the walrus assigns the position; a negative value means none is left).
         while 0 <= (where := data.find(b'\x47', where)):
+            # Where the next sync byte should be, one packet on.
             ahead = where + size
+            # A real packet has another sync byte one packet later (or is a complete final packet at the end of the
+            # file).
             if (ahead < len(data) and data[ahead] == 0x47) or (ahead >= len(data) and where - offset + size <= len(data)):
+                # PID: the low 5 bits of the second byte and all of the third (13 bits).
                 pid = (data[where + 1] & 0x1F) << 8 | data[where + 2]
+                # Only count PIDs we were asked about.
                 if pid in counts:
+                    # Count the packet.
                     counts[pid] += 1
+                # Jump a whole packet, since this one was accepted.
                 where = ahead
+            # A stray 0x47 inside the data of a packet.
             else:
+                # Step one byte and keep searching.
                 where += 1
+    # Return the counts.
     return counts
 
 
 # What the packets of some PIDs of a file add up to: {pid: (packets, sha256 of them in order)}.
+# Inputs: path and pids. Output: {pid: (packet count, SHA-256 hex digest of those packets in order)}, to prove two files
+# hold the same packets.
 def packet_sums(path, pids):
+    # For each PID a count and a running hash object (hashlib, https://docs.python.org/3/library/hashlib.html).
     sums = {pid: [0, hashlib.sha256()] for pid in pids}
+    # Go through every packet (the offset is not needed).
     for pid, packet, _ in raw_packets(path):
+        # Only wanted PIDs.
         if pid in sums:
+            # Count it.
             sums[pid][0] += 1
+            # Feed its bytes into this PID's hash.
             sums[pid][1].update(packet)
+    # Turn each hash object into a text digest.
     return {pid: (count, digest.hexdigest()) for pid, (count, digest) in sums.items()}
 
 
@@ -2849,73 +3542,133 @@ def packet_sums(path, pids):
 # With the setting off the data is left out, and the log says so. A data track with no readable PID is left out too,
 # and said. Returns (staged file, final name) or None; the staged file is None when an identical file is already there
 # (the same recording saved in another format in the same folder).
+# Inputs: source, destination (the new file's path), before (source probe), keep (True keep, False leave out, None
+# another part of the job does it), report, stage (staging folder).
+# Returns None, or (staged file or None, final name, count of bytes that did not fit the layout). Raises RuntimeError on
+# a name clash or when the copied packets do not match the original.
+# Side effects: writes data.ts or data.m2ts into the staging folder; nothing is placed in the final folder here
+# (publish_data_sidecar does that).
 def keep_data_sidecar(source, destination, before, keep, report, stage):
+    # The data tracks of the source.
     data = [stream for stream in before['streams'] if stream['codec_type'] == 'data']
+    # None means nothing to keep.
     if not data:
+        # No sidecar.
         return None
+    # Words for messages: 'track number (codec)' for each data track.
     names = ', '.join(f'{stream["index"] + 1} ({stream.get("codec_name", "data")})' for stream in data)
+    # keep is None when the caller handles the data for the whole recording elsewhere.
     if keep is None:
         # Another part of the job keeps the data of the whole recording.
+        # No sidecar here.
         return None
+    # keep is False when the setting says to leave data out.
     if not keep:
+        # Say which tracks are left out, as set.
         report(f'Data tracks left out, as set: {names}.')
+        # No sidecar.
         return None
+    # PIDs to copy (keyed by PID) and tracks whose PID could not be read.
     pids, unreadable = {}, []
+    # Look at each data track.
     for stream in data:
+        # A stream's 'id' text such as '0x1fe' converts with base 0 (accepts 0x hex and decimal).
         try:
+            # Make the PID a number.
             pid = int(str(stream.get('id')), 0)
+        # The id is not a number.
         except ValueError:
+            # Remember it for the message below.
             unreadable.append(stream)
+            # Next track.
             continue
+        # The programme guide is not kept as data.
         if pid == GUIDE_PID:
+            # Say that its details are written as tags.
             report('The programme guide (PID 0x12) is not kept as data: what it says about the programme is written '
                    'as tags where the new file can hold them.')
+        # Any other data track.
         else:
+            # Remember it by its PID.
             pids[pid] = stream
+    # Say which tracks cannot be copied because the PID is unreadable.
     if unreadable:
+        # Report them.
         report('Left out, because the track has no readable PID to copy it by: '
                + ', '.join(f'{stream["index"] + 1} ({stream.get("codec_name", "data")})' for stream in unreadable) + '.')
+    # Nothing to copy at all.
     if not pids:
+        # No sidecar.
         return None
+    # Find the packet layout of the source.
     layout = transport_start(source)
+    # 192-byte packets (Blu-ray) get the .m2ts extension, 188-byte packets get .ts.
     suffix = '.m2ts' if layout and layout[:2] == (192, 4) else '.ts'
+    # Final name beside the destination: 'name - data.ts' or 'name - data.m2ts'.
     target = destination.with_name(f'{destination.stem} - data{suffix}')
+    # Where it is built first: the staging folder.
     staged = Path(stage, f'data{suffix}')
+    # PIDs to copy: the data tracks, the PAT (PID 0) and the PMT PIDs, so the file describes its own tracks.
     wanted = set(pids) | {0} | pmt_pids(source)
+    # A one-item list the reader adds the count of skipped bytes to (a list so the function can change it).
     passed = [0]
+    # Open the staging file for writing bytes.
     with open(staged, 'wb') as out:
+        # Read every raw packet of the source.
         for pid, packet, _ in raw_packets(source, passed):
+            # Keep the wanted ones.
             if pid in wanted:
+                # Write the packet bytes unchanged.
                 out.write(packet)
+    # Count and hash what was written.
     sums = packet_sums(staged, wanted)
+    # The same count and hash must come from the source; and the counts must also agree with the second reader that
+    # searches for sync bytes.
     if packet_sums(source, wanted) != sums or {pid: count for pid, (count, _) in sums.items()
                                                } != counts_by_search(source, wanted):
+        # Refuse to save anything if the proof fails.
         raise RuntimeError('The data tracks in the file beside the copy do not hold the same packets as the original, '
                            'so nothing was saved.')
+    # Number of bytes that did not fit the layout.
     incomplete = passed[0]
+    # If any were stepped over, tell the user.
     if incomplete:
+        # Report the damage and that packets may be missing from the sidecar.
         report(f'{incomplete} byte(s) of the recording did not fit the transport stream\'s packet layout (damage or '
                'extra bytes) and were stepped over. The data tracks beside the copy may be missing packets from '
                'those places.')
+    # A file with this name is already there.
     if os.path.lexists(target):
+        # If it is a file with the very same bytes (another copy of the same recording) nothing needs writing.
         if target.is_file() and digest_of_file(target) == digest_of_file(staged):
+            # Tell the user it already exists.
             report(f'The data this copy cannot hold is already kept in {target.name}, from another copy of the '
                    'same recording.')
+            # Staged file None means nothing to publish.
             return None, target, incomplete
+        # A different file is in the way: refuse and ask for a new name.
         raise RuntimeError(f'{target.name} already exists, with other contents, and the data that the copy cannot '
                            'hold would be kept there. Choose a new name.')
+    # Tell the user which data tracks are kept and where.
     report(f'Data tracks the new file cannot hold ({", ".join(str(stream["index"] + 1) for stream in pids.values())}) '
            f'are kept in {target.name}: the source\'s own packets, each on the PID it had, with the tables that '
            'describe them. They are not decoded or played.')
+    # Return the staged file, its final name and the count of skipped bytes.
     return staged, target, incomplete
 
 
 # The SHA-256 of a file's bytes.
+# Input: path. Output: lowercase hex text. Reads 1 MiB at a time, so a big file never has to fit in memory.
 def digest_of_file(path):
+    # A new hash object.
     digest = hashlib.sha256()
+    # Open the file for reading bytes.
     with open(path, 'rb') as stream:
+        # Read 1 MiB at a time until empty (the walrus assigns and tests in one expression).
         while chunk := stream.read(1 << 20):
+            # Add the chunk to the hash.
             digest.update(chunk)
+    # Return the final hash as hex text.
     return digest.hexdigest()
 
 
@@ -2924,175 +3677,300 @@ def digest_of_file(path):
 # those of MKV clips. Returns the list of clips to join, with the temporary copies in place of the recordings. The
 # stack closes the temporary folders. The recording itself is never touched. A recording with several programmes
 # (channels) is refused: only one could be joined, and the others would be left out without a word.
+# Inputs: sources (clip paths), stack (a contextlib ExitStack that closes the temporary folders), folder, report,
+# extension (the output's extension).
+# Returns the clip list with each recording replaced by its temporary MKV. Raises ValueError (plain English) for files
+# that cannot be joined.
+# Side effects: needs free disk space beside the destination, writes temporary MKV files in staging folders.
 def stage_television_clips(sources, stack, folder, report, extension=None):
+    # The file extensions that count as television recordings or DVD/camcorder program streams.
     staged_names = plain_copy.TELEVISION | plain_copy.PROGRAM_STREAMS
+    # Numbers (positions) of the clips that need staging.
     chosen = [number for number, source in enumerate(sources) if source.suffix.lower() in staged_names]
+    # If none do, nothing changes.
     if not chosen:
+        # Return the clips as given (a copy of the list).
         return list(sources)
+    # Refuse pieces of a split DVD title early (see below).
     refuse_dvd_pieces(sources)
+    # Total size of the recordings to copy.
     needed = sum(sources[number].stat().st_size for number in chosen)
+    # Require 10 percent more free space than the files take (shutil.disk_usage gives the free bytes).
     if shutil.disk_usage(folder).free < needed * 1.1:
+        # Tell the user how much space is needed.
         raise RuntimeError('Not enough free space beside the destination to copy the television recordings and DVD '
                            f'or camcorder files into temporary MKV files first. About {needed // 1_000_000_000 + 1} '
                            'GB is needed for them alone, before the join itself.')
+    # The result list starts as a copy of the input; staged clips replace entries in place.
     staged = list(sources)
+    # Handle each recording.
     for number in chosen:
+        # The recording's path.
         source = sources[number]
+        # Probe it.
         movie = probe(source)
         # What the file holds decides, not its name (#192): a transport stream is a television recording, a program
         # stream is a DVD or camcorder file, and nothing else is staged.
+        # True for a television (transport) stream.
         transport = plain_copy.is_transport_stream(movie)
+        # Neither kind: the extension misled us.
         if not (transport or plain_copy.is_program_stream(movie)):
+            # Refuse with a message that names the clip.
             raise ValueError(f'Clip {number + 1} ({source.name}) does not hold a program stream or a television '
                              'recording, so it cannot be joined.')
+        # A transport stream with more than one usable channel cannot be joined.
         if transport and len(usable_programmes(source, movie)) > 1:
+            # Refuse and say what to do.
             raise ValueError(f'Clip {number + 1} ({source.name}) holds several programmes (channels). Joining can '
                              'take only one, so nothing was joined. Save the recording as MKV first, which writes one '
                              'file for each programme, and join the file you want.')
+        # A program stream with more than one programme is refused the same way.
         if not transport and int(movie.get('format', {}).get('nb_programs') or 0) > 1:
+            # Refuse.
             raise ValueError(f'Clip {number + 1} ({source.name}) holds several programmes. Joining can take only '
                              'one, so nothing was joined.')
+        # MP4 and MOV outputs need the picture-shape check below.
         if extension in QUICKTIME_EXTENSIONS:
             # The temporary MKV declares one picture shape, so a recording that changes shape partway would be shown
             # in the wrong shape in MP4 or MOV (#183 S3).
+            # The first real video track (not cover art).
             video = next((track for track in movie['streams'] if track['codec_type'] == 'video'
                           and not is_attached(track)), None)
+            # If there is one, check its picture shapes over the whole length.
             if video is not None:
+                # Find the runs of picture shapes over the full duration (start time plus duration, exact fractions).
                 shown = picture_shapes.distinct(picture_shapes.runs_of(
                     tool('ffprobe'), source, video['index'],
                     Fraction(movie['format'].get('start_time') or 0) + Fraction(movie['format'].get('duration') or 0)))
+                # More than one shape means the join would show every part in one shape.
                 if len(shown) > 1:
+                    # Refuse and say how to avoid it.
                     raise ValueError(f'Clip {number + 1} ({source.name}) changes its picture shape partway ('
                                      + ' then '.join(picture_shapes.name_shape(item['shape']) for item in shown)
                                      + '). A joined '
                                      f'{extension[1:].upper()} would show every part in one shape, so nothing was '
                                      'joined. Save the recording on its own as MP4 or MOV, which keeps each shape, '
                                      'or choose MKV for the join.')
+        # Words for the message.
         kind = 'a television recording' if transport else 'a DVD or camcorder file (a program stream)'
+        # Tell the user what is about to happen.
         report(f'Clip {number + 1} ({source.name}) is {kind}. It is first copied, without '
                're-encoding, into a temporary MKV, and the copy is checked.')
+        # The temporary MKV: a staging folder (closed by the ExitStack when the join ends) and the source's name with
+        # .mkv.
         target = Path(stack.enter_context(job_control.staging('.meedya-tv-', folder)), f'{source.stem}.mkv')
         # Data tracks (teletext, ad markers) cannot go into a join; copy_plain says which are left out.
+        # The copy may fail with ordinary job errors.
         try:
+            # Copy without re-encoding and checked; report the first line of its result. data_sidecar=False means leave
+            # data tracks out.
             report(copy_plain(source, target, report, data_sidecar=False).split('\n')[0])
+        # Catch the two kinds of job error.
         except (RuntimeError, ValueError):
             # A later piece of a DVD title starts partway through a picture group, so the copy's own checks stop at
             # its first pictures. Say what it looks like (D-096) instead of the copy check's count.
+            # Only a program stream that looks like a later DVD piece.
             if not transport and is_later_dvd_piece(source):
+                # Replace the error with the clearer message; 'from None' hides the original in the chain.
                 raise ValueError(later_piece_message(number, source)) from None
+            # Any other failure goes on unchanged.
             raise
+        # For a program stream, check that the clip starts on a stand-alone picture.
         if not transport:
+            # Refuse a later DVD piece that does not start on a keyframe.
             refuse_later_dvd_piece(source, number, target)
+        # Put the temporary copy in the clip's place.
         staged[number] = target
+    # Return the clips to join.
     return staged
 
 
 # A DVD title is split into files of about 1 GB at any byte, named VTS_01_1.VOB, VTS_01_2.VOB and so on (#192).
+# Pattern for those names: VTS_, two digits (the title), '_', one digit 1 to 9 (the piece), '.VOB', ignoring capitals.
+# https://docs.python.org/3/library/re.html
 DVD_PIECE = re.compile(r'^VTS_(\d\d)_([1-9])\.VOB$', re.IGNORECASE)
 
 
 # Refuse a piece of a DVD title placed straight after the piece before it, from the same folder: the pieces are one
 # recording, not clips to join, and nothing is written.
+# Inputs: sources (clip paths in order). Raises ValueError when one clip is the next piece of the clip before it (D-096
+# related); returns nothing.
 def refuse_dvd_pieces(sources):
+    # Look at each neighbouring pair of clips.
     for earlier, later in zip(sources, sources[1:]):
+        # Match both names to the pattern.
         before, after = DVD_PIECE.match(earlier.name), DVD_PIECE.match(later.name)
+        # Same title (group 1), the second is piece 2 or later, and it is exactly the next piece number...
         if (before and after and before.group(1) == after.group(1) and int(after.group(2)) >= 2
+                # ...and both are in the same folder.
                 and int(after.group(2)) == int(before.group(2)) + 1 and earlier.parent == later.parent):
+            # Refuse and say why.
             raise ValueError(f'{later.name} continues {earlier.name}. A DVD splits one title into pieces of about '
                              '1 GB at any point, so the pieces are one recording, not clips to join. Joining a DVD '
                              'title needs its IFO files, which is not supported yet. Nothing was joined.')
 
 
+# Input: a path. Output: True when its name is VTS_nn_k.VOB with k at least 2 (a later piece of a DVD title).
 def is_later_dvd_piece(source):
+    # Match the name.
     found = DVD_PIECE.match(source.name)
+    # bool() makes a no-match (None) into False before the number is read.
     return bool(found) and int(found.group(2)) >= 2
 
 
+# Builds the message used when a later DVD piece cannot be joined (number counts from 0, shown from 1).
 def later_piece_message(number, source):
+    # Plain-English message naming the clip.
     return (f'Clip {number + 1} ({source.name}) does not begin on a video keyframe, so it cannot be joined. This '
             'looks like a later piece of a DVD title. Nothing was joined.')
 
 
 # A later piece of a DVD title on its own does not begin on a picture that stands alone, which a join needs.
+# Inputs: source (original), number, copy (its temporary MKV). Raises ValueError (later_piece_message) when the copy's
+# first packet is not a keyframe.
 def refuse_later_dvd_piece(source, number, copy):
+    # Only later DVD pieces are checked.
     if not is_later_dvd_piece(source):
+        # Nothing to do.
         return
+    # Probe the temporary copy.
     movie = probe(copy)
+    # Its first real video track.
     video = next((track for track in movie['streams'] if track['codec_type'] == 'video'
                   and not is_attached(track)), None)
+    # No video: nothing to check.
     if video is None:
+        # Done.
         return
+    # Read only the first video packet's flags (%+#1) as JSON; an empty result becomes '{}' so json can still parse it.
     first = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(video['index']),
                            '-read_intervals', '%+#1', '-show_entries', 'packet=flags', '-of', 'json',
                            str(copy)) or '{}').get('packets') or [{}]
+    # Packet flags contain 'K' for a keyframe (a picture that stands alone).
     if 'K' not in first[0].get('flags', ''):
+        # No keyframe first: refuse.
         raise ValueError(later_piece_message(number, source))
 
 
 # A transport stream that holds several recordings: copy each part, checked, then join the parts (E.1 step 8, C.1).
+# Inputs: source, destination, report, found (the result of the splice detection: size, _, cuts, _), picture_shape and
+# data_sidecar options.
+# Returns a message. Raises RuntimeError when disk space is short or the parts differ in a way a join cannot span, or
+# the join fails.
+# Side effects: writes parts and copies in a staging folder; the final join is made by run_join_job (nested).
 def copy_spliced(source, destination, report, found, picture_shape=None, data_sidecar=True):
+    # Unpack what the detection found; cuts is a list of (position, reason).
     size, _, cuts, _ = found
+    # The work needs about four times the source size (parts, copies, join).
     needed = 4 * source.stat().st_size
+    # Check the free space beside the destination.
     if shutil.disk_usage(destination.parent).free < needed:
+        # Tell the user how much is needed.
         raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} GB is '
                            'needed to cut this file into its recordings, copy and join them.')
+    # Staging folder beside the destination, removed on exit.
     with job_control.staging('.meedya-splice-', destination.parent) as folder:
+        # Cut the source into one file per recording.
         parts = ts_segments.write_parts(source, folder, found)
+        # Probe each part.
         probes = [probe(part) for part in parts]
+        # Compare every later part with the first, numbered from 2.
         for number, other in enumerate(probes[1:], 2):
+            # The walrus assigns the difference list and tests it.
             if differences := part_differences(probes[0], other, allow_shape=True):
+                # Refuse and explain; picture shape differences are allowed here because copy_spliced_shapes handles
+                # them.
                 raise RuntimeError(
                     f'This file holds {len(parts)} recordings one after another, and recording {number} differs from '
                     'the first in what a join needs to be equal: ' + '; '.join(differences) + '. Joining them across '
                     'such a change is not built yet, so nothing was saved.')
+        # True if the parts differ in picture shape (compared without allow_shape).
         shapes_differ = any(part_differences(probes[0], other) for other in probes[1:])
+        # Tell the user the file holds several recordings and where each later one starts.
         report(f'This file holds {len(parts)} recordings one after another ('
                + '; '.join(f'part {number + 2} starts where {reason}' for number, (_, reason) in enumerate(cuts))
                + '). Every packet is kept once. Each recording is copied and checked on its own, then they are joined.')
         # The data the copies cannot hold is kept once, from the whole recording, and put in place after the copy (#181).
+        # Prepare the sidecar in the staging folder.
         side = keep_data_sidecar(source, destination, probe(source), data_sidecar, report, folder)
+        # Differing shapes use the other route.
         if shapes_differ:
+            # Hand over to the shape-aware copy.
             return copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side)
+        # Temporary MKV copies, in order.
         copies = []
+        # Copy each part.
         for number, part in enumerate(parts, 1):
+            # Tell the user which recording is being copied.
             report(f'Recording {number} of {len(parts)}…')
+            # Remember the copy's path (zero-padded part number).
             copies.append(Path(folder, f'{source.stem}-part{number:02d}.mkv'))
+            # Copy without a splice or data sidecar; tags_from=source takes channel names and the guide from the
+            # original recording.
             copy_plain(part, copies[-1], report, splice=False, data_sidecar=None, tags_from=source)
+            # Delete the part to free disk space.
             part.unlink()
+        # Join the copies with the ordinary join job.
         try:
+            # The job description: the sources and destination as text, and one empty trim for each clip (no trimming);
+            # nested=True says it runs inside this job.
             run_join_job({'sources': [str(path) for path in copies], 'destination': str(destination),
                           'trims': [{} for _ in copies]}, nested=True)
+        # run_join_job exits with SystemExit when it fails (its reason is already shown).
         except SystemExit:
+            # Say what happened; 'from None' hides the exit exception.
             raise RuntimeError('The recordings were copied, but joining them failed. The reason is above.') from None
+        # Place the sidecar next to the new file; note is a line for the result message.
         note = publish_data_sidecar(side)
+    # The final message.
     return f'Saved and verified {len(parts)} joined recordings.\n{destination}{note}'
 
 
 # Recordings of one kind of track that differ in picture shape (4:3 then 16:9): the parts are put end to end, with
 # every packet kept once, as one stream, which then goes through the ordinary copy, where each shape is kept in MP4 and
 # MOV or declared in MKV (P30, P32, D-049, D-087). The join of the parts cannot be used, because it needs equal shapes.
+# Inputs: source, destination, report, parts (cut files), folder, picture_shape, side (the data sidecar from
+# keep_data_sidecar) and join_name (say 'clips' not 'recordings').
+# Returns a message. Raises RuntimeError if the joined stream does not hold every packet once. Side effects: staging
+# files; publishes the sidecar.
 def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side=None, join_name=False):
     # The parts are renamed first: their names hold the source's name, and a quote or backslash in it would break the
     # concat list's quoting for good (R9).
+    # Rename each part to a plain name first (part01.ts, ...); a quote in a long name would break the concat list below.
     parts = [part.rename(Path(folder, f'part{number:02d}.ts')) for number, part in enumerate(parts, 1)]
+    # The concat list file ffmpeg reads.
     listing = Path(folder, 'parts.txt')
+    # One line per part: file 'name'. https://ffmpeg.org/ffmpeg-formats.html (concat demuxer)
     listing.write_text(''.join(f"file '{part.name}'\n" for part in parts), encoding='utf-8')
+    # The stream that results from putting the parts end to end.
     staged = Path(folder, f'{source.stem}-continuous.ts')
+    # Run ffmpeg's concat demuxer in unsafe-names mode (-safe 0), mapping every stream.
     run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-f', 'concat', '-safe', '0', '-i', str(listing), '-map', '0',
         '-c', 'copy', '-map_metadata', '0', '-f', 'mpegts', str(staged))
+    # Count packets by PID in each part.
     counts = [packet_counts(part) for part in parts]
+    # And in the joined stream.
     joined = packet_counts(staged)
+    # The per-PID sums of the parts (zip(*counts) lines up the same PID) must equal the joined counts.
     if [sum(count) for count in zip(*counts)] != joined:
+        # Refuse to continue if any packet was lost or duplicated.
         raise RuntimeError('The recordings were put end to end, but the result does not hold every packet once, so '
                            'nothing was saved.')
+    # Remove the parts now they are in the joined stream.
     for part in parts:
+        # Delete the part.
         part.unlink()
+    # Tell the user what happened.
     report('The recordings are one stream now, with every packet present once. It is copied and checked next.')
     # The channel names and the guide are the original recording's, not the placeholders of the temporary stream.
+    # Run the ordinary copy of the joined stream into the destination, keeping each picture shape.
     copy_plain(staged, destination, report, splice=False, picture_shape=picture_shape, data_sidecar=None,
                tags_from=source)
+    # Place the sidecar.
     note = publish_data_sidecar(side)
+    # Words for the result: clips or recordings.
     what = 'clips' if join_name else 'recordings'
+    # Final message.
     return f'Saved and verified {len(parts)} {what} joined, with their picture shapes kept.\n{destination}{note}'
 
 
@@ -3100,26 +3978,45 @@ def copy_spliced_shapes(source, destination, report, parts, folder, picture_shap
 # A failure here is said plainly: the saved file is complete, but the data is not kept.
 # A recording with damaged or extra bytes may have lost data packets: the original must stay, so the job ends with
 # this error after the files are saved, which also stops a move to the Trash (#183 S4).
+# Inputs: side (None or what keep_data_sidecar returned). Raises RuntimeError when bytes did not fit the layout.
 def refuse_incomplete_sidecar(side):
+    # Only when there is a third item and it is not zero.
     if side and len(side) > 2 and side[2]:
+        # Say the original must be kept.
         raise RuntimeError(f'The file is saved and the data it cannot hold is in {side[1].name}, but {side[2]} byte(s) '
                            'of the recording did not fit its packet layout, so that data may be incomplete. Do not '
                            'delete the original; it was not moved to the Trash.')
 
 
+# Inputs: side (None or (staged file or None, final name, skipped count)). Returns text to append to the final message
+# ('' if no sidecar).
+# Raises RuntimeError if the file cannot be placed or the data may be incomplete. Side effects: publishes the sidecar
+# file.
 def publish_data_sidecar(side):
+    # No sidecar prepared.
     if not side:
+        # Nothing to add to the message.
         return ''
+    # A staged file exists, so it must be placed.
     if side[0] is not None:
+        # Placing may fail with a system error.
         try:
+            # Block stop requests while the file moves.
             with job_control.unstoppable():
+                # Publish the file atomically.
                 library.publish_file(side[0], side[1])
+        # Change the system error into a clear message.
         except OSError as error:
+            # Say the data was NOT kept and not to delete the original.
             raise RuntimeError(f'The file is saved, but the data it cannot hold could NOT be kept in {side[1].name}: '
                                f'{error}. Do not delete the original.') from None
+    # Fail if the data may be incomplete.
     refuse_incomplete_sidecar(side)
+    # None means an identical file was already there.
     if side[0] is None:
+        # Say so.
         return f'\nData the file cannot hold is already kept in {side[1]}'
+    # Say where the data is kept.
     return f'\nData the file cannot hold is kept in {side[1]}'
 
 
@@ -3129,79 +4026,128 @@ def publish_data_sidecar(side):
 # layout all work as for any join), and the joined file then gets one sample description for each section whose shape
 # differs from the one before (keep_section_shapes). The transport-stream route of P38 (D-089) is gone from joins; it
 # stays for television recordings that change shape inside one recording (copy_spliced_shapes).
+# The video fields that make up a picture shape; the clips may differ in these only.
 SHAPE_FIELDS = ('width', 'height', 'sample_aspect_ratio', 'display_aspect_ratio', 'extradata_hash')
 # What a join across picture shapes does not compare: the pixel and display shape and the setup data, which carries the
 # shape. Set while such a join is being made (see run_join_job).
 SHAPE_BLIND_FIELDS = ('sample_aspect_ratio', 'display_aspect_ratio', 'extradata_hash')
+# Switched on by set_shape_join while a join across shapes runs; module-wide state, so only one such join can run at a
+# time.
 SHAPE_JOIN = False
 
 
+# Inputs: on (True or False). Sets the module-level SHAPE_JOIN switch described above.
 def set_shape_join(on):
+    # global lets the function change the module's variable instead of making a local one.
     global SHAPE_JOIN
+    # Store the new setting.
     SHAPE_JOIN = on
 
 
+# Message shown to the user when clips of different shapes are joined into MP4 or MOV.
 SHAPE_JOIN_INFORMATION = ('These clips differ in picture shape. MP4 and MOV keep each shape, so each clip is shown in '
                           'its own shape.')
 
 
 # MKV can declare only one shape (D-089, which stands).
+# Input: output extension. Raises ValueError when it is not MP4 or MOV.
 def refuse_shape_join_for(extension):
+    # Only QuickTime-family outputs (MP4 and MOV) can hold each shape.
     if extension not in QUICKTIME_EXTENSIONS:
+        # Refuse with a message that says which to choose.
         raise ValueError('MKV can declare only one picture shape, so these clips, which differ in picture shape, cannot be joined into it without showing one of them in the wrong shape. Choose MP4 or MOV, which keep each shape.')
 
 
 # Whether the clips differ only in picture shape (some video fields) and in nothing else a join compares. Returns
 # True when they do, or None when they differ in anything else or not at all.
+# Input: movies (probe results of the clips). Raises ValueError through refuse_unequal_setup_in_a_shape for clips of one
+# shape with different setup data.
 def shape_only_differences(movies):
+    # One clip cannot differ from itself.
     if len(movies) < 2:
+        # Not applicable.
         return None
     # Other tracks, chapters and start and end times are carried by the ordinary join (B6, D-101); a track that is not
     # the same in every clip is not a shape change and is refused as before.
+    # Each clip's list of track signatures (the fields a join compares).
     lists = [[join_track_signature(track) for track in movie['streams']] for movie in movies]
+    # True once a clip differs in picture shape.
     found = False
+    # Compare each later clip with the first.
     for other in lists[1:]:
+        # A different number of tracks is not a shape change.
         if len(other) != len(lists[0]):
+            # Not a shape-only difference.
             return None
+        # Compare track by track.
         for first, then in zip(lists[0], other):
+            # Identical tracks need no more checks.
             if first == then:
+                # Next track.
                 continue
+            # Only video tracks of a codec picture_shapes understands can differ by shape.
             if first['codec_type'] != 'video' or first['codec_name'] not in picture_shapes.CODECS:
+                # Not a shape-only difference.
                 return None
+            # Every field that is not a shape field must be the same.
             if any(first[key] != then[key] for key in first if key not in SHAPE_FIELDS):
+                # Otherwise not shape-only.
                 return None
             # Only a change of the pictures' shape on screen: the stored size is the same (#183 S2). Clips of
             # another size go to the ordinary join, which refuses or joins them as before.
+            # Stored width and height must match.
             if (first['width'], first['height']) != (then['width'], then['height']):
+                # A different stored size is not a shape-only change.
                 return None
             # Setup data that differs while the shape is the same (for example different HDR10 or encoder messages
             # inside it) is not a change of picture shape (#204): the ordinary join decides what to do with it.
+            # Any of the shape fields (other than the setup data hash) that differs means the shape changes.
             if any(first[key] != then[key] for key in SHAPE_FIELDS if key != 'extradata_hash'):
+                # Remember that a shape change exists.
                 found = True
+    # After the loop: check the clips of one shape agree on their setup data.
     if found:
+        # Raises ValueError if they do not.
         refuse_unequal_setup_in_a_shape(lists)
     # A turned picture (a portrait phone clip) keeps its turn in the container, which this route does not carry.
+    # If any video carries a rotation in its side data, this route is not used.
     if found and any(item.get('rotation') for movie in movies for track in movie['streams']
                      for item in track.get('side_data_list', ())):
+        # Not shape-only.
         return None
+    # True for a shape-only difference; None otherwise (found or None turns False into None).
     return found or None
 
 
 # Clips of one picture shape share one description in the joined file, so their setup data (the encoder settings the
 # pictures need to be decoded) must be the same. Where it differs, the later clip would not decode (#191, R18 S1).
+# Input: lists (per clip, the track signatures). Raises ValueError when two clips with the same shape have different
+# setup data (#191, R18 S1).
 def refuse_unequal_setup_in_a_shape(lists):
+    # Look at each track position.
     for position in range(len(lists[0])):
+        # The first clip's track at this position.
         first = lists[0][position]
+        # Only video tracks matter.
         if first['codec_type'] != 'video':
+            # Next position.
             continue
+        # Clips grouped by their shape key.
         groups = {}
+        # Go through the clips (the generator picks this position's signature from each clip's list).
         for clip, signature in enumerate(lists[number][position] for number in range(len(lists))):
+            # The shape key: stored size and the two aspect ratios.
             key = (signature['width'], signature['height'], signature['sample_aspect_ratio'],
                    signature['display_aspect_ratio'])
+            # Group the clip number (from 1) with its setup-data hash.
             groups.setdefault(key, []).append((clip + 1, signature['extradata_hash']))
+        # Look at each group.
         for members in groups.values():
+            # More than one distinct setup-data hash in a group means the clips differ.
             if len({hash_ for _, hash_ in members}) > 1:
+                # Name up to two of the clips.
                 numbers = ' and '.join(f'clip {clip}' for clip, _ in members[:2])
+                # Refuse with a plain explanation of what to do.
                 raise ValueError(f'The clips differ in picture shape, and {numbers} have the same shape but were '
                                  'made with different encoder settings, which one joined file cannot hold for both. '
                                  'Nothing was joined. Join clips of one shape first, or re-encode one of them.')
@@ -3209,30 +4155,50 @@ def refuse_unequal_setup_in_a_shape(lists):
 
 # A join across picture shapes lifts each shape from the video itself. A clip whose shape is stated only by its file
 # wrapper (an aspect set while copying) has no such picture, so it is refused early with the reason (R18).
+# Inputs: sources (clip paths), movies (probe results). Raises ValueError for a clip that states its shape only in its
+# file wrapper (R18).
 def refuse_container_only_shapes(sources, movies):
+    # Check each clip, numbered from 1.
     for number, (source, movie) in enumerate(zip(sources, movies), 1):
+        # The first motion video track, or None.
         video = next((track for track in movie['streams'] if is_motion_video(track)), None)
+        # Its codec name.
         codec = video.get('codec_name') if video else None
+        # Only codecs picture_shapes can read inside the video.
         if codec not in picture_shapes.CODECS:
+            # Next clip.
             continue
+        # The ffmpeg output format (writer) and the ffprobe input format (reader) for this codec's raw stream.
         writer, reader = picture_shapes.STREAM_FORMS[codec]
+        # Extract the first video frame as a raw video stream into memory (stdout), copying without re-encoding.
         result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), '-map', f'0:{video["index"]}',
                                  '-c', 'copy', '-frames:v', '1', *picture_shapes.stream_conversion(codec),
                                  '-f', writer, '-'), capture_output=True)
+        # If that failed or gave nothing, skip the check.
         if result.returncode or not result.stdout:
+            # Next clip.
             continue
+        # Run ffprobe on that raw stream (read from stdin, '-') to learn the pixel aspect ratio stated inside the video.
         probed = subprocess.run((tool('ffprobe'), '-v', 'error', '-f', reader, '-show_entries', 'stream=sample_aspect_ratio',
                                  '-of', 'csv=p=0', '-'), input=result.stdout, capture_output=True)
+        # Turn the printed text into an exact ratio; None if not stated.
         said = picture_shapes.ratio(probed.stdout.decode(errors='replace').strip().split(',')[0])
+        # If not stated, treat as square pixels (1).
         inside = said or Fraction(1)
+        # What the file wrapper (container) states, again 1 if absent.
         stated = picture_shapes.ratio(video.get('sample_aspect_ratio')) or Fraction(1)
         # A wrapper states a display size in whole pixels (NTSC 16:9 as 853x480), so 853:720 and 32:27 are one shape.
+        # Differ by more than half a percent (5/1000): the shapes disagree.
         if inside != stated and abs(inside - stated) > Fraction(5, 1000) * inside:
+            # Words for messages.
             label = f'Clip {number} ({source.name})'
+            # The video itself states no shape.
             if said is None:
+                # Refuse, saying the shape is only in the wrapper.
                 raise ValueError(f'{label} states its picture shape only in its file wrapper ({stated.numerator}:'
                                  f'{stated.denominator}), not inside the video, so a join cannot give it a shape of '
                                  'its own. Nothing was joined.')
+            # The wrapper and the video state different shapes: refuse and name both.
             raise ValueError(f'{label} states one picture shape in its file wrapper ({stated.numerator}:'
                              f'{stated.denominator}) and a different one inside the video ({inside.numerator}:'
                              f'{inside.denominator}), so a join cannot tell which to give it. Nothing was joined.')
