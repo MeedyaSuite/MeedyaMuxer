@@ -2672,7 +2672,7 @@ final class Workflow: ObservableObject {
             do {
                 let (process, output) = try PropertiesWorker.launch(script: script, source: source, mediaInfo: mediaInfo, build: appVersion)
                 propertiesProcess = process
-                for try await line in output.fileHandleForReading.bytes.lines {
+                for try await line in PropertiesWorker.lines(output.fileHandleForReading) {
                     guard current == propertiesRun else { break }
                     switch PropertiesLine.parse(line) {
                     case .file(let path):

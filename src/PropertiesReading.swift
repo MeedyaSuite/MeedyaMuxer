@@ -33,7 +33,7 @@ enum PropertiesWorker {
 
     /// The worker's environment: the bundled MediaInfo, the cache folder and the build, on top of the app's own.
     static func environment(mediaInfo: URL, build: String, base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-        var environment = base
+        var environment = WorkerText.environment(base)
         environment["MEEDYA_MEDIAINFO"] = mediaInfo.path
         environment["MEEDYA_PROPERTIES_CACHE"] = cacheFolder.path
         environment["MEEDYA_APP_BUILD"] = build
@@ -42,6 +42,32 @@ enum PropertiesWorker {
         environment["LANG"] = "en_US.UTF-8"
         environment["PYTHONIOENCODING"] = "utf-8"
         return environment
+    }
+
+    /// The worker's output a line at a time. Each line is read through WorkerText, so a byte that is not valid UTF-8 can
+    /// never reach the screen as a replacement box without being counted, and hidden control characters are shown (#351).
+    static func lines(_ handle: FileHandle) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            let reader = Task {
+                do {
+                    var pending = Data()
+                    for try await byte in handle.bytes {
+                        if byte == 10 {
+                            if pending.last == 13 { pending.removeLast() }
+                            continuation.yield(WorkerText.text(pending))
+                            pending.removeAll(keepingCapacity: true)
+                        } else {
+                            pending.append(byte)
+                        }
+                    }
+                    if !pending.isEmpty { continuation.yield(WorkerText.text(pending)) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in reader.cancel() }
+        }
     }
 
     /// Start `remux_helper.py --properties <path>`. Output and errors come through one pipe.

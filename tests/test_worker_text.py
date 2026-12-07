@@ -20,12 +20,15 @@ TITLE = 'SDH / English [•] CEA-708 · – “q” é 日本 \U0001F600'
 
 class Source(unittest.TestCase):
     def test_properties_report_starts_mediainfo_with_a_utf8_setting_and_reads_it_whole(self):
+        reading = (SRC / 'PropertiesReading.swift').read_text(encoding='utf-8')
         app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-        start = app.index('func report(executable: URL, source: URL)')
-        block = app[start:start + 1500]
-        self.assertIn('WorkerText.environment()', block)
+        self.assertIn('WorkerText.environment(base)', reading)
+        start = reading.index('static func lines(')
+        block = reading[start:start + 1200]
         self.assertIn('WorkerText.text(', block)
         self.assertNotIn('String(decoding:', block)
+        # The Properties tab reads the worker through that reader, not through the decoding line reader.
+        self.assertIn('PropertiesWorker.lines(output.fileHandleForReading)', app)
         self.assertIn('WorkerText.swift', (ROOT / 'BuildApp.command').read_text(encoding='utf-8'))
 
 
