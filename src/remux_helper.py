@@ -18020,14 +18020,19 @@ def keeps_auro_name(source, encoded_codec):
 
 # Only the exact 24-bit samples of a lossless track can hold Auro-3D. A track whose depth is not given is examined.
 def may_carry_auro(track):
+    # Only lossless sound can hide Auro-3D, because lossy compression would destroy the hidden low bits.
     if not is_lossless_source(track):
+        # Not a candidate.
         return False
+    # Bits per sample: the raw figure if FFprobe gives one, otherwise the stored figure; 0 when neither is given.
     depth = int(track.get('bits_per_raw_sample') or 0) or int(track.get('bits_per_sample') or 0)
+    # Unknown depth (0) is treated as possible; otherwise it needs at least 24 bits (the hidden height channels sit in the low bits of a 24-bit sample).
     return not depth or depth >= 24
 
 
 # A track a remux must not lose quality from: it is protected, and its samples could hold Auro-3D.
 def holds_auro(track):
+    # Protected (by name, detection or unchecked status) and able to carry Auro-3D.
     return bool(auro_protection(track)) and may_carry_auro(track)
 
 
@@ -18039,24 +18044,38 @@ _auro_results = {}
 
 # Examine these tracks of a file for Auro-3D. Returns a state and reason for each one that could carry it.
 def examine_auro_tracks(path, movie, tracks):
+    # The time after which examining stops: now plus the limit; time.monotonic is a clock that never jumps backwards.
     deadline = time.monotonic() + FILE_AURO_SECONDS
+    # The state and reason for each examined track, by track number.
     results = {}
+    # Look at each track given.
     for track in tracks:
+        # Tracks that cannot carry Auro-3D are not examined.
         if not may_carry_auro(track):
+            # Next track.
             continue
+        # The track number.
         index = track['index']
         try:
+            # Key for the cache: the file path, the file's identity (so a changed file is not confused with the old one) and the track.
             key = (str(path), file_revision(Path(path)), index)
             # A track that could not be checked stays so for the rest of this run: a second look that happens to
             # succeed does not undo what was already said about it.
+            # Only examine a track once in this run.
             if key not in _auro_results:
+                # Run the Auro-3D check on the track's sound; it returns (state, reason). The duration is passed so it can choose where to listen.
                 _auro_results[key] = auro_detect.check_track(
                     tool('ffmpeg'), path, index, float(movie.get('format', {}).get('duration') or 0), deadline,
                     ffprobe=tool('ffprobe'))
+            # Take the result from the cache.
             results[index] = _auro_results[key]
+        # Anything that goes wrong in running the tools or reading the file.
         except (OSError, RuntimeError, ValueError) as error:
+            # Record in the log (with the stack trace), numbering tracks from 1 for people.
             LOG.info('Auro-3D check of track %s could not run.', index + 1, exc_info=True)
+            # Treat it as not checkable and keep the error text, without a trailing full stop.
             results[index] = auro_detect.NOT_CHECKED, str(error).rstrip('.')
+    # All results.
     return results
 
 
@@ -18066,15 +18085,20 @@ _auro_shown = {}
 
 
 def note_shown_auro(path, detected=None, unchecked=None, unexamined=False):
+    # Keep only whole numbers from a list; anything else gives an empty set, so wrong input from the app is ignored.
     def numbers(value):
+        # The numbers of the tracks.
         return {item for item in value if type(item) is int} if isinstance(value, list) else set()
 
+    # Remember, for the real (symlink-resolved) path: the detected set, the unchecked set and whether the whole file could not be examined.
     _auro_shown[os.path.realpath(path)] = numbers(detected), numbers(unchecked), unexamined is True
 
 
 # Mark a track as one whose sound could not be examined, unless it is already known to hold Auro-3D.
 def mark_unchecked_auro(track):
+    # A track already known to hold Auro-3D stays as it is.
     if track.get('auro') is not True:
+        # Mark it unchecked.
         track['auro'] = 'unchecked'
 
 
@@ -18082,48 +18106,85 @@ def mark_unchecked_auro(track):
 # what the app showed and what is found here counts. Tracks already known to be Auro-3D are not examined again.
 # Returns the lines to show.
 def detect_auro(label, path, movie, tracks, report=None):
+    # Where lines are shown: the given function, or the ordinary progress line.
     report = report or progress
+    # What the app showed for this file earlier; empty sets when it showed nothing.
     detected, unchecked, unexamined = _auro_shown.get(os.path.realpath(path), (set(), set(), False))
+    # The lines to return, and the tracks that still need examining.
     lines, wanted = [], []
 
+    # Adds the standard "detected" line for a track.
     def found(track):
+        # The line names the track with its own number (the original number if it was renumbered).
         lines.append(f'{label}: Auro-3D detected on track {track.get("auro_number", track["index"] + 1)}. It is '
                      'protected.')
 
+    # Look at each track.
     for track in tracks:
+        # Skip tracks that are not audio and tracks already known as Auro-3D (default type is audio when none is given).
         if track.get('codec_type', 'audio') != 'audio' or is_auro_audio(track):
+            # Next track.
             continue
+        # The app already showed it as detected...
         if track['index'] in detected:
+            # ...so mark it, without examining again.
             track['auro'] = True
+            # Add the line.
             found(track)
+        # Otherwise, if it could carry Auro-3D...
         elif may_carry_auro(track):
+            # ...and the app showed it as not checked or the whole file was not examined...
             if unexamined or track['index'] in unchecked:
+                # ...mark it unchecked as a precaution (the more protective result counts).
                 mark_unchecked_auro(track)
+            # Examine it below.
             wanted.append(track)
+    # If anything needs examining...
     if wanted:
+        # ...tell the user how many tracks.
         report(f'{label}: examining {len(wanted)} lossless audio track(s) for Auro-3D…')
+        # Examine them.
         results = examine_auro_tracks(path, movie, wanted)
+        # Go through each track examined.
         for track in wanted:
+            # Its state and reason.
             state, reason = results[track['index']]
+            # Auro-3D was found.
             if state == auro_detect.DETECTED:
+                # Mark it protected.
                 track['auro'] = True
+                # Add the line.
                 found(track)
+                # Next track.
                 continue
+            # The check could not be done.
             if state == auro_detect.NOT_CHECKED:
+                # Mark it unchecked.
                 mark_unchecked_auro(track)
+            # Only tracks that are unchecked get a line.
             if track.get('auro') != 'unchecked':
+                # Next track.
                 continue
+            # A reason to show: the check's own, or a standard sentence.
             reason = reason or 'it was shown as not checked when the file was listed'
+            # With protection of unchecked tracks on...
             if protects_unchecked_auro():
+                # ...say it is protected and how to change that.
                 effect = ('It is protected: it can only be copied or turned into 24-bit uncompressed sound. To '
                           f'convert it as usual, turn off "{AURO_SETTING}" in Settings, under Audio.')
+            # Protection is off.
             else:
+                # ...say it is not protected, and when it would be.
                 effect = (f'It is not protected, because "{AURO_SETTING}" is off, unless its name says Auro-3D or '
                           'you choose it in Joining.')
+            # Add the line with the track, reason and effect.
             lines.append(f'{label}: track {track.get("auro_number", track["index"] + 1)} was not checked for '
                          f'Auro-3D ({reason}). {effect}')
+    # Show every line to the user.
     for line in lines:
+        # Show it.
         report(line)
+    # Hand back the lines.
     return lines
 
 
@@ -18133,15 +18194,20 @@ def detect_auro(label, path, movie, tracks, report=None):
 AURO_LIST_SECONDS = 60
 
 
+# Listing is done with a time limit.
 def listed_in_time(path):
     """The file listed by FFprobe, or a plain error after AURO_LIST_SECONDS: the app's reading calls (the Auro-3D list and
     the inspection) must not wait for ever on a cloud file that has to download first (#218 item 11)."""
+    # Run FFprobe, giving up after the limit.
     return probe(path, timeout=AURO_LIST_SECONDS)
 
 
 def auro_detection_list(path):
+    # The file's tracks, listed in time.
     movie = listed_in_time(path)
+    # Examine every audio track.
     results = examine_auro_tracks(path, movie, [t for t in movie['streams'] if t.get('codec_type') == 'audio'])
+    # A list for the app: each track number and its state.
     return [{'index': index, 'state': state} for index, (state, _) in results.items()]
 
 
@@ -18149,16 +18215,23 @@ def auro_detection_list(path):
 # sample rate in 24 bits without loss keep it. A relabelled copy (7.1 wide) moves the channel positions, which could
 # break Auro-3D (not verified), so it is refused (D-012, D-069: when unsure, change nothing).
 def auro_copy_blocker(source, codec, target):
+    # A copy is fine when the codec is lossless (ALAC or FLAC), at least 24 bits, with the same rate, the same channel count and the same layout.
     if (codec in {'alac', 'flac'} and target.get('depth', 0) >= 24
             and target.get('rate') == int(source.get('sample_rate') or 0)
             and target.get('channels') == source.get('channels')
             and target.get('layout', source.get('channel_layout')) == source.get('channel_layout')):
+        # No blocker.
         return None
+    # Track number as shown to people.
     number = source['index'] + 1
+    # An unchecked track.
     if auro_protection(source) == 'unchecked':
+        # Message start for an unchecked track.
         why = (f'Track {number} could not be checked for Auro-3D, so it is protected: Auro-3D survives only')
     else:
+        # Message start for a detected track.
         why = f'Track {number} has Auro-3D audio, which survives only'
+    # The finished message with the way out.
     return (f'{why} an untouched copy or a lossless 24-bit copy with the same channels, speaker layout and sample '
             'rate. Keep the original track and do not make this copy from it.' + auro_setting_way(source))
 
@@ -18166,48 +18239,78 @@ def auro_copy_blocker(source, codec, target):
 # The name of a track's format where the user may mark it as Auro-3D by hand, or None: TrueHD, DTS-HD MA,
 # FLAC, ALAC and 24-bit PCM.
 def auro_candidate_format(track):
+    # Only audio tracks.
     if track.get('codec_type') != 'audio':
+        # No format for others.
         return None
+    # Codec name (empty text if missing).
     codec = track.get('codec_name', '')
+    # Uncompressed PCM...
     if codec.startswith('pcm_'):
+        # ...is 24-bit if the name says so or the depth says 24.
         deep = '24' in codec or '24' in (str(track.get('bits_per_raw_sample')), str(track.get('bits_per_sample')))
+        # The name, or None.
         return 'PCM 24-bit' if deep else None
+    # DTS...
     if codec == 'dts':
+        # ...only DTS-HD Master Audio (the lossless kind) qualifies; its profile name is the label.
         return track['profile'] if is_lossless_source(track) else None
+    # Other formats by name; anything else gives None.
     return {'truehd': 'TrueHD', 'flac': 'FLAC', 'alac': 'ALAC'}.get(codec)
 
 
 # The tracks of a clip that the app lists for Auro-3D: those the user may mark, and those recognised by name.
 def auro_track_list(movie):
+    # The tracks to show.
     listed = []
+    # Look at each track.
     for track in movie['streams']:
+        # Only audio.
         if track.get('codec_type') != 'audio':
+            # Next track.
             continue
+        # The format name the user could mark, and whether it is named Auro-3D already.
         form, named = auro_candidate_format(track), is_auro_audio(track)
+        # Neither: not listed.
         if not form and not named:
+            # Next track.
             continue
+        # The speaker layout, or a channel count when none is named.
         layout = track.get('channel_layout') or f'{track.get("channels")} channels'
+        # The user's tags.
         tags = user_tags(track)
+        # The label: the track number, the language, the format and layout, and the title, joined with a dot; filter(None, ...) drops empty parts.
         label = ' · '.join(filter(None, (
             f'Track {track["index"] + 1}', tags.get('language', 'und'),
             f'{form or track.get("codec_name", "unknown").upper()} {layout}', tags.get('title', ''))))
+        # One entry for the app: the track number, label, whether the user can mark it and whether it is already named.
         listed.append({'index': track['index'], 'label': label, 'selectable': bool(form), 'named': named})
+    # The finished list.
     return listed
 
 
 # Say why a protected track cannot take a target format. Only unchanged 24-bit samples keep Auro-3D.
 def auro_blocker(source, track, target):
+    # Unprotected tracks and generated (made by this app) ones never block.
     if not auro_protection(track) or track.get('generated'):
+        # No blocker.
         return None
+    # Same channels, a lossless source and a target of 24-bit PCM at the same sample rate keeps every bit.
     if (track.get('channels') == target.get('channels') and is_lossless_source(track) and target['codec_name'] == 'pcm_s24le'
             and str(track.get('sample_rate')) == str(target.get('sample_rate'))):
+        # No blocker.
         return None
+    # Track number as shown to people.
     number = track.get('auro_number', track['index'] + 1)
+    # An unchecked track.
     if auro_protection(track) == 'unchecked':
+        # Message start for an unchecked track, naming the file.
         why = (f'{source.name}: track {number} could not be checked for Auro-3D, so it is protected: Auro-3D '
                'survives only')
     else:
+        # Message start for a detected track.
         why = f'{source.name} has Auro-3D audio on track {number}, which survives only'
+    # The finished message with what to choose instead.
     return (f'{why} an untouched copy or same-rate 24-bit PCM from a lossless source. Choose Convert to PCM where '
             'it keeps this track\'s channels, or join clips whose sound already matches, so that nothing is '
             'converted.' + auro_setting_way(track))
@@ -18215,16 +18318,24 @@ def auro_blocker(source, track, target):
 
 # Conversion adds a second round of loss only when both the source and the target are lossy.
 def adds_second_loss(track, target):
+    # Tracks made by this app were not lossy-compressed before.
     if track.get('generated'):
+        # No second loss.
         return False
+    # A second round of loss happens only for a lossy target from a lossy source (PCM targets are lossless).
     return not target['codec_name'].startswith('pcm_') and not is_lossless_source(track)
 
 
 def join_audio_label(track):
+    # Codec name.
     codec = track.get('codec_name', 'unknown')
+    # The speaker layout, or the channel count if none is named.
     layout = join_track_signature(track)['channel_layout'] or f'{track.get("channels")} channels'
+    # Bit rate in bits per second, 0 if unknown.
     rate = int(track.get('bit_rate') or 0)
+    # Bit rate in kbit/s, except for PCM which has none worth showing.
     detail = f' {rate // 1000} kbit/s' if rate and not codec.startswith('pcm') else ''
+    # The label: the friendly name of the format (or the codec in capitals), the layout and the rate.
     return f'{JOIN_AUDIO_TARGETS.get(codec, codec.upper())} {layout}{detail}'
 
 
@@ -18245,50 +18356,80 @@ SURROUND_DELAY = 2048
 
 # Matroska PCM often records only a channel count. Six or eight channels mean the standard layout.
 def unnamed_surround(track):
+    # PCM with 6 or 8 channels and no layout name...
     return (str(track.get('codec_name', '')).startswith('pcm_') and track.get('channels') in (6, 8)
+            # ...means the standard 5.1 or 7.1.
             and track.get('channel_layout') in (None, 'unknown'))
 
 
 def speaker_layout(track):
+    # For such PCM, name it by its channel count.
     if unnamed_surround(track):
+        # Six channels give 5.1, eight give 7.1.
         return '5.1' if track['channels'] == 6 else '7.1'
+    # Otherwise the layout from the track's signature.
     return join_track_signature(track)['channel_layout']
 
 
 # Where each of a clip's speakers goes inside a larger layout, or None when some have no place.
 def speaker_places(source, target):
+    # Speaker lists of the two layouts; None when a layout is not known.
     have, want = SPEAKERS.get(source), SPEAKERS.get(target)
+    # Unknown layout.
     if not have or not want:
+        # No placement.
         return None
+    # Mono goes to the centre if the target has one...
     if have == ('FC',):
+        # ...otherwise to both left and right.
         return [('FC', 'c0')] if 'FC' in want else [('FL', 'c0'), ('FR', 'c0')]
+    # Pairs (target speaker, source speaker).
     places = []
+    # Place each source speaker.
     for speaker in have:
         # Side and back surrounds are the same pair when a layout has only one of them.
+        # The partner position: a back speaker may be placed in a side position and the other way round.
         other = {'BL': 'SL', 'BR': 'SR', 'SL': 'BL', 'SR': 'BR'}.get(speaker)
+        # The same speaker if the target has it, or the partner when the target has it and the source does not, otherwise nothing.
         place = speaker if speaker in want else other if other in want and other not in have else None
+        # No place found.
         if not place:
+            # Refuse by giving None.
             return None
+        # Record it.
         places.append((place, speaker))
+    # The finished list.
     return places
 
 
 # The filter that moves a track into the target's speakers. None means no speaker change is needed.
 # 'keep' places each speaker and leaves the rest silent. 'mix' upmixes or downmixes.
 def speaker_filter(source, target, mode):
+    # The layouts of both sides.
     old, new = speaker_layout(source), speaker_layout(target)
+    # The channel counts.
     count, wanted = source.get('channels'), target.get('channels')
+    # Same count: no filter needed.
     if count == wanted:
+        # None means none needed.
         return None
+    # Without mixing...
     if mode != 'mix':
+        # ...only a larger target can be filled by placing speakers.
         places = speaker_places(old, new) if count < wanted else None
+        # No placement possible.
         if places is None:
+            # Refuse with a message that suggests mixing.
             raise ValueError(f'{old or count} audio cannot be placed in {new or wanted} speakers unchanged. '
                              'Choose Upmix or downmix.')
+        # Unnamed channels...
         if unnamed_surround(source):
             # Unnamed channels can only be addressed by position.
+            # Refer to them as c0, c1 and so on, by their position.
             places = [(place, f'c{SPEAKERS[old].index(origin)}') for place, origin in places]
+        # The pan filter: the new layout, then each target speaker set from its source.
         return f'pan={new}|' + '|'.join(f'{place}={origin}' for place, origin in places)
+    # Mixing needs both layouts known.
     if old not in SPEAKERS or new not in SPEAKERS:
         raise ValueError(f'The speaker layouts {old or count} and {new or wanted} cannot be mixed safely.')
     named = f'channelmap=channel_layout={old},' if unnamed_surround(source) else ''
