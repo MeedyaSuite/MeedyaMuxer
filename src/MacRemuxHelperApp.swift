@@ -5878,418 +5878,744 @@ final class Workflow: ObservableObject {
             OutputNamer.typedPlan($0, extension: ext, folder: folder.path, fat: fat, taken: taken)
         // No typed name.
         } ?? standard
+        // Bundle the folder, extension, default name stem and name plan into one value for the Save-to row.
+        // `split(...).stem` strips the extension from the standard name so the field can show the stem alone;
+        // `replaces: false` because a join never overwrites an existing file (the namer has already avoided clashes).
         return PlannedOutput(folder: folder, fileExtension: ext, defaultStem: OutputNameRules.split(standard.name).stem,
                              plan: plan, replaces: false)
     }
 
+    /// Read-only computed property: re-plans the name on each read and treats "no folder or no clips" (nil) as unusable.
     /// Whether the name shown for the join can be used.
     var joinNameUsable: Bool { plannedJoin()?.plan.canUse ?? false }
 
+    /// Starts a join. Inputs: the clip list, per-clip trims, the chosen format and name. Outputs: sets status and
+    /// progress, writes the joined file only after every check and approval has passed, and always resets the busy flags.
+    /// Side effects: runs the Python worker twice or more (--join-check, then --join), reserves the output name so a
+    /// queued job cannot take it, and may show several modal dialogs. Nothing is written if any step is cancelled.
     /// Run the verified joining worker, saving under the name shown beside Save to.
     func joinClips() {
+        // Refuse to start while another job runs, while clips are still being inspected, with no clips, or with a
+        // bad order; also need a usable plan (listing: true reads the whole folder so case-insensitive drives are covered).
         guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil, let planned = plannedJoin(listing: true)
         else { return }
+        // A name that clashes or is invalid: tell the user why and stop before any work.
         guard planned.plan.canUse else {
+            // Show the plan's own error texts after a fixed lead-in so the user knows what to change.
             status = "Choose another file name. " + planned.plan.errors.joined(separator: " ")
+            // Leave the function; nothing has been reserved yet.
             return
         }
+        // Locate the Python worker script; jobEngine() reports its own failure to the user, so just stop on nil.
         guard let script = jobEngine() else { return }
+        // Capture the chosen container ("mkv", "mp4", ...) now because the user could change it while the join runs.
         let format = joinFormat
+        // Full destination path: the chosen folder plus the planned (collision-free) file name.
         let output = planned.folder.appendingPathComponent(planned.plan.name)
+        // Hold the name so no queued job can claim the same output while this join runs.
         // No queued job can take the name while the join runs.
+        // Remember the reservation key so it can be released on every exit path.
         joinReservation = OutputNamer.reservationKey(folder: planned.folder, name: planned.plan.name)
+        // Name shown in the progress area while the join runs.
         joiningName = planned.plan.name
+        // Snapshot the clip list; later edits to the list must not affect this run.
         let clips = joinList
+        // Plain source file paths in order; the worker takes them as strings, not URLs.
         let sources = clips.map(\.url)
+        // Build one trim dictionary per clip (start, end, unit and optional method) in the same order as the sources.
         let trims = clips.map { clip -> [String: String] in
+            // A clip with no stored range gets an empty ClipRange, meaning "use the whole clip".
             let range = joinRanges[clip.id] ?? ClipRange()
+            // Start and end are text the user typed; the worker interprets them using `unit` (time or frames).
             var trim = ["start": range.start, "end": range.end, "unit": joinUnit]
+            // Only send a method (exact or keyframe) when the user chose one; otherwise the worker decides.
             if !range.method.isEmpty { trim["method"] = range.method }
+            // Return the finished trim for this clip.
             return trim
         }
+        // The JSON options handed to the worker. Besides sources, destination and trims it carries the per-format
+        // exact-start settings and the Auro-3D bookkeeping (what the user ticked, what was detected, what could not
+        // be checked, what was never examined) so the worker never treats an Auro-3D track as less protected.
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
+                                      // Whether starts must be frame-exact for each container, taken from the saved Start setting for that extension.
                                       "exactStarts": ["mp4": StartChoice.setting(forExtension: "mp4"),
                                                       "mkv": StartChoice.setting(forExtension: "mkv")],
+                                      // Auro-3D tracks the user ticked for each clip, as sorted track numbers.
                                       "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() },
+                                      // Auro-3D tracks that scanning found, per clip.
                                       "auroDetected": clips.map { auroDetected($0.url).sorted() },
+                                      // Auro-3D tracks that scanning could not examine, per clip.
                                       "auroUnchecked": clips.map { auroNotChecked($0.url).sorted() },
+                                      // Whether the clip was never examined at all (true means the worker must check it itself).
                                       "auroUnexamined": clips.map { auroUnchecked.contains($0.url) },
+                                      // Whether to look up catalogue details for the joined file; the saved Join setting.
                                       "lookup": JoinLookup.isOn(in: UserDefaults.standard)]
+        // Clear any stop request left over from an earlier job so this one is not stopped at once.
         clearStop()
+        // Ask macOS for notification permission now, so the "Join finished" notice can appear later.
         prepareNotifications()
+        // Mark the app busy so other actions are disabled and a second job cannot start.
         running = true
+        // Mark that this particular busy job is a join (the progress view shows join-specific text).
         joining = true
+        // Forget any earlier joined file so the "show in Finder" button does not point at stale output.
         joinedFile = nil
+        // Clear information lines from the previous join.
         joinInformation = []
+        // Clear the warning flag the worker callback sets when a start is not frame-exact.
         joinWarned = false
+        // Reset the progress bar to empty.
         progressValue = 0
+        // First status text shown to the user.
         status = "Joining clips…"
+        // Empty the Run Log for this job.
         transcript = ""
+        // The worker calls are asynchronous; run them in a Task so the main thread (and the UI) stays responsive.
         Task {
+            // Make sure the Python tools (ffmpeg, mkvmerge and so on) are installed and usable; stop if setup failed.
             guard await checkTools(script) else {
+                // stopJoin releases the reservation and the busy flags, then the Task ends with `return`.
                 return stopJoin("Tool setup did not complete. See the Run Log.")
             }
+            // Refuse the join if an Auro-3D choice would break protection (for example a track that cannot be examined).
             if let problem = await auroChoiceProblem(clips, script: script) {
+                // Put the reason in the Run Log as well as the status line.
                 transcript.append(problem + "\n")
+                // End the join with the same text.
                 return stopJoin(problem)
             }
+            // Dry run phase: the worker only compares the clips and writes nothing.
             status = "Comparing clips…"
+            // Message shown when the comparison process itself fails.
             let failed = "The clips could not be compared. See the Run Log."
+            // Message shown when the user declines a dialog; nothing has been written at that point.
             let cancelled = "Joining cancelled. Nothing was written."
+            // `var` because the result is replaced after the user answers pairing or speaker questions.
             guard var check = await compareClips(script, options, name: output.lastPathComponent) else {
                 return stopJoin(failed)
             }
+            // Free-space result comes first: if there is not enough room, asking further questions would be pointless.
             // Said before any question is asked: pairing or converting only needs more.
             if let space = check.space, !space.enough { return stopJoinForSpace(space.message) }
+            // The worker found clips with different track sets and returned a table to let the user pair tracks.
             if let pairing = check.pairing {
+                // Show the pairing dialog; nil means Cancel.
                 guard let layout = choosePairing(pairing) else { return stopJoin(cancelled) }
+                // Send the chosen pairing back so the worker re-checks with it.
                 options["layout"] = layout
+                // Compare again with the layout in place.
                 guard let next = await compareClips(script, options, name: output.lastPathComponent) else {
                     return stopJoin(failed)
                 }
+                // Use the newer answer from now on.
                 check = next
             }
+            // Clips with different speaker layouts need a question (keep speakers or up/downmix).
             if check.askSpeakers == true {
+                // Carry the worker's Auro-3D findings forward into the options before asking.
                 rememberAuro(check, in: &options)
+                // Ask the user how to share one track between different speaker layouts.
                 guard let speakers = chooseSpeakers() else { return stopJoin(cancelled) }
+                // Send the answer ("keep" or "mix") back to the worker.
                 options["speakers"] = speakers
+                // Compare again with the speaker choice applied.
                 guard let next = await compareClips(script, options, name: output.lastPathComponent) else {
                     return stopJoin(failed)
                 }
+                // Use the newer answer.
                 check = next
             }
+            // Record the Auro-3D findings from the final comparison as well.
             rememberAuro(check, in: &options)
+            // Check space again now that every choice is known, because pairing or converting only needs more room.
             // How much room the join needs, on which drive and when, is said before it starts.
+            // Stop with the space message if the drive is too full.
             if let space = check.space, !space.enough { return stopJoinForSpace(space.message) }
+            // Information lines from the worker plus the space message (compactMap drops the nil when there is none).
             joinInformation = (check.information ?? []) + [check.space?.message].compactMap { $0 }
+            // Copy each information line into the Run Log.
             for line in joinInformation { transcript.append(line + "\n") }
+            // For each clip whose start cannot be exact, keep the message (guarding against an out-of-range index).
             for start in check.starts ?? [] where clips.indices.contains(start.clip) && !start.message.isEmpty {
+                // Store the note against the clip's id so the list row can show it.
                 joinStartNotes[clips[start.clip].id] = start.message
+                // Also write it to the Run Log with the file name so the user knows which clip it is about.
                 transcript.append("\(clips[start.clip].url.lastPathComponent): \(start.message)\n")
             }
+            // Not ready and no way to fix it by converting: list the differences and stop.
             if !check.ready && check.options.isEmpty {
+                // Show the exact differences in the Run Log, one per line.
                 transcript.append("These clips cannot be joined:\n" + check.differences.joined(separator: "\n") + "\n")
+                // Short status line; details are in the Run Log.
                 return stopJoin("These clips cannot be joined. See the Run Log.")
             }
+            // `losses` is the worker's list of details the joined file would not keep (nil from an older worker).
             if let losses = check.losses?.value {
                 // The list is shown before the join starts, and what is shown is exactly what is agreed (D-113).
                 // Track notices that are not details of the clips (an unpaired track) are said in the same dialog.
+                // Notices that say a track is left out (not details of clips) are included in the same dialog.
                 let others = (check.notices ?? []).filter { $0.hasSuffix(" is left out.") }
+                // Only ask when there is something to say.
                 if !losses.isEmpty || !others.isEmpty {
+                    // Show what would be lost and ask; cancelling stops the join before anything is written.
                     guard approveJoinLosses(losses, others: others, format: format, keepsAll: check.keepsAll) else {
+                        // The user declined.
                         return stopJoin(cancelled)
                     }
+                    // Allow plain (unnamed) chapters when the format cannot keep the clip chapter names.
                     options["allowPlainChapters"] = true
+                    // Tell the worker the user accepted the details loss.
                     options["acceptDetailLoss"] = true
+                    // Send the ids of the accepted losses so the worker can verify exactly what was agreed.
                     options["acceptedLosses"] = LossNotice.ids(LossNotice.agreeable(losses))
+                    // Send the full loss objects so the worker's record matches what the dialog showed.
                     options["acceptedLossItems"] = LossNotice.jsonObjects(LossNotice.agreeable(losses))
                 }
+            // An older worker sends only plain-text notices, so approve with a simpler dialog.
             } else if let notices = check.notices, !notices.isEmpty {
                 // An older worker sends only the notices, and approves by the one flag.
+                // Ask once; cancelling stops the join.
                 guard approveLeftOut(notices) else { return stopJoin(cancelled) }
+                // Same two flags the newer path sets, because the older worker uses them.
                 options["allowPlainChapters"] = true
                 options["acceptDetailLoss"] = true
             }
+            // Starts that were moved to a keyframe and that need the user's approval (ask == true), with an index check.
             let moved = (check.starts ?? []).filter { $0.ask == true && clips.indices.contains($0.clip) }
+            // Only prompt when at least one start has moved.
             if !moved.isEmpty {
+                // Show each moved start with its clip name and message.
                 guard approveKeyframeStarts(moved.map { "\(clips[$0.clip].url.lastPathComponent): \($0.message)" }) else {
+                    // Declined: stop without writing.
                     return stopJoin(cancelled)
                 }
                 // What was approved is what the join does: those sections start at the keyframe, with no other way tried
                 // first, and the space it needs is worked out for that plan.
+                // Copy the trims out of options so they can be changed and written back.
                 var chosen = options["trims"] as? [[String: String]] ?? []
+                // For each approved clip (index must still be valid)...
                 for start in moved where chosen.indices.contains(start.clip) {
+                    // ...force the keyframe method so no other way is tried first.
                     chosen[start.clip]["method"] = "keyframe"
+                    // Mark it approved so the worker does not ask or change its mind.
                     chosen[start.clip]["approvedKeyframe"] = "1"
                 }
+                // Write the changed trims back into the options.
                 options["trims"] = chosen
             }
+            // Audio differences that can be fixed by converting: ask which clip's audio format to match.
             if !check.ready {
+                // Cancel stops the join.
                 guard let reference = chooseAudioConversion(check.options) else { return stopJoin(cancelled) }
+                // Index of the chosen reference clip; the worker converts every other clip's audio to match it.
                 options["convertAudioTo"] = reference
             }
+            // Stop if the user pressed Stop meanwhile, and make sure the options can be turned into JSON text.
             guard !stopRequested, let json = jsonString(options) else {
+                // Short failure text; nothing has been written.
                 return stopJoin("The join could not be started.")
             }
+            // Reset the status to the main activity text now the questions are over.
             status = "Joining clips…"
+            // Run the actual join through the worker; `--join` takes the options as one JSON argument.
             let success = await run(script, arguments: ["--join", json], name: output.lastPathComponent,
+                                    // The closure receives progress as a fraction from 0 to 1 and may be called from the output reader.
                                     stoppable: true) { fraction in
+                // Only move forward (max) and cap at 1 so the bar never jumps back; non-finite values are ignored.
                 if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
             }
+            // Build the final status: success (with a warning variant if a start was not exact), stopped, or failed.
             status = success ? (joinWarned ? "Joined \(format.uppercased()) is ready, but a start is not exact. See the Run Log."
                                             : "Joined \(format.uppercased()) is ready.")
                 : lastRunStopped ? "Joining stopped. Nothing was saved." : "Joining failed. See the Run Log."
+            // Remember the output for "Show in Finder"; if the user stopped, empty the progress bar.
             if success { joinedFile = output } else if lastRunStopped { progressValue = 0 }
+            // Do not notify when the user stopped it themselves.
             if !lastRunStopped { announce(success ? "Join finished" : "Join failed", output.lastPathComponent) }
+            // Reset the stop flag.
             clearStop()
+            // Release the name reservation so queued jobs can use that name again.
             joinReservation = nil
+            // Clear the name shown while joining.
             joiningName = nil
+            // Join is over.
             joining = false
+            // App is no longer busy.
             running = false
         }
     }
 
+    // Stops a join because the drive is too full. Input: the worker's space message. Output: sets
+    // joinInformation and the Run Log, then ends the join with a fixed status line.
     private func stopJoinForSpace(_ message: String) {
+        // Show the message in the join information area.
         joinInformation = [message]
+        // Also add it to the Run Log.
         transcript.append(message + "\n")
+        // End the join (releases the reservation and the busy flags).
         stopJoin("Not enough free space to join. Nothing was written.")
     }
 
+    /// Ends a join before anything has been written. Input: the status text to show. Always releases the name
+    /// reservation, clears the stop flag and the busy flags so the app can accept new work.
     /// Stop a join before anything is written and say why.
     private func stopJoin(_ message: String) {
         // Nothing has been written at this point, so a requested stop is simply honoured.
+        // If the user pressed Stop, the status says so; otherwise show the given reason.
         status = stopRequested ? "Joining stopped. Nothing was saved." : message
+        // Release the output name.
         joinReservation = nil
+        // Clear the in-progress name.
         joiningName = nil
+        // Reset the stop request.
         clearStop()
+        // No longer joining.
         joining = false
+        // No longer busy.
         running = false
     }
 
+    /// Ask the worker how clips differ. Inputs: worker script, options dictionary, and a display name for the
+    /// log. Output: the parsed JoinCheck, or nil if the options cannot be encoded or the worker failed.
     /// Ask the worker how these clips differ. It writes no output file. Television recordings are copied first, as
     /// temporary files in a staging folder beside the output, and the worker removes them afterwards.
     private func compareClips(_ script: URL, _ options: [String: Any], name: String) async -> JoinCheck? {
+        // Options become a JSON string passed as one argument; nil when JSON cannot represent the options.
         guard let json = jsonString(options) else { return nil }
+        // Filled in by the callback below when the worker prints its result.
         var check: JoinCheck?
+        // `--join-check` is the dry-run mode: nothing is written and the result arrives through the joinCheck callback.
         let checked = await run(script, arguments: ["--join-check", json], name: name, stoppable: true,
+                                // Progress is ignored for a comparison; the closure is required but empty.
                                 joinCheck: { check = $0 }) { _ in }
+        // Only trust the result if the worker exited successfully.
         return checked ? check : nil
     }
 
+    /// Merge detected and unchecked Auro-3D tracks from a comparison into the options for later calls.
     /// Add what a comparison found to what later comparisons and the join are given, so that none of them treats a
     /// track as less protected.
     private func rememberAuro(_ check: JoinCheck, in options: inout [String: Any]) {
+        // Loop over the two key/value pairs: option key and what the worker found for each clip.
         for (key, found) in [("auroDetected", check.auroDetected), ("auroUnchecked", check.auroUnchecked)] {
+            // Skip if the worker sent nothing or the clip count does not match, rather than risk crossing clips.
             guard let found, let shown = options[key] as? [[Int]], shown.count == found.count else { continue }
+            // Union per clip (Set union, sorted back to an array) so earlier findings are never lost.
             options[key] = zip(shown, found).map { Set($0).union($1).sorted() }
         }
     }
 
+    /// Builds a modal pairing table and returns the choice, or nil when cancelled. Input: the worker's pairing
+    /// description (clip names, rows of output tracks, and for each clip the possible source tracks).
+    /// Output: one dictionary per row with type, template and the chosen source track tag per clip.
     /// Show which track of each clip makes up each output track, and let the user change it.
     private func choosePairing(_ pairing: JoinCheck.Pairing) -> [[String: Any]]? {
+        // Header row: "Output track" then one numbered column per clip.
         var rows: [[NSView]] = [[NSTextField(labelWithString: "Output track")]
             + pairing.clips.enumerated().map { NSTextField(labelWithString: "\($0.offset + 1). \($0.element)") }]
+        // One popup per clip per row, kept so the answers can be read after the dialog closes.
         var menus: [[NSPopUpButton]] = []
+        // One row per track of the joined file.
         for row in pairing.rows {
+            // Row label, e.g. "Audio: English".
             let label = NSTextField(labelWithString: "\(row.type == "audio" ? "Audio" : "Subtitles"): \(row.label)")
+            // One popup per clip (column), each listing that clip's candidate tracks.
             let buttons = row.cells.enumerated().map { column, cell in
+                // An NSPopUpButton is the standard macOS drop-down menu.
                 let button = NSPopUpButton()
+                // Each choice becomes a menu item carrying its track index in `tag`, so the answer is read from the tag.
                 for choice in cell.choices {
+                    // No action: the value is read only when the dialog closes.
                     let item = NSMenuItem(title: choice.label, action: nil, keyEquivalent: "")
+                    // The tag is what we read back later, not the title.
                     item.tag = choice.index
+                    // Add to the popup's menu.
                     button.menu?.addItem(item)
                 }
+                // Select the worker's suggested choice.
                 button.selectItem(withTag: cell.selected)
+                // VoiceOver label so the control is announced with its row and clip.
                 button.setAccessibilityLabel("\(row.label) from \(pairing.clips[column])")
+                // Fixed width so long track titles do not stretch the table.
                 button.widthAnchor.constraint(equalToConstant: 260).isActive = true
+                // Hand the finished button back to `map`.
                 return button
             }
+            // Remember this row's buttons.
             menus.append(buttons)
+            // Add the grid row: label then the buttons.
             rows.append([label] + buttons)
         }
+        // NSGridView lays out rows and columns for us.
         let grid = NSGridView(views: rows)
+        // Row spacing in points.
         grid.rowSpacing = 6
+        // Column spacing in points.
         grid.columnSpacing = 12
+        // Give the grid its natural size, as a scroll view's document view needs a frame.
         grid.setFrameSize(grid.fittingSize)
+        // Scroll view capped at 1000 by 420 points so a big table scrolls instead of filling the screen.
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: min(grid.fittingSize.width + 16, 1000),
                                                 height: min(grid.fittingSize.height + 16, 420)))
+        // Show the grid inside the scroll view.
         scroll.documentView = grid
+        // Allow vertical scrolling.
         scroll.hasVerticalScroller = true
+        // Allow horizontal scrolling.
         scroll.hasHorizontalScroller = true
+        // Transparent background so the dialog colour shows through.
         scroll.drawsBackground = false
+        // The dialog is an NSAlert with the table as its accessory view.
         let alert = NSAlert()
+        // Dialog title.
         alert.messageText = "Check how the tracks are paired"
+        // Explanation of what the rows mean and what the default does for a clip lacking audio.
         alert.informativeText = "Each row is one track in the joined file. Choose what each clip contributes. "
             + "A clip without its own audio track repeats one of its other audio tracks unless you choose Silence."
+        // Place the table in the dialog.
         alert.accessoryView = scroll
+        // First button is the default (return key).
         alert.addButton(withTitle: "Use This Pairing")
+        // Cancel, bound to the Escape key ("\u{1b}").
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        // Cancel (anything other than the first button) returns nil so the join stops.
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        // Pair each row with its buttons and read the chosen tags.
         return zip(pairing.rows, menus).map { row, buttons in
+            // Result dictionary, in the form the worker's layout option expects.
             ["type": row.type, "template": row.template, "cells": buttons.map { $0.selectedTag() }]
         }
     }
 
+    /// Asks how clips with different speaker layouts (for example 5.1 and stereo) share one track. Returns "keep",
+    /// "mix", or nil when cancelled.
     /// Ask how clips with different speaker layouts share one track.
     private func chooseSpeakers() -> String? {
+        // Standard macOS alert dialog.
         let alert = NSAlert()
+        // Title.
         alert.messageText = "The clips have different speaker layouts"
+        // Plain-language description of both choices.
         alert.informativeText = "Keep Speakers: a clip with fewer speakers plays from the matching ones and the rest "
             + "stay silent. Nothing is squeezed into fewer speakers.\n\nUpmix or Downmix: sound is spread across "
             + "more speakers, or folded into fewer, to match the chosen format."
+        // First button: keep the speakers as they are.
         alert.addButton(withTitle: "Keep Speakers")
+        // Second button: let the worker upmix or downmix.
         alert.addButton(withTitle: "Upmix or Downmix")
+        // Cancel with the Escape key.
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        // runModal blocks until a button is pressed and returns which one.
         switch alert.runModal() {
+        // First button maps to the worker value "keep".
         case .alertFirstButtonReturn: return "keep"
+        // Second button maps to "mix".
         case .alertSecondButtonReturn: return "mix"
+        // Cancel (third button) gives nil.
         default: return nil
         }
     }
 
+    /// Shows what the joined file would not keep, before anything runs. Inputs: the lost-detail list, extra
+    /// notices, the output format and which formats would keep everything. Returns true only if the user agrees to
+    /// continue. It always asks, because joining never replaces a clip, so the "remember my choice" shortcut
+    /// used elsewhere does not apply.
     /// Show what the joined file would not keep, before the join starts. Joining never moves or replaces a clip, so
     /// the remembered choice for cosmetic details does not apply here: it always asks.
     private func approveJoinLosses(_ losses: [LossItem], others: [String], format: String, keepsAll: [String]?) -> Bool {
+        // Upper-case format name for the message ("MKV").
         let name = format.uppercased()
+        // Different first sentence depending on whether details or whole tracks are lost.
         var message = losses.isEmpty
             ? "The joined \(name) would leave some tracks out. Your clips are not changed."
             : "The joined \(name) would not keep \(LossNotice.detailsWord(losses.count)). Your clips are not changed."
+        // Append the list of lost details.
         if !losses.isEmpty { message += "\n\n" + LossNotice.summary(losses) }
+        // Append the track notices.
         if !others.isEmpty { message += "\n\n" + others.joined(separator: "\n") }
+        // Some losses can never be agreed to (they would break the file's integrity); then no Continue button is offered.
         let mayContinue = losses.allSatisfy(\.canBeAgreed)
+        // Explain why there is no Continue.
         if !mayContinue { message += "\n" + LossNotice.notAgreeable }
         // Only the formats the worker checked and found to keep every detail are named; otherwise nothing is said.
+        // Suggest switching format only for formats the worker verified keep everything.
         if let line = LossNotice.joinSwitchLine(keepsAll: keepsAll) { message += "\n" + line }
+        // A shared dialog class shows the list; the user's answer comes back as an enum.
         return LossDialog.ask(title: "Some details cannot be kept", message: message, items: losses, headings: [:],
+                              // Continue button only when every loss may be agreed.
                               proceedTitle: mayContinue ? "Continue Without Them" : nil,
+                              // No switch button, and the remember option is off for joins.
                               switchTitle: nil, rememberOffered: false).answer == .proceed
     }
 
+    /// Older-worker fallback dialog: shows plain notices and asks Continue or Cancel. Returns true to continue.
     /// Anything the output would not carry needs approval first (for a worker that does not list the details).
     private func approveLeftOut(_ notices: [String]) -> Bool {
+        // Standard alert.
         let alert = NSAlert()
+        // Title.
         alert.messageText = "Some source information will be left out"
+        // Notices, one per line.
         alert.informativeText = notices.joined(separator: "\n")
+        // Tell the user how to avoid the loss.
         alert.informativeText += "\n\nTo change the output format instead, cancel, choose another format and join again."
+        // Continue is not the default and has no shortcut, so a stray return key does not accept losses.
         alert.addButton(withTitle: "Continue").keyEquivalent = ""
+        // Cancel is bound to Escape.
         alert.addButton(withTitle: "Cancel and Change Format").keyEquivalent = "\u{1b}"
+        // Continue only when the first button was pressed.
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    /// Asks before a long join when some starts will be placed on the nearest keyframe instead of exactly.
+    /// Input: one message per clip. Returns true to continue.
     /// A start the person expected to be exact cannot be: ask before a long join, not after it.
     private func approveKeyframeStarts(_ lines: [String]) -> Bool {
+        // Standard alert.
         let alert = NSAlert()
+        // Singular or plural title.
         alert.messageText = lines.count == 1 ? "One start cannot be exact" : "Some starts cannot be exact"
+        // All the messages, separated by blank lines.
         alert.informativeText = lines.joined(separator: "\n\n")
+        // Not the default button on purpose.
         alert.addButton(withTitle: "Start at the Keyframe").keyEquivalent = ""
+        // Cancel with Escape.
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        // True only for "Start at the Keyframe".
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    // Turn a dictionary into JSON text for the worker's command line. Returns nil if it contains a value JSON
+    // cannot hold (for example a non-finite number).
     private func jsonString(_ object: [String: Any]) -> String? {
+        // try? turns a thrown encoding error into nil.
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+        // Bytes to UTF-8 text.
         return String(data: data, encoding: .utf8)
     }
 
+    /// Asks how to make clip audio match when it differs. Returns the index of the chosen reference, or nil on cancel.
+    /// Nothing is converted without this approval.
     /// Ask how to make the audio match. Nothing is converted without this approval.
     private func chooseAudioConversion(_ choices: [JoinCheck.Option]) -> Int? {
+        // ConversionPrompt builds the dialog and records the selected option.
         let prompt = ConversionPrompt(choices)
+        // Cancel gives nil.
         guard prompt.alert.runModal() == .alertFirstButtonReturn else { return nil }
+        // The selected option's reference index tells the worker which clip's audio format to match.
         return prompt.selected.reference
     }
 
+    /// Runs the one ready input straight away, ahead of the waiting queue. Preconditions: `canRemuxNow` is true
+    /// and the Python worker can be found. Side effects: turns the first runnable input into a queued job
+    /// (prepareJobs) and starts it with no waiting jobs included.
+    /// Public entry point used by the "Remux Now" button.
     /// Prepare and run the single ready input independently of waiting queue jobs.
     func remuxNow() {
+        // Stop silently if the button should be disabled, no worker script is found, or no job could be prepared.
         guard canRemuxNow, let script = jobEngine(),
               let job = prepareJobs(runnable).first else { return }
+        // Run just this one job; passing `first` tells startRun not to take jobs from the waiting queue.
         startRun(script, first: job)
     }
 
+    /// Runs every waiting remux job one after another. Does nothing if a job is already running or the queue is empty.
+    /// Public entry point used by the "Run Queue" button.
     /// Start a sequential run of the waiting remux jobs.
     func runQueue() {
+        // Same guards as remuxNow: not busy, something waiting, and a worker script available.
         guard !running, !pendingJobs.isEmpty, let script = jobEngine() else { return }
+        // No `first` job means startRun drains `pendingJobs` from the front.
         startRun(script)
     }
 
+    /// Shared driver for both remux paths. Inputs: the worker script and optionally one job to run alone.
+    /// Outputs: updates progress, the finished list, the status line, Dock badge and notifications; waits for the
+    /// worker process of each job in turn, so only one worker runs at a time.
+    /// Rules: a stopped job returns to the waiting list; a job stopped for unagreed details goes to the review list
+    /// and the queue carries on; any other failure is counted and the queue carries on.
     /// Dispatch prepared jobs and reset per-job statistics at each transition.
     private func startRun(_ script: URL, first: QueuedRemux? = nil) {
+        // True when the whole waiting queue is being run (no single job passed in).
         let includesWaiting = first == nil
+        // Clear any stop request left from an earlier run.
         clearStop()
+        // Ask for notification permission up front so the finished notice can show.
         prepareNotifications()
+        // Mark the app as busy.
         running = true
+        // The job shown as running; nil until the loop picks one.
         activeJob = first
+        // Forget the previous run's summary line.
         queueResult = ""
+        // Fresh progress counters; for a single job the waiting jobs are not counted.
         queueProgress = QueueRunProgress(includesWaitingJobs: includesWaiting)
+        // Label above the progress bar.
         progressLabel = includesWaiting ? "Queue Progress" : "Remux Progress"
+        // Folders written to by this run (for "Show in Finder").
         lastOutputFolders = []
+        // Empty the Run Log.
         transcript = ""
+        // Forget an earlier "skip the catalogue for all files" answer.
         catalogSkipAll = false
+        // Refresh the progress display and Dock tile.
         updateQueueProgress()
+        // The loop awaits worker processes, so it runs in a Task and the UI stays responsive.
         Task {
+            // Count of failed jobs, for the final summary.
             var failures = 0
+            // Count of jobs stopped for the user to review details.
             var reviews = 0
+            // Whether the user pressed Stop and the last job was actually cut short.
             var stopped = false
+            // The job to run next; starts as the single job (or nil for a queue run).
             var next = first
+            // Continue while a single job remains or, in a queue run, jobs are waiting.
             while next != nil || (includesWaiting && !pendingJobs.isEmpty) {
+                // Take the single job first, then remove from the front of the waiting list.
                 let job = next ?? pendingJobs.removeFirst()
+                // Clear it so a single run does not repeat.
                 next = nil
+                // Record the job now running.
                 activeJob = job
+                // Start time for elapsed and remaining estimates.
                 jobStartedAt = .now
+                // Fraction of this job done so far.
                 jobFraction = 0
+                // Clear the last job's statistics.
                 jobStatistics = nil
+                // Update progress for the new job.
                 updateQueueProgress()
+                // In a queue run the worker is called with --batch before the job's own arguments.
                 let arguments = includesWaiting ? ["--batch"] + job.arguments : job.arguments
+                // Details the worker refused to drop because they were not on the agreed list.
                 var unagreedItems: [LossItem] = []
+                // Run the worker; `stoppable` lets the Stop button end it. The statistics closure gets the worker's phase reports.
                 let success = await run(script, arguments: arguments, name: job.name, stoppable: true, statistics: {
+                    // Keep the newest statistics for display.
                     self.jobStatistics = $0
                     // The phase is the step, so one that cannot be measured is named instead of hidden.
+                    // Feed the phase name to the time estimator; the other fields are unknown here so they are nil.
                     self.estimator?.step(StepReport(step: $0.phase, kind: nil, inner: nil, bytes: nil, left: nil, later: nil),
                                          now: ProcessInfo.processInfo.systemUptime)
+                // Collect the unagreed-details list sent by the worker.
                 }, unagreed: { unagreedItems = $0 }) { fraction in
+                    // Ignore progress values that are not finite numbers, or when progress tracking is gone.
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
+                    // Move forward only, capped at 1, so the bar never goes backwards.
                     self.queueProgress?.currentFraction = min(1, max(progress.currentFraction, fraction))
+                    // Copy the fraction for the single-job display.
                     self.jobFraction = self.queueProgress?.currentFraction ?? 0
+                    // Redraw the progress.
                     self.updateQueueProgress()
                 }
+                // Success: remember the output folder once and add a Done entry to the list.
                 if success {
+                    // Only add a folder that is not already there.
                     if !lastOutputFolders.contains(job.folder) { lastOutputFolders.append(job.folder) }
+                    // Record the finished job with the name it was saved as.
                     finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + job.outputName))
+                // The user stopped it.
                 } else if lastRunStopped {
+                    // Mark the whole run as stopped.
                     stopped = true
+                    // Record it as stopped, with a note that nothing was saved.
                     finishedJobs.append(FinishedJob(name: job.name, state: .stopped,
                                                     note: "Stopped. Nothing was saved. The job is waiting again."))
+                    // A stopped job returns to the waiting list (front of the queue) or to its single-job slot so it can be run again.
                     if includesWaiting { pendingJobs.insert(job, at: 0) } else { restore(job) }
+                // Stopped by the worker because details were not on the agreed list.
                 } else if !unagreedItems.isEmpty {
                     // Not a failure of the app or the file: the person is asked, and the queue goes on to the next job.
+                    // Count it separately from failures.
                     reviews += 1
+                    // Keep the job and the items so the user can review them from the Stopped-for-review list.
                     stoppedReviews.append(StoppedReview(job: job, items: unagreedItems))
+                    // Show it in the finished list as stopped.
                     finishedJobs.append(FinishedJob(name: job.name, state: .stopped,
                                                     note: "Stopped for details to review. Nothing was saved."))
+                // Anything else counts as a failure.
                 } else {
+                    // Count the failure.
                     failures += 1
+                    // Add a Failed entry pointing to the Run Log.
                     finishedJobs.append(FinishedJob(name: job.name, state: .failed, note: "Failed. See the Run Log."))
                 }
+                // No job is running now.
                 activeJob = nil
+                // Clear the job timer.
                 jobStartedAt = nil
+                // Clear the statistics.
                 jobStatistics = nil
+                // A stopped job did not complete, so it is not counted.
                 if !stopped {
+                    // Count the finished job.
                     queueProgress?.completed += 1
+                    // Remember the source size so later time estimates use real throughput.
                     queueProgress?.finishedSizes.append(sourceSize(job.source))
                 }
+                // Reset the per-job fraction.
                 queueProgress?.currentFraction = 0
+                // Update the display.
                 updateQueueProgress()
+                // If the user pressed Stop, leave the loop; the remaining jobs stay waiting.
                 if stopRequested { break }
             }
+            // How many jobs were processed.
             let count = queueProgress?.completed ?? 0
+            // Remove the Dock tile badge now the run is over.
             NSApplication.shared.dockTile.badgeLabel = nil
+            // Queue run summary.
             if includesWaiting {
+                // Build the final text from counts of done, failed and held-for-review jobs.
                 queueResult = LossNotice.queueResult(count: count, failures: failures, reviews: reviews)
+                // If stopped, say how many jobs are still waiting and how many failed.
                 if stopRequested {
+                    // Different first sentence depending on whether the current job was cut short.
                     queueResult = (stopped ? "Queue stopped." : "The last job was not cut short. Queue stopped.")
                         + " \(pendingJobs.count) job(s) waiting."
                         + (failures > 0 ? " \(failures) failed." : "")
                 }
+                // Show the summary in the status line.
                 status = queueResult
+            // A single job that was stopped.
             } else if stopped {
+                // Reassure the user: nothing was saved.
                 status = "Remux stopped. Nothing was saved."
+            // A single job that was not stopped: choose between review, failure or success text.
             } else {
+                // Review text explains where the file went and how to run it again.
                 status = reviews > 0 ? "Remux stopped for details to review. Nothing was saved. The file has left the list: "
                     + "use Stopped for review to run it again, or add it again to choose another format."
                     : failures > 0 ? "Remux failed. See the log." : "Remux finished."
             }
+            // Stopped: reset the progress bar.
             if stopped { progressValue = 0 }
             // The user is at the app when they press Stop.
+            // Notify only when the run was not stopped by the user.
             if !stopped { announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status) }
+            // Summary value handed to finishQueue.
             let finished = QueueOutcome(processed: count, failures: failures, reviews: reviews, stopped: stopped || stopRequested)
+            // Clear stop flags.
             clearStop()
+            // Remove the progress model.
             queueProgress = nil
+            // Recompute which output names the waiting jobs still hold.
             reservedDestinations = Set(pendingJobs.map(\.destinationKey))
+            // Not busy any more.
             running = false
             // Only after the whole queue, never from a single remux or a stopped run.
+            // Allow finishQueue to run its after-queue action.
             if includesWaiting { await finishQueue(finished) }
         }
     }
 
+    /// Runs the Python worker once and reports whether it succeeded. Inputs: the worker script, its arguments, a
+    /// display name for the log, a flag allowing Stop, and optional callbacks for statistics, metadata, join checks
+    /// and unagreed details; `update` receives progress fractions (0 to 1). Output: true when the worker exited 0.
+    /// Side effects: starts /usr/bin/python3, sends settings (including catalogue keys from the Keychain) down a
+    /// pipe, not on the command line, so they stay out of process listings; reads output lines concurrently and
+    /// writes them to the Run Log. Errors: any thrown error is written to the log with the stage it happened in.
     /// Start the Python worker, pass credentials through a pipe and parse structured results separately from log output.
     private func run(_ script: URL, arguments: [String], name: String, stoppable: Bool = false,
                      statistics: ((JobStatistics) -> Void)? = nil,
@@ -6297,413 +6623,690 @@ final class Workflow: ObservableObject {
                      joinCheck: ((JoinCheck) -> Void)? = nil,
                      unagreed: (([LossItem]) -> Void)? = nil,
                      update: (Double) -> Void) async -> Bool {
+        // Process is Foundation's way to launch a child program.
         let worker = Process()
+        // One pipe carries both standard output and error, so lines arrive in order.
         let pipe = Pipe()
+        // The worker is run with the system Python.
         worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        // Flags: -B no .pyc files, -u unbuffered output so progress arrives at once, -X faulthandler prints a
+        // traceback on a crash, then the script, then --settings-input (read settings from stdin), then the job arguments.
         worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, "--settings-input"] + arguments
+        // A second pipe feeds the settings to the worker's standard input.
         let settingsPipe = Pipe()
+        // Start from the app's environment and add the worker's switches.
         var environment = ProcessInfo.processInfo.environment
+        // AAC encoder chosen in Settings, defaulting to the fdk-aac library.
         environment["MEEDYA_AAC_ENCODER"] = UserDefaults.standard.string(forKey: AudioSettings.encoderKey)
             ?? "libfdk_aac"
+        // Quality level for fdk variable bitrate.
         let vbrMode = UserDefaults.standard.integer(forKey: AudioSettings.vbrKey)
+        // Only 1 to 5 are valid; anything else falls back to 3.
         environment["MEEDYA_FDK_VBR"] = String((1...5).contains(vbrMode) ? vbrMode : 3)
+        // Default names for tracks.
         environment["MEEDYA_TITLE_DEFAULTS"] = TrackTitleDefaults.selected
+        // Which closed-caption formats are on by default, as a comma-separated list.
         environment["MEEDYA_CEA_DEFAULTS"] = SubtitleDefaults.captionFormats.map(String.init).joined(separator: ",")
+        // App version text, for logs and tags the worker writes.
         environment["MEEDYA_APP_VERSION"] = appVersionDetail
+        // Whether Auro-3D tracks that could not be examined are kept as they are.
         environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = AudioSettings.protectsUnchecked ? "1" : "0"
+        // Whether MP4 output is arranged for web streaming (moov box first).
         environment["MEEDYA_WEB_OPTIMISED"] = RemuxSettings.makesWebOptimised ? "1" : "0"
+        // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
+        // Apply the environment to the worker.
         worker.environment = environment
+        // Run from the worker's own folder so relative imports work.
         worker.currentDirectoryURL = script.deletingLastPathComponent()
+        // The settings pipe is the worker's standard input.
         worker.standardInput = settingsPipe
+        // Output goes to the pipe.
         worker.standardOutput = pipe
+        // Errors too.
         worker.standardError = pipe
+        // Set when the worker reports unagreed details; only the first list counts.
         var sawUnagreed = false
+        // Files whose catalogue lookup is held for review during this job.
         var heldByThisJob: [HeldLookup] = []
+        // Create a time estimator that learns from past runs stored in UserDefaults.
         estimator = ProgressEstimator(now: ProcessInfo.processInfo.systemUptime, store: UserDefaults.standard)
+        // Save what the estimator learned, whichever way this function exits.
         defer { estimator?.save(to: UserDefaults.standard) }
         // Only a stopped-job line that carries this token is the worker's (R9); a file's own text cannot know it.
+        // A random token created fresh for this run, sent to the worker as part of its settings.
         let runToken = UUID().uuidString
+        // The last part of the worker's output, kept for error reports.
         var workerOutput = ""
+        // Text naming the step in progress, used in the error message if something throws.
         var stage = "Launching the worker"
+        // Everything below can throw; the catch at the end logs and returns false.
         do {
+            // The settings sent to the worker; credential fields start empty.
             var workerSettings = ["key": "", "pin": ""]
             // Catalog keys are read only for work that can look something up, to avoid needless Keychain prompts.
+            // Only fetch keys when these arguments can use them.
             if CatalogNeed.applies(to: arguments) {
+                // Separate do-block so a failure here does not prevent the TMDB lookup.
                 do {
+                    // Load the TheTVDB key and PIN from the Keychain.
                     let credentials = try TVDBCredentials.load()
+                    // Put the key in the settings.
                     workerSettings["key"] = credentials.key
+                    // Put the PIN in the settings.
                     workerSettings["pin"] = credentials.pin
+                // A failure is logged and the job continues without TheTVDB.
                 } catch {
+                    // WorkerDiagnostics builds a log line from the step and the reason.
                     transcript.append(WorkerDiagnostics.record("Reading TheTVDB settings from Keychain",
                                                                 reason: WorkerDiagnostics.reason(error)) + "\n")
                 }
                 do {
+                    // Load the TMDB key the same way.
                     workerSettings["tmdb"] = try TVDBCredentials.load(account: "TMDB").key
                 } catch {
+                    // Log a failure and carry on.
                     transcript.append(WorkerDiagnostics.record("Reading TMDB settings from Keychain",
                                                                 reason: WorkerDiagnostics.reason(error)) + "\n")
                 }
+                // Folder containing the IMDb datasets, if one is set.
                 workerSettings["imdbDirectory"] = UserDefaults.standard.string(forKey: "imdbDatasetDirectory") ?? ""
             }
+            // Metadata edits, sent as one JSON text (nil is allowed and means none).
             workerSettings["metadataEdits"] = metadataEdits
+            // The run token the worker must echo back on its special lines.
             workerSettings["runToken"] = runToken
             // Not secret, so sent with every job: how lookups run, and what to do when unsure (no show is remembered between files, D-230).
+            // A JSON text of the catalogue choices; skipAll applies the answer already given this run.
             workerSettings["catalogs"] = jsonString(CatalogChoices.workerPayload(in: UserDefaults.standard,
                                                                                   skipAll: catalogSkipAll))
             // The Advanced workflow is opened on a bare file path. Give it what the list showed about that file.
+            // One argument that is not a flag means a single file path.
             if arguments.count == 1, !arguments[0].hasPrefix("--") {
+                // Make a URL from the path to compare it with the list.
                 let file = URL(fileURLWithPath: arguments[0])
+                // Find the file in the list of sources.
                 if let source = sources.first(where: { $0.path == file.path }) {
+                    // What the list showed about the Auro-3D tracks of this file.
                     workerSettings["auroShown"] = jsonString([
+                        // Detected and unchecked track numbers, sorted for stable output.
                         "detected": auroDetected(source).sorted(), "unchecked": auroNotChecked(source).sorted(),
+                        // Whether the file was never examined.
                         "unexamined": auroUnchecked.contains(source)])
                 }
             }
+            // Encode the settings as JSON data.
             let settings = try JSONEncoder().encode(workerSettings)
+            // A stop may have been pressed while the settings were being prepared.
             if stoppable {
+                // Record whether this run was stopped before starting.
                 lastRunStopped = stopRequested
+                // Do not start the worker at all.
                 if stopRequested { return false }
             }
+            // Start the process; throws if python cannot be launched.
             try worker.run()
+            // Keep a handle so the Stop button can end this worker.
             if stoppable { stoppableWorker = worker }
+            // When this function exits, drop the handle if it is still ours.
             defer { if stoppableWorker === worker { stoppableWorker = nil } }
+            // Stage name used if the next step throws.
             stage = "Sending app settings to the worker"
+            // Close the app's copy of the write end of the output pipe so reading ends when the worker exits.
             try? pipe.fileHandleForWriting.close()
             // The app writes settings only. Closing its read end lets worker exit produce a broken pipe if needed.
+            // Close the app's copy of the settings pipe's read end.
             try? settingsPipe.fileHandleForReading.close()
+            // Inner scope so the defer closes the write end right after writing.
             do {
+                // Close the settings pipe's write end: the worker reads until it sees the end of input.
                 defer { try? settingsPipe.fileHandleForWriting.close() }
+                // Send all the settings bytes.
                 try settingsPipe.fileHandleForWriting.write(contentsOf: settings)
             }
+            // Stage name for the reading part.
             stage = "Reading worker output"
+            // them cannot freeze it or grow without limit (#310). Everything the app acts on still arrives, in order.
             // The worker's lines are read away from the window and handed over a few times a second, so that a flood of
             // them cannot freeze it or grow without limit (#310). Everything the app acts on still arrives, in order.
+            // A collector shared between the reader task and this loop.
             let batcher = OutputBatcher()
+            // Detached task reads off the main actor, at user-initiated priority.
             let reading = Task.detached(priority: .userInitiated) {
                 do {
+                    // Read the pipe line by line, adding each to the collector.
                     for try await line in pipe.fileHandleForReading.bytes.lines { batcher.add(line) }
+                    // End of input: mark the collector finished.
                     batcher.finish()
                 } catch {
+                    // A read error: finish and record the error.
                     batcher.finish(error)
                 }
             }
+            // Stop the reader if this function exits early.
             defer { reading.cancel() }
+            // Local function that acts on one line of worker output.
             func handle(_ line: String) throws {
+                // Progress lines look like MEEDYA_PROGRESS=0.42; dropFirst(16) skips the 16-character prefix.
                 if line.hasPrefix("MEEDYA_PROGRESS="), let fraction = Double(line.dropFirst(16)) {
+                    // Feed the estimator.
                     estimator?.progress(fraction, now: ProcessInfo.processInfo.systemUptime)
+                    // Tell the caller.
                     update(fraction)
+                // A step report, sent as JSON after MEEDYA_STEP=.
                 } else if line.hasPrefix("MEEDYA_STEP=") {
+                    // Decode if valid; a bad line is ignored.
                     if let report = try? JSONDecoder().decode(StepReport.self,
                                                               from: Data(line.dropFirst("MEEDYA_STEP=".count).utf8)) {
+                        // Update the estimator with the step.
                         estimator?.step(report, now: ProcessInfo.processInfo.systemUptime)
                     }
+                // Statistics, JSON after MEEDYA_STATISTICS=.
                 } else if line.hasPrefix("MEEDYA_STATISTICS=") {
+                    // Only if the caller asked for statistics and the JSON decodes.
                     if let statistics, let value = try? JSONDecoder().decode(
                         JobStatistics.self, from: Data(line.dropFirst("MEEDYA_STATISTICS=".count).utf8)
                     ) {
+                        // Hand it to the caller.
                         statistics(value)
                     }
+                // Stopped-job line without this run's token: not the worker's, so it is ignored (and said so).
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") && !line.hasPrefix("MEEDYA_UNAGREED_LOSSES=\(runToken):") {
                     // No token: this is text from a file's own tags or names, not the worker's list.
+                    // Say so in the Run Log.
                     appendToTranscript("A line that looked like a stopped-job line was ignored.\n")
+                // Stopped-job line with the right token.
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") {
+                    // agreed list. The list is for the review; the worker's own message follows in the log.
                     // The worker stopped after the copy, with nothing saved, because of details that were not on the
                     // agreed list. The list is for the review; the worker's own message follows in the log.
+                    // Already received one list.
                     if sawUnagreed {
                         // Only the first list counts. A later line is text a file's tags put into the output.
+                        // Say so in the Run Log.
                         appendToTranscript("A later stopped-job line was ignored.\n")
+                    // Parse the list; the token is checked inside.
                     } else if let found = LossNotice.parseUnagreed(line, token: runToken) {
+                        // Remember that the list arrived.
                         sawUnagreed = true
+                        // Hand the list to the caller.
                         unagreed?(found)
+                    // The list could not be parsed.
                     } else {
+                        // Tell the user.
                         appendToTranscript("A detail was not on the agreed list, but the worker's list could not be read.\n")
                     }
+                // Catalogue lines: remember choice, hold a file for review, or skip all.
                 } else if line.hasPrefix("MEEDYA_REMEMBER_CATALOGS=") || line.hasPrefix("MEEDYA_CATALOG_REVIEW=")
                             || line.hasPrefix("MEEDYA_CATALOG_SKIP_ALL=") {
                     // Each of these carries this run's token. Without it the line is text from a file, and is ignored.
+                    // A remembered choice is saved in Settings.
                     if CatalogChoices.remember(line: line, token: runToken, in: UserDefaults.standard) {
+                        // Say so.
                         appendToTranscript("Catalog choice saved in Settings: lookups now run automatically.\n")
+                    // A file held for review.
                     } else if let held = CatalogChoices.held(from: line, token: runToken) {
+                        // Keep it for this job; it is added to the app list only if the job finishes.
                         heldByThisJob.append(held)
+                    // "Skip catalogues for all remaining files".
                     } else if CatalogChoices.skipAll(line: line, token: runToken) {
+                        // Remember for the rest of this run.
                         catalogSkipAll = true
+                    // Anything else is ignored.
                     } else {
+                        // Say so.
                         appendToTranscript("A line that looked like a catalog message was ignored.\n")
                     }
+                // Leftover temporary files reported by the worker.
                 } else if line.hasPrefix("MEEDYA_LEFTOVERS=") {
+                    // Record them for the cleanup review.
                     noteLeftovers(line)
+                // A join warning (a start that is not exact).
                 } else if line.hasPrefix("MEEDYA_JOIN_WARNING=") {
+                    // Remember for the final status.
                     joinWarned = true
+                // The comparison result of a join check.
                 } else if line.hasPrefix("MEEDYA_JOIN_CHECK=") {
+                    // Only if the caller wants it.
                     if let joinCheck {
+                        // Decode the JSON after the prefix and pass it on; a decoding error is thrown to the outer catch.
                         joinCheck(try JSONDecoder().decode(
                             JoinCheck.self, from: Data(line.dropFirst("MEEDYA_JOIN_CHECK=".count).utf8)
                         ))
                     }
+                // A metadata document, JSON after MEEDYA_METADATA=.
                 } else if line.hasPrefix("MEEDYA_METADATA=") {
+                    // Only if the caller wants it.
                     if let metadata {
+                        // Decode and pass on.
                         metadata(try JSONDecoder().decode(
                             MetadataDocument.self, from: Data(line.dropFirst("MEEDYA_METADATA=".count).utf8)
                         ))
                     }
+                // Every other line is ordinary output.
                 } else {
+                    // Add to the kept tail used in error reports.
                     workerOutput.append(line + "\n")
+                    // Keep the tail within 60,000 bytes by trimming to the last 32,000 characters.
                     if workerOutput.utf8.count > 60_000 { workerOutput = String(workerOutput.suffix(32_000)) }
+                    // Show in the Run Log.
                     appendToTranscript(line + "\n")
+                    // A metadata warning in the output.
                     if line.hasPrefix("Metadata warning: "), !NSApplication.shared.isActive {
+                        // Bounce the Dock icon once if the app is not in front.
                         NSApplication.shared.requestUserAttention(.informationalRequest)
                     }
                 }
             }
+            // Main loop: wake about every 0.12 seconds, take what the reader collected and handle it.
             while true {
+                // Sleep 120 ms; throws if the task is cancelled.
                 try await Task.sleep(nanoseconds: 120_000_000)
+                // Whether the reader has finished (checked before draining so nothing is missed).
                 let finished = batcher.isFinished
+                // Take what is ready; force it when the reader is done so the last lines are not held back.
                 if let batch = batcher.drain(now: ProcessInfo.processInfo.systemUptime, force: finished) {
+                    // Tell the estimator the worker is still alive.
                     if batch.alive { estimator?.alive(now: ProcessInfo.processInfo.systemUptime) }
+                    // Handle each line in order.
                     for line in batch.lines { try handle(line) }
+                    // Some lines were dropped from the window; tell the user they are in the log file.
                     if batch.dropped > 0 { appendToTranscript("(\(batch.dropped) lines are in the Run Log file only.)\n") }
+                    // Latest step, statistics and progress lines are sent last, so the display shows the newest values.
                     for line in [batch.step, batch.statistics, batch.progress] { if let line { try handle(line) } }
                 }
+                // Stop when the reader is finished.
                 if finished { break }
             }
+            // If the reader failed, throw so the catch below deals with it.
             if let failure = batcher.failure { throw failure }
+            // Wait for the process to end.
             worker.waitUntilExit()
+            // Close the read end.
             try? pipe.fileHandleForReading.close()
             // Only a job that finished adds to the list of files held for review.
+            // Exit status 0 means success; the guard takes the else path then and returns true.
             guard worker.terminationStatus != 0 else { heldLookups.append(contentsOf: heldByThisJob); return true }
             // Status 130 is the worker's own "stopped". Signal 15 means it ended before it could listen.
+            // Only if Stop was allowed for this run.
             if stoppable {
+                // Work out whether this exit was the requested stop.
                 lastRunStopped = stopRequested && (worker.terminationReason == .exit
                     ? worker.terminationStatus == 130 : worker.terminationStatus == SIGTERM)
+                // If it was a stop, say so and return false (not a failure).
                 if lastRunStopped {
                     transcript.append("Stopped by you.\n")
                     return false
                 }
             }
+            // A real failure: write a diagnostic with the exit reason and the last output.
             transcript.append(WorkerDiagnostics.record("Processing \(name)",
                                                         reason: WorkerDiagnostics.termination(worker),
                                                         output: workerOutput) + "\n")
+            // Failure.
             return false
+        // Any thrown error ends up here.
         } catch {
+            // full pipe for ever and no other job starts while it is still working.
             // Reading may have given up while the worker still writes. Read the rest, so that it cannot wait on a
             // full pipe for ever and no other job starts while it is still working.
+            // Only if the process is still going.
             if worker.isRunning {
+                // Wait in a detached task so the main actor is not blocked.
                 await Task.detached {
+                    // Read and discard in 64 KiB blocks until the pipe ends.
                     while let block = try? pipe.fileHandleForReading.read(upToCount: 65_536), !block.isEmpty {}
+                    // Then wait for the process to exit.
                     worker.waitUntilExit()
                 }.value
             }
+            // Close the read end.
             try? pipe.fileHandleForReading.close()
+            // If the user stopped it, the failure is not an error.
             if stoppable && lastRunStopped { return false }
+            // Log which stage failed and why.
             transcript.append(WorkerDiagnostics.record("\(stage) for \(name)",
                                                         reason: WorkerDiagnostics.reason(error),
                                                         output: workerOutput) + "\n")
+            // Failure.
             return false
         }
     }
 }
 
+/// This class is the macOS alert (NSAlert) side of the install-or-move offer. The decisions live in InstallFlow and
+/// InstallPlace, which can be tested without a window; this class only asks the questions and passes the answers back.
+/// It conforms to InstallQuestions so InstallFlow can call it without knowing about AppKit.
 /// The questions of the move into the MeedyaSuite folder in Applications, as alerts (D-140), and what follows them.
 @MainActor
 final class InstallAlerts: InstallQuestions {
+    /// Inputs: `asked` is true when the person chose it (Settings) and false at launch; `known` is a place already worked
+    /// out away from the main thread. Side effects: may show alerts, copy or move the app, open the new copy and quit this
+    /// one. Nothing is moved while a job or editor holds unsaved work (installMoveBlocker).
     /// Run the offer for this running app: at launch (`asked` false) or from Settings. Nothing is moved while the app
     /// holds any work; when the move is made, the moved copy is opened and this one quits.
     static func offerMove(asked: Bool, place known: InstallPlace.Where? = nil) {
+        // The app's own location and the Applications folder it might move into.
         let bundle = Bundle.main.bundleURL, applications = InstallPlace.applications
+        // Use the supplied place, or work it out now (this checks the app's signature, so it can be slow).
         let place = known ?? InstallPlace.place(of: bundle, applications: applications, system: .live)
+        // A non-nil reason means moving now would lose work (for example a running job).
         if let busy = Workflow.shared.installMoveBlocker {
+            // At launch (asked false) the app must not interrupt, so it takes the quiet path below.
             guard asked else {
                 // Said in the window instead of passing silently, and asked again when the person chooses.
+                // Whether the person chose "Don't ask again" earlier.
                 let declined = UserDefaults.standard.bool(forKey: InstallPlace.declinedKey)
+                // Only remember to offer later in places where an offer makes sense.
                 if !declined && [.applications, .copyFrom, .moveFrom].contains(place) {
+                    // The main window shows the offer later, when the work is finished.
                     Workflow.shared.pendingInstallOffer = true
                 }
+                // Quiet exit: nothing is shown at launch.
                 return
             }
+            // Asked on purpose from Settings: bring the app forward so the alert is seen.
             bringToFront()
+            // A plain alert that explains why the move cannot happen now.
             let alert = NSAlert()
+            // Alert title.
             alert.messageText = "MeedyaMuxer cannot move itself just now"
+            // Body text: names the cost (quit and reopen) and gives the reason held in `busy`.
             alert.informativeText = "Moving means quitting and opening again, and \(busy). Finish or clear that, or quit and "
                 + "open MeedyaMuxer again, then try from Settings. Nothing was changed."
+            // Show the alert with its single default OK button.
             alert.runModal()
+            // Nothing was changed, so leave.
             return
         }
+        // No work is in the way, so clear the pending-offer flag.
         Workflow.shared.pendingInstallOffer = false
+        // Only when running from a disk image: find the disk to eject afterwards (nil otherwise).
         let eject = place == .copyFrom ? InstallPlace.ejectCandidate(
             bundle: bundle, mountedFrom: InstallPlace.mountedFrom(bundle),
             volumes: URL(fileURLWithPath: "/Volumes", isDirectory: true), isDiskImage: InstallPlace.isDiskImage) : nil
+        // Run the whole flow (questions, copy, trashing an older copy) and get an outcome.
         let outcome = InstallFlow.run(bundle: bundle, applications: applications, asked: asked, store: UserDefaults.standard,
                                       system: .live, questions: InstallAlerts(), eject: eject)
+        // If there is a copy to open, open it and quit this one.
         if let copy = outcome.open { openAndQuit(copy, moved: outcome.moved, environment: outcome.environment) }
     }
 
+    /// At launch: decides between the ordinary offer and the follow-up for a copy that an install has just opened.
+    /// Reads the environment the installing copy set, so the new copy knows it was installed and from where.
     /// At launch: the ordinary offer, or, for a copy that an install has just opened, what is left to do.
     static func atLaunch() {
+        // Inspect the app's folder and environment to see whether this launch is an arrival after an install.
         switch InstallPlace.arrival(bundle: Bundle.main.bundleURL, environment: ProcessInfo.processInfo.environment) {
+        // An ordinary launch.
         case .none:
             // "Don't ask again" is checked first, and the place (which checks the signature of the whole app) is worked
             // out away from the window.
+            // Stop at once if the person said not to ask again.
             guard !UserDefaults.standard.bool(forKey: InstallPlace.declinedKey) else { return }
+            // Work out the place on a background thread so launching stays quick.
             Task.detached(priority: .utility) {
+                // This may check the signature of the whole app, which takes time.
                 let place = InstallPlace.place(of: Bundle.main.bundleURL, applications: InstallPlace.applications, system: .live)
+                // Hop back to the main actor to show the alert.
                 await MainActor.run { offerMove(asked: false, place: place) }
             }
+        // This copy was just installed and opened by the installer.
         case .installed(let eject):
+            // Offer to trash other MeedyaMuxer copies left in Applications.
             InstallFlow.askAboutOtherCopies(here: Bundle.main.bundleURL, applications: InstallPlace.applications,
                                             ignoringKept: false, store: UserDefaults.standard, system: .live,
                                             questions: InstallAlerts())
+            // If the install came from a disk image, eject it once the installing copy has quit.
             if let eject { ejectDisk(eject, after: ProcessInfo.processInfo.environment[InstallPlace.installedByVariable]) }
+        // Installed, but this copy was opened from a temporary place such as a disk image.
         case .elsewhere(let installedAt):
+            // Bring the app to the front first.
             bringToFront()
+            // An information alert with an option to show the real copy in Finder.
             let alert = NSAlert()
+            // Alert title.
             alert.messageText = "MeedyaMuxer was installed, but opened from a temporary place"
+            // Explanation text built by InstallPlace.
             alert.informativeText = InstallPlace.elsewhereWords(installedAt: installedAt)
+            // First (default) button.
             alert.addButton(withTitle: "OK")
+            // Second button: reveal the installed copy.
             alert.addButton(withTitle: "Show in Finder")
+            // Second button pressed.
             if alert.runModal() == .alertSecondButtonReturn {
+                // Reveal the installed app in Finder.
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: installedAt)])
             }
         }
     }
 
+    /// Input: the mounted volume and the installing copy's process id as text. Side effects: waits up to about 15 seconds for
+    /// that process to end, then tries up to four ejects, two seconds apart, and shows an alert if all of them fail.
     /// Eject the disk image once the copy that installed us has gone, checking again that it is what it was.
     private static func ejectDisk(_ volume: URL, after installer: String?) {
+        // Run on the main actor; the sleeps below do not block the interface.
         Task { @MainActor in
+            // Turn the process id text into a number; nil if the variable was missing or not a number.
             let process = installer.flatMap { pid_t($0) }
+            // Wait up to 30 times 0.5 seconds for the installing process to exit.
             for _ in 0..<30 {
+                // kill(pid, 0) sends no signal and only tests that the process still exists; leave the loop when it is gone.
                 guard let process, kill(process, 0) == 0 else { break }
+                // Sleep half a second.
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
+            // Up to four attempts to eject.
             for attempt in 0..<4 {
+                // Re-check that this is still the disk image the app was started from before ejecting anything.
                 guard InstallPlace.ejectCandidate(bundle: Bundle.main.bundleURL,
+                                                  // The volume path is passed with a trailing slash to match the form used when it was recorded.
                                                   mountedFrom: volume.path + "/", volumes: URL(fileURLWithPath: "/Volumes"),
                                                   isDiskImage: InstallPlace.isDiskImage) == volume else { return }
+                // Eject; try? gives nil if it failed, and success ends the function.
                 if (try? NSWorkspace.shared.unmountAndEjectDevice(at: volume)) != nil { return }
+                // Wait two seconds between attempts, but not after the last one.
                 if attempt < 3 { try? await Task.sleep(nanoseconds: 2_000_000_000) }
             }
+            // All attempts failed: make sure the alert is seen, then tell the person.
             bringToFront()
             let alert = NSAlert()
+            // Alert title.
             alert.messageText = "The MeedyaMuxer disk could not be ejected"
+            // Plain advice.
             alert.informativeText = "You can eject it in the Finder."
+            // Show it.
             alert.runModal()
         }
     }
 
+    /// Brings the app to the front. macOS 14 changed the call: `activate()` replaces `activate(ignoringOtherApps:)`.
     static func bringToFront() {
+        // Choose the call by macOS version.
         if #available(macOS 14, *) {
+            // macOS 14 and later.
             NSApp.activate()
         } else {
+            // macOS 13 needs the older form.
             NSApp.activate(ignoringOtherApps: true)
         }
     }
 
+    /// Opens the other copy as a new instance, then quits this one. Inputs: the copy, whether it was moved, and the environment
+    /// to hand over (it marks the new copy as just installed). If the new copy cannot open, shows why; a moved app quits
+    /// anyway because it can no longer find its own files where it started.
     private static func openAndQuit(_ copy: URL, moved: Bool, environment: [String: String]) {
+        // OpenConfiguration says how to launch.
         let configuration = NSWorkspace.OpenConfiguration()
+        // Pass the install marker variables to the new copy.
         configuration.environment = environment
         // The same app is running (this one), so a new instance is asked for.
         configuration.createsNewApplicationInstance = true
+        // Launch the other copy; the completion closure runs on a background queue.
         NSWorkspace.shared.openApplication(at: copy, configuration: configuration) { _, error in
+            // Keep the failure text, if any.
             let reason = error?.localizedDescription
+            // Go back to the main queue for interface work.
             DispatchQueue.main.async {
+                // Tell Swift this is on the main actor, which is already true on the main queue.
                 MainActor.assumeIsolated {
                     // This copy quits only once the other one is open.
+                    // A nil reason means the open worked, so quit now; otherwise carry on to the message.
                     guard let reason else { NSApp.terminate(nil); return }
+                    // Alert for the failure.
                     let alert = NSAlert()
+                    // Title depends on whether the app had been moved.
                     alert.messageText = moved ? "MeedyaMuxer has moved, but could not be opened again" : "The other copy could not be opened"
+                    // Where the copy is, what to do, and the system's reason.
                     alert.informativeText = moved
                         ? "It is complete at \(copy.path). This window will quit; open MeedyaMuxer from there in the Finder. (\(reason))"
                         : "Open it in the Finder: \(copy.path). (\(reason))"
+                    // Button text depends on whether the app had been moved.
                     alert.addButton(withTitle: moved ? "Quit" : "OK")
+                    // Show the alert.
                     alert.runModal()
                     // A moved app can no longer find its own files where it was started from.
                     if moved { NSApp.terminate(nil) }
                 }
             }
+        // End of the open callback.
         }
     }
 
+    /// Shows an alert and returns the index (0 for the first button) of the button pressed.
     private func ask(_ title: String, _ text: String, _ buttons: [String]) -> Int {
+        // Make sure the alert is seen.
         InstallAlerts.bringToFront()
+        // Create the alert.
         let alert = NSAlert()
+        // Alert title.
         alert.messageText = title
+        // Body text.
         alert.informativeText = text
+        // Add the buttons in the order given.
         buttons.forEach { alert.addButton(withTitle: $0) }
+        // NSAlert numbers buttons from 1000 (first), 1001 (second) and so on; subtracting the first gives 0, 1, 2.
         return alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
     }
 
+    /// The install flow asks this before moving: moving is not allowed while work is open.
     func mayMoveNow() -> Bool { Workflow.shared.installMoveBlocker == nil }
 
+    /// Asks "Install MeedyaMuxer?". Returns whether to install, whether to stop asking, and whether to eject the disk.
     func offerInstall(to target: URL, mayStopAsking: Bool, eject: URL?) -> (install: Bool, stopAsking: Bool, eject: Bool) {
+        // Make sure the alert is seen.
         InstallAlerts.bringToFront()
+        // Create the alert.
         let alert = NSAlert()
+        // Alert title.
         alert.messageText = "Install MeedyaMuxer?"
+        // Body text, naming the new place.
         alert.informativeText = "MeedyaMuxer can install itself into the MeedyaSuite folder in Applications, where MeedyaDL "
             + "and the other MeedyaSuite apps go, and open from there.\n\nNew place: \(target.path)"
+        // Install is the first (default) button.
         alert.addButton(withTitle: "Install")
+        // Not Now is bound to the Escape key ("\u{1b}").
         alert.addButton(withTitle: "Not Now").keyEquivalent = "\u{1b}"
+        // Check box for the disk eject; only shown when a disk is being used.
         let ejecting = NSButton(checkboxWithTitle: "Eject the MeedyaMuxer disk afterwards", target: nil, action: nil)
+        // Only when there is a disk to eject.
         if eject != nil {
+            // Ticked by default.
             ejecting.state = .on
+            // Size the check box to its title.
             ejecting.sizeToFit()
+            // Place it under the message.
             alert.accessoryView = ejecting
         }
+        // Show the "Don't ask again" box only when the caller allows it.
         alert.showsSuppressionButton = mayStopAsking
+        // Its label.
         alert.suppressionButton?.title = "Don't ask again"
+        // Show the alert; true when the first button was pressed.
         let install = alert.runModal() == .alertFirstButtonReturn
+        // Return the three answers; each tick box counts only if it was offered.
         return (install, mayStopAsking && alert.suppressionButton?.state == .on, eject != nil && ejecting.state == .on)
     }
 
+    /// Asks "Keep MeedyaMuxer with your other apps?". Returns whether to move and whether to stop asking.
     func offerMove(to target: URL, mayStopAsking: Bool) -> (move: Bool, stopAsking: Bool) {
+        // Make sure the alert is seen.
         InstallAlerts.bringToFront()
+        // Create the alert.
         let alert = NSAlert()
+        // Alert title.
         alert.messageText = "Keep MeedyaMuxer with your other MeedyaSuite apps?"
+        // Body text, naming the new place.
         alert.informativeText = "MeedyaMuxer can move itself into the MeedyaSuite folder in Applications, where MeedyaDL and the "
             + "other MeedyaSuite apps go. It works the same either way.\n\nNew place: \(target.path)"
+        // Move is the first (default) button.
         alert.addButton(withTitle: "Move")
+        // Keep Here is bound to Escape.
         alert.addButton(withTitle: "Keep Here").keyEquivalent = "\u{1b}"
+        // Show the "Don't ask again" box only when allowed.
         alert.showsSuppressionButton = mayStopAsking
+        // Its label.
         alert.suppressionButton?.title = "Don't ask again"
+        // Show the alert; true when Move was pressed.
         let move = alert.runModal() == .alertFirstButtonReturn
+        // Return both answers.
         return (move, mayStopAsking && alert.suppressionButton?.state == .on)
     }
 
+    /// An older or same-version copy is already in the MeedyaSuite folder: replace it, open it, or cancel.
     func olderCopyThere(_ there: InstallCopy, running: InstallCopy) -> InstallFlow.OlderChoice {
+        // Index of the pressed button.
         let answer = ask("A copy is already in the MeedyaSuite folder",
                          "A copy of MeedyaMuxer \(there.versionWords) is already in the MeedyaSuite folder. This copy is "
                          + "\(running.versionWords). If you replace it, the copy there goes to the Trash.",
                          ["Replace the Older Copy", "Open That Copy", "Cancel"])
+        // Map the index to the choice enum.
         return answer == 0 ? .replace : (answer == 1 ? .open : .cancel)
     }
 
+    /// A newer copy is already in the MeedyaSuite folder and is left alone. Returns true to open it.
     func newerCopyThere(_ there: InstallCopy) -> Bool {
+        // Ask; the result is true when the first button (open it) was pressed.
         ask("A newer copy is already in the MeedyaSuite folder",
             "MeedyaMuxer \(there.versionWords) is already there, and is left as it is. This copy is left where it is too.",
             ["Open the Newer Copy", "Cancel"]) == 0
     }
 
+    /// Another copy under an earlier name is in Applications. Returns true to move it to the Trash.
     func trashOtherCopy(_ copy: InstallCopy) -> Bool {
+        // Ask; the result is true when the second button (Move to Trash) was pressed.
         ask("Another copy, \"\(copy.name)\", is also in Applications",
             "It is MeedyaMuxer \(copy.versionWords), possibly under an earlier name. Move it to the Trash? You can put it "
             + "back from there.", ["Keep It", "Move to Trash"]) == 1
     }
 
+    /// Shows an install problem. A permission problem also offers to show the folder in Finder.
     func report(_ problem: InstallProblem, bundle: URL) {
+        // Not allowed to write into Applications.
         if problem == .noPermission {
+            // The second button means Show in Finder.
             if ask("MeedyaMuxer was not moved", problem.message, ["OK", "Show in Finder"]) == 1 {
+                // The MeedyaSuite folder inside Applications.
                 let suite = InstallPlace.folder(in: InstallPlace.applications)
+                // Select that folder, or Applications itself if the folder does not exist yet.
                 let place = FileManager.default.fileExists(atPath: suite.path) ? suite : InstallPlace.applications
+                // Reveal the app and the folder together.
                 NSWorkspace.shared.activateFileViewerSelecting([bundle, place])
             }
+            // Done with this problem.
             return
         }
+        // Every other problem is an OK-only message; `_ =` discards the unused button index.
         _ = ask("MeedyaMuxer", problem.message, ["OK"])
     }
 
+    /// The older copy could not be trashed: tells the person where it is and offers to reveal it.
     func reportOldCopyLeft(at url: URL) {
+        // Show the alert; the second button reveals the copy in Finder.
         if ask("The older copy was not put in the Trash",
                "MeedyaMuxer was installed. The copy it replaced could not be put in the Trash and is still at \(url.path), in a "
                + "temporary folder of macOS; drag it to the Trash in the Finder.", ["OK", "Show in Finder"]) == 1 {
+            // Reveal the leftover copy.
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
@@ -6712,14 +7315,20 @@ final class InstallAlerts: InstallQuestions {
 /// Handles app termination while work is running.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// This is where launch-time work is started: the install offer, the leftovers scan, the power-off watch and automation.
     /// Offer, once the app is up and before anything is added, to move into the MeedyaSuite folder in Applications
     /// (D-140). It is only offered when the app was opened from directly inside Applications.
+    /// The work is deferred to the next main-queue turn so the first window is already up, and the closure is marked as
+    /// running on the main actor (true on the main queue). The first call offers to install or move the app.
     func applicationDidFinishLaunching(_ notification: Notification) {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 InstallAlerts.atLaunch()
+                // Look for temporary files an earlier run may have left behind.
                 Workflow.shared.findLeftovers()
+                // Start listening for a shutdown or logout.
                 Workflow.shared.watchForPowerOff()
+                // Start the folder watcher that feeds the queue.
                 AutomationModel.shared.start()
             }
         }
@@ -6727,541 +7336,905 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Receive files from Open With and the Dock icon.
     func application(_ application: NSApplication, open urls: [URL]) {
+        // Hand the opened files to the workflow, which adds them to the list.
         Workflow.shared.openFiles(urls)
     }
 
     /// Leave no preview tool running behind the app.
     func applicationWillTerminate(_ notification: Notification) {
+        // Release any "keep awake" holds taken during a job.
         AwakeKeeper.shared.releaseAll()
+        // Stop listening for shutdown.
         Workflow.shared.stopWatchingPowerOff()
+        // Stop the folder watcher.
         AutomationModel.shared.stop()
+        // Stop any background checks for Auro-3D tracks.
         Workflow.shared.stopAuroChecks()
+        // Quit the helper group (the helper processes shared by the MeedyaSuite apps).
         HelperGroup.quit()
     }
 
+    /// Quit decision. Returns terminateCancel to stay, terminateLater when a stop is running and the app will quit itself
+    /// afterwards, or terminateNow. Order: chapter-editor save in progress, unsaved chapter edits, a job to stop, a workflow
+    /// that cannot be stopped.
     /// Ask before quitting with a worker operation still running.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // What the chapter editor is doing right now.
         let chapters = ChapterEditorModel.unsavedWork
+        // Becomes true once the person chose to quit despite a save in progress; that skips the unsaved-changes question.
         var quitAnyway = false
+        // A save is in progress.
         if let what = chapters.saving {
+            // Alert.
             let alert = NSAlert()
+            // Title says what the editor is doing.
             alert.messageText = "The chapter editor is still \(what)"
+            // Body: explains that the file is never left half-written, because the swap step is allowed to finish.
             alert.informativeText = "Wait for it to finish, or choose Quit Anyway. Quit Anyway asks the helper to stop and waits a few "
                 + "seconds for it. The file is never left half-written: the new chapters are made in a separate copy, and the "
                 + "last step that swaps the copy in is allowed to finish, so the file ends up either exactly as it was or fully saved. "
                 + "Chapter changes that are not saved yet are lost."
+            // First button keeps waiting.
             alert.addButton(withTitle: "Keep Waiting")
+            // Quit Anyway is shown as destructive.
             alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+            // Anything but Quit Anyway cancels the quit.
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            // Remember that the person accepted.
             quitAnyway = true
         }
+        // Unsaved chapter edits that are not already being saved.
         if chapters.dirty && !quitAnyway {
+            // Alert.
             let alert = NSAlert()
+            // Title.
             alert.messageText = "Quit with unsaved chapter changes?"
+            // Body.
             alert.informativeText = "The chapter editor has changes that are not saved. They are lost if you quit now."
+            // First button keeps editing.
             alert.addButton(withTitle: "Keep Editing")
+            // Quit Without Saving is destructive.
             alert.addButton(withTitle: "Quit Without Saving").hasDestructiveAction = true
+            // Anything but Quit Without Saving cancels.
             if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
         }
+        // The Mac is shutting down: quit without a question.
         if Workflow.shared.canStop && Workflow.shared.powerOffRequested {
+            // are removed, and the app quits, without a question that would hold the shutdown up.
             // The Mac is being shut down, restarted or logged out of: the job is stopped as Stop does, its working files
             // are removed, and the app quits, without a question that would hold the shutdown up.
+            // Stop any size or duration measuring.
             Workflow.shared.stopMeasuring()
+            // Stop chapter helper processes.
             ChapterEditorModel.stopWorkers()
+            // Stop the job, clean up, then quit; terminateLater tells macOS to wait for that.
             Workflow.shared.stopThenQuit()
+            // Delay the quit until the stop finishes.
             return .terminateLater
         }
+        // A job is running and the person is quitting.
         if Workflow.shared.canStop {
             // Also what a logout asks: the job can be stopped cleanly, as Stop does, and then the app quits.
+            // Alert.
             let alert = NSAlert()
+            // Title.
             alert.messageText = "A job is still running"
+            // Body: says what Stop and Quit does.
             alert.informativeText = "Stop and Quit ends it as Stop does: the unfinished output and its working files are "
                 + "removed and your files are not changed. Keep Running leaves it and does not quit."
+            // Safe default button.
             alert.addButton(withTitle: "Keep Running")
+            // Second button stops and quits.
             alert.addButton(withTitle: "Stop and Quit")
+            // Anything but Stop and Quit cancels the quit.
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            // Stop measuring.
             Workflow.shared.stopMeasuring()
+            // Stop chapter helpers.
             ChapterEditorModel.stopWorkers()
+            // Stop the job and then quit.
             Workflow.shared.stopThenQuit()
+            // Wait for the stop to finish before quitting.
             return .terminateLater
         }
+        // Not running: the person may quit at once.
         guard Workflow.shared.running else {
+            // Stop measuring.
             Workflow.shared.stopMeasuring()
+            // Stop chapter helpers (trailing note below explains why).
             ChapterEditorModel.stopWorkers()   // a read still running, or a save the person chose to quit on
+            // Quit now.
             return .terminateNow
         }
+        // A workflow is open that cannot be stopped (a prompt, for example): refuse to quit and say why.
         let alert = NSAlert()
+        // Title.
         alert.messageText = "A workflow is still open"
+        // Body.
         alert.informativeText = "Wait for it to finish, press Stop for a remux or join, or cancel its current prompt before quitting."
+        // Show the alert.
         alert.runModal()
+        // Stay open.
         return .terminateCancel
     }
 }
 
+/// Used by the metadata editor sheet: edits are kept here until saved so cancelling leaves the original untouched.
+/// Properties: `editing` is on while the editor is active; `fields` holds edited descriptive fields, `tracks` edited
+/// track names and `trackProperties` other per-track changes (keyed by track id), and `selectedTrack` the track shown.
 /// Keeps uncommitted descriptive and track changes independent of the original snapshot.
 private final class MetadataDraft: ObservableObject {
+    // True while the editor is active.
     @Published var editing = false
+    // Edited descriptive fields.
     @Published var fields: [String: String] = [:]
+    // Edited track names, keyed by track id.
     @Published var tracks: [String: String] = [:]
+    // Other per-track changes, keyed by track id then property name.
     @Published var trackProperties: [String: [String: String]] = [:]
+    // Track shown in the editor; "file" means the file-level fields.
     @Published var selectedTrack: String? = "file"
 
+    /// Discards every edit and leaves edit mode; the selected track is kept.
     /// Return to the original document without changing the selected track.
     func resetEdits() {
+        // Clear the field edits.
         fields = [:]
+        // Clear the track-name edits.
         tracks = [:]
+        // Clear the per-track property edits.
         trackProperties = [:]
+        // Leave edit mode.
         editing = false
     }
 
+    /// True when anything has been changed, so the save button can be enabled.
     var hasEdits: Bool { !fields.isEmpty || !tracks.isEmpty || !trackProperties.isEmpty }
 }
 
+/// Holds the choices of the language picker: code is the language tag (for example "fr-CA"), name the localised label.
 /// Pairs a language tag with a localized label for the searchable picker.
 private struct TrackLanguage: Identifiable {
+    // Identifiable needs an id; the tag is unique.
     var id: String { code }
+    // Language tag.
     let code: String
+    // Display name.
     let name: String
 
+    /// Built once, the first time it is used. Output: every ISO language plus bundled regional variants, without "und",
+    /// sorted by localised name (shorter tags first for equal names) so the picker is easy to search.
     /// Combines system language names and bundled regional variants for display and search.
     static let choices: [TrackLanguage] = {
+        // Start from the system's list of ISO language codes.
         var codes = Set(Locale.LanguageCode.isoLanguageCodes.map(\.identifier))
+        // Add regional variants from the bundled language-names.txt, if it can be read.
         if let resource = Bundle.main.url(forResource: "language-names", withExtension: "txt"),
            let names = try? String(contentsOf: resource, encoding: .utf8) {
+            // Ignore comment lines (those starting with #).
             for line in names.split(whereSeparator: \.isNewline) where !line.hasPrefix("#") {
+                // A line looks like "code1,code2=Name"; take the part before "=" and split it into codes.
                 let aliases = line.prefix(while: { $0 != "=" }).split(separator: ",")
+                // Each alias is a separate code.
                 for alias in aliases {
+                    // Trim stray spaces.
                     let code = alias.trimmingCharacters(in: .whitespaces)
+                    // Keep only regional forms such as "pt-BR", which contain a hyphen...
                     if code.contains("-"),
+                       // ...and match language-subtag-extra-subtags (lowercase letters and digits), so odd entries are ignored.
                        code.range(of: #"^[a-z]{2,3}(?:-[a-z0-9]{1,8})+$"#, options: .regularExpression) != nil {
+                        // Add the code (a Set ignores duplicates).
                         codes.insert(code)
                     }
                 }
             }
         }
+        // "und" (undetermined) is not a real choice in the picker.
         codes.remove("und")
+        // Turn each code into a TrackLanguage and drop codes the system cannot name (the name would equal the code).
         return codes.compactMap { code -> TrackLanguage? in
+            // Localised name.
             let name = displayName(for: code)
+            // Skip unnamed codes.
             return name == code ? nil : TrackLanguage(code: code, name: name)
         }
+        // Sort by name using the system's natural order.
         .sorted {
+            // Compare names the way a person reads them (case and accent aware).
             let order = $0.name.localizedStandardCompare($1.name)
+            // For equal names, order by tag length and then tag so the result is stable.
             return order == .orderedSame ? ($0.code.count, $0.code) < ($1.code.count, $1.code) : order == .orderedAscending
         }
     }()
 
+    /// Input: a tag such as "fr", "pt-BR" or a custom tag. Output: the localised name, or the tag itself when the system
+    /// does not know it, so custom tags are kept rather than lost. Empty or "und" gives "Undetermined".
     /// Look up a localized language or region name while preserving unknown custom tags.
     static func displayName(for code: String) -> String {
+        // Undetermined or empty.
         if code == "und" || code.isEmpty { return "Undetermined" }
+        // The user's language settings decide the display language.
         let locale = Locale.current
+        // A regional tag: the system wants an underscore ("pt_BR") instead of a hyphen.
         if code.contains("-") {
+            // Fall back to the tag if the system has no name.
             return locale.localizedString(forIdentifier: code.replacingOccurrences(of: "-", with: "_")) ?? code
         }
+        // A plain language code; fall back to the tag when unknown.
         return locale.localizedString(forLanguageCode: code) ?? code
     }
 }
 
+/// This is the Language row of the track editor. It wraps LanguageTagField so the metadata editor and the chapter editor
+/// show the same control and apply the same tag rules; the field's value is a BCP 47 style tag (for example "en" or "pt-BR").
 /// The track's language: the shared picker (language, script and region, checked by the worker against the IANA
 /// registry), the same one the chapter editor uses (D-123).
 private struct TrackLanguagePicker: View {
+    // Two-way link to the language tag held by the editor's draft; typing here changes the draft directly.
     @Binding var selection: String
 
+    // The row: a label on the left and the shared tag field on the right.
     var body: some View {
+        // LabeledContent lays out a label beside its content and takes part in the MetadataFieldLayout style.
         LabeledContent("Language") {
+            // Pass the binding through so the field edits the same string.
             LanguageTagField(language: $selection)
         }
     }
 }
 
+/// This LabeledContentStyle controls how every row of the metadata editor is laid out, so all labels line up in one
+/// column and the values (text fields, pickers) can stretch to the available width.
 /// Keeps metadata labels aligned while allowing values and controls to expand.
 private struct MetadataFieldLayout: LabeledContentStyle {
+    /// Input: the row's label and content views. Output: a top-aligned HStack with a fixed-width label column.
     /// Give the label its own wrapping column and the value the remaining width.
     func makeBody(configuration: Configuration) -> some View {
+        // Top alignment keeps the label level with the first line of a multi-line value; 12 points between the columns.
         HStack(alignment: .top, spacing: 12) {
+            // The label view supplied by LabeledContent.
             configuration.label
+                // Secondary colour so labels read as captions beside the values.
                 .foregroundStyle(.secondary)
+                // Let a long label wrap onto more lines instead of being cut off (vertical true), but not widen.
                 .fixedSize(horizontal: false, vertical: true)
+                // Fixed 132-point column so every label starts and ends in the same place.
                 .frame(width: 132, alignment: .leading)
+            // The value or control view.
             configuration.content
+                // Take all the remaining width and start at the leading edge.
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
 
+/// This is the sheet that shows a file's metadata (title, plot, genres and so on) and its tracks, and in edit mode lets the
+/// person change them. Inputs: the workflow (for running state and actions), the read-only snapshot `document` from the
+/// worker, and the draft that holds the unsaved edits. Nothing is written until Save or Export is pressed.
 /// Presents the file snapshot and track settings without changing playback-critical fields.
 private struct MetadataEditor: View {
+    // Observed so the sheet redraws when the running flag, status text or log change.
     @ObservedObject var workflow: Workflow
+    // The snapshot read from the file; never modified here, edits live in the draft.
     let document: MetadataDocument
+    // Observed so edits made by controls redraw the views that show them.
     @ObservedObject var draft: MetadataDraft
 
+    /// Makes a Binding for one field. Reading gives the edited value if there is one, otherwise the original. Writing stores
+    /// the value, or removes the entry when it equals the original, so "changed back" counts as no change.
+    /// Inputs: the key, the original text, and the dictionary of changes to use.
+    /// Get: the changed value, or the original when there is no change.
     /// Bind displayed values to the draft and drop entries that are restored to their original value.
     private func value(_ key: String, _ original: String, _ changes: Binding<[String: String]>) -> Binding<String> {
+        // Set: store only real differences (nil removes the key from the dictionary).
         Binding(get: { changes.wrappedValue[key] ?? original }, set: { value in
             changes.wrappedValue[key] = value == original ? nil : value
         })
     }
 
+    /// Gives the current text of one property of one track: the draft's edit if there is one, otherwise the value in the snapshot.
+    /// Used to read values; the Binding overload below is used to write them.
     /// Resolve or update a track property against the read-only snapshot and current draft.
     private func trackValue(_ track: MetadataDocument.Track, _ key: String) -> String {
+        // Draft first, then the snapshot's option with the same id, then an empty string.
         draft.trackProperties[track.id]?[key] ?? track.options.first { $0.id == key }?.value ?? ""
     }
 
+    /// Gives a Binding for one track property (for example language, default flag, fallback) so controls can edit it. Writing
+    /// the original value removes the edit, and an empty set of edits for a track removes that track's entry altogether.
     /// Resolve or update a track property against the read-only snapshot and current draft.
     private func trackValue(_ track: MetadataDocument.Track, _ option: MetadataDocument.TrackOption) -> Binding<String> {
+        // Get: use the value function above.
         Binding(get: { trackValue(track, option.id) }, set: { value in
+            // Set: copy this track's current changes (or start empty).
             var changes = draft.trackProperties[track.id] ?? [:]
+            // Store only differences from the original.
             changes[option.id] = value == option.value ? nil : value
+            // Remove the track's entry when it has no changes left, so hasEdits becomes false.
             draft.trackProperties[track.id] = changes.isEmpty ? nil : changes
         })
     }
 
+    /// Suggests a language for a video track with none: the language of the original-language audio tracks, but only if they
+    /// all agree. Output: a lower-case tag, or nil when there are none, they differ, or the tag means "unknown" (und, mul, zxx, mis).
     /// Suggests a language only when every original audio track agrees on one known tag.
     private var originalAudioLanguage: String? {
+        // Audio tracks marked "original" (the track's original-language flag is "1"), including any edits in the draft.
         let languages = document.tracks.filter {
             $0.mediaKind == "audio" && trackValue($0, "original") == "1"
+        // Their language tags, trimmed and lower-cased so "EN " and "en" match.
         }.map { trackValue($0, "language").trimmingCharacters(in: .whitespaces).lowercased() }
+        // A Set drops duplicates; one member means all agree.
         let known = Set(languages)
+        // Exactly one distinct language is required.
         guard known.count == 1, let language = known.first,
+              // Reject the codes that say "no language": und (undetermined), mul (multiple), zxx (no linguistic content), mis (uncoded).
               !["", "und", "mul", "zxx", "mis"].contains(language.split(separator: "-").first.map(String.init) ?? "") else {
+            // Nothing useful to suggest.
             return nil
         }
+        // All originals agree on a real language.
         return language
     }
 
+    /// The text shown for a track in lists and menus: its description, plus the title when it has one. The title can be an
+    /// unsaved edit, so the draft is checked first.
     /// Identify a track by its numbered description and current display title.
     private func trackLabel(_ track: MetadataDocument.Track) -> String {
+        // Edited title first, otherwise the title read from the file.
         let title = draft.tracks[track.id] ?? track.title
+        // An em dash joins the description and the title; a track with no title shows only the description.
         return title.isEmpty ? track.label : "\(track.label) — \(title)"
     }
 
+    /// The tracks a fallback or subtitle-reference menu may offer. For "fallback" (another encoding of the same audio mix) only
+    /// audio tracks with a different codec qualify; otherwise subtitle tracks are offered. The currently chosen track always stays in the
+    /// list so it is not lost from the menu.
     /// Limit fallback and subtitle choices to other compatible visible tracks.
     private func referenceOptions(_ track: MetadataDocument.Track, _ option: MetadataDocument.TrackOption)
     -> [MetadataDocument.Track] {
+        // "fallback" points at audio; any other reference points at a subtitle track.
         let kind = option.id == "fallback" ? "audio" : "subtitle"
+        // Keep tracks that are not this track itself, can be edited, and are of the right kind.
         return document.tracks.filter {
             $0.id != track.id && $0.editable && $0.mediaKind == kind &&
+            // For audio, allow only a different codec (a fallback in the same codec adds nothing), or the track already chosen.
             (kind != "audio" || $0.codec != track.codec || $0.id == trackValue(track, option.id))
         }
     }
 
+    /// Draws the control for one editable track property. Editing mode: a toggle for flags, a picker for references, the shared
+    /// language field for language, and a text field for anything else. Read-only mode: plain text. `kind` strings come from the worker.
+    /// ViewBuilder lets the if/else and switch below return different views.
     /// Render the appropriate control for each permitted native track property.
     @ViewBuilder
     private func trackField(_ track: MetadataDocument.Track, _ option: MetadataDocument.TrackOption) -> some View {
+        // The Binding for this property.
         let setting = trackValue(track, option)
+        // Editing mode.
         if draft.editing {
+            // The worker says what kind of value this is.
             switch option.kind {
+            // A yes/no flag.
             case "flag":
+                // Toggle backed by "1" or "0" text, the form in which the worker stores flags.
                 Toggle(option.label, isOn: Binding(get: { setting.wrappedValue == "1" },
+                                                    // Writing converts true/false back to "1"/"0".
                                                     set: { setting.wrappedValue = $0 ? "1" : "0" }))
+            // A choice of another track (fallback audio, or the subtitle associated with an audio track).
             case "reference":
+                // Label on the left, picker on the right.
                 LabeledContent(option.label) {
+                    // The picker's selection is the id of the chosen track.
                     Picker(option.label, selection: setting) {
+                        // "None" is the empty id.
                         Text("None").tag("")
+                        // One entry per allowed track, showing its label and tagged with its id.
                         ForEach(referenceOptions(track, option)) { other in Text(trackLabel(other)).tag(other.id) }
                     }
+                    // The label is shown by LabeledContent, so hide the picker's own.
                     .labelsHidden()
+                    // Let the picker use the full width.
                     .frame(maxWidth: .infinity)
                 }
+                // Tooltip text depends on which reference this is.
                 .help(option.id == "fallback" ? "Choose another encoding of the same audio mix." :
                     "Choose the subtitle track associated with this audio.")
+            // Text properties named "language" get the shared language field instead of a plain text box.
             case "text" where option.id == "language":
+                // The shared picker edits the same binding.
                 TrackLanguagePicker(selection: setting)
+                // A video track with no language can take the language of the original audio.
                 if track.mediaKind == "video",
+                   // Only when it is empty or "und", and the suggestion exists.
                    ["", "und"].contains(setting.wrappedValue.lowercased()), let language = originalAudioLanguage {
+                    // One click fills in the suggestion.
                     Button("Use Original Audio Language (\(language))") { setting.wrappedValue = language }
                 }
+            // Any other text property: a labelled text field.
             default:
+                // Label on the left, field on the right.
                 LabeledContent(option.label) {
+                    // The "track_source" property gets a hint of what to type.
                     TextField(option.label, text: setting,
                               prompt: option.id == "track_source" ? Text("e.g. Blu-ray, a service or a release") : nil)
+                        // Hide the field's own label; LabeledContent shows it.
                         .labelsHidden()
                 }
+                // For track_source, explain that MP4 and MOV cannot hold this note (MKV can); other fields have no tooltip.
                 .help(option.id == "track_source" ? "Where this track came from, for example the release or the service. "
                     + "Saved as a track note in MKV; MP4 and MOV cannot hold it." : "")
             }
         } else {
+            // Read-only mode: show the current value as text.
             let value = setting.wrappedValue
+            // Same label column as in edit mode so the layout does not jump.
             LabeledContent(option.label) {
+                // Show according to the kind of value.
                 switch option.kind {
                 case "flag":
+                    // Flags read "Yes" or "No".
                     Text(value == "1" ? "Yes" : "No")
                 case "reference":
+                    // A reference shows the label of the track it points to, or "None".
                     Text(document.tracks.first { $0.id == value }.map(trackLabel) ?? "None")
                 case "text" where option.id == "language":
+                    // Language shows the readable name and the tag, for example "French (fr)".
                     Text("\(TrackLanguage.displayName(for: value)) (\(value))")
                 default:
+                    // Anything else shows the text, or an em dash when empty.
                     Text(value.isEmpty ? "—" : value)
                 }
             }
         }
     }
 
+    /// The sheet body: wraps the content in a scroll view that only scrolls when the window is shorter than 460 points.
     var body: some View {
+        // ScrollsWhenCramped is this app's own wrapper that scrolls only when needed.
         ScrollsWhenCramped(minimumHeight: 460) { content }
     }
 
+    /// Left: a list holding "File Metadata" and every track. Right: the fields of whatever is selected. Below: hints, progress,
+    /// the Run Log after a failure, and the action buttons (which change between viewing and editing).
     private var content: some View {
+        // Everything stacked from the top with 12 points between parts.
         VStack(alignment: .leading, spacing: 12) {
+            // File name as the heading, or "Metadata" before a file is chosen.
             Text(workflow.metadataSource?.lastPathComponent ?? "Metadata")
                 .font(.headline)
+                // Allow the file name to be selected and copied.
                 .textSelection(.enabled)
+            // A split view with a draggable divider: track list on the left, details on the right.
             HSplitView {
+                // The selection is stored in the draft, so it survives redraws.
                 List(selection: $draft.selectedTrack) {
+                    // First row is the file-level metadata; the tag "file" matches the draft's default selection.
                     Label("File Metadata", systemImage: "tag").tag("file")
+                    // A section with the track count in its heading.
                     Section("Tracks (\(document.tracks.count))") {
+                        // One row per track in the snapshot.
                         ForEach(document.tracks) { track in
                             VStack(alignment: .leading, spacing: 2) {
+                                // Description of the track in small type.
                                 Text(track.label).font(.caption)
+                                // Show the edited title when there is one.
                                 let title = draft.tracks[track.id] ?? track.title
+                                // Only show a title line when there is something to show.
                                 if !title.isEmpty { Text(title).lineLimit(2) }
                             }
+                            // The track id links this row to the list selection.
                             .tag(track.id)
+                            // VoiceOver reads the row's two lines as one item.
                             .accessibilityElement(children: .combine)
                         }
                     }
                 }
+                // Narrow list that can be resized.
                 .frame(minWidth: 175, idealWidth: 235)
+                // The details side scrolls when it is taller than the sheet.
                 ScrollView {
+                    // Vertical stack of the selected item's controls.
                     VStack(alignment: .leading, spacing: 12) {
+                        // A track is selected: find it in the snapshot.
                         if let track = document.tracks.first(where: { $0.id == draft.selectedTrack }) {
+                            // Track name as the heading.
                             Text(track.label).font(.headline)
+                            // Track title row.
                             LabeledContent("Track title") {
+                                // Editable only when in edit mode and the track allows it.
                                 if draft.editing && track.editable {
+                                    // The Binding comes from value(), so reverting to the original removes the edit.
                                     TextField("Track title", text: value(track.id, track.title, $draft.tracks))
+                                        // Hide the field's own label.
                                         .labelsHidden()
                                 } else {
+                                    // Read-only title; an em dash stands for none.
                                     Text(track.title.isEmpty ? "—" : track.title).textSelection(.enabled)
                                 }
                             }
+                            // Explain why nothing can be changed.
                             if !track.editable {
+                                // Secondary colour so it reads as a note.
                                 Text("This track is read-only.").foregroundStyle(.secondary)
                             }
+                            // One control per property this track allows to be edited.
                             ForEach(track.options) { trackField(track, $0) }
+                        // No track selected: show the file-level fields.
                         } else {
+                            // Heading is Episode or Movie, depending on what the lookup found.
                             Text(document.kind == "episode" ? "Episode" : "Movie").font(.headline)
+                            // One row per descriptive field (title, plot, genres and so on).
                             ForEach(document.fields) { field in
+                                // Label on the left, control on the right.
                                 LabeledContent(field.label) {
+                                    // Editing mode.
                                     if draft.editing {
+                                        // Binding to this field's edit.
                                         let text = value(field.id, field.value, $draft.fields)
+                                        // A field with a fixed list of choices (for example a rating) uses a picker.
                                         if let choices = field.choices {
+                                            // Selection is the chosen id.
                                             Picker(field.label, selection: text) {
+                                                // One entry per choice.
                                                 ForEach(choices) { choice in Text(choice.label).tag(choice.id) }
                                             }
+                                            // The row label is shown by LabeledContent.
                                             .labelsHidden()
+                                            // Fill the width.
                                             .frame(maxWidth: .infinity)
+                                        // Long text fields use a multi-line editor.
                                         } else if field.multiline {
+                                            // A TextEditor is SwiftUI's multi-line text box.
                                             TextEditor(text: text)
+                                                // The plot is taller than other long fields.
                                                 .frame(minHeight: field.id == "plot" ? 82 : 48)
+                                                // Give VoiceOver the field name, which a TextEditor does not have.
                                                 .accessibilityLabel(field.label)
+                                        // A one-line field.
                                         } else {
+                                            // Single-line text box without its own label.
                                             TextField(field.label, text: text).labelsHidden()
                                         }
+                                    // Read-only mode.
                                     } else {
+                                        // Show the label of the chosen choice if the field has choices, otherwise the stored value.
                                         let text = field.choices?.first { $0.id == field.value }?.label ?? field.value
+                                        // An em dash stands for an empty value.
                                         Text(text.isEmpty ? "—" : text)
+                                            // Let long values wrap onto more lines.
                                             .fixedSize(horizontal: false, vertical: true)
+                                            // Allow copying.
                                             .textSelection(.enabled)
                                     }
                                 }
                             }
+                            // If the information came from TheTVDB, show the credit to TheTVDB.
                             if document.tvdbCredit == true {
+                                // A link to TheTVDB's site.
                                 Link("Metadata provided by TheTVDB", destination: URL(string: "https://thetvdb.com/")!)
                                     .font(.caption)
                             }
                         }
                     }
+                    // Make every row in this stack use the aligned label layout.
                     .labeledContentStyle(MetadataFieldLayout())
+                    // Start at the leading edge, full width.
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    // 12 points of space around the details.
                     .padding(12)
                 }
+                // The details side may grow, but not narrower than 320 points.
                 .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
+            // Fill the available space.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // While a job runs, nothing in the list or details can be changed.
             .disabled(workflow.running)
+            // Hint shown only while editing.
             if draft.editing {
+                // Explains the one-item-per-line rule for genres and credits, and the file title.
                 Text("Enter one genre or credit per line. File title is the embedded title.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            // A status line from the last metadata action.
             if !workflow.metadataStatus.isEmpty {
+                // Show progress for a metadata job that is running on this tab.
                 if workflow.running && workflow.tab == .metadata {
+                    // Fraction from the estimator, or 0 before it exists.
                     JobProgressView(title: "Metadata progress", fraction: workflow.estimator?.fraction ?? 0,
                                     estimator: workflow.estimator)
                 }
+                // The status text itself.
                 Text(workflow.metadataStatus).font(.caption)
             }
+            // After a failure ("Could not ..."), offer the Run Log.
             if workflow.metadataStatus.hasPrefix("Could not") {
+                // Collapsible section.
                 DisclosureGroup("Run Log") {
+                    // The log pane follows new output when followLog is on.
                     RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
+                        // Fixed height so the sheet does not grow.
                         .frame(height: 120)
                 }
             }
+            // The action buttons.
             HStack {
+                // Editing mode buttons.
                 if draft.editing {
+                    // Cancel throws away every edit (resetEdits) and answers the Escape key.
                     Button("Cancel", action: draft.resetEdits).keyboardShortcut(.cancelAction)
+                    // Push the other buttons to the right.
                     Spacer()
+                    // Writes a new library package (a copy with the changes) and leaves the original alone.
                     Button("Export Library Package…") {
+                        // Send the snapshot and the draft's edits to the workflow; replaceOriginal false means a separate output.
                         workflow.saveMetadata(document, fields: draft.fields, tracks: draft.tracks,
                                               trackProperties: draft.trackProperties, replaceOriginal: false)
                     }
+                    // Nothing to export until something changed.
                     .disabled(!draft.hasEdits)
+                    // Saves over the original file.
                     Button("Save Changes…") {
+                        // Same edits, but replaceOriginal true: the old version goes to the Trash.
                         workflow.saveMetadata(document, fields: draft.fields, tracks: draft.tracks,
                                               trackProperties: draft.trackProperties, replaceOriginal: true)
                     }
+                    // Return key presses this button.
                     .keyboardShortcut(.defaultAction)
+                    // Needs edits, and the file must be one the worker allows to be replaced.
                     .disabled(!draft.hasEdits || !document.replaceAllowed)
+                    // Tooltip tells what will happen, or why it cannot.
                     .help(document.replaceAllowed ? "Save at the original path and move the old version to Trash."
                           : "This file cannot be replaced. Export a library package instead.")
+                // Not editing: viewing mode buttons.
                 } else {
+                    // Pick another file to inspect.
                     Button("Choose File…", action: workflow.chooseMetadataSource)
+                    // Search catalogues and tag this file with what is found.
                     Button("Look Up & Tag…", action: workflow.searchAndTag)
+                        // Not for files the worker says are read-only.
                         .disabled(document.readOnlyReason != nil)
+                    // Open the chapter editor for this file, not for a remux.
                     Button("Chapters…") { if let source = workflow.metadataSource { workflow.showChapters(of: source, forRemux: false) } }
+                        // Only for file types the chapter editor supports; disabled when no file is chosen.
                         .disabled(workflow.metadataSource.map { !ChapterTarget.canEdit($0) } ?? true)
+                        // The tooltip lists the formats.
                         .help("Edit this file's chapters without remuxing. Works for MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC and Ogg files.")
+                    // Space between the left and right button groups.
                     Spacer()
+                    // Say why a file is read-only.
                     if let reason = document.readOnlyReason {
+                        // Small secondary text, at most three lines.
                         Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                     }
+                    // Edit starts editing; it is the Return key's default action.
                     Button("Edit") { draft.editing = true }.keyboardShortcut(.defaultAction)
+                        // Not available for read-only files.
                         .disabled(document.readOnlyReason != nil)
                 }
             }
+            // All buttons are disabled while a job runs.
             .disabled(workflow.running)
         }
+        // Space around the whole sheet.
         .padding(16)
+        // Fill the window.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
+/// This is the per-file options editor of the queue: it shows the batch defaults for one file and lets the person
+/// override them for that file only. Inputs: the file, its inspection, the options being edited, and callbacks to apply
+/// the options, preview the planned output name and save a typed name. The batch defaults are never changed from here.
 /// Edits one file’s override without changing the batch defaults.
 private struct QueueFileEditor: View {
+    // The file being edited.
     let source: URL
+    // What the worker found out about the file; decides which options are allowed.
     let inspection: QueueInspection
     /// True when this file has a Start or End set in the queue: a trimmed file is always a new file, without tags (D-156).
     let trimmed: Bool
+    // The options for this file; changes show at once in the controls.
     @Binding var options: QueueOptions
+    // Called with the new options (or nil to remove this file's override).
     let apply: (QueueOptions?) -> Void
     /// The name typed for this file so far, what a name and options not yet saved would give, and where to keep it.
     let initialName: String?
     let preview: (QueueOptions, String?) -> PlannedOutput?
+    // Called with the typed name (nil to go back to the automatic name).
     let saveName: (String?) -> Void
+    // The name typed in the field, if any; only kept when the person types one.
     @State private var typedName: String? = nil
+    // Lets the sheet close itself.
     @Environment(\.dismiss) private var dismiss
 
+    /// Output: a function from an option to whether it is on, off or fixed, with a tooltip and caption that say why.
     /// What the option rules say for this file with the choices made so far (OptionRules, #388).
     private var judge: (RemuxOption) -> BatchApplicability {
+        // Facts about the file; a trimmed file or an audio output changes which options are allowed.
         fileJudge(options, inspection.optionFacts(trimmed: trimmed && !options.isAudio && !inspection.copiesWhole(options.format)))
     }
 
     /// Lossless companions: the speaker choice for this file and what each track gets, as the worker planned it.
     /// Swift only words the plan; it does not work out what can be made.
     private var losslessCopies: some View {
+        // What the worker planned per track, or nil if it has not (or cannot) plan.
         let outcomes = inspection.companionOutcomes(for: options)
+        // Turn the plan into lines of text, one set per track.
         let lines = (outcomes ?? []).flatMap(CompanionRows.detailLines)
+        // A vertical group, left aligned, 4 points apart.
         return VStack(alignment: .leading, spacing: 4) {
+            // Heading.
             Text("Lossless copies").font(.headline)
+            // What to do when ALAC (Apple Lossless) cannot hold the track's speaker layout.
             Picker("When ALAC cannot hold the speakers", selection: Binding(
+                // "setting" means "use the Settings default"; nil in the options is shown as "setting".
                 get: { options.speakerFallback ?? "setting" },
+                // Writing "setting" clears this file's override so the default applies.
                 set: { options.speakerFallback = $0 == "setting" ? nil : $0 })) {
+                // First entry shows what the default currently is.
                 Text("Use setting (\(SpeakerFallback.title(SpeakerFallback.setting())))").tag("setting")
+                // Then one entry for each choice.
                 ForEach(SpeakerFallback.all, id: \.self) { Text(SpeakerFallback.title($0)).tag($0) }
             }
+            // Off when the rules say this option does not apply to this file.
             .disabled(!judge(.speakerFallback).enabled)
+            // The rules' explanation when there is one, otherwise a general explanation.
             .help(judge(.speakerFallback).tooltip ?? "Applies to a lossless track whose speakers ALAC cannot hold, such as an ordinary 7.1 mix.")
+            // A caption below the picker says why the option is off.
             if let why = judge(.speakerFallback).caption {
                 Text(why).font(.caption).foregroundStyle(.secondary)
             }
+            // No plan available.
             if outcomes == nil {
+                // If a companion type is already on, the plan is missing; otherwise tell how to turn one on.
                 Text(options.addALAC || options.addFLAC ? "The plan for this file is not available." : "Turn on Add ALAC Companions or Add FLAC Companions to see what each lossless track gets.")
                     .font(.caption).foregroundStyle(.secondary)
+            // A plan exists, but it has nothing to make.
             } else if lines.isEmpty {
+                // Say so plainly.
                 Text("No lossless copy is needed for this file with these choices.")
                     .font(.caption).foregroundStyle(.secondary)
+            // Show what each track gets.
             } else {
+                // Array(lines.enumerated()) gives a stable offset id for each line.
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    // One line in small secondary type.
                     Text(line).font(.caption).foregroundStyle(.secondary)
+                        // Let long lines wrap.
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            // A note about extra disk space needed by the companions.
             if let note = CompanionRows.spaceNote(outcomes) {
+                // Show it in small secondary type.
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
         }
     }
 
+    // The sheet body: file name and folder at the top, then the scrolling list of per-file options, then the buttons.
     var body: some View {
+        // The whole sheet is one left-aligned column with 12 points between parts.
         VStack(alignment: .leading, spacing: 12) {
+            // Heading block: sheet title, file name and its folder.
             VStack(alignment: .leading, spacing: 4) {
+                // Sheet title.
                 Text("Options for This File").font(.headline)
+                // The file's own name, in semibold.
                 Text(source.lastPathComponent)
                     .fontWeight(.semibold)
+                    // Allow the name to be selected and copied.
                     .textSelection(.enabled)
+                // The folder holding the file; long paths are shortened in the middle so both ends stay visible.
                 Text(source.deletingLastPathComponent().path)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    // The tooltip shows the whole path.
                     .help(source.path)
             }
+            // A reason the current options cannot be used for this file (for example an impossible combination); shown in red.
             if let blocker = inspection.blocker(for: options) {
+                // Red text marks an error, not a note.
                 Text(blocker).foregroundStyle(.red)
             }
+            // The options can be longer than the sheet, so they scroll.
             ScrollView {
+                // The option groups, one under another.
                 VStack(alignment: .leading, spacing: 12) {
+                    // The planned output for this file with the current options and typed name, or nil if none can be planned.
                     if let output = preview(options, typedName) {
+                        // When the output replaces the original file, no name can be chosen; just say so.
                         if output.replaces {
+                            // Shows the final name from the plan.
                             Text("Replaces the original: \(output.plan.name)").font(.callout)
                         } else {
+                            // Otherwise show the name field, with the default stem and the problems or notes in the plan.
                             OutputNameField(subject: source.lastPathComponent, typed: $typedName,
                                             defaultStem: output.defaultStem, plan: output.plan,
                                             fileExtension: output.fileExtension)
                         }
                     }
+                    // Collapsible list of the tracks the worker found.
                     DisclosureGroup("Detected Tracks") {
+                        // One track per line.
                         Text(inspection.tracks.joined(separator: "\n")).font(.callout)
                     }
+                    // Show the HDR options only for video that is copied (not re-encoded), when the output is not audio-only, and when some video is not plain SDR.
                     if !options.isAudio && !inspection.copiesWhole(options.format) && inspection.videoHdr.contains(where: { $0.summary != "SDR" }) {
+                        // One group for the HDR choices.
                         VStack(alignment: .leading, spacing: 6) {
+                            // Heading; the brackets say these choices only apply to copied video.
                             Text("Video HDR (copied video, no re-encode)").font(.headline)
+                            // One block per video stream, identified by its stream number.
                             ForEach(inspection.videoHdr, id: \.stream) { video in
+                                // Heading and the toggles for that stream.
                                 VStack(alignment: .leading, spacing: 4) {
+                                    // Track number and a summary of its HDR formats.
                                     Text("Track \(video.track): \(video.summary)").font(.callout)
+                                    // The toggles for removing or converting HDR layers (Dolby Vision, HDR10+ and so on).
                                     HDRToggles(
+                                        // A choice per stream, falling back to the file-wide choice when none was made for this stream.
                                         choices: Binding(
+                                            // Get: this stream's choice, otherwise the file-wide HDR choice.
                                             get: { options.hdrByStream[video.stream] ?? options.hdr },
+                                            // Set: store the choice for this stream only.
                                             set: { options.hdrByStream[video.stream] = $0 }),
+                                        // Which choices this stream's format allows.
                                         available: { video.eligible.contains($0) },
+                                        // Why a choice is not available, if it is not.
                                         reason: { video.reasons[$0] }, videos: [video],
+                                        // Only show toggles that apply to this stream.
                                         showsApplicableChecksOnly: true)
+                                        // Indent the toggles under their heading.
                                         .padding(.leading, 16)
                                 }
                             }
+                            // A note when a Dolby Vision conversion is skipped for this file, if any.
                             if let note = options.skippedDolbyVisionNote(for: inspection) {
+                                // Small secondary text.
                                 Text(note).font(.caption).foregroundStyle(.secondary)
                             }
                             // The clash with embedded MKV captions is now one of the rules (.hdr), not a check here (#388).
+                            // Check whether any of these four HDR conversions would clash with CEA closed captions, as the rules say.
                             if ["dv-from-hdr10plus", "dv-from-hdr10", "strip-dv", "strip-hdr10plus"]
                                 .contains(where: { judge(.hdr($0)).caption == OptionRules.hdrWithCEA }) {
+                                // Show the rules' explanation.
                                 Text(OptionRules.hdrWithCEA).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
+                    // For an audio output, list the tracks the chosen audio format cannot hold, if any.
                     if options.isAudio, let left = inspection.leftOut?[options.format], !left.isEmpty {
+                        // Names the format and the tracks left out.
                         Text("Left out of \(options.format): \(left.joined(separator: ", ")).").font(.callout)
                     }
+                    // A recording with several television channels (programmes) in one file.
                     if let channels = inspection.programmes, channels.count > 1 {
+                        // One group for the channel choice.
                         VStack(alignment: .leading, spacing: 4) {
+                            // Heading.
                             Text("Channels").font(.headline)
+                            // Explains that each ticked channel becomes its own file.
                             Text("This recording holds \(channels.count) channels. Each one ticked is saved as its own file, with only its own tracks.")
                                 .font(.caption).foregroundStyle(.secondary)
+                            // One tick box per channel.
                             ForEach(channels) { channel in
+                                // Ticked unless the person ticked others only; a missing choice means all channels.
                                 Toggle(channel.name, isOn: Binding(
+                                    // Get: whether this channel is in the chosen set, with nil meaning all.
                                     get: { options.programmes?.contains(channel.number) ?? true },
+                                    // Set: change the chosen set.
                                     set: { on in
+                                        // Start from the current set, or from all channels.
                                         var chosen = options.programmes ?? Set(channels.map(\.number))
+                                        // Add or remove this channel.
                                         if on { chosen.insert(channel.number) } else { chosen.remove(channel.number) }
+                                        // Store the new set.
                                         options.programmes = chosen
                                     }))
                                     // The last channel stays ticked, as a job with none would save nothing.
@@ -7269,18 +8242,30 @@ private struct QueueFileEditor: View {
                             }
                         }
                     }
+                    // A recording whose picture shape (aspect ratio) changes part way.
                     if let shapes = inspection.pictureShapes, shapes.count > 1 {
+                        // One group for the shape choice.
                         VStack(alignment: .leading, spacing: 4) {
+                            // Heading.
                             Text("Picture shape").font(.headline)
+                            // Explains that MP4 and MOV keep every shape, but MKV can state only one.
                             Text("This recording changes shape. MP4 and MOV keep every shape. For MKV, choose the shape the file states.")
                                 .font(.caption).foregroundStyle(.secondary)
+                            // A pop-up menu for which shape MKV states.
                             Picker("MKV states", selection: Binding(
+                                // Get: the saved choice, or "setting" for the Settings default.
                                 get: { options.pictureShape ?? "setting" },
+                                // Set: "setting" clears this file's override.
                                 set: { options.pictureShape = $0 == "setting" ? nil : $0 })) {
+                                // First entry shows what the Settings default currently is.
                                 Text("Follow the setting (\(PictureShapeChoice.title(PictureShapeChoice.setting())))").tag("setting")
+                                // The part that plays longest.
                                 Text("Longest-running part").tag("longest")
+                                // The first part.
                                 Text("First part").tag("first")
+                                // Or one specific shape, named with the time it is shown.
                                 ForEach(shapes) { shape in
+                                    // The tag "choose:" plus the shape number is what the worker is given.
                                     Text("\(shape.name), shown at \(shape.times)").tag("choose:\(shape.number)")
                                 }
                             }
@@ -7289,20 +8274,31 @@ private struct QueueFileEditor: View {
                             .help(judge(.pictureShape).tooltip ?? "")
                         }
                     }
+                    // The ordinary option controls shared with the batch options sheet; the HDR block is not repeated here (showsHDR false) because it is shown above per stream.
                     QueueOptionControls(options: $options, mediaTypes: inspection.capabilities,
+                                        // The rule function that says which options are on, off or fixed.
                                         judge: judge,
+                                        // Formats this file can be made into.
                                         formats: inspection.formats(for: options),
+                                        // Whether the output simply copies the whole file.
                                         copiesWhole: inspection.copiesWhole(options.format),
+                                        // A note to show about copying, if any.
                                         copyNote: inspection.copyNote ?? "", showsHDR: false)
+                    // Lossless companion choices apply only to non-audio outputs that do not copy the whole file, and only when the worker lists a companion capability.
                     if !options.isAudio, !inspection.copiesWhole(options.format),
                        inspection.capabilities.contains("companion-alac") || inspection.capabilities.contains("companion-flac") {
+                        // The lossless copies group defined above.
                         losslessCopies
                     }
                 }
             }
+            // Bottom button row.
             HStack {
+                // Remove this file's override so it uses the batch defaults again, then close.
                 Button("Use Batch Defaults") { apply(nil); dismiss() }
+                // Space between the left button and the others.
                 Spacer()
+                // Close without saving; the Escape key does the same.
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 // Save: apply(options) stores this file's own options, saveName keeps the typed output name,
                 // and dismiss() closes the sheet. Return (defaultAction) triggers it.
