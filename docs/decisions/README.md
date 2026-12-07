@@ -290,3 +290,4 @@ machine-detectable:
 | [D-282](282-the-owner-confirmed-the-capped-estimate-bar-for-silent-checking-steps.md) | 2026-12-07 | The owner confirmed the capped-estimate bar for silent checking steps | in force |
 | [D-283](283-for-alpha-build-74-only-the-assistant-may-open-the-pull-request-merge-build-and-publish-overnight-once-two-conditions-hold.md) | 2026-12-07 | For alpha build 74 only, the assistant may open the pull request, merge, build and publish overnight once two conditions hold | in force |
 | [D-284](284-switching-trim-by-time-or-frame-while-trim-sections-are-typed-asks-first-and-clears-them.md) | 2026-12-07 | Switching Trim by Time or Frame while trim sections are typed asks first and clears them | in force |
+| [D-285](285-alpha-build-75-may-be-packaged-and-published-as-a-pre-release-on-the-same-two-conditions-as-build-74.md) | 2026-12-07 | Alpha build 75 may be packaged and published as a pre-release, on the same two conditions as build 74 | in force |
