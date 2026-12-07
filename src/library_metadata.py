@@ -2609,317 +2609,551 @@ def matroska_track_text(tags):
 
 
 # Merge native Matroska tags and optional track preferences, then verify readback.
-# write_matroska(path, record, workspace, tools, *, track_names=None, track_properties=None, edited_fields=(), resolution=None): see the comment above.
+# write_matroska(path, record, workspace, tools, *, track_names=None, track_properties=None, edited_fields=(), resolution=None): write the library record and per-track settings into a Matroska (MKV) file, then read the tags back to confirm.
+# path is the MKV file (a Path); record the catalog record (a dict); workspace a Path to a scratch folder where the tag XML file is written; tools is a tuple whose first item is the mkvpropedit program and second the mkvextract program (the third is unused here). track_names maps a track selector to a new title; track_properties maps a selector to a dict of flags and (UID, text) tag values; edited_fields names record fields a person changed by hand; resolution is the dimensions() result.
+# Tags are written in three scopes (the Matroska "target type" levels): 50 for the item (MOVIE or EPISODE), 60 for the SEASON and 70 for the series COLLECTION. Tags the app does not manage are kept. Returns (set of (level, name) pairs that were replaced, whether the segment title was changed). Raises RuntimeError if mkvpropedit fails and ValueError if the read-back does not contain every tag written. Side effects: writes metadata.xml in workspace, runs mkvpropedit on the file, runs mkvextract.
+# Docs: https://www.matroska.org/technical/tagging.html and https://mkvtoolnix.download/doc/mkvpropedit.html
 def write_matroska(path, record, workspace, tools, *, track_names=None, track_properties=None, edited_fields=(), resolution=None):
-    # tools is (mkvpropedit, mkvextract, third). Names for the first two.
+    # Unpack the tools: edit is mkvpropedit, extract is mkvextract; the third item is not needed here.
     edit, extract, _ = tools
-    # Current tags.
+    # Read the tags the file already has (an XML element) so unrelated tags can be preserved.
     existing = matroska_tags(path, extract)
-    # Build (tag name, text) pairs from the record, one per list value.
+    # Build the (tag name, text) list from the record: one pair per value, so list fields such as cast give several pairs and empty values are skipped.
     fields = [(name, str(value)) for field, name in MATROSKA_FIELDS.items()
               for value in (record[field] if isinstance(record.get(field), list) else [record.get(field)]) if value]
-    # Quality is known.
+    # Only add a quality tag when the caller supplied the detected picture size.
     if resolution:
-        # Compute the code.
+        # Work out the quality code (a manual choice in the record wins over the detected one).
         quality = video_quality_code(record, resolution)
-        # If there is one.
+        # A code may be missing; then no tag is written.
         if quality is not None:
-            # Add the quality tag.
+            # Store the readable quality text, falling back to the number for an unknown code.
             fields.append((MKV_VIDEO_QUALITY_TAG, VIDEO_QUALITY_TAGS.get(quality, str(quality))))
-    # Add the full record as JSON.
+    # Always store the whole record as compact JSON, so a later read returns exactly what was written.
     fields.append((MATROSKA_RECORD, json.dumps(record, ensure_ascii=False, separators=(',', ':'))))
-    # Is this an episode?
+    # Episodes get extra season and series scopes below.
     episode = record['type'] == 'episode'
-    # Item-level tags group.
+    # Level 50 holds the item tags. NOTE: this group shares the same list object as fields, so the IMDB, TMDB and part number pairs appended below still go into level 50.
     groups = {'50': ('EPISODE' if episode else 'MOVIE', fields)}
-    # IDs from the record.
+    # The provider IDs from the record, if any.
     ids = record.get('ids', {})
+    # A known IMDb ID is written as the IMDB tag.
     if ids.get('imdb'):
+        # Add it as plain text.
         fields.append(('IMDB', str(ids['imdb'])))
+    # For a movie, a known TMDB ID is written in the form movie/NUMBER.
     if not episode and ids.get('tmdb'):
+        # Add it.
         fields.append(('TMDB', f'movie/{ids["tmdb"]}'))
+    # Episodes need season and series information.
     if episode:
+        # The episode number goes in PART_NUMBER at item level.
         fields.append(('PART_NUMBER', str(record['episode'])))
+        # A TVDB episode ID, if known.
         if ids.get('tvdb'):
+            # Written in the form episodes/NUMBER.
             fields.append(('TVDB2', f'episodes/{ids["tvdb"]}'))
+        # Level 60 is the season, holding its number.
         groups['60'] = ('SEASON', [('PART_NUMBER', str(record['season']))])
+        # Level 70 is the series, holding its title.
         show_fields = [('TITLE', record['show'])]
+        # A TVDB series ID, if known.
         if ids.get('tvdb_series'):
+            # Written in the form series/NUMBER.
             show_fields.append(('TVDB2', f'series/{ids["tvdb_series"]}'))
+        # Store the series group at level 70 (target type COLLECTION).
         groups['70'] = ('COLLECTION', show_fields)
 
+    # Set of 'TARGET/NAME' strings for every tag name this call writes; used later to find old copies of them.
     flattened = {f'{target}/{name}' for target, fields in groups.values() for name, _ in fields}
     # A name nobody edited whose values the file already states stays exactly as it is written.
+    # Matroska tag names for the fields a person edited by hand. Those are always rewritten even if the value looks the same.
     edited = {MATROSKA_FIELDS[field] for field in edited_fields if field in MATROSKA_FIELDS}
+    # Visit each scope group (level, (target name, pairs)).
     for value, (target, group) in list(groups.items()):
+        # held collects the plain values already in the file at this level, by upper-case name.
         held = {}
+        # Walk every existing tag block.
         for tag in existing.findall('Tag'):
+            # Only blocks at this scope level.
             if matroska_tag_level(tag) == value:
+                # Walk the simple tags inside it.
                 for simple in tag.findall('Simple'):
+                    # Only plain entries (no language of their own, no nested tags) are considered replaceable.
                     if _plain_entry(simple):
+                        # Remember each value under its name.
                         held.setdefault(simple.findtext('Name', '').upper(), []).append(simple.findtext('String', ''))
+        # wanted collects the new values by name.
         wanted = {}
+        # Walk the new pairs.
         for name, text in group:
+            # Group values by name.
             wanted.setdefault(name, []).append(text)
+        # A name is unchanged when nobody edited it, the file has it, and the file already holds the same values (or the same text once joined with semicolons).
         unchanged = {name for name, texts in wanted.items() if name not in edited and name in held
                      and (all(text in held[name] for text in texts) or ';'.join(texts) == ';'.join(held[name]))}
+        # Drop unchanged names from the group so they are not rewritten.
         groups[value] = target, [(name, text) for name, text in group if name not in unchanged]
+        # At item level, keep the set of names that stay exactly as written.
         if value == '50':
+            # Remember it for the removal step below.
             kept_names = unchanged
+    # replaced records which (level, name) pairs were removed so the caller can report what changed.
     replaced = set()
+    # Walk a copy of the existing tag blocks (a list, because blocks may be removed while looping).
     for tag in list(existing.findall('Tag')):
+        # Its scope level.
         value = matroska_tag_level(tag)
+        # The group written at this level, if any.
         group = groups.get(value)
+        # Other scopes (such as tracks) are not ours.
         if group is None:
+            # Leave them alone.
             continue
+        # Names being rewritten at this level.
         managed = {name for name, _ in group[1]}
+        # Item level has extra rules.
         if value == '50':
+            # Also remove old tags with the flattened 'TARGET/NAME' spelling.
             managed.update(flattened)
+            # Also remove the names a person edited.
             managed.update(edited)
+            # When quality is written, replace the old quality tag.
             if resolution:
+                # Add its name.
                 managed.add(MKV_VIDEO_QUALITY_TAG)
+            # But never remove names that were left unchanged.
             managed -= kept_names
+        # Walk the simple tags of this block.
         for simple in tag.findall('Simple'):
+            # A plain entry with a managed name is removed.
             if simple.findtext('Name', '').upper() in managed and _plain_entry(simple):
+                # Record the replacement.
                 replaced.add((int(value), simple.findtext('Name', '').upper()))
+                # Remove it from the block.
                 tag.remove(simple)
+        # An empty block is useless.
         if not tag.findall('Simple'):
+            # Remove it.
             existing.remove(tag)
+    # Add the new blocks.
     for value, (target, fields) in groups.items():
+        # Skip a group with nothing to write.
         if not fields:
+            # Continue.
             continue
+        # Create a Tag block.
         tag = ET.SubElement(existing, 'Tag')
+        # Its Targets element says which scope it belongs to.
         targets = ET.SubElement(tag, 'Targets')
+        # TargetTypeValue is the numeric level (50, 60 or 70).
         ET.SubElement(targets, 'TargetTypeValue').text = value
+        # TargetType is the matching name.
         ET.SubElement(targets, 'TargetType').text = target
+        # Add each pair.
         for name, text in fields:
+            # Create a Simple element.
             simple = ET.SubElement(tag, 'Simple')
+            # The tag name.
             ET.SubElement(simple, 'Name').text = name
+            # The tag text.
             ET.SubElement(simple, 'String').text = text
+    # Existing track-scoped DESCRIPTION, COMMENT and SOURCE tags keyed by (track UID, name).
     track_text = matroska_track_text(existing)
+    # Walk the per-track settings.
     for properties in (track_properties or {}).values():
+        # Pick the text tags (name -> (track UID, text)).
         for key, (uid, value) in ((key, data) for key, data in properties.items() if key in MKV_TRACK_TEXT_TAGS):
+            # The Matroska tag name for this field.
             name = MKV_TRACK_TEXT_TAGS[key]
+            # Remove any old tag for this track and name.
             for tag, simple in track_text.get((uid, name), []):
+                # Remove the old simple tag.
                 tag.remove(simple)
+                # If the block is left with only its Targets element, remove it.
                 if len(tag) == 1:
+                    # Remove it.
                     existing.remove(tag)
+            # Add a new tag only for non-empty text.
             if value:
+                # Create a Tag block.
                 tag = ET.SubElement(existing, 'Tag')
+                # Its Targets element.
                 targets = ET.SubElement(tag, 'Targets')
+                # Scope it to the one track by UID.
                 ET.SubElement(targets, 'TrackUID').text = str(uid)
+                # Create a Simple element.
                 simple = ET.SubElement(tag, 'Simple')
+                # Its name.
                 ET.SubElement(simple, 'Name').text = name
+                # Its text.
                 ET.SubElement(simple, 'String').text = value
+    # The tag XML goes to a file in the scratch workspace, because mkvpropedit reads tags from a file.
     tags_file = workspace / 'metadata.xml'
+    # Write the XML as UTF-8 with an XML declaration.
     ET.ElementTree(existing).write(tags_file, encoding='utf-8', xml_declaration=True)
     # The segment title and a TITLE tag may differ. It changes only when the title itself does.
+    # The segment title (file-level title) read from the file.
     segment = stereo_video().mkv_segment_title(path)
+    # All file-level TITLE tag values (those that are not aimed at a UID).
     titles = {simple.findtext('String') for tag in matroska_tags(path, extract).findall('Tag')
               if matroska_tag_level(tag) is not None for simple in tag.findall('Simple')
               if simple.findtext('Name', '').upper() == 'TITLE'}
+    # Change the segment title only if a person edited the title, the file has none, or the new title matches none of the existing ones.
     retitle = ('title' in edited_fields or segment is None or record['title'] not in titles | {segment})
+    # Build the mkvpropedit command: file, then --tags all:FILE replaces all tags with the written XML.
     command = [edit, str(path), '--tags', f'all:{tags_file}']
+    # When the title must change.
     if retitle:
+        # Insert '--edit info --set title=...' just after the file name (slice assignment at index 2).
         command[2:2] = ['--edit', 'info', '--set', f'title={record["title"]}']
+    # Each distinct track selector from names and properties (dict.fromkeys removes duplicates and keeps order).
     for selector in dict.fromkeys([*(track_names or {}), *(track_properties or {})]):
+        # Select that track for editing.
         command.extend(('--edit', f'track:{selector}'))
+        # If a new name was given.
         if selector in (track_names or {}):
+            # Set the track name.
             command.extend(('--set', f'name={track_names[selector]}'))
+        # Walk the flag settings for this track.
         for key, value in (track_properties or {}).get(selector, {}).items():
+            # Text tags were written as tags above, not as properties.
             if key in MKV_TRACK_TEXT_TAGS:
+                # Skip them.
                 continue
+            # Map a setting to the mkvpropedit property name (for example 'comment' becomes flag-commentary).
             property_name = {'language': 'language', 'comment': 'flag-commentary',
                              'descriptions': 'flag-text-descriptions'}.get(key, 'flag-' + key.replace('_', '-'))
+            # Set it; language uses its first item and flags are written as 0 or 1.
             command.extend(('--set', f'{property_name}={value[0] if key == "language" else int(value)}'))
+    # Run the tool, capturing its output as text. No check=True because the code reports the failure itself.
     result = subprocess.run(command, capture_output=True, text=True)
+    # A non-zero exit code means failure.
     if result.returncode:
+        # Raise an error carrying the tool's message.
         raise RuntimeError(f'Matroska tagging failed (mkvpropedit {result.returncode}): '
                            f'{result.stderr.strip() or result.stdout.strip()}')
+    # Read the tags back from the file.
     verified = matroska_tags(path, extract)
+    # What should be there: every (level, name, text) written.
     expected = {(value, name, text) for value, (_, fields) in groups.items() for name, text in fields}
+    # What is there.
     actual = {(matroska_tag_level(tag), simple.findtext('Name'), simple.findtext('String'))
               for tag in verified.findall('Tag') for simple in tag.findall('Simple')}
+    # Every expected tag must be present (subset test).
     if not expected <= actual:
+        # Report a failed write.
         raise ValueError('Matroska tag readback failed.')
+    # Return what was replaced and whether the title changed.
     return replaced, retitle
 
 
+# File suffixes of television recordings (MPEG transport streams).
 TELEVISION_SUFFIXES = {'.ts', '.m2ts', '.mts', '.m2t', '.tp', '.trp'}
 
 
 # Build the editable library record from the source container’s embedded tags.
+# from_embedded(path, probe=None, matroska_extract=None): rebuild the editable record from the tags inside a file: Matroska via from_matroska, MP4/MOV via the iTunes tags and the saved library record, and television recordings from stream tags only. probe is the ffprobe function. Returns a dict. Read-only apart from running probe tools.
 def from_embedded(path, probe=None, matroska_extract=None):
+    # Make sure path is a Path object.
     path = Path(path)
+    # Matroska files use their own reader.
     if path.suffix.lower() == '.mkv':
+        # Return its record.
         return from_matroska(path, probe, matroska_extract)
     # A television recording (transport stream) has no Apple tags: what its stream tags say is all there is (P37).
+    # A television recording (transport stream) has no Apple tags: what its stream tags say is all there is (P37).
+    # Read Apple tags unless this is a television recording.
     tags = {} if path.suffix.lower() in TELEVISION_SUFFIXES else read_apple_tags(path)
+    # The record saved by this app, if any.
     embedded = tags.get('org.meedyasuite.metadata:Library Metadata')
+    # Parse it, or use an empty dict.
     existing = json.loads(embedded) if embedded else {}
+    # The container's own tags from ffprobe, with lower-case names.
     native = {key.casefold(): value for key, value in probe(path)['format'].get('tags', {}).items()} if probe else {}
+    # The title: Apple tag, then ffprobe, then the file name without suffix.
     title = tags.get(b'\xa9nam') or native.get('title') or path.stem
+    # Cast list starts empty.
     cast = []
+    # The iTunes credits (a property list).
     crew = tags.get('com.apple.iTunes:iTunMOVI')
+    # If present.
     if crew:
+        # Parse the property list.
         credits = plistlib.loads(crew.encode())
+        # Names of the actors.
         cast = [p['name'] for p in credits.get('cast', [])]
+        # Director: the tag, else the credits.
         director = tags.get(b'\xa9dir') or ', '.join(p['name'] for p in credits.get('directors', []))
     else:
+        # No credits: the director is the tag (or empty).
         credits, director = {}, tags.get(b'\xa9dir', '')
+    # The classification text (for example 'mpaa|PG|200|') split at '|'.
     rating = tags.get('com.apple.iTunes:iTunEXTC', '').split('|')
+    # Start the record: type from the media kind tag (10 is TV show).
     record = {'type': 'episode' if tags.get(b'stik') == 10 else 'movie',
+              # Date limited to the first 10 characters (YYYY-MM-DD).
               'title': title, 'date': (tags.get(b'\xa9day') or native.get('date') or '')[:10],
+              # Plot from the long description, then the short one, then ffprobe.
               'plot': tags.get(b'ldes') or tags.get(b'desc') or native.get('description', ''),
+              # Director from credits or ffprobe.
               'director': director or native.get('director', ''),
+              # Studio and cast.
               'studio': credits.get('studio', ''), 'cast': cast,
+              # Genres split at ', '.
               'genres': tags.get(b'\xa9gen', '').split(', ') if tags.get(b'\xa9gen') else [],
+              # The certification is the second field of the classification text.
               'certification': rating[1] if len(rating) > 1 else '', 'ids': {}}
+    # Extra text fields.
     for field, key in [('artist', b'\xa9ART'), ('composer', b'\xa9wrt'), ('copyright', b'cprt'), ('comment', b'\xa9cmt')]:
+        # Walrus operator: set value and test it.
         if value := tags.get(key):
+            # Store it.
             record[field] = value
+    # The Apple catalog ID if present.
     if tags.get(b'cnID'):
+        # Store it as text.
         record['ids']['apple'] = str(tags[b'cnID'])
+    # Regional ratings saved under an older tag domain. NOTE: the domain name 'org.codex.metadata' is a historic name; reason not recorded.
     regional = tags.get('org.codex.metadata:Film Ratings by Country')
+    # If present.
     if regional:
+        # Parse the JSON.
         record['regional_ratings'] = json.loads(regional)
+    # Episodes add show details.
     if record['type'] == 'episode':
+        # Show name, season, episode and network from the tags.
         record.update(show=tags.get(b'tvsh', ''), season=tags.get(b'tvsn'), episode=tags.get(b'tves'),
                       network=tags.get(b'tvnn', ''))
+    # The saved record (if any) overrides the values read from tags.
     record.update(existing)
+    # Make sure an 'ids' dict exists.
     record.setdefault('ids', {})
+    # Provider IDs saved as freeform tags.
     for provider, key in [('imdb', 'IMDbId'), ('tmdb', 'TMDbId')]:
+        # The tag value.
         current = tags.get('MeedyaMeta:' + key)
+        # If present.
         if current:
+            # Store it.
             record['ids'][provider] = current
+    # Producers from credits.
     if credits.get('producers'):
+        # Store the names.
         record['producers'] = [person['name'] for person in credits['producers']]
+    # Screenwriters from credits.
     screenwriters = [person['name'] for person in credits.get('screenwriters', [])]
+    # Older files kept writers in the composer tag; use it for movies when no saved record has a composer.
     if not screenwriters and 'composer' not in existing and tags.get(b'\xa9wrt') and record['type'] == 'movie':
+        # Use it.
         screenwriters = [tags[b'\xa9wrt']]
+    # If any.
     if screenwriters:
+        # Store them.
         record['screenwriters'] = screenwriters
+    # The advisory rating if it is one of the known values.
     if tags.get(b'rtng') in (0, 1, 2, 4):
+        # Store it.
         record['apple_advisory'] = tags[b'rtng']
+    # A full classification has at least three parts.
     if len(rating) >= 3:
+        # Store it as written.
         record['apple_classification'] = '|'.join(rating)
+    # A parental age rating saved as JSON.
     native_regional = tags.get('MeedyaMeta:ParentalAgeRating')
+    # Use it when present.
     if native_regional:
+        # Parse it.
         record['parental_age_rating'] = json.loads(native_regional)
+    # Otherwise build one from the older regional ratings.
     elif record.get('regional_ratings'):
+        # Entries to build.
         entries = []
+        # Walk each country.
         for country, info in record['regional_ratings'].items():
+            # Each entry has a territory (country), a label and any other fields.
             entries.append({'territory': country, 'label': info['rating'],
                             **{k: v for k, v in info.items() if k != 'rating'}})
+        # Store with schema version 1.
         record['parental_age_rating'] = {'schema_version': 1, 'ratings': entries}
+    # Return the record.
     return record
 
 
 # Recognize an unambiguous season and episode identity from a filename.
+# episode_from_filename(path): recognise a name such as 'Show Name S02E05 (Title)' and return a record dict (type, show, title, season, episode), or None when the name is not clearly one episode. Double episodes (S01E01E02) are refused as ambiguous. Pure function.
 def episode_from_filename(path):
+    # Regular expression with named groups: show, season (1-3 digits), episode (1-4 digits), and an optional title in brackets. re.I ignores case.
     match = re.fullmatch(r'(?P<show>.+?)[ ._]+s(?P<season>\d{1,3})[ ._]*e(?P<episode>\d{1,4})'
                          r'(?![ ._-]*e\d|[ ._-]*s\d+e\d)'
                          r'(?:\s+\((?P<title>.+?)\))?(?:\s+-\s+.*|[ ._]+.*)?', path.stem, re.I)
+    # No match: not an episode name.
     if not match:
+        # Report that.
         return None
+    # The show part of the name.
     show = match['show']
+    # A second SxxEyy inside the show part means the name is ambiguous.
     if re.search(r'[ ._]s\d{1,3}[ ._]*e\d{1,4}', show, re.I):
+        # Refuse it.
         return None
+    # No spaces at all: dots or underscores are separators, so turn them into spaces.
     if not any(char.isspace() for char in show):
+        # Replace runs of dots and underscores.
         show = re.sub(r'[._]+', ' ', show).strip()
+    # Build the record; without a title use the code S02E05 (two digits each).
     return dict(type='episode', show=show, title=match['title'] or f'S{int(match["season"]):02}E{int(match["episode"]):02}',
                 season=int(match['season']), episode=int(match['episode']))
 
 
+# movie_search_terms(value): split a movie name into a clean search title and a year. Understands 'Title (1999)', 'Title.1999.1080p...' and release tags (resolutions, WEB-DL, Blu-ray, HDTV, remux) which are cut off. Returns (title, year) with year '' when not found. Pure function.
 def movie_search_terms(value):
     """Derive a catalog title and optional year from a movie title or stem."""
+    # Trim spaces.
     value = value.strip()
+    # A year in brackets (1800-2099) after a title.
     match = re.fullmatch(r'(.+?)\s*\(((?:18|19|20)\d{2})\)(?:[ ._-]+.*)?', value)
+    # Matched.
     if match:
+        # Take title and year.
         value, year = match.groups()
+    # Not bracketed.
     else:
+        # Cut the name at the first release tag.
         parts = re.split(r'[ ._-]+(?:2160p|1080p|720p|480p|web[ ._-]?(?:dl|rip)|'
                          r'blu[ ._-]?ray|b[dr]rip|hdtv|remux)\b', value, maxsplit=1, flags=re.I)
+        # Keep the part before the tag.
         value = parts[0]
+        # Separator before a year: spaces, dots or underscores; only dots and underscores if there was no release tag.
         separator = r'[ ._]+' if len(parts) > 1 else r'[._]+'
+        # Look for a year at the end.
         match = re.fullmatch(rf'(.+?){separator}((?:18|19|20)\d{{2}})', value)
+        # A year must not be more than a year in the future (a film number such as 2049 is not a year).
         if match and int(match[2]) <= date.today().year + 1:
+            # Take title and year.
             value, year = match.groups()
         else:
+            # No year.
             year = ''
+    # No spaces at all: dots/underscores are separators.
     if not any(char.isspace() for char in value):
+        # Replace them with spaces.
         value = re.sub(r'[._]+', ' ', value)
+    # Return the clean title and the year.
     return value.strip(), year
 
 
 # A catalog server may not send a request on to another server or to plain HTTP: the request carries the user's
 # key or session token, and a redirect would carry it along (P40).
+# Redirect handler for catalog requests: it refuses any redirect that leaves the same HTTPS server. Raises urllib.error.HTTPError instead of following.
 class StayOnServer(urllib.request.HTTPRedirectHandler):
+    # redirect_request(...) is called by urllib for each redirect; returning a request follows it, raising refuses it.
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Split the old and new addresses into parts.
         old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        # Reading a port can raise ValueError for a bad address.
         try:
             # The same port, and no user name or password in the address: https://evil\@host is read differently by
             # different programs (#197).
+            # Compare ports (443 is the default for https).
             same_port = (new.port or 443) == (old.port or 443)
+        # A bad port counts as different.
         except ValueError:
+            # Not the same port.
             same_port = False
+        # Refuse unless it is https, the same host, has no user name or password ('@') and the same port.
         if new.scheme != 'https' or new.hostname != old.hostname or '@' in new.netloc or not same_port:
+            # Raise an HTTP error with a plain message.
             raise urllib.error.HTTPError(req.full_url, code, 'The catalog server redirected to another address, '
                                          'which is refused so that no key goes with it.', headers, fp)
+        # Otherwise follow the redirect in the normal way.
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+# The opener used for every catalog request, with the redirect rule above.
 CATALOG_OPENER = urllib.request.build_opener(StayOnServer)
 
 
 # Fetch provider JSON and surface unsuccessful requests to the caller.
+# catalog_json(root, route, params=None, payload=None, token=None): fetch JSON from a catalog service. root is the https base address, route the path, params optional query values, payload optional JSON body (a POST), token an optional bearer token. Returns the parsed JSON. Raises ValueError for non-HTTPS roots and urllib errors for failed requests (15 second time-out). Side effect: network access.
 def catalog_json(root, route, params=None, payload=None, token=None):
+    # Only HTTPS is allowed so keys never travel in clear text.
     if not root.startswith('https://'):
+        # Refuse others.
         raise ValueError('Catalog requests use HTTPS only.')
+    # Build the address with an encoded query string.
     url = root + route + ('?' + urllib.parse.urlencode(params) if params else '')
+    # Ask for JSON.
     headers = {'Accept': 'application/json'}
+    # A token is sent as a Bearer authorisation header.
     if token:
+        # Set it.
         headers['Authorization'] = 'Bearer ' + token
+    # A body is JSON.
     if payload is not None:
+        # Say so.
         headers['Content-Type'] = 'application/json'
     # The HTTPS check is just above, so the two S310/B310 suppressions below are safe.
+    # Build the request; with a body, urllib sends a POST.
     request = urllib.request.Request(  # noqa: S310  # nosec B310
         url, json.dumps(payload).encode() if payload is not None else None, headers)
+    # Open it with the safe opener and read the JSON; the with-statement closes the connection.
     with CATALOG_OPENER.open(request, timeout=15) as response:  # noqa: S310  # nosec B310
         return json.load(response)
 
 
 # Search the Apple storefront using the movie name and chosen locale.
+# search_apple(phrase, episode=False, by_title=False): look up movies or TV episodes in the Apple (iTunes) catalog. A web address is read as a page; a number is a catalog ID lookup; any other text is a search. Returns a list of matching entries that have a name and ID. Side effect: network access.
 def search_apple(phrase, episode=False, by_title=False):
+    # Base address of the iTunes search service.
     root = 'https://itunes.apple.com'
+    # A web address (unless a title search is forced) is read directly as an Apple TV page.
     if not by_title and phrase.startswith('https://'):
+        # Return that one entry.
         return [apple_tv_page(phrase, episode)]
+    # An all-digit phrase is an ID lookup.
     if not by_title and phrase.isascii() and phrase.isdecimal():
+        # Ask the lookup service.
         values = catalog_json(root, '/lookup', {'id': phrase, 'country': 'us'})['results']
+        # Keep only the entry with that ID.
         values = [entry for entry in values if str(entry.get('trackId')) == phrase]
     else:
+        # Otherwise build a search request: term, storefront, limit and kind.
         params = {'term': phrase, 'country': 'us', 'limit': 20,
                   'media': 'tvShow' if episode else 'movie',
                   'entity': 'tvEpisode' if episode else 'movie'}
+        # Episode searches also set the search attribute.
         if episode:
+            # Search by episode term.
             params['attribute'] = 'tvEpisodeTerm'
+        # Run the search.
         values = catalog_json(root, '/search', params)['results']
+    # Keep entries of the expected kind that have a name and ID.
     return [entry for entry in values if entry.get('kind') == ('tv-episode' if episode else 'feature-movie')
             and entry.get('trackName') and entry.get('trackId')]
 
 
 # Extract season and episode numbers from available Apple metadata.
+# apple_episode_numbers(entry): read (season, episode) from an Apple entry, using explicit numbers or the 'Season N' text of the collection name plus the track number. Returns None when unknown. Pure function.
 def apple_episode_numbers(entry):
+    # Explicit integer fields win.
     if type(entry.get('season')) is int and type(entry.get('episode')) is int:
+        # Return them.
         return entry['season'], entry['episode']
+    # Try 'Season N' or 'Series N' at the end of the collection name.
     season = re.search(r'(?:Season|Series)\s+(\d+)\s*$', entry.get('collectionName') or '', re.I)
+    # The track number is the episode.
     number = entry.get('trackNumber')
+    # Both must be known.
     if season and type(number) is int:
+        # Return them as integers.
         return int(season[1]), number
+    # Unknown.
     return None
 
 
 # Find Apple candidates that can be confirmed against the requested episode.
+# search_apple_episode(show, season, episode): find Apple candidates for one episode. See the code for the matching rules.
 def search_apple_episode(show, season, episode):
     if show.startswith('https://') or (show.isascii() and show.isdecimal()):
         matched = []
