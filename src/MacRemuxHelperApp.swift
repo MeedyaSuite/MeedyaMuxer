@@ -1,50 +1,78 @@
 // Present the macOS workflows and coordinate the separate verification worker.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
+// AppKit: NSWorkspace (opening System Settings) and other macOS-only UI classes used below.
 import AppKit
+// ApplicationServices: low-level macOS services (the Automation permission check lives here).
 import ApplicationServices
+// SwiftUI: the declarative view framework every settings page and window below is built with.
 import SwiftUI
+// UniformTypeIdentifiers: UTType values used to describe which file types open/save panels accept.
 import UniformTypeIdentifiers
+// UserNotifications: posts the "job finished" notifications.
 import UserNotifications
 
 /// Defines the preference keys shared by batch naming controls and the Advanced worker.
 private enum TrackTitleDefaults {
+    // UserDefaults key: rename video tracks (resolution and HDR format titles).
     static let video = "renameVideoTitles"
+    // UserDefaults key: rename main audio tracks (language, codec, channel layout).
     static let audio = "renameAudioTitles"
+    // UserDefaults key: rename subtitle and caption tracks (language and role, including SDH).
     static let subtitle = "renameSubtitleTitles"
 
+    /// The ticked roles as a comma-separated list ("video,audio") for the worker's `titles` option; empty when none are ticked.
     static var selected: String {
+        // Pair each preference key with the role name the worker understands.
         [(video, "video"), (audio, "audio"), (subtitle, "subtitle")]
+            // Keep only the roles whose checkbox is on; bool(forKey:) is false when the key was never written.
             .filter { UserDefaults.standard.bool(forKey: $0.0) }
+            // Drop the key and keep just the role name.
             .map { $0.1 }
+            // Join into the single string the job carries, e.g. "video,subtitle".
             .joined(separator: ",")
     }
 }
 
 /// Stores new-batch subtitle retention and independent caption-generation defaults.
 private enum SubtitleDefaults {
+    // Key: keep subtitles and captions in new batches.
     static let keep = "keepSubtitlesByDefault"
+    // Key: also create CEA-608 closed captions (the older analogue-era caption format) when the output supports them.
     static let cea608 = "createCEA608ByDefault"
+    // Key: also create CEA-708 closed captions (the digital successor to CEA-608) when the output supports them.
     static let cea708 = "createCEA708ByDefault"
 
+    /// Whether new batches keep subtitles. Defaults to true when the key was never written (object(forKey:) is nil), unlike bool(forKey:) which would say false.
     static var keepsSubtitles: Bool { UserDefaults.standard.object(forKey: keep) as? Bool ?? true }
 
+    /// The CEA caption formats ticked in Settings, as numbers (608 and/or 708), for the worker's `cea_formats` option.
     static var captionFormats: [Int] {
+        // compactMap keeps the number for each ticked key and drops the nils for unticked ones.
         [(cea608, 608), (cea708, 708)].compactMap { UserDefaults.standard.bool(forKey: $0.0) ? $0.1 : nil }
     }
 }
 
 /// Lets the user set the starting subtitle and caption choices for new work.
 private struct SubtitleSettings: View {
+    // @AppStorage binds this property to UserDefaults, so the toggle saves itself and the view redraws on change.
     @AppStorage(SubtitleDefaults.keep) private var keep = true
+    // CEA-608 default: off until the user opts in.
     @AppStorage(SubtitleDefaults.cea608) private var cea608 = false
+    // CEA-708 default: off until the user opts in.
     @AppStorage(SubtitleDefaults.cea708) private var cea708 = false
 
+    /// The page content: three checkboxes and an explanatory note.
     var body: some View {
+        // SettingsPage is this app's shared layout wrapper (title plus scrolling form body).
         SettingsPage(title: SettingsSection.subtitles.title) {
+            // Master switch: keep existing subtitles and captions when a new batch is made.
             Toggle("Keep subtitles and captions in new batches", isOn: $keep)
+            // Add a CEA-608 caption track where the container supports it.
             Toggle("Create CEA-608 when supported", isOn: $cea608)
+            // Add a CEA-708 caption track where the container supports it.
             Toggle("Create CEA-708 when supported", isOn: $cea708)
+            // Short note always shown, with a longer detail text that explains per-container behaviour (MP4/MOV separate tracks, MKV embedded in video).
             SettingNote(summary: "These choices apply to new batches. Saved presets and per-file choices take precedence.",
                         detail: "CEA choices apply to new batches and preselect eligible formats in Advanced. MP4 and MOV use separate tracks. MKV embeds captions in compatible video. Saved presets and per-file choices take precedence.")
         }
@@ -53,58 +81,86 @@ private struct SubtitleSettings: View {
 
 /// Stores the preferred AAC encoder and exposes its adjustable quality mode.
 private struct AudioSettings: View {
+    // Key: which AAC encoder to prefer ("libfdk_aac" or "aac_at").
     static let encoderKey = "preferredAACEncoder"
+    // Key: Fraunhofer FDK AAC variable-bit-rate mode, 1 (lowest quality) to 5 (highest).
     static let vbrKey = "fdkAACVBRMode"
+    // Key: protect lossless tracks that could not be checked for Auro-3D height sound.
     static let protectUncheckedKey = "protectUncheckedAuroTracks"
     /// Settings, Audio: "Replace stereo Dolby Digital with AAC automatically" (#434, D-276). Off unless switched on.
     static let replaceStereoDolbyKey = "replaceStereoDolbyWithAAC"
+    // Preferred encoder; FDK is the default because it gives better quality at the same size.
     @AppStorage(Self.encoderKey) private var encoder = "libfdk_aac"
+    // FDK VBR mode; 3 is the middle, recommended setting.
     @AppStorage(Self.vbrKey) private var vbrMode = 3
+    // Protection on by default so an unchecked lossless track is never silently degraded.
     @AppStorage(Self.protectUncheckedKey) private var protectUnchecked = true
+    // What to do when a speaker layout does not fit ALAC (Apple Lossless); see SpeakerFallback.
     @AppStorage(SpeakerFallback.key) private var speakerFallback = SpeakerFallback.standard
+    // Stereo Dolby Digital replacement: off until switched on (#434, D-276).
     @AppStorage(Self.replaceStereoDolbyKey) private var replaceStereoDolby = false
 
     /// Off unless the user switched it on. Read when a job is made, and sent to the worker in the job (#434).
     static var replacesStereoDolby: Bool {
+        // object(forKey:) returns nil when never written; "?? false" supplies the safe default.
         UserDefaults.standard.object(forKey: replaceStereoDolbyKey) as? Bool ?? false
     }
 
     /// On unless the user switched it off.
     static var protectsUnchecked: Bool {
+        // Never written means protection stays on.
         UserDefaults.standard.object(forKey: protectUncheckedKey) as? Bool ?? true
     }
 
     var body: some View {
+        // Shared settings-page wrapper with the Audio title.
         SettingsPage(title: SettingsSection.audio.title) {
+            // Choose between Fraunhofer FDK AAC and Apple's AudioToolbox AAC; the tag is the FFmpeg encoder name stored in UserDefaults.
             Picker("Preferred AAC encoder", selection: $encoder) {
+                // Option 1: libfdk_aac, the default.
                 Text("Fraunhofer FDK AAC (Default)").tag("libfdk_aac")
+                // Option 2: aac_at, Apple's built-in encoder.
                 Text("Apple AudioToolbox AAC").tag("aac_at")
             }
+            // Tells the user the app falls back to the other encoder when the preferred one is missing.
             SettingNote(summary: "The app uses the other encoder if your preferred encoder is unavailable.")
+            // VBR mode picker; only used when FDK AAC is the encoder.
             Picker("FDK AAC VBR mode", selection: $vbrMode) {
+                // One entry per VBR mode 1 to 5; id: \.self uses the number itself as the identity.
                 ForEach(1...5, id: \.self) { mode in
+                    // Mark mode 3 as the default in its label; other modes show just the number.
                     Text(mode == 3 ? "3 (Default)" : "\(mode)").tag(mode)
                 }
             }
+            // Explains that higher modes mean larger files.
             SettingNote(summary: "Applies when FDK AAC is used. Higher modes generally use more data.")
+            // Chooses what happens to a layout (such as ordinary 7.1) that ALAC cannot hold. The Binding guards against a stored value that is no longer offered.
             Picker("When ALAC cannot hold the speakers", selection: Binding(
+                // Read: show the stored choice only if it is still a known option, otherwise show the standard one.
                 get: { SpeakerFallback.all.contains(speakerFallback) ? speakerFallback : SpeakerFallback.standard },
+                // Write: store whatever the user picked.
                 set: { speakerFallback = $0 })) {
+                // One menu entry per known fallback, titled by SpeakerFallback.title.
                 ForEach(SpeakerFallback.all, id: \.self) { Text(SpeakerFallback.title($0)).tag($0) }
             }
+            // Explains the ALAC 7.1 limit and the default (FLAC copy plus ALAC copy marked 7.1 wide); MOV cannot hold FLAC.
             SettingNote(summary: "An ordinary 7.1 mix does not fit ALAC. Each file can override this in Edit Options.",
                         detail: "ALAC holds only some speaker layouts. An ordinary 7.1 mix does not fit, so by default the app adds a "
                         + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
                         + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
                         + "is mixed down unless you choose that. Each file can override this in Edit Options.")
+            // Opt-in automatic replacement of plain stereo Dolby Digital by its AAC copy (#434).
             Toggle("Replace stereo Dolby Digital with AAC automatically", isOn: $replaceStereoDolby)
+            // Describes exactly which tracks qualify and that the original file is never changed.
             SettingNote(summary: "In the Run Queue, a plain stereo Dolby Digital track is replaced by its AAC copy in the new file.",
                         detail: "Applies to Dolby Digital and Dolby Digital Plus tracks with two channels, when AAC copies are added "
                         + "and the track has no surround or matrix encoding and only the usual broadcast hints (a dialogue level "
                         + "and compression). Surround, lossless, Atmos and other spatial tracks, and any track the app cannot "
                         + "check, are always kept beside the AAC copy. AAC is lossy. The original file is never changed, and the "
                         + "Run Log names each track replaced and why. Off by default.")
+            // Auro-3D protection switch (see protectsUnchecked).
             Toggle("Protect tracks that can't be checked", isOn: $protectUnchecked)
+            // Explains Auro-3D (height sound hidden inside some lossless tracks) and what turning protection off risks.
             SettingNote(summary: "Keeps a lossless track that could not be checked for Auro-3D height sound from being converted.",
                         detail: "Auro-3D is extra height sound hidden inside some lossless tracks. When on, a lossless track that "
                         + "could not be checked for it is only copied untouched or turned into 24-bit uncompressed sound. "
@@ -117,48 +173,73 @@ private struct AudioSettings: View {
 /// Where the app is kept: the move into the MeedyaSuite folder in Applications, for someone who first kept it where it
 /// was (D-140). The button is shown only where the move can be made; "Don't ask again" does not hide it.
 private struct GeneralSettings: View {
+    // Where this copy of the app currently lives (Applications, MeedyaSuite folder, development build...). @State makes SwiftUI redraw when it changes.
     @State private var place = InstallPlace.Where.development
+    // Keep the Mac awake while jobs run; on by default.
     @AppStorage(AwakeKeeper.key) private var keepAwake = true
+    // What the Mac does when the whole queue finishes (stored as the choice's raw string).
     @AppStorage(CompletionChoice.key) private var whenFinished = CompletionChoice.nothing.rawValue
+    // Whether the finish action also runs when some jobs failed; off by default.
     @AppStorage(CompletionChoice.alsoIfFailedKey) private var alsoIfFailed = false
+    // How long lines are shown in the Properties text views (wrap or scroll sideways).
     @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
+    // Shared model holding whether macOS let the app control System Events; redraws the page when it changes.
     @ObservedObject private var automation = AutomationModel.shared
 
     /// Why Sleep, Restart and Shut down are greyed out, with the way to allow them.
     private var automationNotice: some View {
+        // Vertical stack: warning label, then the button that opens System Settings.
         VStack(alignment: .leading, spacing: 4) {
+            // Warning text with a triangle icon; CompletionAvailability.help says how to allow it.
             Label("Sleep, Restart and Shut down are not available: macOS has not allowed MeedyaMuxer to control System "
                   + "Events. " + CompletionAvailability.help, systemImage: "exclamationmark.triangle")
                 .font(.callout)
+                // Let the text wrap to as many lines as it needs instead of being cut off.
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityLabel("Sleep, Restart and Shut down are not available. " + CompletionAvailability.help)
+            // Opens the Automation pane of Privacy & Security in System Settings.
             Button("Open Automation Settings…") {
+                // URL(string:) returns nil for a bad string, so open only when it parsed.
                 if let address = URL(string: AutomationStatus.settingsAddress) { NSWorkspace.shared.open(address) }
             }
         }
     }
 
+    /// The page content: keep-awake, finish action, long-line mode and the install-location row.
     var body: some View {
+        // Shared settings-page wrapper with the General title.
         SettingsPage(title: SettingsSection.general.title) {
+            // Keep-awake switch; changing it tells AwakeKeeper at once so a running job is affected immediately.
             Toggle("Keep the Mac awake while processing", isOn: $keepAwake)
+                // Run this when the value changes: ask AwakeKeeper to re-read the setting.
                 .onChange(of: keepAwake) { _ in AwakeKeeper.shared.settingChanged() }
                 .help("While a job runs the Mac does not go to sleep. The screen may still turn off. On by default.")
+            // Explains what staying awake does and cannot prevent (shut down, forced restart, lid close on battery, power cut).
             SettingNote(summary: "While a job runs, the Mac does not go to sleep. The screen may still turn off.",
                         detail: "While a join, remux, export, save or other job is running, the Mac does not go to sleep, so the work "
                         + "finishes. The screen may still turn off and lock. An app cannot stop a shut down, restart or logout "
                         + "you ask for (MeedyaMuxer then stops the job and removes its working files first), a forced shut down, "
                         + "closing the lid of a Mac on battery, or a power cut. Keeping a Mac awake uses battery.")
+            // Finish action picker: nothing, sleep, restart or shut down.
             Picker("When all queued jobs finish", selection: $whenFinished) {
+                // One menu entry for every choice; Identifiable lets ForEach skip the id: argument.
                 ForEach(CompletionChoice.allCases) { choice in
+                    // Label may say a choice is unavailable when automation permission is denied; the tag is the stored raw value.
                     Text(CompletionAvailability.label(choice, automation.status)).tag(choice.rawValue)
+                        // Grey out an unavailable choice, but never the one already stored, so the user can see what is set.
                         .disabled(!CompletionAvailability.isAvailable(choice, automation.status) && choice.rawValue != whenFinished)
                 }
             }
+            // VoiceOver hint explaining why choices are unavailable, empty when permission is fine.
             .accessibilityHint(automation.status == .denied ? "Sleep, Restart and Shut down are not available. " + CompletionAvailability.help : "")
+            // Tooltip text.
             .help("What the Mac does after the whole queue has finished. Do nothing unless you choose otherwise.")
+            // Show the warning block only when macOS refused the Automation permission.
             if automation.status == .denied { automationNotice }
+            // Run the finish action even after failures; disabled while the action is "do nothing".
             Toggle("Also if some jobs failed", isOn: $alsoIfFailed).disabled(whenFinished == CompletionChoice.nothing.rawValue)
                 .help("Off: the Mac is only put to sleep, restarted or shut down when every job succeeded. Never after Stop.")
+            // Describes the countdown with a Cancel button and the cases where it never fires (stopped queue, unsaved edits).
             SettingNote(summary: "Off unless you choose it. You get a \(CompletionRules.seconds) second countdown with a Cancel button first.",
                         detail: "Off unless you choose it. After the whole queue has run, and only if every job succeeded (or the box "
                         + "above is ticked), you get a countdown of \(CompletionRules.seconds) seconds with a Cancel button, "
@@ -166,100 +247,151 @@ private struct GeneralSettings: View {
                         + "cancel it. Never after a stopped queue, and never while a chapter or metadata change is unsaved. It "
                         + "also happens on battery. The first time, macOS asks whether MeedyaMuxer may control System Events "
                         + "(Privacy & Security, Automation); if you say no, nothing happens and the Run Log says why.")
+            // Choose wrap or scroll-sideways for the MediaInfo, FFprobe and Measurements views.
             Picker("Long lines in the Properties text views", selection: $longLines) {
+                // One entry per mode; the raw string is both the label and the stored value.
                 ForEach(PropertiesLongLines.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
             }
             .help("The MediaInfo, FFprobe and Measurements views of the Properties tab. Wrap is the default.")
+            // Explains both modes and that Copy and Save always keep each line whole.
             SettingNote(summary: "Wrap is the default.", detail: "Wrap breaks a long line at spaces (and at \" / \" in encoder settings) and starts the next part under the "
                     + "value, so nothing is cut off. Scroll sideways keeps every line whole and adds a scroll bar. Copy and Save "
                     + "always keep each line whole. The same choice is in the Properties tab, beside View.")
+            // Show a different install row depending on where this copy of the app lives.
             switch place {
+            // Running from the top level of Applications: offer to move into the MeedyaSuite folder.
             case .applications:
+                // Ask to move the app; the alert does the work, then check() refreshes where we live.
                 Button("Move into Applications/MeedyaSuite…") {
+                    // asked: true because the user clicked, so the "don't ask again" setting must not block it.
                     InstallAlerts.offerMove(asked: true)
+                    // Re-read the app's location so the row updates after the move.
                     check()
                 }
+                // Explains the move and that the app works the same either way.
                 SettingNote(summary: "Moves MeedyaMuxer into the MeedyaSuite folder in Applications and opens it again from there.",
                             detail: "Moves MeedyaMuxer into the MeedyaSuite folder in Applications, where the other MeedyaSuite apps "
                             + "go, and opens it again from there. It works the same either way.")
+            // Running from somewhere else (a download or disk image): offer to install into the MeedyaSuite folder.
             case .copyFrom, .moveFrom:
+                // Ask to install; works like the move button above.
                 Button("Install into Applications/MeedyaSuite…") {
+                    // Same call as above: an explicit click always asks.
                     InstallAlerts.offerMove(asked: true)
+                    // Refresh the install-location row afterwards.
                     check()
                 }
+                // Explains the install.
                 SettingNote(summary: "Puts MeedyaMuxer in the MeedyaSuite folder in Applications and opens it from there.")
+            // Already in the MeedyaSuite folder: nothing to move, but offer a search for stray copies.
             case .suite:
+                // Confirms the app is where it should be.
                 SettingNote(summary: "MeedyaMuxer is in the MeedyaSuite folder in Applications.")
+                // Search for other copies of the app and ask what to do with them.
                 Button("Look for Other Copies…") {
+                    // ignoringKept: true means a copy the user earlier chose to keep is reported again, because they asked explicitly.
                     InstallFlow.askAboutOtherCopies(here: Bundle.main.bundleURL, applications: InstallPlace.applications,
                                                     ignoringKept: true, store: UserDefaults.standard, system: .live,
                                                     questions: InstallAlerts())
                 }
+            // A development or unsigned build is never offered an install.
             case .development:
+                // Says why no install button is shown.
                 SettingNote(summary: "This copy is a development build, or is not a signed and notarised release, so it is not "
                             + "offered an install into Applications.")
             }
         }
+        // When the page appears, work out where the app lives and refresh the automation permission status.
         .onAppear {
+            // Set the install-location state.
             check()
+            // Re-ask macOS whether System Events control is allowed (the user may have changed it in System Settings).
             automation.refresh()
         }
     }
 
+    /// Re-reads where this copy of the app lives (Applications, the MeedyaSuite folder, elsewhere or a development build) into `place`.
     private func check() {
+        // Classify the running bundle's location; system: .live uses the real file system.
         place = InstallPlace.place(of: Bundle.main.bundleURL, applications: InstallPlace.applications, system: .live)
     }
 }
 
 /// Stores opt-in defaults for source handling after a verified export.
 private struct RemuxSettings: View {
+    // Key: move the source file to the Trash after a verified export; off by default.
     static let trashSourceKey = "trashSourceAfterExportByDefault"
     /// Keep the data a copy cannot hold (teletext, ad markers, timed ID3) in a file beside it. On unless switched off.
     static let dataSidecarKey = "keepDataSidecar"
+    /// Whether to write the "- data" transport stream file; true unless the user switched it off.
     static var keepsDataSidecar: Bool { UserDefaults.standard.object(forKey: dataSidecarKey) as? Bool ?? true }
     /// Put the index of every new MP4, M4A and MOV file in front of its media data (D-116). On unless switched off.
     static let webOptimisedKey = WebOptimisedSetting.key
+    /// Whether new MP4, M4A and MOV files get their index moved to the front (D-116).
     static var makesWebOptimised: Bool { WebOptimisedSetting.isOn }
+    // Web-optimised default on: the file can start playing over a network at once.
     @AppStorage(Self.webOptimisedKey) private var webOptimised = true
+    // Trash-the-source default off so originals are never removed without opt-in.
     @AppStorage(Self.trashSourceKey) private var trashSource = false
+    // Which picture shape an MKV declares when a recording switches between 4:3 and 16:9; "longest" is the default.
     @AppStorage(PictureShapeChoice.key) private var pictureShape = "longest"
+    // Data sidecar default on: nothing is silently dropped.
     @AppStorage(Self.dataSidecarKey) private var dataSidecar = true
+    // Whether a warning about only-cosmetic losses asks every time or just continues and lists them in the Run Log.
     @AppStorage(LossNotice.choiceKey) private var cosmeticChoice = LossNotice.askEveryTime
 
     var body: some View {
+        // Shared settings-page wrapper with the Remuxing title.
         SettingsPage(title: SettingsSection.remuxing.title) {
+            // Cosmetic-loss behaviour; the Binding coerces any unknown stored value back to "ask every time".
             Picker("When only cosmetic details would be lost", selection: Binding(
+                // Read: only the two known values are shown.
                 get: { cosmeticChoice == LossNotice.continueAndList ? LossNotice.continueAndList : LossNotice.askEveryTime },
+                // Write: store the user's pick.
                 set: { cosmeticChoice = $0 })) {
+                // Safe default: the warning dialog appears.
                 Text("Ask every time (default)").tag(LossNotice.askEveryTime)
+                // Continue without asking; the Run Log records what was not kept.
                 Text("Continue and list them in the Run Log").tag(LossNotice.continueAndList)
             }
+            // Defines "cosmetic" (name, label or tag only) and says it never applies to playback-affecting losses.
             SettingNote(summary: "Cosmetic means only a name, label or tag changes. The warning is still shown.",
                         detail: "Cosmetic means only a name, label or tag changes. The picture, sound and subtitles stay exactly the "
                         + "same. This never applies to details that affect playback or cannot be recovered, nor to a job "
                         + "that moves or replaces the original. The file still shows the warning, and the Run Log lists "
                         + "what was not kept.")
+            // Trash-the-source switch for new batches.
             Toggle("Move Source to Trash After Export", isOn: $trashSource)
+            // Says it applies only after a verified export.
             SettingNote(summary: "Applies to new batches. The source goes to the Trash after a verified export.",
                         detail: "Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
+            // Web-optimised switch (moov atom before the media data, the "fast start" layout).
             Toggle("Make MP4 and MOV files web-optimised", isOn: $webOptimised)
+            // Explains the extra pass, the free space needed and that edits follow the setting.
             SettingNote(summary: "Puts the file's index at the front so a player reading it over a network can start at once.",
                         detail: "Puts the index of every new MP4, M4A and MOV file at the front, so a player reading it over a network "
                         + "can start at once. It takes one extra pass over the file and needs about the file's size in free "
                         + "space; without room, the file is saved as it is and the Run Log says why. Saving an edit of an "
                         + "existing file (chapters, Metadata, track titles) follows this setting too, even if that means "
                         + "rewriting the file once; with it off, edits keep the layout. MKV files need no such step.")
+            // Data sidecar switch.
             Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
+            // Explains the "- data" file and that the programme guide becomes tags instead.
             SettingNote(summary: "Teletext, ad markers and other data tracks are saved in a separate file ending in \"- data\".",
                         detail: "Teletext, ad markers and other data tracks of a TV recording cannot go into MKV, MP4 or MOV. They "
                         + "are saved as the recording's own packets, copied unchanged, in a transport stream file named after the "
                         + "copy, ending in \"- data\". The programme guide is not kept this way; its details become tags. "
                         + "Switch this off to leave them out; the Run Log says so.")
+            // Picture-shape policy for MKV: longest part, first part, or a part chosen per file.
             Picker("When a recording changes picture shape (MKV)", selection: Binding(
+                // Read: validate the stored value against the known options.
                 get: { PictureShapeChoice.setting(stored: pictureShape) },
+                // Write the user's pick.
                 set: { pictureShape = $0 })) {
+                // One entry per policy, titled by PictureShapeChoice.title.
                 ForEach(PictureShapeChoice.all, id: \.self) { Text(PictureShapeChoice.title($0)).tag($0) }
             }
+            // Explains that MP4 and MOV keep every shape but MKV can state only one.
             SettingNote(summary: "MP4 and MOV keep every shape. MKV can state only one.",
                         detail: "A television recording can switch between 4:3 and 16:9. MP4 and MOV keep every shape. MKV can "
                         + "state only one: the part shown longest, the first part, or the one you pick for each file. "
@@ -270,21 +402,33 @@ private struct RemuxSettings: View {
 
 /// How sections that start between keyframes are started, for joins (docs/plans/exact-starts.md 4.11, D-050).
 private struct JoiningSettings: View {
+    // How a join starts a section between keyframes in MP4 and MOV: automatic, hidden lead-in, re-compression or keyframe.
     @AppStorage(StartChoice.mp4Key) private var mp4 = "automatic"
+    // The same choice for MKV (only automatic or keyframe).
     @AppStorage(StartChoice.mkvKey) private var mkv = "automatic"
+    // Whether a joined file is looked up in the catalogs; off by default.
     @AppStorage(JoinLookup.key) private var lookup = false
 
     var body: some View {
+        // Shared settings-page wrapper with the Joining title.
         SettingsPage(title: SettingsSection.joining.title) {
+            // Catalog lookup switch for joined files.
             Toggle("Look up catalog metadata for joined files", isOn: $lookup)
+            // Says tags go into the joined file only and a failed lookup never stops the join.
             SettingNote(summary: "A joined file is looked up in the chosen catalogs; the tags go into the joined file only.",
                         detail: "When on, a joined file is looked up in the catalogs chosen under Catalogs and the tags are written into the joined file only (no sidecar files or artwork). A lookup that is not sure follows the Catalogs choice. A lookup that fails never stops the join.")
+            // Start method for MP4/MOV; each tag is the string the worker expects.
             Picker("Exact starts in MP4 and MOV", selection: $mp4) {
+                // Automatic: re-compress the few frames in between where lossless, otherwise hide a lead-in.
                 Text("Automatic (Recommended)").tag("automatic")
+                // Hidden lead-in: include frames before the start that players do not show (an edit list hides them).
                 Text("Prefer hidden lead-in").tag("lead-in")
+                // Re-compress the frames between the keyframe and the chosen start.
                 Text("Prefer re-compression").tag("recompress")
+                // Never cut between keyframes; the start moves to a keyframe.
                 Text("Always start at a keyframe").tag("keyframe")
             }
+            // Explains each method and the VLC caveat for hidden lead-in.
             SettingNote(summary: "A section can start on the exact frame you chose, even between keyframes.",
                         detail: "A join can start a section on the exact frame you chose, even between keyframes. Automatic "
                         + "re-compresses the few frames in between without any loss where it can, and otherwise hides a "
@@ -292,10 +436,14 @@ private struct JoiningSettings: View {
                         + "and FFmpeg-based players, but VLC may show a frame of the hidden part. Re-compression plays "
                         + "exactly in more players, and is slower and larger. A method that cannot be used for a section "
                         + "gives way to the next, and the Run Log says so.")
+            // Start method for MKV.
             Picker("Exact starts in MKV", selection: $mkv) {
+                // Automatic: re-compress in between (HEVC video only).
                 Text("Automatic (Recommended)").tag("automatic")
+                // Keyframe-only start.
                 Text("Always start at a keyframe").tag("keyframe")
             }
+            // Says the choice applies to later work and can be overridden per section in the player.
             SettingNote(summary: "Applies to joins and trims started after you change it.",
                         detail: "In MKV a section between keyframes can be started exactly by re-compressing the frames in "
                         + "between, for HEVC video. Applies to joins started after you change it. You can also choose a "
@@ -306,18 +454,26 @@ private struct JoiningSettings: View {
 
 /// Lets the user select which track roles receive generated names by default.
 private struct TrackTitleSettings: View {
+    // Rename video tracks default off.
     @AppStorage(TrackTitleDefaults.video) private var video = false
+    // Rename audio tracks default off.
     @AppStorage(TrackTitleDefaults.audio) private var audio = false
+    // Rename subtitle tracks default off.
     @AppStorage(TrackTitleDefaults.subtitle) private var subtitle = false
 
     var body: some View {
+        // Shared settings-page wrapper with the Track Titles title.
         SettingsPage(title: SettingsSection.trackTitles.title) {
+            // Video titles from resolution and HDR formats.
             Toggle("Rename video tracks", isOn: $video)
                 .help("Use resolution and detected HDR formats for video titles.")
+            // Audio titles from language, codec and channel layout.
             Toggle("Rename audio tracks", isOn: $audio)
                 .help("Name main audio tracks by language, codec and channel layout. Keep contextual secondary titles.")
+            // Subtitle titles from language and role.
             Toggle("Rename subtitle and caption tracks", isOn: $subtitle)
                 .help("Name subtitles and captions by language and role, including SDH.")
+            // Says saved presets keep their own choices.
             SettingNote(summary: "These defaults apply to new queues and custom advanced remuxes. Saved presets use their own choices.")
         }
     }
@@ -325,20 +481,29 @@ private struct TrackTitleSettings: View {
 
 /// Settings, Chapters: the one setting of the chapter editor so far (D-127).
 private struct ChapterSettings: View {
+    // Automatically give pictureless chapters the first frame; off by default because it adds data and needs a video pass.
     @AppStorage(ChapterPictureSettings.automaticKey) private var automatic = false
+    // Show pictures in the chapter list; on by default.
     @AppStorage(ChapterPictureSettings.showKey) private var show = true
     // Apply a typed time when the box loses the keyboard (D-237, #393).
+    // Whether a typed chapter time is applied when the box loses keyboard focus, not only on Return.
     @AppStorage(TypedValueSetting.applyOnFocusLossKey) private var applyOnFocusLoss = TypedValueSetting.applyOnFocusLossDefault
 
     var body: some View {
+        // Shared settings-page wrapper with the Chapters title.
         SettingsPage(title: SettingsSection.chapters.title) {
+            // Apply-on-focus-loss switch (D-237, #393).
             Toggle("Apply a typed time when you click or tab away", isOn: $applyOnFocusLoss)
                 .help("When on, a time you type in the chapter editor is applied as soon as you move to another box or chapter, as well as when you press Return. Escape always cancels the edit. On by default.")
+            // Explains validation and what Escape and an off setting do.
             SettingNote(summary: "A typed time is applied when you leave the box, not only on Return.",
                         detail: "When on, a time typed in the chapter editor is applied when you click or tab to another box, or choose another chapter, as well as when you press Return. A time that is not valid is not applied and shows the same message as Return does. Escape cancels the edit and puts the old time back. When off, only Return applies it and moving away puts the old time back. The Start and End boxes of a join apply what you type as you type, so they do not need this.")
+            // Automatic chapter pictures switch.
             Toggle("Give chapters without a picture the first frame of the chapter", isOn: $automatic)
                 .help("When you save an MP4, MOV or M4V, each chapter with no picture gets the frame at its start. Off by default: it adds data to the file and needs a pass through the video.")
+            // Whether the chapter list shows the thumbnails.
             Toggle("Show chapter pictures in the chapter list", isOn: $show)
+            // Lists the formats that can and cannot hold chapter pictures.
             SettingNote(summary: "Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files.",
                         detail: "Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files. MKV, WebM, FLAC and Ogg cannot hold them, and the app lists each picture it leaves out before saving.")
         }
@@ -348,29 +513,41 @@ private struct ChapterSettings: View {
 /// Settings, Pictures (D-129, D-131, D-133): the picture sizes can only be LOWERED from the owner's numbers (5000 and 2160
 /// pixels on the longest side), the offer to remove black bars, and whether the place a picture was taken is kept.
 private struct PictureLimitSettings: View {
+    // Largest cover picture side in pixels; starts at the ceiling (5000) and can only be lowered.
     @AppStorage(PictureSettings.coverKey) private var cover = PictureSettings.coverCeiling
+    // Largest chapter picture side in pixels; starts at 2160.
     @AppStorage(PictureSettings.chapterKey) private var chapter = PictureSettings.chapterCeiling
+    // Whether to offer black-bar removal in a chapter's menu; on by default.
     @AppStorage(PictureSettings.barsKey) private var bars = true
+    // Whether to keep GPS location in a picture; off by default for privacy.
     @AppStorage(PictureSettings.locationKey) private var location = false
 
     var body: some View {
+        // Shared settings-page wrapper with the Pictures title.
         SettingsPage(title: SettingsSection.pictures.title) {
+            // Stepper limited to floor...ceiling in steps of 100 pixels.
             Stepper(value: $cover, in: PictureSettings.coverFloor...PictureSettings.coverCeiling, step: 100) {
                 Text("Largest cover picture: \(cover) pixels")
             }
+            // Same for chapter pictures in steps of 80 pixels.
             Stepper(value: $chapter, in: PictureSettings.chapterFloor...PictureSettings.chapterCeiling, step: 80) {
                 Text("Largest chapter picture: \(chapter) pixels")
             }
+            // Explains that the limits only go down and exist to keep memory use bounded.
             SettingNote(summary: "The longest side of a picture the app makes is at most this many pixels. The numbers can only be made smaller.",
                         detail: "The longest side of a picture the app makes is at most this many pixels, and its shape is kept. The numbers "
                         + "start at their largest, \(PictureSettings.coverCeiling) for cover art and \(PictureSettings.chapterCeiling) for "
                         + "chapter pictures, and can only be made smaller: they keep reading a picture from running the Mac short of "
                         + "memory. Pictures that are already inside a file are copied as they are.")
+            // Black-bar removal switch.
             Toggle("Offer to remove black bars from chapter pictures", isOn: $bars)
+            // Says nothing is cropped unless the user confirms.
             SettingNote(summary: "Adds Remove Black Bars… to a chapter's menu. Nothing is cropped unless you choose Remove Bars.",
                         detail: "Adds Remove Black Bars… to a chapter's menu. It shows the picture before and after, and nothing is cropped "
                         + "unless you choose Remove Bars.")
+            // Keep-location switch.
             Toggle("Keep the place a picture was taken", isOn: $location)
+            // Says location and camera serial number are removed by default.
             SettingNote(summary: "Off by default. A picture normally loses its location (GPS) and the camera's serial number.",
                         detail: "Off by default. A picture you choose normally loses its location (GPS) and the camera's serial number, and "
                         + "nothing else in it changes. A picture that has to be converted never keeps them.")
@@ -378,13 +555,18 @@ private struct PictureLimitSettings: View {
     }
 }
 
+// The product name shown in window titles, dialogs and the Run Log header.
 private let appTitle = "MeedyaMuxer"
 
 /// The bottom-right label (D-224): the version and the build number, as in the release tag and DMG name.
 private let appVersion: String = {
+    // The app's Info.plist as a dictionary; empty when it cannot be read.
     let info = Bundle.main.infoDictionary ?? [:]
+    // The marketing version such as 0.24.0; "unknown" when missing.
     let version = info["CFBundleShortVersionString"] as? String ?? "unknown"
+    // The build number (A18: one counter that only goes up); without it show just the version.
     guard let number = info["CFBundleVersion"] as? String else { return "v\(version)" }
+    // Final label: version and build number as in the release tag and DMG name.
     return "v\(version) · build \(number)"
 }()
 
@@ -396,19 +578,29 @@ private let appVersionDetail: String = appBuildTime.map { "\(appVersion) (built 
 
 /// Carries the resolved options for one file to the worker.
 private struct RemuxJob: Encodable {
+    // Path of the input file.
     let source: String
     /// The reserved output path is resolved before the job joins the queue.
     let destination: String
+    // Keep subtitles and captions.
     let subtitles: Bool
     /// Stores only the CEA formats compatible with the selected source and output.
     let cea_formats: [Int]
+    // Add AAC copies of audio tracks.
     let aac: Bool
+    // Lossless codecs the worker may convert, by name.
     let lossless_codecs: [String]
+    // ALAC source choices, a map of group id to the chosen source track number (see ALACSourceGroup).
     let alac_sources: [String: Int]
+    // True when any audio track is added, converted or removed.
     let audio_changes: Bool
+    // Track roles to rename (video, audio, subtitle).
     let titles: [String]
+    // Whether the output is a package/export type rather than a plain remux; Reason not recorded here.
     let package: Bool
+    // Replace an existing output file instead of choosing a new name.
     let overwrite: Bool
+    // Move the source to the Trash after a verified export.
     let trash_source_after_export: Bool
     /// Recording and Matroska details the user agreed this output may leave behind.
     let accept_metadata_loss: [String]
@@ -416,8 +608,11 @@ private struct RemuxJob: Encodable {
     let accept_losses: [LossItem]
     /// What to do for a track whose speakers ALAC cannot hold (D-109). A worker without this field ignores it.
     let speaker_fallback: String
+    // Look up catalog metadata for this file.
     let lookup: Bool
+    // Create trickplay (seek preview) images; the exact format is defined in the worker.
     let trickplay: Bool
+    // Save artwork found by the catalog lookup.
     let catalog_artwork: Bool
     /// The Settings choice "Replace stereo Dolby Digital with AAC automatically" (#434). A worker without it ignores it.
     let replace_stereo_dolby: Bool
@@ -443,56 +638,83 @@ private struct RemuxJob: Encodable {
 /// The section of one file a remux job cuts first (D-154). The details the person agreed to leave out travel with it, so
 /// that the cut stage is held to exactly what the remux was.
 private struct TrimJob: Encodable {
+    // Start of the section, as text in the chosen unit.
     let start: String
+    // End of the section, as text in the chosen unit.
     let end: String
+    // The unit the start and end are written in (for example time or frames).
     let unit: String
+    // Optional start method override; nil lets the worker decide.
     let method: String?
+    // Short names of the losses the person agreed to.
     let acceptedLosses: [String]
+    // The same losses in full, for the Run Log.
     let acceptedLossItems: [LossItem]
 }
 
 /// The file whose section is open in the trim player on the Remux tab.
 private struct RemuxTrimTarget: Identifiable {
+    // The clip the trim player is open on.
     let clip: JoinClip
+    // Identifiable conformance: SwiftUI sheets need a stable id, taken from the clip.
     var id: UUID { clip.id }
 }
 
 /// Identifies the video stream and the exact HDR operations planned for it.
 private struct HDRStreamJob: Encodable {
+    // Index of the video stream in the file.
     let stream: Int
+    // Which source to build Dolby Vision from ("hdr10plus" or "hdr10", worker names); nil for none.
     let generate_dolby_vision: String?
+    // Remove Dolby Vision layers from this stream.
     let strip_dolby_vision: Bool
+    // Remove HDR10+ dynamic metadata from this stream.
     let strip_hdr10plus: Bool
 }
 
 /// Holds editable HDR selections independently from the inspection that validates them.
 private struct HDRChoices: Equatable {
+    // Make Dolby Vision from HDR10+ metadata.
     var dolbyVisionFromHDR10Plus = false
+    // Make Dolby Vision from plain HDR10.
     var dolbyVisionFromHDR10 = false
+    // Strip Dolby Vision.
     var removeDolbyVision = false
+    // Strip HDR10+.
     var removeHDR10Plus = false
 }
 
 /// Carries the worker’s per-video HDR summary, supported actions and blockers.
 private struct VideoHDRInspection: Decodable {
+    // Video stream index.
     let stream: Int
+    // Track number as shown to the user.
     let track: Int
+    // Human-readable HDR summary of the stream.
     let summary: String
     /// Contains worker-validated operation names, while reasons describes the unavailable ones.
     let eligible: Set<String>
+    // For each unavailable operation, why it cannot be done.
     let reasons: [String: String]
 }
 
 /// Names the retained HDR format when the inspected tracks agree on the result.
 private func dolbyVisionRemovalLabel(for videos: [VideoHDRInspection], alsoRemovingHDR10Plus: Bool) -> String {
+    // Streams where Dolby Vision removal is allowed.
     let eligible = videos.filter { $0.eligible.contains("strip-dv") }
+    // Nothing eligible: plain label.
     guard !eligible.isEmpty else { return "Remove Dolby Vision" }
+    // HDR10+ also removed, or no stream could keep it: only the HDR10 base remains.
     if alsoRemovingHDR10Plus || eligible.allSatisfy({ !$0.eligible.contains("strip-hdr10plus") }) {
+        // Label naming the retained HDR10 base layer.
         return "Remove Dolby Vision (Keep HDR10 Base)"
     }
+    // Every eligible stream can keep HDR10+, so say so.
     if eligible.allSatisfy({ $0.eligible.contains("strip-hdr10plus") }) {
+        // Label naming HDR10+ as retained.
         return "Remove Dolby Vision (Keep HDR10+)"
     }
+    // Mixed results: generic label.
     return "Remove Dolby Vision"
 }
 
@@ -514,10 +736,13 @@ private enum MediaTypes {
     static let otherVideo = ["mk3d", "webm", "ogv", "mpg", "mpeg", "vob", "ts", "m2ts", "mts", "avi", "wmv", "asf",
                              "flv", "3gp", "3g2", "mxf", "m2t", "tp", "trp", "evo", "evob", "mod", "tod", "vro", "wtv", "f4v",
                              "divx", "dv", "nut", "ivf", "obu", "av1", "h264", "264", "avc", "h265", "265", "hevc", "m2v", "m1v"]
+    // Audio-only extensions.
     static let audio = ["m4a", "m4b", "qta", "mka", "weba", "mp3", "mp2", "mpa", "aac", "ac3", "eac3", "ec3", "ac4",
                         "dts", "dtshd", "thd", "truehd", "mlp", "flac", "wav", "aif", "aiff", "caf", "wma", "ogg",
                         "oga", "opus", "vorbis", "tta", "w64", "rf64", "bwf"]
+    // Every extension the Remux tab accepts.
     static let all = video + otherVideo + audio
+    // Audio-only output formats offered when the source is audio or an audio export is chosen.
     static let audioOutputs = ["M4A", "MP3", "OGG", "FLAC"]
     /// The order formats are listed in, and tried in when one must be chosen.
     static let outputs = ["MP4", "MKV", "MOV", "WEBM"] + audioOutputs
@@ -525,31 +750,53 @@ private enum MediaTypes {
 
 /// Holds batch defaults or a file-specific override until a job is prepared.
 private struct QueueOptions {
+    // Output format name as shown in the picker; MP4 is the default.
     var format = "MP4"
+    /// True when the chosen format is one of the audio-only outputs.
     var isAudio: Bool { MediaTypes.audioOutputs.contains(format) }
+    // Starts from the Settings default, then can be changed per batch or per file.
     var includeSubtitles = SubtitleDefaults.keepsSubtitles
+    // Starts ticked only if the Settings default asks for CEA-608 captions.
     var cea608 = SubtitleDefaults.captionFormats.contains(608)
+    // Starts ticked only if the Settings default asks for CEA-708 captions.
     var cea708 = SubtitleDefaults.captionFormats.contains(708)
+    // Add AAC copies of audio tracks; on by default.
     var aac = true {
+        // Property observer: runs after every assignment to `aac`.
         didSet {
+            // Turning AAC on from off also switches audio changes on, because an AAC copy is an audio change.
             if aac && !oldValue { audioChanges = true }
         }
     }
+    // Also add an ALAC (Apple Lossless) companion track.
     var addALAC = false
+    // Also add a FLAC companion track (not possible in MOV).
     var addFLAC = false
+    // Allow audio parameter changes at all; the rules in OptionRules may switch this off for a given file.
     var audioChanges = true
+    // Build the full output package (sidecars, tags, artwork) rather than just the media file.
     var package = true
+    // Replace an existing same-format output instead of choosing a new name.
     var overwrite = true
+    // Starts from the Settings default (off unless the user opted in).
     var trashSourceAfterExport = UserDefaults.standard.bool(forKey: RemuxSettings.trashSourceKey)
+    // Look up catalog metadata for the file.
     var lookup = true
+    // Create trickplay (seek preview) images when there is moving video.
     var trickplay = true
+    // Save artwork found by the catalog lookup.
     var catalogArtwork = true
     /// Look Up Music (MusicBrainz) for an audio export. Ticked by default; the tick is only there to turn it off (#391, D-246).
     var musicLookup = true
+    // Rename the video track; starts from the Settings default.
     var renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
+    // Rename audio tracks; starts from the Settings default.
     var renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
+    // Rename subtitle tracks; starts from the Settings default.
     var renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
+    // HDR choices applying to every video track unless a track has its own entry.
     var hdr = HDRChoices()
+    // Per-video-stream HDR choices keyed by stream index; take precedence over `hdr`.
     var hdrByStream: [Int: HDRChoices] = [:]
     /// The channels of a recording that holds several, by number. Nil saves them all. Set per file only.
     var programmes: Set<Int>? = nil
@@ -565,6 +812,7 @@ private struct QueueOptions {
     /// The choices the pure option rules look at (OptionRules, #388), copied from the stored options. The stored options
     /// are never changed by the rules.
     func choice() -> OptionChoice {
+        // Plain-value copy of the stored options: OptionRules is a pure function and never touches this struct.
         OptionChoice(format: format, keepSubtitles: includeSubtitles, cea608: cea608, cea708: cea708,
                      renameVideo: renameVideo, renameAudio: renameAudio, renameSubtitles: renameSubtitles,
                      aac: aac, audioChanges: audioChanges, addALAC: addALAC, addFLAC: addFLAC,
@@ -577,9 +825,12 @@ private struct QueueOptions {
     /// file (OptionRules.effective). This copy is what a job and the row summary are built from; the stored options keep
     /// the person's choice, which comes back into force for a file or format where it applies (#388).
     func effective(for info: QueueInspection, trimmed: Bool = false) -> QueueOptions {
+        // Ask the pure rules which choices matter for this file; the trailing comments below say why each one is cleared.
         let sent = OptionRules.effective(choice(), facts: info.optionFacts(trimmed: trimmed)) // what is actually sent
+        // Structs are value types, so this is an independent copy; the stored options stay untouched.
         var copy = self // the copy that is returned
         // Only ever switch a choice OFF (never on), so the didSet on `aac` cannot turn Allow AAC Parameter Changes back on.
+        // The next lines only ever switch choices off (see the comment above), never on.
         if !sent.keepSubtitles { copy.includeSubtitles = false } // nothing to keep
         if !sent.cea608 { copy.cea608 = false } // no CEA-608 to add
         if !sent.cea708 { copy.cea708 = false } // no CEA-708 to add
@@ -597,19 +848,27 @@ private struct QueueOptions {
         if !sent.catalogArtwork { copy.catalogArtwork = false } // needs the lookup
         if !sent.musicLookup { copy.musicLookup = false } // not an audio output
         if !sent.trickplay { copy.trickplay = false } // no moving video, or no package
+        // Return the adjusted copy used for the job and the row summary.
         return copy
     }
 
     /// Intersect requested HDR changes with each track’s verified eligibility.
     func hdrJobs(for info: QueueInspection) -> [HDRStreamJob] {
+        // Walk each inspected video stream; compactMap drops the streams that need no HDR change (nil).
         info.videoHdr.compactMap { video in
+            // Use this stream's own choices if set, otherwise the file-wide choices.
             let choices = hdrByStream[video.stream] ?? hdr
+            // Generate Dolby Vision only if requested AND the worker says this stream is eligible; HDR10+ source wins over plain HDR10.
             let generate: String? = choices.dolbyVisionFromHDR10Plus && video.eligible.contains("dv-from-hdr10plus")
                 ? "hdr10plus"
                 : (choices.dolbyVisionFromHDR10 && video.eligible.contains("dv-from-hdr10") ? "hdr10" : nil)
+            // Strip Dolby Vision only when not generating it (the two contradict) and the stream is eligible.
             let stripDolbyVision = generate == nil && choices.removeDolbyVision && video.eligible.contains("strip-dv")
+            // Strip HDR10+ when requested and eligible.
             let stripHDR10Plus = choices.removeHDR10Plus && video.eligible.contains("strip-hdr10plus")
+            // Nothing to do for this stream: return nil so compactMap leaves it out.
             guard generate != nil || stripDolbyVision || stripHDR10Plus else { return nil }
+            // One operation record for the worker, with the verified choices.
             return HDRStreamJob(stream: video.stream, generate_dolby_vision: generate,
                                 strip_dolby_vision: stripDolbyVision, strip_hdr10plus: stripHDR10Plus)
         }
@@ -617,47 +876,77 @@ private struct QueueOptions {
 
     /// Describe the HDR changes stored for this file, including retained formats.
     func hdrLabels(for info: QueueInspection) -> [String] {
+        // Collected labels, without duplicates, in the order the jobs appear.
         var labels: [String] = []
+        // One pass per stream that has an HDR operation.
         for job in hdrJobs(for: info) {
+            // Labels for this stream.
             var parts: [String] = []
+            // Dolby Vision profile 8.1 built from HDR10+ dynamic metadata.
             if job.generate_dolby_vision == "hdr10plus" { parts.append("DV 8.1 from HDR10+") }
+            // Dolby Vision profile 8.1 built from plain HDR10.
             if job.generate_dolby_vision == "hdr10" { parts.append("DV 8.1 from HDR10") }
+            // Both removed: only the HDR10 base layer remains.
             if job.strip_dolby_vision && job.strip_hdr10plus {
+                // Combined label.
                 parts.append("Remove Dolby Vision and HDR10+ (Keep HDR10 Base)")
             } else if job.strip_dolby_vision {
+                // Only Dolby Vision removed: wording depends on what else the stream holds.
+                // Label that names the retained format, judged from this one stream.
                 parts.append(dolbyVisionRemovalLabel(for: info.videoHdr.filter { $0.stream == job.stream },
                                                     alsoRemovingHDR10Plus: false))
             } else if job.strip_hdr10plus {
+                // Only HDR10+ removed.
+                // HDR10+ label.
                 parts.append("Remove HDR10+ Metadata")
             }
+            // Add each label once even when several streams share it.
             for part in parts where !labels.contains(part) { labels.append(part) }
         }
+        // The list shown in the row summary.
         return labels
     }
 
     /// Explain why a requested Dolby Vision generation will be skipped for this file.
     func skippedDolbyVisionNote(for info: QueueInspection) -> String? {
         // Judged by the rules, so a CEA choice that does not apply to this file no longer clashes with HDR (#388).
+        // Use the effective options so a CEA choice that does not apply to this file is not counted.
         let applied = effective(for: info)
+        // In MKV, CEA captions are embedded in the video stream, which is why Dolby Vision conversion is skipped when they are wanted.
         let embeddedCEA = format == "MKV" && applied.includeSubtitles && (applied.cea608 || applied.cea708)
+        // One reason string per video stream whose requested conversion will not happen.
         let skipped = info.videoHdr.compactMap { video -> String? in
+            // This stream's choices, or the file-wide ones.
             let choices = hdrByStream[video.stream] ?? hdr
+            // The Dolby Vision conversions asked for, as (is-ticked, worker-name) pairs.
             let requested = [
                 (choices.dolbyVisionFromHDR10Plus, "dv-from-hdr10plus"),
                 (choices.dolbyVisionFromHDR10, "dv-from-hdr10"),
+            // Keep ticked pairs and take their names; \.0 and \.1 are key paths to the tuple parts.
             ].filter(\.0).map(\.1)
+            // Nothing requested for this stream: no note.
             guard !requested.isEmpty else { return nil }
+            // At least one requested conversion is eligible, so it will run unless captions block it.
             if requested.contains(where: video.eligible.contains) {
+                // Only the embedded-CEA clash is worth telling the user about.
                 return embeddedCEA ? "This MKV job uses embedded CEA captions." : nil
             }
+            // The worker's reason for the first requested conversion that is not available.
             let reason = requested.compactMap { video.reasons[$0] }.first
+            // Shorten the worker's wording for the common case.
             if reason == "Already Dolby Vision." { return "Dolby Vision already present." }
+            // Use the worker's reason, or a generic one when it gave none.
             return reason ?? "The source does not support the selected conversion."
         }
+        // No skipped stream: no note at all.
         guard !skipped.isEmpty else { return nil }
+        // Distinct reasons.
         let reasons = Set(skipped)
+        // One shared reason is quoted; several different ones point to the per-track options.
         let detail = reasons.count == 1 ? skipped[0] : "See the per-track options for details."
+        // Name the number of tracks only when there is more than one video track.
         let tracks = info.videoHdr.count > 1 ? " on \(skipped.count) video track(s)" : ""
+        // Final one-line note.
         return "Add Dolby Vision skipped\(tracks). \(detail)"
     }
 
@@ -665,6 +954,7 @@ private struct QueueOptions {
     func losslessCodecs(for capabilities: Set<String>) -> [String] {
         // MOV cannot hold FLAC; MKV and MP4 can.
         [(addALAC, "alac"), ((format == "MKV" || format == "MP4") && addFLAC, "flac")]
+            // Keep a codec only if its box is ticked and the worker advertises a "companion-<codec>" capability.
             .compactMap { enabled, codec in
                 enabled && capabilities.contains("companion-" + codec) ? codec : nil
             }
@@ -673,25 +963,34 @@ private struct QueueOptions {
 
 /// Lists the eligible lossless donors for one language and audio role.
 private struct ALACSourceGroup: Decodable, Identifiable {
+    /// One selectable lossless source track.
     struct Track: Decodable, Identifiable {
+        // Track number.
         let id: Int
+        // Text shown in the menu.
         let label: String
     }
 
+    // Group key: language plus role.
     let id: String
+    // Group title.
     let label: String
+    // The tracks the user may pick from.
     let choices: [Track]
 }
 
 
 /// Optional start and end times typed for one Joining clip.
 private struct TrimTarget: Identifiable {
+    // Which clip the trim player is for (Identifiable so a sheet can be driven by it).
     let id: UUID
 }
 
 /// A Start and an End typed or chosen for one section: one clip of the Joining list, or one file of the Remux list.
 private struct ClipRange: Equatable {
+    // Start text; empty means from the beginning.
     var start = ""
+    // End text; empty means to the end.
     var end = ""
     /// How this section is asked to start: "" for what Settings say, or "lead-in", "recompress" or "keyframe".
     var method = ""
@@ -701,35 +1000,54 @@ private struct ClipRange: Equatable {
 private struct AuroTrack: Decodable, Identifiable {
     /// The track number as the worker counts it, from 0.
     let index: Int
+    // Description of the track shown in the list.
     let label: String
     /// A lossless track the user may choose.
     let selectable: Bool
     /// Recognised from its name, so protected whatever the user chooses.
     let named: Bool
 
+    // Identifiable: the track number identifies a row.
     var id: Int { index }
 
     /// Ask the worker for a clip's tracks. Nil means they could not be read.
     static func read(_ source: URL, script: URL) async -> [AuroTrack]? {
+        // Run off the main actor so waiting for the worker never freezes the window.
         await Task.detached {
+            // Foundation Process launches the Python worker as a child.
             let worker = Process()
+            // The worker's standard output comes back through this pipe.
             let pipe = Pipe()
+            // The system Python 3 is used so no user install is needed.
             worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            // -B: do not write .pyc files; -X faulthandler: print a traceback on a crash; then the script and its mode flag.
             worker.arguments = ["-B", "-X", "faulthandler", script.path, "--auro-tracks", source.path]
+            // Start from this app's environment...
             var environment = ProcessInfo.processInfo.environment
+            // ...and add the version line so the worker can put it in its own logs.
             environment["MEEDYA_APP_VERSION"] = appVersionDetail
+            // Apply the environment.
             worker.environment = environment
+            // Capture output.
             worker.standardOutput = pipe
+            // Discard error output.
             worker.standardError = FileHandle.nullDevice
             do {
+                // Start the process.
                 try worker.run()
             } catch {
+                // Could not start the worker: unknown tracks.
                 return nil
             }
+            // Close our copy of the write end so reading reaches end-of-file when the worker exits.
             try? pipe.fileHandleForWriting.close()
+            // Read everything the worker printed (blocks until it closes its output).
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            // Reap the process so it does not linger.
             worker.waitUntilExit()
+            // A non-zero exit means the worker failed: report unknown.
             guard worker.terminationStatus == 0 else { return nil }
+            // Decode the JSON array; try? turns any decode error into nil.
             return try? JSONDecoder().decode([AuroTrack].self, from: data)
         }.value
     }
@@ -737,30 +1055,47 @@ private struct AuroTrack: Decodable, Identifiable {
 
 /// What examining one track's sound for Auro-3D found: "detected", "not found" or "not checked".
 private struct AuroState: Decodable {
+    // Track number.
     let index: Int
+    // One of the three states in the doc line above.
     let state: String
 
     /// The worker that examines a file. Ending it also ends the media tool it is using.
     static func worker(_ source: URL, script: URL) -> (Process, Pipe) {
+        // The child process (not yet started: the caller starts it so it can also stop it).
         let worker = Process()
+        // Output pipe.
         let pipe = Pipe()
+        // System Python 3.
         worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        // -B no .pyc files, -X faulthandler for crash tracebacks, --auro-detect asks for the detection mode.
         worker.arguments = ["-B", "-X", "faulthandler", script.path, "--auro-detect", source.path]
+        // Copy the environment...
         var environment = ProcessInfo.processInfo.environment
+        // ...and pass the app version to the worker.
         environment["MEEDYA_APP_VERSION"] = appVersionDetail
+        // Apply it.
         worker.environment = environment
+        // Capture output.
         worker.standardOutput = pipe
+        // Discard errors.
         worker.standardError = FileHandle.nullDevice
+        // Hand back both so the caller can start, wait for and stop the worker.
         return (worker, pipe)
     }
 
     /// Wait for a started worker. Nil means the file could not be examined.
     static func results(_ worker: Process, _ pipe: Pipe) async -> [Int: String]? {
+        // Off the main actor, so waiting does not block the UI.
         await Task.detached {
+            // Read all output.
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            // Wait for exit.
             worker.waitUntilExit()
+            // Fail with nil if the worker failed or printed JSON that does not decode.
             guard worker.terminationStatus == 0,
                   let states = try? JSONDecoder().decode([AuroState].self, from: data) else { return nil }
+            // Build a track-number to state map; uniquingKeysWith keeps the first if a number repeats, so duplicates cannot crash.
             return Dictionary(states.map { ($0.index, $0.state) }, uniquingKeysWith: { first, _ in first })
         }.value
     }
@@ -768,12 +1103,19 @@ private struct AuroState: Decodable {
 
 /// The worker's comparison of the Joining clips.
 private struct JoinCheck: Decodable {
+    /// One way the worker offers to reconcile clips whose audio differs.
     struct Option: Decodable {
+        // Index of the clip used as the reference.
         let reference: Int
+        // Radio button title.
         let title: String
+        // One-line summary.
         let summary: String
+        // Label for the action button when this option is selected.
         let button: String
+        // Longer explanation.
         let detail: String
+        // True for the option the worker recommends.
         let recommended: Bool
     }
 
@@ -794,14 +1136,21 @@ private struct JoinCheck: Decodable {
             let cells: [Cell]
         }
 
+        // Clip names across the top of the pairing table.
         let clips: [String]
+        // One row per track type and label.
         let rows: [Row]
     }
 
+    // True when the clips can be joined without asking anything.
     let ready: Bool
+    // Plain-English list of what differs.
     let differences: [String]
+    // Choices to offer when clips differ.
     let options: [Option]
+    // Suggested track pairing, when needed.
     let pairing: Pairing?
+    // Whether the app must ask what to do about speaker layouts.
     let askSpeakers: Bool?
     /// What one clip's chosen start will do. The join reads the whole video and has the last word.
     struct Start: Decodable {
@@ -824,14 +1173,18 @@ private struct JoinCheck: Decodable {
         let message: String
     }
 
+    // Free-space check, absent from an older worker.
     let space: Space?
+    // Plain-English notices.
     let notices: [String]?
     /// Every detail the joined file would not keep, as items (D-113). Absent from an older worker, which sends only
     /// `notices`.
     let losses: Lenient<[LossItem]>?
     /// The other join formats that keep every detail of these clips. Absent from an older worker: nothing is said.
     let keepsAll: [String]?
+    // Extra information lines.
     let information: [String]?
+    // Per-clip start plans.
     let starts: [Start]?
     /// For each clip, the tracks the comparison detected as Auro-3D and those it could not check.
     let auroDetected: [[Int]]?
@@ -841,81 +1194,134 @@ private struct JoinCheck: Decodable {
 /// One radio button per audio choice, with an action button that names the selected one.
 @MainActor
 private final class ConversionPrompt: NSObject {
+    // The AppKit alert window that holds the radios.
     let alert = NSAlert()
+    // The options the user chooses between.
     private let choices: [JoinCheck.Option]
+    // One radio button per option, in the same order.
     private var radios: [NSButton] = []
+    // The alert's action button, retitled to name the selected option.
     private var action = NSButton()
 
+    /// The option whose radio is on; falls back to the first when none is on.
     var selected: JoinCheck.Option { choices[radios.firstIndex { $0.state == .on } ?? 0] }
 
     init(_ choices: [JoinCheck.Option]) {
+        // Keep the options.
         self.choices = choices
+        // NSObject must be initialised before `self` can be used.
         super.init()
+        // Width of the alert's accessory view in points.
         let width: CGFloat = 460
+        // Vertical stack that holds the radios and their details.
         let stack = NSStackView()
+        // Stack from top to bottom.
         stack.orientation = .vertical
+        // Left-align the rows.
         stack.alignment = .leading
+        // Small gap between rows.
         stack.spacing = 4
+        // One radio button per option.
         for choice in choices {
+            // A radio with the option's title, plus "(Recommended)" when the worker recommends it.
             let radio = NSButton(radioButtonWithTitle: choice.title + (choice.recommended ? "  (Recommended)" : ""),
                                  target: self, action: #selector(choose))
+            // Bold title so the option name stands out from its grey detail text below.
             radio.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+            // Allow long titles to wrap onto more lines.
             radio.lineBreakMode = .byWordWrapping
+            // The button's cell must also be told to wrap, otherwise the title is clipped.
             radio.cell?.wraps = true
+            // Fix the width so Auto Layout wraps the text instead of widening the alert.
             radio.widthAnchor.constraint(equalToConstant: width).isActive = true
+            // Remember the radio so `selected` can find which one is on.
             radios.append(radio)
+            // A wrapping, non-editable label with the option's summary and detail.
             let text = NSTextField(wrappingLabelWithString: choice.summary + "\n" + choice.detail)
+            // Smaller type for the explanation.
             text.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            // Grey, so the explanation reads as secondary.
             text.textColor = .secondaryLabelColor
+            // Wrap width: a little narrower than the radio, to leave room for the indent.
             text.preferredMaxLayoutWidth = width - 22
+            // Pin the label to that width.
             text.widthAnchor.constraint(equalToConstant: width - 22).isActive = true
+            // Wrap the label in its own stack so it can carry an indent.
             let indented = NSStackView(views: [text])
+            // Indent 22 points (under the radio's label, not its circle) and leave 12 points below before the next option.
             indented.edgeInsets = NSEdgeInsets(top: 0, left: 22, bottom: 12, right: 0)
             // Radio buttons act as one group only when they share a superview.
+            // Add the radio to the stack.
             stack.addArrangedSubview(radio)
+            // Add its explanation under it.
             stack.addArrangedSubview(indented)
         }
+        // NSAlert needs an explicit size for an accessory view: use the size the content wants.
         stack.setFrameSize(stack.fittingSize)
+        // Pre-select the first option.
         radios.first?.state = .on
+        // Alert headline.
         alert.messageText = "Choose how to join the audio"
+        // Reassurance: pictures are unchanged and originals are never modified.
         alert.informativeText = "The audio formats differ. Converting them changes no picture, and your original files "
             + "are not changed."
+        // Show the radios inside the alert.
         alert.accessoryView = stack
+        // Add the first (default) button, with a blank title that choose() fills in.
         action = alert.addButton(withTitle: "")
+        // Cancel button; "\u{1b}" is the Escape key, so Escape cancels.
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        // Set the action button's title and Return-key behaviour for the initial selection.
         choose()
     }
 
+    /// Target of every radio button (and called once from init): retitles the action button to name the selected option and gives Return only to the recommended one.
     @objc private func choose() {
+        // Name the chosen option on the button, so the user sees what will happen.
         action.title = selected.button
         // Return approves only the least-loss choice.
+        // "\r" is Return: only the least-loss option may be approved by Return.
         action.keyEquivalent = selected.recommended ? "\r" : ""
+        // Re-lay out the alert, because the button title length may have changed.
         alert.layout()
     }
 }
 
 /// One picture shape of a recording that changes shape, counted from 1 in order of first appearance.
 private struct ShapeChoice: Decodable, Identifiable {
+    // 1-based number of the shape in order of first appearance.
     let number: Int
+    // Description such as "16:9".
     let name: String
+    // Where in the recording this shape is shown.
     let times: String
+    // Identifiable: the number identifies the row.
     var id: Int { number }
 }
 
 /// One channel of a transport stream that holds several.
 private struct ProgrammeChoice: Decodable, Identifiable {
+    // Channel (programme) number in the transport stream.
     let number: Int
+    // Channel name from the stream's service information.
     let name: String
+    // Identifiable by channel number.
     var id: Int { number }
 }
 
 /// Decodes the worker’s safe options and blockers for a source file.
 private struct QueueInspection: Decodable {
+    // Capability words from the worker, such as "companion-flac" or "tool-dovi_tool".
     let capabilities: Set<String>
+    // For each output format: a map from "keep"/"omit" subtitles to the reason that format is blocked (absent when it works).
     let formatErrors: [String: [String: String]]
+    // Source container name.
     let container: String
+    // Plain-English track descriptions.
     let tracks: [String]
+    // Groups of lossless tracks eligible as ALAC donors.
     let alacSourceGroups: [ALACSourceGroup]?
+    // Per-video HDR inspection.
     let videoHdr: [VideoHDRInspection]
     /// What each audio output would not carry over.
     let leftOut: [String: [String]]?
@@ -943,88 +1349,121 @@ private struct QueueInspection: Decodable {
     /// What the option rules need to know about this file, with whether the file is trimmed in the queue (app state).
     func optionFacts(trimmed: Bool) -> OptionFacts {
         // When the second decoding failed, fall back to the few fields the app already holds.
+        // Use the second decoding if it worked, else a minimal set from fields already held.
         var found = facts ?? OptionFacts(capabilities: capabilities, container: container)
+        // Trim state is app state, not worker data.
         found.trimmed = trimmed // the trim is not in the worker's data
+        // The MusicBrainz tick is a setting, not worker data.
         found.musicBrainzOn = CatalogChoices.musicBrainzOn(in: UserDefaults.standard) // the Settings tick, not worker data
+        // The facts the option rules need.
         return found
     }
 
     /// The details this file would not keep in a format. An older worker gives plain names, read as items.
     func lossItems(for format: String) -> [LossItem] {
+        // Prefer the full items, falling back to the older plain names.
         LossNotice.items(for: format, lossItems: lossItems?.value, detailLoss: detailLoss)
     }
 
     /// What the lossless companions of this file come to with these options, or nil when the worker gave no plan.
     func companionOutcomes(for options: QueueOptions) -> [CompanionOutcome]? {
         // MOV never gets a FLAC copy, but a file asked for one still shows the plan's reason, not "not available".
+        // FLAC wanted if it is ticked and possible, or if MOV was asked for it (MOV shows the plan's reason instead).
         let wantFLAC = options.losslessCodecs(for: capabilities).contains("flac")
             || (options.format == "MOV" && options.addFLAC && capabilities.contains("companion-flac"))
+        // ALAC wanted if ticked and the worker allows it.
         let wantALAC = options.losslessCodecs(for: capabilities).contains("alac")
+        // Build the rows from the plan for this format.
         return CompanionRows.outcomes(companionPlans?.value?[options.format], wantALAC: wantALAC, wantFLAC: wantFLAC,
                                       fallback: options.effectiveSpeakerFallback)
     }
 
+    /// True when this format is written as a complete copy of the tracks (an Apple spatial-audio copy or a plain copy), so no track options apply.
     func copiesWhole(_ format: String) -> Bool {
+        // Either list containing the format means a whole copy; a missing list counts as no.
         (appleCopy?.contains(format) ?? false) || (plainFormats?.contains(format) ?? false)
     }
 
     /// The output formats this file can have with these subtitle choices.
     func formats(for options: QueueOptions) -> [String] {
+        // Keep formats the worker listed and that have no blocker with the current subtitle choice.
         MediaTypes.outputs.filter { format in
+            // Copy of the options (value type)...
             var choice = options
+            // ...tested as if this format were chosen.
             choice.format = format
+            // Formats missing from formatErrors are unavailable.
             return formatErrors[format] != nil && blocker(for: choice) == nil
         }
     }
 
     /// Return the current container blocker, allowing subtitle retention to change eligibility.
     func blocker(for options: QueueOptions) -> String? {
+        // Look up the reason by format, then by whether subtitles are kept ("keep") or omitted ("omit"); nil means no blocker.
         formatErrors[options.format]?[options.includeSubtitles ? "keep" : "omit"]
     }
 }
 
 /// Shows independent HDR operations and explains disabled choices.
 private struct HDRToggles: View {
+    // HDR choices owned by the parent view.
     @Binding var choices: HDRChoices
+    // Whether an operation (by worker name) is eligible.
     let available: (String) -> Bool
+    // Why an operation is unavailable, or nil.
     let reason: (String) -> String?
+    // Inspected videos, used for the removal label.
     let videos: [VideoHDRInspection]
+    // When true, ticks for unavailable operations are hidden rather than shown.
     var showsApplicableChecksOnly = false
     /// A short line to show under a toggle (the Batch Defaults panel, #388). Nil shows no lines.
     var caption: ((String) -> String?)? = nil
 
     /// Bind a toggle without carrying an inapplicable selection into the per-track display.
     private func checked(_ key: WritableKeyPath<HDRChoices, Bool>, _ action: String) -> Binding<Bool> {
+        // Read: show ticked only when applicable (if that mode is on). Write: store directly.
         Binding(get: { choices[keyPath: key] && (!showsApplicableChecksOnly || available(action)) },
                 set: { choices[keyPath: key] = $0 })
     }
 
     /// The line under one toggle, when the caller gave one for it.
     @ViewBuilder private func line(_ action: String) -> some View {
+        // Only draw a line when the caller supplied text.
         if let text = caption?(action) {
+            // Small grey text, wrapping, indented under the toggle label.
             Text(text).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true).padding(.leading, 20)
         }
     }
 
+    /// Four independent toggles: Dolby Vision from HDR10+, from HDR10, remove Dolby Vision, remove HDR10+.
     var body: some View {
+        // Stack the toggles and their optional captions.
         VStack(alignment: .leading, spacing: 5) {
+            // Build DV profile 8.1 from HDR10+ dynamic metadata, keeping HDR10+; needs the dovi_tool and hdr10plus_tool programs.
             Toggle("Add Dolby Vision 8.1 from HDR10+", isOn: checked(\.dolbyVisionFromHDR10Plus, "dv-from-hdr10plus"))
                 .disabled(!available("dv-from-hdr10plus"))
                 .help(reason("dv-from-hdr10plus") ?? "Generate Dolby Vision Profile 8.1 metadata from HDR10+ and keep HDR10+. The video is not re-encoded. Needs dovi_tool and hdr10plus_tool.")
+            // Optional caption for the toggle above.
             line("dv-from-hdr10plus")
+            // Build DV 8.1 from static HDR10 values; needs dovi_tool.
             Toggle("Add Dolby Vision 8.1 from HDR10", isOn: checked(\.dolbyVisionFromHDR10, "dv-from-hdr10"))
                 .disabled(!available("dv-from-hdr10"))
                 .help(reason("dv-from-hdr10") ?? "Generate Dolby Vision Profile 8.1 metadata from static HDR10 values. The video is not re-encoded. Needs dovi_tool.")
+            // Optional caption.
             line("dv-from-hdr10")
+            // Remove Dolby Vision; the title tells what stays. Profile 7 enhancement layers are discarded.
             Toggle(dolbyVisionRemovalLabel(for: videos, alsoRemovingHDR10Plus: choices.removeHDR10Plus),
                    isOn: checked(\.removeDolbyVision, "strip-dv"))
                 .disabled(!available("strip-dv"))
                 .help(reason("strip-dv") ?? "Keeps the HDR10 base and any HDR10+ metadata. To keep only the HDR10 base, also select Remove HDR10+ Metadata. Dolby Vision Profile 7 enhancement layers are discarded.")
+            // Optional caption.
             line("strip-dv")
+            // Strip HDR10+ dynamic metadata.
             Toggle("Remove HDR10+ Metadata", isOn: checked(\.removeHDR10Plus, "strip-hdr10plus"))
                 .disabled(!available("strip-hdr10plus"))
                 .help(reason("strip-hdr10plus") ?? "Keeps the HDR10 base and any Dolby Vision metadata unless you also select Remove Dolby Vision.")
+            // Optional caption.
             line("strip-hdr10plus")
         }
     }
@@ -1034,8 +1473,10 @@ private struct HDRToggles: View {
 /// are given only when the rules have text for them; a note shows only when `Applicability.text` is non-nil.
 private func fileJudge(_ options: QueueOptions, _ facts: OptionFacts) -> (RemuxOption) -> BatchApplicability {
     let choice = options.choice() // the stored choices, read once; the rules never change them
+    // A closure the panel calls once per option.
     return { option in
         let answer = OptionRules.applicability(of: option, facts: facts, choice: choice) // applies, cannot tell or not
+        // The rule's text doubles as caption and tooltip.
         return BatchApplicability(enabled: answer.isEnabled, caption: answer.text, tooltip: answer.text)
     }
 }
@@ -1046,6 +1487,7 @@ private func fileJudge(_ options: QueueOptions, _ facts: OptionFacts) -> (RemuxO
 /// that cannot is DISABLED with its reason as a caption and tooltip, and shown unticked; the stored choice is never
 /// changed, so it comes back for a file or format where it applies.
 private struct QueueOptionControls: View {
+    // Options being edited (batch defaults or one file's).
     @Binding var options: QueueOptions
     /// The capability words of the file or files, used only for the missing-tools note.
     let mediaTypes: Set<String>
@@ -1055,13 +1497,19 @@ private struct QueueOptionControls: View {
     let formats: [String]
     /// The chosen format is a complete copy, so no track options apply.
     var copiesWhole = false
+    // Text explaining the whole copy.
     var copyNote = ""
+    // Whether to show the HDR section.
     var showsHDR = true
+    // Videos for the HDR toggles.
     var hdrVideos: [VideoHDRInspection] = []
 
+    /// True when a requested Dolby Vision conversion needs dovi_tool (and hdr10plus_tool for the HDR10+ route) and one is not installed; drives the missing-tools note.
     private var hdrToolsMissing: Bool {
+        // HDR10+ route: needs both tools.
         (mediaTypes.contains("hdr-dv-from-hdr10plus")
             && !(mediaTypes.contains("tool-dovi_tool") && mediaTypes.contains("tool-hdr10plus_tool")))
+            // HDR10 route: needs dovi_tool only.
             || (mediaTypes.contains("hdr-dv-from-hdr10") && !mediaTypes.contains("tool-dovi_tool"))
     }
 
@@ -1070,6 +1518,7 @@ private struct QueueOptionControls: View {
     @ViewBuilder private func option(_ title: String, _ key: WritableKeyPath<QueueOptions, Bool>, _ rule: RemuxOption,
                                      help: String, indented: Bool = false) -> some View {
         let answer = judge(rule) // what the rules say for this option
+        // Toggle plus optional caption.
         VStack(alignment: .leading, spacing: 2) {
             // Read: the stored choice, shown unticked while the option cannot apply. Write: only the person's own click.
             Toggle(title, isOn: Binding(get: { options[keyPath: key] && answer.enabled },
@@ -1097,26 +1546,39 @@ private struct QueueOptionControls: View {
         return [first.map { "CEA-608: " + $0 }, second.map { "CEA-708: " + $0 }].compactMap { $0 }
     }
 
+    /// A segmented picker for the output format.
     private var formatPicker: some View {
+        // Label and picker in a row.
         HStack {
+            // Visible label (the picker's own label is hidden below).
             Text("Format")
+            // Segmented format chooser bound straight to the options.
             Picker("Format", selection: $options.format) {
                 // The current choice stays visible even when a file cannot have it, so the reason can be shown.
                 ForEach(MediaTypes.outputs.filter { formats.contains($0) || $0 == options.format }, id: \.self) {
+                    // Each segment's label equals its stored value.
                     Text($0).tag($0)
                 }
             }
+            // Hide the picker's own title (the Text above is used).
             .labelsHidden()
+            // Segmented control look.
             .pickerStyle(.segmented)
+            // Use the natural width.
             .fixedSize()
+            // Tooltip: only formats that can hold the tracks without re-encoding are offered.
             .help("Only formats that can hold these tracks without re-encoding are offered.")
         }
     }
 
+    /// Chooses the layout: whole-copy note, audio-only list, or the video controls.
     var body: some View {
+        // A whole copy: no track options, so only the format picker and an explanation.
         if copiesWhole {
             VStack(alignment: .leading, spacing: 5) {
+                // Format chooser.
                 formatPicker
+                // Explanation that track options do not apply and the original is kept.
                 Text(copyNote + " Renaming, subtitle, companion, HDR and sidecar options do not apply. The "
                      + "original file is always kept.")
                     .font(.caption)
@@ -1124,21 +1586,28 @@ private struct QueueOptionControls: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else if options.isAudio {
+            // Audio-only output: just the format and the music lookup option.
             VStack(alignment: .leading, spacing: 5) {
+                // Format chooser.
                 formatPicker
+                // Explanation of what an audio export does.
                 Text("The audio is copied without re-encoding, with its tags. The picture and tracks this format "
                      + "cannot hold are left out.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                // Music lookup checkbox (#391); only the artist, title and album are sent.
                 option("Look Up Music (MusicBrainz)", \.musicLookup, .musicLookup,
                        help: "Search MusicBrainz for this song or album and add its tags and cover picture. Only the artist, title and album from the file's tags or its name are sent. A song that is not a clear match is left as it is.")
+                // Reassurance line.
                 Text("The original file is always kept.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            // Show Toggles as checkboxes (macOS style) rather than switches.
             .toggleStyle(.checkbox)
         } else {
+            // Every other case: the full video controls.
             videoControls
         }
     }
@@ -1147,6 +1616,7 @@ private struct QueueOptionControls: View {
     @ViewBuilder private var captionControls: some View {
         let mkv = options.format == "MKV" // MKV writes captions into the video; the others make separate tracks
         let first = judge(.cea608), second = judge(.cea708) // each kind is judged on its own
+        // The two caption checkboxes side by side.
         HStack(spacing: 12) {
             // CEA-608: shown unticked and greyed when the rules say it cannot add anything for this file.
             Toggle(mkv ? "Embed CEA-608" : "Add CEA-608 Track",
@@ -1171,35 +1641,50 @@ private struct QueueOptionControls: View {
         }
         // The MKV limits are worth saying only while at least one of the two can be used.
         if mkv && (first.enabled || second.enabled) {
+            // Limits of embedding captions into MKV video.
             Text("Up to 6 CEA-708 services and 2 CEA-608 channels. The full scan protects existing CEA.")
                 .font(.caption).foregroundStyle(.secondary).padding(.leading, 16)
         }
     }
 
+    /// The video layout: format and subtitle choices on the left, audio, HDR and sidecar choices on the right.
     private var videoControls: some View {
+        // Two columns side by side: subtitles/names/HDR on the left, audio companions and packaging on the right.
         HStack(alignment: .top, spacing: 24) {
+            // Left column.
             VStack(alignment: .leading, spacing: 5) {
+                // Output format chooser at the top of the left column.
                 formatPicker
+                // Rename video tracks from resolution and HDR format.
                 option("Rename Video Tracks", \.renameVideo, .renameVideo,
                        help: "Use resolution and detected HDR formats for video titles.")
+                // Rename main audio tracks; keeps contextual secondary titles.
                 option("Rename Audio Tracks", \.renameAudio, .renameAudio,
                        help: "Name main audio tracks by language, codec and layout. Keep contextual secondary titles.")
+                // Rename subtitle and caption tracks from language, codec and role.
                 option("Rename Subtitle and Caption Tracks", \.renameSubtitles, .renameSubtitles,
                        help: "Name subtitles and captions by language, codec and role.")
+                // Keep subtitle and caption tracks (text is converted for MP4/MOV; bitmap subtitles are kept as sidecars).
                 option("Keep Subtitles and Captions", \.includeSubtitles, .keepSubtitles,
                        help: "Copy supported subtitle and caption tracks, convert text for MP4 or MOV and retain bitmap sidecars. Captions embedded in copied video stay with the video.")
+                // CEA-608 and CEA-708 caption checkboxes.
                 captionControls
+                // HDR section, hidden for callers that do not offer it.
                 if showsHDR {
+                    // Section heading: HDR changes never re-encode the picture.
                     Text("Video HDR (copied video, no re-encode)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
+                    // The four HDR toggles; each is judged by the same rules as the other options.
                     HDRToggles(choices: $options.hdr,
                                available: { judge(.hdr($0)).enabled },
                                reason: { judge(.hdr($0)).tooltip }, videos: hdrVideos,
                                showsApplicableChecksOnly: true,
                                caption: { judge(.hdr($0)).caption })
+                    // Warn when a requested conversion needs a helper program that is not installed.
                     if hdrToolsMissing {
+                        // Says the tools are offered for install on a single job and skipped in queued runs.
                         Text("dovi_tool and hdr10plus_tool are offered for install when a single job runs. Queued runs skip conversions whose tools are missing.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -1208,30 +1693,42 @@ private struct QueueOptionControls: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            // Right column.
             VStack(alignment: .leading, spacing: 5) {
+                // Add an AAC copy of one compatible source per language and role; originals are kept.
                 option("Add AAC Companions When Needed", \.aac, .aac,
                        help: "Pick one compatible AAC source per language and audio role. Prefer more channels, then lossless. Original tracks are kept.")
+                // Allow sample-rate reduction, reduced encoder input precision or speaker relabelling for the AAC copy; indented as a child of the AAC option.
                 option("Allow AAC Parameter Changes", \.audioChanges, .audioChanges,
                        help: "Allow lower sample rate, reduced encoder input precision or speaker relabelling. Use Advanced to approve a downmix.",
                        indented: true)
+                // Add an ALAC (Apple Lossless) copy of an eligible lossless track.
                 option("Add ALAC Companions", \.addALAC, .alac,
                        help: "Add ALAC from eligible lossless audio and keep the original track.")
+                // FLAC row appears only for formats that can hold it, plus MOV when the worker advertises FLAC (shown greyed with the reason).
                 if options.format == "MKV" || options.format == "MP4" || (options.format == "MOV" && mediaTypes.contains("companion-flac")) {
                     // MOV is shown greyed with the rules' reason (it cannot hold FLAC); other formats hide the row.
                     option("Add FLAC Companions", \.addFLAC, .flac,
                            help: "Add FLAC from eligible lossless audio and keep the original track.")
                 }
+                // Replace the original: the output is verified first, then the old file goes to the Trash and the output takes its name.
                 option("Replace Same-Format Sources (Move Originals to Trash)", \.overwrite, .replaceSources,
                        help: "Verify same-container output before moving the original to Trash and saving under the original name.")
+                // Trash the original after the output and sidecars are verified.
                 option("Move Source to Trash After Export", \.trashSourceAfterExport, .trashSource,
                        help: "For new copies, move the original to Trash only after the output and any sidecars are verified and saved.")
+                // Package: native tags plus library sidecar files beside the output (MKV tagging needs MKVToolNix).
                 option("Save Tagged Media and Sidecars", \.package, .package,
                        help: "Embed native tags and save library files beside the output. MKV tagging requires MKVToolNix.")
+                // Group of options that depend on the package, indented as a block.
                 VStack(alignment: .leading, spacing: 5) {
+                    // Search a provider and review its matches before applying one.
                     option("Look Up Catalog Metadata", \.lookup, .lookup,
                            help: "Search a provider and review its matches before applying one.")
+                    // Download artwork from the selected match.
                     option("Download Catalog Artwork", \.catalogArtwork, .catalogArtwork,
                            help: "Download available artwork from the selected catalog match.")
+                    // Create JPEG preview images used for seeking in Jellyfin (HDR is tone mapped).
                     option("Generate Jellyfin Trickplay", \.trickplay, .trickplay,
                            help: "Create SDR JPEG previews for seeking in Jellyfin, including tone mapping compatible HDR video.")
                 }
@@ -1245,45 +1742,66 @@ private struct QueueOptionControls: View {
 
 /// Formats worker failures and keeps longer reports in a diagnostic log.
 private enum WorkerDiagnostics {
+    // ~/Library/Logs/MacRemuxHelper: where long worker reports are saved.
     static let folder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs/MacRemuxHelper", isDirectory: true)
 
     /// Distinguish a signal from a nonzero process exit when reporting a worker failure.
     static func termination(_ worker: Process) -> String {
+        // The worker was killed by a signal (crash, kill) rather than exiting by itself.
         if worker.terminationReason == .uncaughtSignal {
+            // For a signal, the status holds the signal number.
             let number = worker.terminationStatus
+            // strsignal gives a C string such as "Segmentation fault"; nil becomes "Unknown signal".
             let name = strsignal(number).map { String(cString: $0) } ?? "Unknown signal"
+            // Message naming the signal.
             return "Worker terminated by signal \(number) (\(name))."
         }
+        // Normal exit with a non-zero code.
         return "Worker exited with status \(worker.terminationStatus)."
     }
 
     /// Turn a platform error into a concise reason for the Run Log.
     static func reason(_ error: Error) -> String {
+        // Bridge to NSError to read its domain and numeric code.
         let error = error as NSError
+        // One line such as "NSCocoaErrorDomain code 4: ...".
         return "\(error.domain) code \(error.code): \(error.localizedDescription)"
     }
 
     /// Record detailed worker output and return a short reference for the app transcript.
     static func record(_ operation: String, reason: String, output: String = "") -> String {
+        // One-line summary reused in the log and the returned text.
         let detail = "\(operation) failed. \(reason)"
+        // Append recent output only when there is some; suffix(32_000) bounds the log size.
         let captured = output.isEmpty ? "" : "\n\nRecent worker output:\n\(output.suffix(32_000))"
+        // Log text with a timestamp and the app version, encoded as UTF-8 bytes.
         let content = Data("\(Date()) \(appVersionDetail) \(detail)\n\(captured)\n".utf8)
+        // File manager used for the folder and file.
         let manager = FileManager.default
+        // Unique file name from a UUID so logs never overwrite each other.
         let name = "worker-\(UUID().uuidString).log"
+        // Try the Logs folder, then the temporary folder if that fails.
         for directory in [folder, manager.temporaryDirectory] {
+            // Any file error moves on to the next folder.
             do {
+                // Create the folder if needed; 0o700 (octal permissions) keeps it private to the user.
                 try manager.createDirectory(at: directory, withIntermediateDirectories: true,
                                             attributes: [.posixPermissions: 0o700])
+                // Full path of the log file.
                 let file = directory.appendingPathComponent(name)
+                // Write the file with permissions 0o600 (owner read/write only); returns false on failure.
                 if manager.createFile(atPath: file.path, contents: content,
                                       attributes: [.posixPermissions: 0o600]) {
+                    // Success: tell the user where the log is.
                     return "\(detail)\nDiagnostic log: \(file.path)"
                 }
             } catch {
+                // Failed in this folder: try the next.
                 continue
             }
         }
+        // Both folders failed.
         return "\(detail)\nCould not save a diagnostic log."
     }
 }
@@ -1292,43 +1810,63 @@ private enum WorkerDiagnostics {
 /// becomes active, so that allowing it in System Settings takes effect without a restart (D-151).
 @MainActor
 final class AutomationModel: ObservableObject {
+    // One shared instance so every window sees the same status.
     static let shared = AutomationModel()
     /// Replaced by a test with its own answers.
     static var checker: () -> AutomationStatus = AutomationModel.liveStatus
+    // The current permission state; @Published makes SwiftUI redraw when it changes, and only this class can set it.
     @Published private(set) var status = AutomationStatus.notDetermined
+    // Token for the "app became active" notification, kept so it can be removed.
     private var observer: NSObjectProtocol?
 
     /// Ask macOS what it would do, with `askUserIfNeeded` false: the person is never prompted from here.
     nonisolated static func liveStatus() -> AutomationStatus {
+        // Apple Event address record that will name System Events as the target.
         var address = AEAddressDesc()
+        // Bundle identifier of System Events, the app that can sleep, restart and shut down the Mac.
         let identifier = "com.apple.systemevents"
+        // Build the address from the bundle id; any failure means the state is unknown.
         guard AECreateDesc(DescType(typeApplicationBundleID), identifier, identifier.utf8.count, &address) == noErr else {
             return .notDetermined
         }
+        // defer frees the address record on every exit path.
         defer { AEDisposeDesc(&address) }
+        // Ask macOS about the permission; the final false means never show the permission prompt from here.
         let result = AEDeterminePermissionToAutomateTarget(&address, typeWildCard, typeWildCard, false)
+        // Map the macOS result to our three states.
         switch result {
+        // Permission has been granted.
         case noErr: return .granted
+        // The user refused (errAEEventNotPermitted).
         case OSStatus(errAEEventNotPermitted): return .denied
         // Not asked yet, or System Events is not running yet: the choices stay, and the first use asks.
+        // Anything else: not asked yet.
         default: return .notDetermined
         }
     }
 
+    /// Re-reads the permission through the injectable `checker` and publishes it.
     func refresh() { status = Self.checker() }
 
     /// Read again whenever the app becomes active.
     func start() {
+        // Already observing: starting twice must not add a second observer.
         guard observer == nil else { return }
+        // Read the state straight away.
         refresh()
+        // Re-read each time the app becomes active, because the user may have changed the permission in System Settings. [weak self] avoids a retain cycle.
         observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
                                                           queue: .main) { [weak self] _ in
+            // The notification is delivered on the main queue, so tell the compiler we are on the main actor.
             MainActor.assumeIsolated { self?.refresh() }
         }
     }
 
+    /// Stops observing the app-active notification; safe to call when not started.
     func stop() {
+        // Remove the observer if one exists.
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        // Forget the token.
         observer = nil
     }
 }
@@ -1340,61 +1878,98 @@ enum CompletionAlerts {
     static let gate = PromptGate()
     /// What a sheet ends with when its own button or its own time ends it: only these mean go.
     static let doNow = NSApplication.ModalResponse.alertSecondButtonReturn.rawValue
+    // Return code the timer uses to end the sheet when time runs out (an arbitrary value that no NSAlert button uses).
     static let due = 2001
 
     /// True to go ahead. The countdown is a sheet on the main window, with a timer that ends only that sheet, so no other
     /// question can answer it and it can answer none. Only its own "now" button, or its own time running out, is go;
     /// Cancel, a closed window, a stop or any other answer is a cancel, and so is having no window to show it in.
     static func countdown(_ choice: CompletionChoice, announce: (String) -> Void) async -> CountdownEnding {
+        // Refuse if another prompt is open so two questions never overlap.
         guard gate.begin("countdown") else { return .busy }
+        // Release the gate on every exit path.
         defer { gate.end("countdown") }
         // Bring the app back first (hidden with Cmd-H, or its window minimised), then look for a window.
         InstallAlerts.bringToFront()
+        // Find a window to attach the sheet to, unhiding the app and restoring a minimised window first; none means no countdown can be shown.
         guard let window = CountdownWindow.find(
             appIsHidden: NSApp.isHidden, unhide: { NSApp.unhide(nil) }, windows: { NSApp.windows },
             isMinimised: { $0.isMiniaturized }, restore: { $0.deminiaturize(nil) },
             canShowSheet: { $0.isVisible && $0.canBecomeMain && $0.attachedSheet == nil }) else {
+            // With nowhere to show the question the answer is "do not go".
             return .noWindow
         }
+        // Pure countdown model driven by the system uptime clock, which is not changed by the user setting the time.
         var counter = Countdown(choice: choice, now: ProcessInfo.processInfo.systemUptime)
+        // The sheet.
         let alert = NSAlert()
+        // Headline naming the action.
         alert.messageText = "The Mac will \(choice.verb) unless you cancel"
+        // Body text with the seconds left; updated every second.
         alert.informativeText = CompletionWords.countdown(choice, left: CompletionRules.seconds)
+        // Cancel is the default button (Return), so a stray key press cancels rather than shuts down.
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        // Second button: go now.
         alert.addButton(withTitle: "\(choice.title) Now")
+        // Tell the caller (the Run Log) the countdown has started.
         announce(CompletionWords.countdown(choice, left: CompletionRules.seconds))
+        // Also announce it to VoiceOver.
         speak(CompletionWords.countdown(choice, left: CompletionRules.seconds))
+        // Which spoken warnings have been made, so each is spoken once.
         var spoken = Set<Int>()
+        // The ticking timer, kept so it can be stopped.
         var timer: Timer?
+        // Make sure the timer stops on every exit path.
         defer { timer?.invalidate() }
+        // Turn the callback-based sheet into an awaitable value: the continuation is resumed once, when the sheet ends.
         let response: Int = await withCheckedContinuation { continuation in
+            // One tick per second; weak captures stop the timer keeping the window and alert alive.
             let ticking = Timer(timeInterval: 1, repeats: true) { [weak window, weak alert] timer in
+                // Timer callbacks run on the main run loop, so assert main-actor isolation.
                 MainActor.assumeIsolated {
+                    // Advance the model from the monotonic clock.
                     counter.tick(now: ProcessInfo.processInfo.systemUptime)
+                    // If the window or alert has gone, stop the timer.
                     guard let window, let alert else { timer.invalidate(); return }
+                    // Act on the model's state.
                     switch counter.state {
+                    // Still counting: update the text.
                     case .counting(let left):
+                        // Sentence with the seconds left.
                         let words = CompletionWords.countdown(choice, left: left)
+                        // Show it.
                         alert.informativeText = words
+                        // Speak at 30 and 10 seconds left, once each (Set.insert tells whether it was new).
                         if [30, 10].contains(left), spoken.insert(left).inserted { speak(words) }
+                    // Time ran out: end the sheet with the "due" code.
                     case .due:
+                        // Stop ticking.
                         timer.invalidate()
                         // Ends this alert's own sheet, and nothing else.
+                        // Ends this alert's own sheet and nothing else.
                         window.endSheet(alert.window, returnCode: NSApplication.ModalResponse(rawValue: due))
+                    // Cancelled elsewhere: just stop the timer.
                     case .cancelled:
                         timer.invalidate()
                     }
                 }
             }
+            // Keep the timer for cleanup.
             timer = ticking
+            // Schedule it in common modes so it keeps ticking while the sheet tracks the mouse.
             RunLoop.main.add(ticking, forMode: .common)
+            // Show the alert as a sheet and resume the continuation with the button code.
             alert.beginSheetModal(for: window) { continuation.resume(returning: $0.rawValue) }
         }
+        // Stop the timer once the sheet ended.
         timer?.invalidate()
+        // Only the "now" button or the timer running out mean go; any other answer is cancel.
         return CountdownEnding.ending(response: response, goResponses: [doNow, due])
     }
 
+    /// Posts an accessibility announcement (VoiceOver speaks it) at high priority.
     private static func speak(_ text: String) {
+        // The announcement notification carries the text and priority in userInfo.
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
             .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
@@ -1402,35 +1977,57 @@ enum CompletionAlerts {
     /// Ask macOS, through System Events, which asks the other apps to save first. No password is asked for or used, no
     /// command-line shutdown is run, and no other app is forced to quit.
     static func perform(_ choice: CompletionChoice) -> SystemActionResult {
+        // The verb System Events understands.
         let word: String
+        // Map the choice to the AppleScript verb.
         switch choice {
+        // Nothing to do.
         case .nothing: return .done
+        // AppleScript: sleep.
         case .sleep: word = "sleep"
+        // AppleScript: restart.
         case .restart: word = "restart"
+        // AppleScript: shut down.
         case .shutDown: word = "shut down"
         }
+        // Receives the AppleScript error, if any.
         var problem: NSDictionary?
+        // Run "tell application System Events to <verb>"; the result is not needed, only the error.
         _ = NSAppleScript(source: "tell application \"System Events\" to \(word)")?.executeAndReturnError(&problem)
+        // No error: the request was accepted.
         guard let problem else { return .done }
+        // The AppleScript error number.
         let number = problem[NSAppleScript.errorNumber] as? Int
         // -1743 and -1744: not allowed to control System Events; -10004: a privilege violation.
+        // -1743 and -1744: not allowed to control System Events; -10004: privilege violation. All mean permission refused.
         if number == -1743 || number == -1744 || number == -10004 { return .notAllowed }
+        // Any other error, with macOS's own message.
         return .failed((problem[NSAppleScript.errorMessage] as? String) ?? "macOS gave no reason")
     }
 }
 
 /// A working folder an interrupted job left, as the worker describes it.
 private struct Leftover: Decodable {
+    // Full path of the working folder.
     let path: String
+    // Folder name.
     let name: String
+    // Which job left it.
     let job: String
+    // Size in bytes.
     let bytes: Int64
+    // Last-modified time as seconds since 1970.
     let modified: Double
+    // What the worker thinks it holds, if known.
     let holds: String?
 
+    /// Multi-line text for the cleanup question: name, parent folder, job, size, date and what it may hold.
     var description: String {
+        // Human-readable size such as "1.2 GB".
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        // Convert the epoch seconds to a short date and time.
         let date = Date(timeIntervalSince1970: modified).formatted(date: .abbreviated, time: .shortened)
+        // Assemble the lines.
         return "\(name)\nIn \(URL(fileURLWithPath: path).deletingLastPathComponent().path)\n\(job) · \(size) · \(date)\n"
             + (holds.map { "It may hold \($0)." } ?? "What it holds is not known.")
     }
@@ -1438,21 +2035,33 @@ private struct Leftover: Decodable {
 
 /// Where and under what name a job would be saved, and what stands in its way.
 private struct PlannedOutput {
+    // Folder the output goes in.
     let folder: URL
+    // Extension for the output.
     let fileExtension: String
+    // Name without extension that would be used by default.
     let defaultStem: String
+    // The result of the naming rules.
     let plan: OutputNamePlan
+    // Whether this output replaces an existing file.
     let replaces: Bool
 }
 
 /// Keeps an immutable snapshot of a job’s arguments and destination reservation.
 private struct QueuedRemux: Identifiable {
+    // Identity for SwiftUI lists.
     let id = UUID()
+    // Input file.
     let source: URL
+    // Folder of the reserved destination.
     let folder: URL
+    // Key of the reserved output path so two jobs never claim the same file.
     let destinationKey: String
+    // Whether the source goes to the Trash afterwards.
     let trashesSourceAfterExport: Bool
+    // Text summarising the chosen options for the row.
     let settingsSummary: String
+    // The frozen worker arguments.
     var arguments: [String]
     /// How many details the person agreed this job may leave out.
     var agreedCount = 0
@@ -1467,14 +2076,18 @@ private struct QueuedRemux: Identifiable {
     /// The name the job was queued with, and the one typed for it, if any.
     var outputName = ""
     var typedName: String? = nil
+    // File name shown in the queue.
     var name: String { source.lastPathComponent }
 }
 
 /// A job that stopped after its copy because a detail was not on the agreed list. Nothing was saved. The person
 /// can look at the details and run it again without them (D-113).
 private struct StoppedReview: Identifiable {
+    // Identity for SwiftUI.
     let id = UUID()
+    // The job that stopped.
     let job: QueuedRemux
+    // The details that were not on the agreed list.
     let items: [LossItem]
 }
 
@@ -1482,7 +2095,9 @@ private struct StoppedReview: Identifiable {
 private struct QueueRunProgress {
     /// Includes waiting jobs in the overall fraction only for an explicit queue run.
     let includesWaitingJobs: Bool
+    // Number of jobs finished.
     var completed = 0
+    // Progress (0 to 1) of the running job.
     var currentFraction = 0.0
     /// The input sizes of the jobs that finished in this run, so the overall bar can weight them (#404).
     var finishedSizes: [Double] = []
@@ -1492,34 +2107,47 @@ private struct QueueRunProgress {
 private struct MetadataDocument: Decodable, Identifiable {
     struct Choice: Decodable, Identifiable {
         let id: String
+        // Field caption.
         let label: String
     }
 
     struct Field: Decodable, Identifiable {
         let id: String
         let label: String
+        // Current value as text.
         let value: String
+        // True when the field is edited in a multi-line box (for example a description).
         let multiline: Bool
+        // Fixed choices for a pick-list field; nil for free text.
         let choices: [Choice]?
     }
 
+    /// One editable property of a track, such as a language or a flag.
     struct TrackOption: Decodable, Identifiable {
         let id: String
         let label: String
+        // Kind of editor to show for this option.
         let kind: String
         let value: String
     }
 
+    /// One track of the file, with its editable name and options.
     struct Track: Decodable, Identifiable {
         let id: String
         let label: String
+        // Track name as stored in the file.
         let title: String
+        // Codec description.
         let codec: String
+        // "video", "audio", "subtitle" and so on.
         let mediaKind: String
+        // False when the container or file does not allow this track to be changed.
         let editable: Bool
+        // The track's editable properties.
         let options: [TrackOption]
     }
 
+    // Identifiable: the file revision identifies the document, so a new revision is a new document.
     var id: [UInt64] { revision }
     /// Identifies the inspected source so a stale draft cannot replace a different file.
     let revision: [UInt64]
@@ -1529,18 +2157,27 @@ private struct MetadataDocument: Decodable, Identifiable {
     let readOnlyReason: String?
     /// True when the loaded record holds TheTVDB data, so the credit TheTVDB asks for is shown with its link (D-212).
     let tvdbCredit: Bool?
+    // Kind of file, as the worker names it.
     let kind: String
+    // The editable tag fields.
     let fields: [Field]
+    // The file's tracks.
     let tracks: [Track]
 }
 
 /// Sends only the changed metadata and the confirmed publication choice to the worker.
 private struct MetadataEdits: Encodable {
+    // Revision of the source the edits were made against, so the worker can refuse stale edits.
     let revision: [UInt64]
+    // Changed tag fields only, by field id.
     let fields: [String: String]
+    // Changed track names by track id.
     let tracks: [String: String]
+    // Changed track properties: track id to option id to new value.
     let trackProperties: [String: [String: String]]
+    // Where to save a copy, or nil to edit in place.
     let destination: String?
+    // True only when the person confirmed replacing the original.
     let replaceOriginal: Bool
 }
 
@@ -1548,102 +2185,153 @@ private struct MetadataEdits: Encodable {
 private struct JobStatistics: Decodable {
     /// Labels the current worker phase independently from its progress fraction.
     let phase: String
+    // Raw FFmpeg progress key/value pairs such as "speed" or "total_size".
     let fields: [String: String]
 
     /// Interprets FFmpeg’s speed as a multiple of real-time playback.
     var speed: Double? {
+        // FFmpeg writes speed like "2.5x"; anything else (including "N/A") gives nil.
         guard let value = fields["speed"], value.hasSuffix("x") else { return nil }
+        // Drop the trailing "x" and parse the number.
         return Double(value.dropLast())
     }
     /// Reads the staged mux byte count when FFmpeg reports it.
     var outputBytes: Int64? { fields["total_size"].flatMap(Int64.init) }
     /// Converts FFmpeg’s reported timestamp from microseconds to seconds.
     var mediaSeconds: Int? {
+        // out_time_us is microseconds of output written so far; integer division by 1,000,000 gives whole seconds.
         fields["out_time_us"].flatMap(Int.init).map { $0 / 1_000_000 }
     }
 }
 
 /// Which whole-file measurements the Properties tab makes. Remembered between launches.
 private struct AnalysisChoices: Equatable {
+    // Whole-file scan: on by default.
     var scan = true
+    // Loudness measurement: off until chosen because it reads the whole audio.
     var loudness = false
+    // Picture measurement: off until chosen.
     var picture = false
 
+    /// The ticked measurements as a comma-separated list for the worker, for example "scan,loudness".
     var stages: String {
+        // Pair each flag with its worker name, keep ticked ones, take the names.
         [(scan, "scan"), (loudness, "loudness"), (picture, "picture")].filter { $0.0 }.map { $0.1 }
+            // Join into one argument.
             .joined(separator: ",")
     }
 
+    /// Reads the remembered choices from UserDefaults; the scan defaults to on when never written.
     static var saved: AnalysisChoices {
+        // The app's preferences.
         let store = UserDefaults.standard
+        // object(forKey:) distinguishes "never written" (nil, so true) from an explicit false.
         return AnalysisChoices(scan: store.object(forKey: "propertiesScan") as? Bool ?? true,
                                loudness: store.bool(forKey: "propertiesLoudness"),
                                picture: store.bool(forKey: "propertiesPicture"))
     }
 
+    /// Writes the three choices to UserDefaults so they are remembered between launches.
     func save() {
+        // Save the scan choice.
         UserDefaults.standard.set(scan, forKey: "propertiesScan")
+        // Save the loudness choice.
         UserDefaults.standard.set(loudness, forKey: "propertiesLoudness")
+        // Save the picture choice.
         UserDefaults.standard.set(picture, forKey: "propertiesPicture")
     }
 }
 
 /// Identifies the destination for file selection and drag-and-drop.
 private enum WorkflowTab: String {
+    // One case per tab of the main window; the raw string is stored as the last tab used.
     case remuxing, joining, queue, properties, metadata
 }
 
 /// Choices kept between launches.
 private enum SavedChoices {
+    // Key: the tab shown last.
     static let tab = "lastTab"
+    // Key: the chosen output folder.
     static let outputFolder = "outputFolder"
+    // Key: save beside the source instead.
     static let useSourceFolder = "useSourceFolder"
+    // Key: container chosen for joins.
     static let joinFormat = "joinFormat"
+    // Key: folder for joined files.
     static let joinFolder = "joinFolder"
+    // Key: whether join start/end are in time or frames.
     static let joinUnit = "joinUnit"
 
+    // The shared preferences store.
     static var store: UserDefaults { .standard }
 
+    /// The tab to open first; falls back to Remuxing when nothing valid is stored.
     static var lastTab: WorkflowTab {
+        // string(forKey:) then the failable init of WorkflowTab: an unknown or missing word gives nil, and ?? supplies the default.
         store.string(forKey: tab).flatMap(WorkflowTab.init) ?? .remuxing
     }
 
     /// A folder that has since been removed or unmounted is not restored.
     static var folder: URL? {
+        // No stored path, or the folder no longer exists: nothing to restore.
         guard let path = store.string(forKey: outputFolder), folderExists(path) else { return nil }
+        // isDirectory: true avoids a file-system check and marks it as a folder.
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 
+    /// True only for a path that exists and is a folder (not a file).
     static func folderExists(_ path: String) -> Bool {
+        // Objective-C boolean that fileExists fills in.
         var isFolder: ObjCBool = false
+        // Exists AND is a directory.
         return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
     }
 
+    /// The stored string for `key` if it is one of `allowed`, otherwise the first allowed value.
     static func choice(_ key: String, from allowed: [String]) -> String {
+        // Accept only a known value, so a stale or edited preference cannot reach the worker.
         store.string(forKey: key).flatMap { allowed.contains($0) ? $0 : nil } ?? allowed[0]
     }
 }
 
 /// Decides from the worker's arguments whether it may look up a catalog.
 private enum CatalogNeed {
+    /// Looks at the worker's command line and says whether this run may look up a catalog online, which decides whether the catalog password prompt may be needed. `--batch` is skipped first.
     static func applies(to arguments: [String]) -> Bool {
+        // Strip a leading --batch so the real mode flag comes first.
         let request = arguments.first == "--batch" ? Array(arguments.dropFirst()) : arguments
+        // The first remaining word says what kind of run it is.
         switch request.first {
+        // A metadata run always may look up.
         case "--metadata":
+            // Yes.
             return true
+        // A remux job: needs a lookup only if both packaging and lookup are on.
         case "--job":
+            // The job travels as one JSON argument after the flag.
             guard let json = request.dropFirst().first?.data(using: .utf8),
+                  // Parse it to a dictionary; any failure means no lookup.
                   let job = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else { return false }
+            // Both flags must be exactly true.
             return job["package"] as? Bool == true && job["lookup"] as? Bool == true
+        // A join looks up a catalog only when the person switched that on (D-218).
         case "--join":
             // A join looks a catalog up only when the person switched that on for it (D-218).
+            // Same JSON argument as above.
             guard let json = request.dropFirst().first?.data(using: .utf8),
+                  // Parse it; a failure means no lookup.
                   let job = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else { return false }
+            // The lookup flag alone decides.
             return job["lookup"] as? Bool == true
+        // Any other first word.
         case let first?:
             // A bare file path opens the Advanced workflow, which offers lookups.
+            // A path (not a flag) opens Advanced, which offers lookups.
             return !first.hasPrefix("--")
+        // No arguments at all.
         case nil:
+            // Nothing to look up.
             return false
         }
     }
@@ -1653,27 +2341,41 @@ private enum CatalogNeed {
 /// the window, when the folder changes and then every half minute, so a slow or disconnected network folder cannot
 /// stall a redraw (#68).
 private struct FreeSpaceLabel: View {
+    // Folder whose free space is shown; nil shows nothing.
     let folder: URL?
+    // Latest text such as "412 GB free"; nil until the first read.
     @State private var text: String?
 
+    /// Shows the free space text, refreshed in the background.
     var body: some View {
+        // Group lets the optional text appear or disappear without a layout container.
         Group {
+            // Show small grey text only once a reading exists.
             if let text { Text("· " + text).font(.caption).foregroundStyle(.secondary).fixedSize() }
         }
+        // Runs when the view appears and restarts whenever the folder changes; SwiftUI cancels it when the view goes away.
         .task(id: folder) {
+            // Hide the old value while the new folder is read.
             text = nil
+            // Repeat until cancelled.
             while !Task.isCancelled {
+                // Path to read, nil when no folder.
                 let path = folder?.path
+                // Read on a background thread at low priority so a slow or disconnected network folder cannot freeze the window (#68).
                 text = await Task.detached(priority: .utility) { Self.read(path) }.value
+                // Wait 30 seconds (the value is in nanoseconds) before the next reading.
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
             }
         }
     }
 
+    /// Reads the file system's free byte count for `path` and formats it; nil on any failure. `nonisolated` lets it run off the main actor.
     private nonisolated static func read(_ path: String?) -> String? {
+        // Needs a path and a readable file-system report (systemFreeSize), otherwise nil.
         guard let path,
               let bytes = (try? FileManager.default.attributesOfFileSystem(forPath: path))?[.systemFreeSize]
                 as? NSNumber else { return nil }
+        // Human-readable size followed by "free".
         return ByteCountFormatter.string(fromByteCount: bytes.int64Value, countStyle: .file) + " free"
     }
 }
@@ -1681,11 +2383,15 @@ private struct FreeSpaceLabel: View {
 /// Coordinates the native queues, file selection, worker processes and results on the main actor.
 @MainActor
 final class Workflow: ObservableObject {
+    // The single shared coordinator used by every window and by app-level code.
     static let shared = Workflow()
 
+    // The visible tab; starts at the remembered tab.
     @Published fileprivate var tab = SavedChoices.lastTab {
         didSet {
+            // Remember the tab for the next launch.
             SavedChoices.store.set(tab.rawValue, forKey: SavedChoices.tab)
+            // A file waiting for Properties or Metadata can now be shown.
             showPendingFile()
         }
     }
@@ -1695,74 +2401,116 @@ final class Workflow: ObservableObject {
     // The chapter editor, and the chapters edited for a remux (by source file), written into its new output.
     @Published fileprivate var chapterTarget: ChapterTarget?
     @Published fileprivate var editedChapters: [URL: ChapterDocument] = [:]
+    // The file whose metadata is shown on the Metadata tab.
     @Published fileprivate var metadataSource: URL?
+    // Status line under the Metadata tab.
     @Published fileprivate var metadataStatus = ""
+    // The worker's snapshot of the file's metadata.
     @Published fileprivate var metadataDocument: MetadataDocument?
     // Keep the draft here so switching tabs does not discard unsaved edits.
     fileprivate var metadataDraft = MetadataDraft()
+    // The file shown on the Properties tab.
     @Published fileprivate var propertiesSource: URL?
     // The grouped Properties view (#349): the worker's model, the whole-file measurements put into it, and the person's choices.
     @Published fileprivate var propertiesBase: PropertiesModel?
+    // The model shown, which is the base with measurements merged in.
     @Published fileprivate var propertiesModel: PropertiesModel?
+    // Progress text while the worker reads the file.
     @Published fileprivate var propertiesProgress = ""
+    // Documents produced by whole-file scans.
     @Published fileprivate var scanDocuments: [PropScanDocument] = []
+    // How much detail the Properties tab shows; the didSet stores each change.
     @Published fileprivate var propertiesLevel = PropertiesSettings.level(in: UserDefaults.standard) {
+        // Persist the detail level.
         didSet { UserDefaults.standard.set(propertiesLevel.rawValue, forKey: PropertiesLevel.storageKey) }
     }
+    // Display mode of the Properties tab; persisted the same way.
     @Published fileprivate var propertiesMode = PropertiesSettings.mode(in: UserDefaults.standard) {
+        // Persist the mode.
         didSet { UserDefaults.standard.set(propertiesMode.rawValue, forKey: PropertiesMode.storageKey) }
     }
+    // Text typed in the Properties search box.
     @Published fileprivate var propertiesSearch = ""
+    // Which categories are shown (all by default).
     @Published fileprivate var propertiesShow = PropertiesShow.all
+    // Whether to show where each value came from; persisted.
     @Published fileprivate var propertiesShowSources = UserDefaults.standard.bool(forKey: PropertiesSettings.sourcesKey) {
+        // Persist.
         didSet { UserDefaults.standard.set(propertiesShowSources, forKey: PropertiesSettings.sourcesKey) }
     }
+    // Whether the sidebar is visible; stored inverted as "hidden".
     @Published fileprivate var propertiesSidebarShown = !UserDefaults.standard.bool(forKey: PropertiesSettings.sidebarHiddenKey) {
+        // Persist the inverted value, so the default (never written) means shown.
         didSet { UserDefaults.standard.set(!propertiesSidebarShown, forKey: PropertiesSettings.sidebarHiddenKey) }
     }
+    // Counter that identifies the latest Properties read so a late result from an older read can be ignored.
     private var propertiesRun = 0
+    // The running Properties worker.
     private var propertiesProcess: Process?
     // Models of the files shown before, so that switching back is instant while the file is unchanged.
     private var propertiesKept: [URL: (stamp: String, model: PropertiesModel)] = [:]
+    // Status text.
     @Published fileprivate var propertiesStatus = ""
+    // True while a Properties read runs; the didSet updates the keep-awake hold.
     @Published private(set) fileprivate var readingProperties = false { didSet { refreshAwake() } }
+    // Sections of the whole-file measurements already received.
     @Published fileprivate var analysisSections: [String] = []
+    // Status text of the measurements.
     @Published fileprivate var analysisStatus = ""
+    // The running measurement worker; the didSet updates keep-awake.
     private var analysisProcess: Process? { didSet { refreshAwake() } }
+    // Counter used to ignore results of an older measurement.
     private var analysisRun = 0
+    // Identifies the last measurement request (file and choices). Reason not recorded in detail; see analyseProperties.
     private var analysisKey = ""
+    // Set when a measurement has finished. Reason not recorded in detail; see analyseProperties.
     private var analysisFinished = false
+    // The measurement tick boxes; each change is saved and restarts the measurement for the shown file.
     @Published fileprivate var analysisChoices = AnalysisChoices.saved {
         didSet {
+            // Remember the choices.
             analysisChoices.save()
+            // Re-run the measurements for the file on show.
             if let source = propertiesSource { analyseProperties(source) }
         }
     }
+    // Container for joins; only the three allowed values are accepted from stored preferences.
     @Published fileprivate var joinFormat = SavedChoices.choice(SavedChoices.joinFormat, from: ["mkv", "mp4", "mov"]) {
         didSet {
+            // Remember the format.
             SavedChoices.store.set(joinFormat, forKey: SavedChoices.joinFormat)
+            // The old start notes no longer apply to the new format.
             joinStartNotes = [:]
         }
     }
     // What the last comparison said about where each clip's chosen start falls.
     @Published fileprivate var joinStartNotes: [UUID: String] = [:]
+    // The clips to join, in order.
     @Published fileprivate var joinList: [JoinClip] = [] {
         didSet {
+            // Any change to the list invalidates the start notes.
             joinStartNotes = [:]
+            // An empty list forgets the name the person typed.
             if joinList.isEmpty { joinTypedName = nil }
         }
     }
+    // Just the file URLs of the clips.
     fileprivate var joinSources: [URL] { joinList.map(\.url) }
+    // The clip highlighted in the list.
     @Published fileprivate var joinSelection: UUID?
     // The clip open in the trim player.
     @Published fileprivate var trimming: TrimTarget?
+    // Start and End typed for each clip.
     @Published fileprivate var joinRanges: [UUID: ClipRange] = [:] {
+        // Only a real change clears the start notes.
         didSet { if joinRanges != oldValue { joinStartNotes = [:] } }
     }
     // An optional section for each file of the Remux list (D-154), and the file open in the trim player.
     @Published fileprivate var remuxRanges: [URL: ClipRange] = [:]
     @Published fileprivate var trimmingRemux: RemuxTrimTarget?
+    // Whether Start and End are in time or frames.
     @Published fileprivate var joinUnit = SavedChoices.choice(SavedChoices.joinUnit, from: ["time", "frames"]) {
+        // Persist the unit.
         didSet { SavedChoices.store.set(joinUnit, forKey: SavedChoices.joinUnit) }
     }
     // The tracks the user chose to treat as Auro-3D: for each clip, the track number and what the track was
@@ -1774,35 +2522,46 @@ final class Workflow: ObservableObject {
     // What examining each file's sound for Auro-3D found, for both Joining and Remuxing: a state for each track
     // that could carry it. A file in auroUnchecked could not be examined at all.
     @Published fileprivate var auroDetection: [URL: [Int: String]] = [:]
+    // Files that could not be examined for Auro-3D at all.
     @Published fileprivate var auroUnchecked: Set<URL> = []
+    // Files waiting their turn to be examined.
     @Published fileprivate var auroPending: [URL] = []
     // The file being examined now, and its worker. One file is examined at a time.
     @Published fileprivate var auroExamining: URL?
+    // The Auro examination worker, kept so it can be stopped.
     private var auroWorker: Process?
+    // Result of the last join.
     @Published fileprivate var joinedFile: URL?
     // The name typed for the joined file, or nil for the default; and the name of the join now running.
     @Published fileprivate var joinTypedName: String? = nil
     @Published fileprivate var joiningName: String? = nil
+    // Reserved output path of the running join.
     private var joinReservation: String?
     // The join said that an exact start failed.
     private var joinWarned = false
     // Something to know about the current join that needs no approval.
     @Published fileprivate var joinInformation: [String] = []
     // Where joined files are saved. Nil means beside the first clip.
+    // Folder for joined files; restored only if it still exists.
     @Published fileprivate var joinFolder = UserDefaults.standard.string(forKey: SavedChoices.joinFolder)
         .flatMap { SavedChoices.folderExists($0) ? URL(fileURLWithPath: $0, isDirectory: true) : nil } {
+        // Persist the path (nil clears it).
         didSet { SavedChoices.store.set(joinFolder?.path, forKey: SavedChoices.joinFolder) }
     }
+    // True while a join runs; its didSet updates the keep-awake hold (refreshAwake) and shows any waiting file when it ends.
     @Published fileprivate var joining = false {
         didSet {
             refreshAwake()
+            // When the join ends, show any file that was waiting.
             if !joining { showPendingFileSoon() }
         }
     }
 
+    // True while a remux queue runs; its didSet updates the keep-awake hold (refreshAwake) and shows any waiting file when it ends.
     @Published private(set) var running = false {
         didSet {
             refreshAwake()
+            // When the queue ends, show any waiting file.
             if !running { showPendingFileSoon() }
         }
     }
@@ -1813,19 +2572,27 @@ final class Workflow: ObservableObject {
     // flag set for ever.
     private var powerOffAsked: Date?
     fileprivate var powerOffRequested: Bool { powerOffAsked.map { Date().timeIntervalSince($0) < 30 } ?? false }
+    // Observer of the system's logout/restart/shut down notifications.
     private var powerObserver: NSObjectProtocol?
     // What to do when this run of the queue finishes, instead of the setting; nil follows the setting.
     @Published fileprivate var finishOverride: CompletionChoice?
+    // True while a stop is in progress.
     @Published private(set) fileprivate var stopping = false
+    // Set when the person pressed Stop.
     private var stopRequested = false
+    // The worker that Stop will end.
     private var stoppableWorker: Process?
     // Whether the last stoppable worker ended because it was asked to, not because it finished or failed.
     private var lastRunStopped = false
+    // True while files are being inspected; its didSet updates the keep-awake hold (refreshAwake) first.
     @Published private(set) var inspecting = false {
         didSet {
             refreshAwake()
+            // Only act when inspecting has just finished.
             guard !inspecting else { return }
+            // Show any file that was waiting.
             showPendingFileSoon()
+            // Add files that were opened from Finder during the inspection.
             if !openedWhileBusy.isEmpty { Task { addOpenedFiles() } }
         }
     }
@@ -1834,40 +2601,58 @@ final class Workflow: ObservableObject {
     /// Why the app cannot move itself now (D-140), in words that follow "and", or nil. Moving means quitting and opening
     /// again, so nothing may be running, waiting or listed that would be lost.
     fileprivate var installMoveBlocker: String? {
+        // A job is running.
         if running || joining { return "a job is running" }
+        // Files are still being read.
         if inspecting || loadingDrop || readingProperties || !openedWhileBusy.isEmpty
             || analysisProcess?.isRunning == true || auroWorker?.isRunning == true {
             return "files are still being read"
         }
+        // Files are listed or queued.
         if !sources.isEmpty || !joinList.isEmpty || !pendingJobs.isEmpty || activeJob != nil || !stoppedReviews.isEmpty
             || !heldLookups.isEmpty {
             return "files are listed or queued"
         }
+        // The chapter editor is open or has unsaved chapters.
         if chapterTarget != nil || !editedChapters.isEmpty || ChapterEditorModel.unsavedWork.dirty
             || ChapterEditorModel.unsavedWork.saving != nil {
             return "the chapter editor is open or has chapters waiting"
         }
+        // A file window is open.
         if trimming != nil || editor != nil { return "a window for a file is open" }
+        // Metadata edits are unsaved.
         if metadataDraft.editing || metadataDraft.hasEdits { return "metadata changes are not saved" }
+        // Nothing blocks the move.
         return nil
     }
     // Files already shown on Properties, newest first, for switching between them.
     @Published private(set) fileprivate var propertiesHistory: [URL] = []
+    // True while a drag hovers over the window, so the drop zone can highlight.
     @Published var dropTargeted = false
+    // True while dropped files are being read.
     private var loadingDrop = false
+    // Set once the helper tools have been checked.
     private var toolsChecked = false
+    // Files whose inspection failed.
     @Published private(set) var inspectionFailures: [URL] = []
+    // The status line at the bottom of the window.
     @Published private(set) var status = "Add video or audio files to begin."
     // The Run Log in memory is bounded, whoever adds to it; the worker's own log file has every line.
+    // The Run Log text (bounded in memory).
     @Published private(set) var transcript = "" {
+        // If the log grew past its limit, replace it with the shortened version.
         didSet { if transcript.utf8.count > BoundedLog.limit { transcript = BoundedLog.shortened(transcript) } }
     }
 
+    /// Appends text to the Run Log; the didSet on `transcript` then enforces the size limit.
     fileprivate func appendToTranscript(_ text: String) { transcript.append(text) }
+    // Whether the Run Log scrolls to follow new lines.
     @Published var followLog = true
+    // Files in the Remux list.
     @Published private(set) var sources: [URL] = []
     // Waiting jobs keep their prepared destinations and settings even when defaults change.
     @Published private(set) fileprivate var pendingJobs: [QueuedRemux] = []
+    // The job running now.
     @Published private(set) fileprivate var activeJob: QueuedRemux?
     /// Jobs that stopped for a detail that was not on the agreed list, waiting for a person to look (D-113).
     @Published private(set) fileprivate var stoppedReviews: [StoppedReview] = []
@@ -1877,28 +2662,43 @@ final class Workflow: ObservableObject {
     private var catalogSkipAll = false
     /// Files whose cosmetic details the setting agreed to, for the jobs about to be made.
     private var agreedBySetting: Set<URL> = []
+    // Latest FFmpeg figures for the running job.
     @Published private(set) fileprivate var jobStatistics: JobStatistics?
+    // When the running job started, from a monotonic clock.
     @Published private(set) fileprivate var jobStartedAt: ContinuousClock.Instant?
+    // Progress of the running job from 0 to 1.
     @Published private(set) fileprivate var jobFraction = 0.0
+    // One-line summary of the last queue run.
     @Published private(set) fileprivate var queueResult = ""
     /// Jobs that have left the queue with their result; kept until the person presses Clear Finished (#404).
     @Published private(set) fileprivate var finishedJobs: [FinishedJob] = []
     /// Input sizes already looked up, so every progress update does not ask the disk again.
     private var sourceSizes: [URL: Double] = [:]
+    // Progress of the whole run.
     private var queueProgress: QueueRunProgress?
     // Reservations prevent two prepared jobs from claiming the same output path.
     private var reservedDestinations: Set<String> = []
+    // Inspection result for each listed file.
     @Published private(set) fileprivate var inspections: [URL: QueueInspection] = [:]
+    // Overall progress from 0 to 1.
     @Published private(set) var progressValue = 0.0
+    // Chosen output folder; persisted when changed.
     @Published private(set) var outputFolder = SavedChoices.folder {
+        // Persist the path.
         didSet { SavedChoices.store.set(outputFolder?.path, forKey: SavedChoices.outputFolder) }
     }
+    // Save beside the source; persisted on change.
     @Published var useSourceFolder = UserDefaults.standard.bool(forKey: SavedChoices.useSourceFolder) {
+        // Persist the flag.
         didSet { SavedChoices.store.set(useSourceFolder, forKey: SavedChoices.useSourceFolder) }
     }
+    // Output folders used by the last run.
     @Published private(set) var lastOutputFolders: [URL] = []
+    // Batch defaults for new files.
     @Published fileprivate var options = QueueOptions()
+    // Per-file option overrides.
     @Published fileprivate var overrides: [URL: QueueOptions] = [:]
+    // Per-file ALAC donor choices.
     @Published fileprivate var alacOverrides: [URL: [String: Int]] = [:]
     // The install offer could not be put at launch because the app was busy: said in a bar until chosen or dismissed.
     @Published var pendingInstallOffer = false
@@ -1906,11 +2706,14 @@ final class Workflow: ObservableObject {
     @Published fileprivate var estimator: ProgressEstimator?
     // Working folders of interrupted jobs that the worker found and did not clear, waiting to be offered.
     fileprivate var leftovers: [Leftover] = []
+    // True while the leftover-folder question is open, so it is not asked twice.
     private var presentingLeftovers = false
     // The names typed for files in the list, without extensions. A file without one gets its default name.
     @Published fileprivate var customNames: [URL: String] = [:]
 
+    // The per-file options editor that is open, if any.
     @Published fileprivate var editor: QueueEditorSelection?
+    // Working copy of options being edited in the editor, applied on confirmation.
     @Published fileprivate var draft = QueueOptions()
 
     var mediaTypes: Set<String> {
