@@ -14,3 +14,4 @@
 **Supersedes:** nothing.
 
 **Issue:** [#380](https://github.com/MeedyaSuite/MacRemuxHelper/issues/380)
+**Superseded in part by:** [D-223](223-the-shared-work-branch-is-called-wip-and-is-protected-from-deletion-and-force-pushes-but-takes-direct-pushes.md) (the branch is called `wip`, not `work`, and is protected).

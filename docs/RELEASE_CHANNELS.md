@@ -29,4 +29,4 @@ A full release does not make the repository public; that, and deleting releases 
 
 ## Work branches
 
-Besides main, alpha, beta and release-candidate there is one long-lived work branch, `work`; helper branches are short-lived and deleted with their worktrees as soon as they are merged (D-222, #380). List branches and worktrees at the start of every session and before every build.
+Besides main, alpha, beta and release-candidate there is one long-lived work branch, `wip`; helper branches are short-lived and deleted with their worktrees as soon as they are merged (D-222, D-223, #380, #381). List branches and worktrees at the start of every session and before every build.
