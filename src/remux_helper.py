@@ -13262,17 +13262,17 @@ def embed_mkv_captions(partial, tracks, stage, formats, report, keep_details=Non
             continue
         # Extract the track's cues as SRT text.
         cues = subtitle_cues(partial, track['index'])
-        # Skip empty tracks.
+        # Skip tracks with only blank text: an empty track has no cues, so it would make a caption service with nothing in it.
         if cues.strip():
             # The SRT file name inside the working folder.
             srt = stage / f'embedded-{track["index"]}.srt'
             # Write the cues as UTF-8.
             srt.write_text(cues, encoding='utf-8')
-            # Remember the pair.
+            # Keep the (track, SRT file) pair so the caption encoder gets files in track order and the report below can name each track.
             inputs.append((track, srt))
     # With no usable track there is nothing to embed.
     if not inputs:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: no text track had any cues to embed.
         raise ValueError('No nonempty text subtitle track is available for embedded CEA.')
     # CEA-708 allows up to 6 services here; CEA-608 only 2 channels per field set used.
     limit = 6 if 708 in formats else 2
@@ -13293,7 +13293,7 @@ def embed_mkv_captions(partial, tracks, stage, formats, report, keep_details=Non
     original_picture, _, existing = inspect(ffprobe, partial, index, codec, config)
     # Existing captions would be duplicated or lost, so stop.
     if existing:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: existing captions are left alone, so the user is told to remux without adding more.
         raise ValueError('The full video scan found existing embedded CEA. Remux without adding captions to preserve it.')
     # Four working file names inside the stage folder, unpacked into four variables by a generator expression.
     split, captioned, reference, final = (stage / name for name in
@@ -13319,7 +13319,7 @@ def embed_mkv_captions(partial, tracks, stage, formats, report, keep_details=Non
     embedded_captions.encode(launcher, split, [srt for _, srt in inputs], captioned, reference, codec, rate, formats, config)
     # The decoder configuration must be unchanged after insertion.
     if video_extradata(captioned, 0) != config:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: a changed decoder configuration could stop players decoding the video.
         raise ValueError('Caption insertion changed the video decoder configuration.')
     # Tell the user verification is running.
     report('Verifying the caption services, timestamps and copied video data…')
@@ -13327,7 +13327,7 @@ def embed_mkv_captions(partial, tracks, stage, formats, report, keep_details=Non
     coded_picture, coded_timing, coded_caption = inspect(ffprobe, captioned, 0, codec, config)
     # The picture data and packet timing must equal the original.
     if coded_picture != original_picture:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: copied video must stay byte-identical and keep its timing.
         raise ValueError('Caption insertion changed original video data or packet timing.')
     # The set of caption services expected: (708, service number) for each track, if 708 was chosen.
     expected = {(708, service) for service in range(1, len(inputs) + 1)} if 708 in formats else set()
@@ -13344,7 +13344,7 @@ def embed_mkv_captions(partial, tracks, stage, formats, report, keep_details=Non
                '-map_metadata', '0', '-map_chapters', '0', '-c', 'copy', '-avoid_negative_ts', 'disabled']
     # Go through every original stream.
     for track in before['streams']:
-        # The stream's index.
+        # The stream's index in the file, used to build the ffmpeg -map and -disposition arguments for it.
         number = track['index']
         # Map the captioned video for the video track, and the original stream for all others, with its per-stream metadata.
         command.extend(('-map', '1:v:0' if number == index else f'0:{number}',
@@ -13368,24 +13368,24 @@ def embed_mkv_captions(partial, tracks, stage, formats, report, keep_details=Non
     verify_metadata(before, after)
     # Matroska video signals such as HDR colour and stereo flags must match.
     if stereo_video.mkv_video_signals(partial) != stereo_video.mkv_video_signals(final):
-        # Plain message.
+        # Stop with a plain-English error shown to the user: HDR colour and stereo flags written by Matroska must survive the copy.
         raise ValueError('Matroska video metadata changed during caption insertion.')
     # The decoder configuration must still be the same.
     if video_extradata(final, index) != config:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: the final file must keep the same decoder configuration.
         raise ValueError('The final MKV changed the video decoder configuration.')
     # Re-scan the final file's video.
     final_picture, final_timing, _ = inspect(ffprobe, final, index, codec, config)
     # Picture data and caption timing must equal the verified values.
     if final_picture != original_picture or final_timing != coded_timing:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: the final copy must still match the verified picture data and caption timing.
         raise ValueError('The final MKV changed picture data or embedded caption timing.')
     # SHA-256 hashes of every packet of every track in both files.
     original_hash, final_hash = packet_hashes(partial), packet_hashes(final)
     # Compare all tracks except the video, which legitimately changed.
     if ({key: val for key, val in original_hash.items() if key != index}
             != {key: val for key, val in final_hash.items() if key != index}):
-        # Plain message.
+        # Stop with a plain-English error shown to the user: only the video track may differ, every other track must be bit-identical.
         raise ValueError('The final MKV changed a non-video track’s packets.')
     # Pair up original and written streams.
     for original, written in zip(before['streams'], after['streams']):
@@ -13433,7 +13433,7 @@ def stream_packet_digest(path, index):
                 if 'data_hash' in fields:
                     # The hash looks like "SHA256:abcd..."; take the part after the colon, turn the hex into bytes and feed it to the running hash.
                     digest.update(bytes.fromhex(fields['data_hash'].split(':', 1)[1]))
-                    # Count the packet.
+                    # NOTE: count is never read after this loop, so this line has no effect on the result.
                     count += 1
             # Wait for ffprobe to finish (walrus operator keeps the status); a non-zero status is a failure.
             if status := process.wait():
@@ -13465,11 +13465,11 @@ def packet_times(path, index):
 # Compares two sets of packet timings and says whether every presentation time agrees, even when their time bases differ.
 # Input: first and second, each a (time base, packets) pair from packet_times. Output: True or False. No side effects.
 def same_presentation_times(first, second):
-    # Unpack each pair.
+    # Unpack each (time base, packets) pair into four names so the two files can be compared packet by packet.
     (base_a, packets_a), (base_b, packets_b) = first, second
     # Different packet counts cannot match.
     if len(packets_a) != len(packets_b):
-        # Not equal.
+        # Return False: a different number of packets means the two streams cannot have the same presentation times.
         return False
     # Allow one tick of the coarser time base plus a microsecond, because rounding to different time bases cannot be exact.
     tolerance = max(base_a, base_b) + Fraction(1, 1_000_000)
@@ -13477,7 +13477,7 @@ def same_presentation_times(first, second):
     for (pts_a, *_), (pts_b, *_) in zip(packets_a, packets_b):
         # Missing times, or a difference over the tolerance (time = pts x time base, in seconds), means no match.
         if pts_a is None or pts_b is None or abs(pts_a * base_a - pts_b * base_b) > tolerance:
-            # Not equal.
+            # Return False: a packet is missing a time or its time differs by more than the allowed tolerance.
             return False
     # All packets agree.
     return True
@@ -13502,7 +13502,7 @@ def ensure_hdr_tools(needed, interactive):
     brew = find_tool('brew', brew_dirs)
     # Readable list of missing tool names for the dialogs.
     names = ' and '.join(missing)
-    # No Homebrew installed.
+    # Homebrew (the macOS package installer) was not found, so it has to be installed before the tools can be.
     if not brew:
         # Offer to install Homebrew first.
         choice = dialog('return button returned of (display dialog (item 1 of argv) '
@@ -13517,15 +13517,15 @@ def ensure_hdr_tools(needed, interactive):
         install_homebrew_in_terminal()
         # Look for brew again.
         brew = find_tool('brew', brew_dirs)
-        # Still not there.
+        # The installer was run but brew is still missing, for example because the user closed Terminal early.
         if not brew:
-            # Plain message.
+            # Stop with a plain-English error shown to the user: the Homebrew install did not finish.
             raise RuntimeError('Homebrew was not found after its installer ran.')
     # Ask for permission to install the tools themselves.
     choice = dialog('return button returned of (display dialog (item 1 of argv) '
                     'buttons {"Cancel", "Install Tools"} cancel button "Cancel")',
                     f'Dolby Vision generation needs {names}. Install with Homebrew?')
-    # Declined or cancelled.
+    # The user pressed Cancel (or closed the dialog), so no install is attempted; the caller carries on without the tools.
     if choice != 'Install Tools':
         # Return what was found.
         return found
@@ -13603,7 +13603,7 @@ def check_staged_stream(label, expected, found, expected_record):
             raise RuntimeError(f'The HDR {label} changed video property {field.replace("_", " ")}.')
     # Non-Dolby side data (mastering display, content light level) must be identical.
     if non_dovi_side_data_key(expected) != non_dovi_side_data_key(found):
-        # Plain message.
+        # Stop with a plain-English error shown to the user: HDR mastering or light-level data must not change when staging.
         raise RuntimeError(f'The HDR {label} changed video side data.')
     # The Dolby Vision record actually found.
     record = dovi_side_data(found)
@@ -13614,7 +13614,7 @@ def check_staged_stream(label, expected, found, expected_record):
                            f'expected {expected_record!r}.')
     # When both exist, each compared field must be equal.
     if record is not None and any(record.get(field) != expected_record.get(field) for field in DOVI_RECORD_FIELDS):
-        # Plain message.
+        # Stop with a plain-English error shown to the user, quoting the Dolby Vision settings found and expected.
         raise RuntimeError(f'The HDR {label} Dolby Vision configuration {record!r} does not match {expected_record!r}.')
 
 
@@ -13632,7 +13632,7 @@ def verify_converted_samples(split, converted, ops, rpus, ranks, length_size):
                                                hdr_metadata.iter_samples(converted, new_layout))):
         # One file ran out of samples first.
         if old is None or new is None:
-            # Plain message.
+            # Stop with a plain-English error shown to the user: the rewrite added or lost samples (video frames).
             raise RuntimeError('The converted HDR video has a different number of samples.')
         # Split each sample into its NAL units (the HEVC building blocks), using the length prefix size.
         old_nals, new_nals = hdr_metadata.split_nals(old, length_size), hdr_metadata.split_nals(new, length_size)
@@ -13652,21 +13652,21 @@ def verify_converted_samples(split, converted, ops, rpus, ranks, length_size):
                 wanted = [rpus[ranks[k]]]
             # When stripping Dolby Vision, nothing of this kind may remain.
             elif ops['strip_dolby_vision']:
-                # Empty list expected.
+                # Expect no Dolby Vision NAL units (the HEVC data units that carry it) in the new sample.
                 wanted = []
             # Otherwise this kind must be left untouched.
             else:
-                # Same as before.
+                # Expect exactly the Dolby Vision NAL units the old sample had.
                 wanted = before
             # The real result must equal what was wanted.
             if after != wanted:
-                # Plain message.
+                # Stop with a plain-English error shown to the user, naming the sample (counted from 1).
                 raise RuntimeError(f'Video sample {k + 1} has unexpected Dolby Vision data.')
         # HDR10+ payloads expected afterwards: none if stripping, else the same as before.
         wanted_plus = [] if ops['strip_hdr10plus'] else hdr_metadata.hdr10plus_payloads(old_nals)
         # Compare with what is really there.
         if hdr_metadata.hdr10plus_payloads(new_nals) != wanted_plus:
-            # Plain message.
+            # Stop with a plain-English error shown to the user, naming the sample (counted from 1).
             raise RuntimeError(f'Video sample {k + 1} has unexpected HDR10+ data.')
         # One more sample verified.
         count += 1
@@ -13688,7 +13688,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     index, track = stream['index'], stream['index'] + 1
     # Two files: the plain copy of the video, and the rewritten result.
     split, converted = folder / 'split.mp4', folder / 'converted.mp4'
-    # Path of ffmpeg.
+    # Path of the ffmpeg program, used below to copy the video into a plain file without re-encoding.
     ffmpeg = tool('ffmpeg')
     # Tell the user what is being done.
     report(f'Staging video track {track} for HDR changes ({hdr_metadata.describe_ops(ops, analysis)})…')
@@ -13700,7 +13700,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     staged = probe(split)['streams']
     # It must hold exactly one stream.
     if len(staged) != 1:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: the copy step should produce exactly one stream.
         raise RuntimeError(f'The HDR staging file for video track {track} has {len(staged)} streams.')
     # The Dolby Vision record the source had.
     source_record = dovi_side_data(stream)
@@ -13708,13 +13708,13 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     check_staged_stream(f'staging file for video track {track}', stream, staged[0], source_record)
     # The packet payloads must be byte-identical (compared by combined hash).
     if stream_packet_digest(source, index) != stream_packet_digest(split, 0):
-        # Plain message.
+        # Stop with a plain-English error shown to the user: the copy step must not change any video data.
         raise RuntimeError(f'The HDR staging file changed the packets of video track {track}.')
     # Packet timing of the source and the staging file.
     source_times, split_times = packet_times(source, index), packet_times(split, 0)
     # They must match.
     if not same_presentation_times(source_times, split_times):
-        # Plain message.
+        # Stop with a plain-English error shown to the user: the copy step must not change packet timing.
         raise RuntimeError(f'The HDR staging file changed the timing of video track {track}.')
     # Number of video packets.
     count = len(split_times[1])
@@ -13724,7 +13724,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     length_size = layout['length_size']
     # The sample table must agree with the packet count.
     if len(layout['sizes']) != count:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: the MP4 sample table (sizes of each frame) must list every packet.
         raise RuntimeError('The HDR staging file packet count does not match its sample table.')
     # Report 25 percent done.
     update(0.25)
@@ -13735,7 +13735,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     level = None
     # Only when generating Dolby Vision metadata.
     if ops['generate']:
-        # Path of dovi_tool.
+        # Path of dovi_tool, the program that builds the Dolby Vision RPU (per-frame metadata) data.
         dovi_tool = tools['dovi_tool']
         # try: level selection can fail on odd frame rates.
         try:
@@ -13760,7 +13760,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
             scenes = len(json.loads(plus_json.read_text(encoding='utf-8')).get('SceneInfo', []))
             # One scene per video frame is required.
             if scenes != count:
-                # Plain message.
+                # Stop with a plain-English error shown to the user: dovi_tool needs one HDR10+ scene per video frame.
                 raise RuntimeError(f'HDR10+ metadata frame count {scenes} does not match {count} video frames.')
             # Tell dovi_tool to use the HDR10+ JSON.
             command.extend(('--hdr10plus-json', str(plus_json)))
@@ -13781,7 +13781,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
             first = json.loads(run(dovi_tool, 'info', '-i', str(folder / 'rpu.bin'), '-f', '0'))
             # Profile 8 is what this app generates.
             if isinstance(first, dict) and first.get('dovi_profile') not in (None, 8):
-                # Plain message.
+                # Stop with a plain-English error shown to the user: this app only writes Dolby Vision profile 8.
                 raise RuntimeError(f'dovi_tool generated profile {first.get("dovi_profile")}, expected 8.')
         # Output was not JSON.
         except ValueError:
@@ -13794,9 +13794,9 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     if ops['generate']:
         # Generating: profile 8, the chosen level, compatibility id 1.
         record = hdr_metadata.dovi_record(8, level, 1)
-    # Stripping: none.
+    # Stripping Dolby Vision: the output will carry no Dolby Vision record.
     elif ops['strip_dolby_vision']:
-        # No record.
+        # Set the expected record to None, meaning no Dolby Vision record may be present.
         record = None
     # Otherwise keep the source's record as it was.
     else:
@@ -13813,24 +13813,24 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     # Applies the requested HDR edits to one sample and counts what was removed.
     # Input: k (sample number), sample (bytes). Output: the new sample bytes. Errors: RuntimeError when HDR10+ or Dolby Vision data turns up where it was not found during analysis. Side effect: adds to the totals dict.
     def transform(k, sample):
-        # Only when generating.
+        # Only when generating Dolby Vision: this is the only case that adds new data to each picture.
         if ops['generate']:
             # Split the sample into NAL units.
             nals = hdr_metadata.split_nals(sample, length_size)
             # Converting plain HDR10 must not meet HDR10+ data later in the stream.
             if ops['generate'] == 'hdr10' and hdr_metadata.hdr10plus_payloads(nals):
-                # Plain message.
+                # Stop with a plain-English error shown to the user: the analysis only saw HDR10+ in the first frames, so the plan would be wrong.
                 raise RuntimeError('HDR10+ metadata appears later in the stream. Use HDR10+ to Dolby Vision.')
             # Existing RPU data would be duplicated.
             if any(hdr_metadata.nal_type(nal) == hdr_metadata.RPU_NAL for nal in nals):
-                # Plain message.
+                # Stop with a plain-English error shown to the user: adding a second RPU would double up the Dolby Vision data.
                 raise RuntimeError('Dolby Vision RPU data appears after the sampled frames. Re-inspect the file.')
         # Apply the strip and insert operations, adding the generated RPU for this picture when generating.
         new, stats = hdr_metadata.transform_sample(sample, length_size, transform_ops,
                                                    rpus[ranks[k]] if ops['generate'] else None)
         # Add each count to the running totals.
         for key, value in stats.items():
-            # Accumulate.
+            # Add this sample's count to the running total used for the final report and checks.
             totals[key] += value
         # Return the rewritten sample.
         return new
@@ -13840,11 +13840,11 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         split, converted, transform, record, lambda value: update(0.40 + 0.40 * value))
     # Sample count must be unchanged.
     if written != count:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: the number of frames must not change.
         raise RuntimeError('The HDR rewrite changed the number of video samples.')
     # If HDR10+ removal was asked for, something must have been removed.
     if ops['strip_hdr10plus'] and not totals['hdr10plus_removed']:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: the user asked to remove HDR10+ but none was present.
         raise RuntimeError(f'No HDR10+ metadata was found in video track {track} to remove.')
     # Report 80 percent done.
     update(0.80)
@@ -13855,17 +13855,17 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     output = probe(converted)['streams']
     # It must hold exactly one stream.
     if len(output) != 1:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: the rewritten file should hold exactly one stream.
         raise RuntimeError(f'The converted HDR file for video track {track} has {len(output)} streams.')
     # Check properties and Dolby Vision record of the converted stream.
     check_staged_stream(f'converted file for video track {track}', staged[0], output[0], expected_record)
     # The packets read back must equal what was written (hash).
     if stream_packet_digest(converted, 0) != digest:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: the file read back differs from the data just written.
         raise RuntimeError(f'The converted HDR file for video track {track} does not match what was written.')
     # Packet times must be unchanged.
     if packet_times(converted, 0)[1] != split_times[1]:
-        # Plain message.
+        # Stop with a plain-English error shown to the user: packet timing must be unchanged by the rewrite.
         raise RuntimeError(f'The converted HDR file for video track {track} changed packet timing.')
     # Full sample-by-sample check of what changed.
     verify_converted_samples(split, converted, ops, rpus, ranks, length_size)
@@ -13886,7 +13886,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
 def embedded_caption_capability(path, movie):
     # No motion-video track means nothing to check.
     if not any(is_motion_video(stream) for stream in movie['streams']):
-        # Not applicable.
+        # Return None: audio-only files cannot hold embedded captions, so the question does not apply.
         return None
     # Check short windows so preparing a full-length file does not require
     # decoding it from start to finish. Captions can be intermittent.
@@ -13907,17 +13907,17 @@ def embedded_caption_capability(path, movie):
         result = subprocess.run(command, capture_output=True, text=True, timeout=20)
         # Non-zero exit: scan unavailable.
         if result.returncode:
-            # Report that.
+            # Return the status text 'cea-scan-unavailable' so the app can say the scan could not be completed.
             return 'cea-scan-unavailable'
         # Parse the JSON list of streams.
         streams = json.loads(result.stdout)['streams']
         # A flag of 1 means captions were found.
         if any(stream.get('closed_captions') == 1 for stream in streams):
-            # Report that.
+            # Return 'embedded-cea' so the app knows captions already live inside the video data.
             return 'embedded-cea'
         # The flag is present but zero everywhere: the scan worked and found none.
         if any('closed_captions' in stream for stream in streams):
-            # No captions.
+            # Return None: the scan ran and found no embedded captions.
             return None
     # Process error, timeout, bad JSON, or missing key.
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError):
@@ -13933,7 +13933,7 @@ def embedded_caption_capability(path, movie):
 # Says whether the MP4/MOV remux writes the chroma location back into the video's own setup data. Currently always False (see D-114), so a differing wrapper value counts as a loss.
 # Input: codec, own (the video's own statement). Output: False. No side effects.
 def chroma_written_back(codec, own):
-    # Not built yet.
+    # Always False until the MP4/MOV remux writes the chroma location (decision D-114).
     return False
 
 
@@ -13946,7 +13946,7 @@ def video_own_chroma(path, stream):
     form = {'hevc': ('hevc_mp4toannexb', 'hevc'), 'h264': ('h264_mp4toannexb', 'h264')}.get(stream.get('codec_name'))
     # Other codecs are not supported.
     if not form:
-        # No answer.
+        # Return None: no known way to read this codec's own chroma location, so no comparison is possible.
         return None
     # try: external programs can fail.
     try:
@@ -13962,7 +13962,7 @@ def video_own_chroma(path, stream):
     except (OSError, RuntimeError, subprocess.SubprocessError):
         # Log with traceback; this is a prediction aid, so it is not fatal.
         LOG.warning('The chroma location of the video itself could not be read.', exc_info=True)
-        # No answer.
+        # Return None so the caller treats the video's own value as unknown.
         return None
 
 
@@ -13975,11 +13975,11 @@ def video_own_chroma(path, stream):
 # Input: path, errors (dict mapping container name to its blocking reasons), for_join (True for a join). Output: dict of container name to a list of plain phrases; empty dict if the file cannot be probed. Side effects: runs ffprobe/ffmpeg, logs warnings.
 def predicted_inventory_loss(path, errors, for_join=False):
     try:
-        # Probe the source.
+        # Run ffprobe on the source to get its streams and tags.
         movie = probe(path)
     # Unreadable source: predict nothing.
     except (RuntimeError, ValueError, OSError):
-        # Empty prediction.
+        # Return no predictions, which the app shows as 'nothing known to be lost'.
         return {}
     # True if the source is Matroska (MKV/WebM), whose details MP4 cannot hold.
     matroska = 'matroska' in movie.get('format', {}).get('format_name', '')
@@ -13991,7 +13991,7 @@ def predicted_inventory_loss(path, errors, for_join=False):
         extension = f'.{container.lower()}'
         # Skip unsupported containers, and ones where a blocker says the detail is omitted anyway.
         if extension not in plain_copy.CONTAINERS or (blockers and 'omit' in blockers):
-            # Next container.
+            # Skip this container: nothing to predict for it.
             continue
         # Phrases for this container.
         found = []
@@ -14019,7 +14019,7 @@ def predicted_inventory_loss(path, errors, for_join=False):
                 wrapper = stream.get('chroma_location')
                 # Only video tracks that state a known value matter.
                 if stream['codec_type'] != 'video' or wrapper in inventory.UNKNOWN:
-                    # Next track.
+                    # Skip this track: it is not video or states no known chroma location.
                     continue
                 # What the video itself states.
                 own = video_own_chroma(path, stream)
@@ -14028,25 +14028,25 @@ def predicted_inventory_loss(path, errors, for_join=False):
                 # exemption: MP4 then says "unspecified" (#220 S3).
                 # Same value, or the remux writes it back: no loss.
                 if own == wrapper or chroma_written_back(stream.get('codec_name'), own):
-                    # Next track.
+                    # Skip this track: nothing is lost for it.
                     continue
                 # Otherwise the chroma location will be lost.
                 found.append(f'video track {stream["index"] + 1}: chroma location')
         # Matroska to MP4/MOV: also list per-track text notes.
         if matroska and extension in {'.mp4', '.mov'}:
-            # Add those phrases.
+            # Add the phrases for per-track text notes that MP4 and MOV cannot store.
             found += track_note_losses(movie)
         # Add timecode losses for this container.
         found += timecode_losses(movie, extension)
         # MKV target.
         if extension == '.mkv':
-            # Chapter pictures a Matroska file cannot keep.
+            # Add the phrases for chapter pictures a Matroska file cannot keep.
             found += chapter_picture_losses(path)
         # Only record the container if something was found.
         if found:
-            # Store the phrases.
+            # Store the phrases against this container name for the app to show.
             result[container] = found
-    # Return the predictions.
+    # Return a dict of container name to list of loss phrases.
     return result
 
 
@@ -14058,9 +14058,9 @@ def predicted_inventory_loss(path, errors, for_join=False):
 def track_note_losses(movie):
     # Map each lowercase tag name to the display form (first letter capital).
     shown = {name.casefold(): name.capitalize() for name in library.MKV_TRACK_TEXT_TAGS.values()}
-    # Phrases found.
+    # The list of loss phrases collected below.
     found = []
-    # Each media track.
+    # Go through each video and audio track (media_tracks leaves out subtitles and attached pictures).
     for stream in plain_copy.media_tracks(movie):
         # Each tag on the track.
         for key, value in stream.get('tags', {}).items():
@@ -14071,7 +14071,7 @@ def track_note_losses(movie):
                 text = ' '.join(str(value).split()).replace('(', '[').replace(')', ']')[:120]
                 # Add the phrase naming the track, the note and the value.
                 found.append(f'{stream["codec_type"]} track {stream["index"] + 1}: track note {shown[key.casefold()]} ({text})')
-    # Return the phrases.
+    # Return the list of phrases (empty when no track notes exist).
     return found
 
 
@@ -14119,7 +14119,7 @@ def _carry_chapter_pictures(source, partial, report, folder):
     held = [chapter for chapter in chapters.plain_chapters(document) if chapter.get('picture')]
     # No pictures means nothing to carry.
     if not held:
-        # Done.
+        # Return early: nothing to do.
         return
     # Find the chapter writing tools.
     tools = chapter_tools()
@@ -14133,7 +14133,7 @@ def _carry_chapter_pictures(source, partial, report, folder):
     if len(got) != len(wanted) or any(abs(a['start'] - b['start']) > 1_000_000 for a, b in zip(got, wanted)):
         # Tell the user why nothing was carried.
         report(f'{len(held)} chapter picture(s) of the source were not carried: the new file has other chapters.')
-        # Stop.
+        # Return early after telling the user why nothing was carried.
         return
     # Pair each new chapter with its source chapter.
     for new, old in zip(got, wanted):
@@ -14155,7 +14155,7 @@ def _carry_chapter_pictures(source, partial, report, folder):
 def chapter_picture_losses(path):
     # Only MP4-family sources can hold chapter pictures.
     if Path(path).suffix.lower() not in CHAPTER_PICTURE_SOURCES:
-        # Not applicable.
+        # Return no losses: other containers do not hold chapter pictures.
         return []
     # try: reading can fail.
     try:
@@ -14163,9 +14163,9 @@ def chapter_picture_losses(path):
         document, _ = chapter_files.read_mp4(path)
     # Any read problem means no prediction.
     except (OSError, ValueError, struct.error, KeyError):
-        # Empty.
+        # Return no losses: the chapters could not be read, so no claim is made.
         return []
-    # Phrases found.
+    # The list of loss phrases collected below.
     phrases = []
     # Number each chapter from 1.
     for position, chapter in enumerate(chapters.plain_chapters(document), 1):
@@ -14175,7 +14175,7 @@ def chapter_picture_losses(path):
             name = next((entry['name'] for entry in chapter['names'] if entry.get('name')), 'no name')
             # Add the phrase for this chapter.
             phrases.append(f'chapter picture: the picture of chapter {position} ({name}) in set 1 is left out')
-    # Return the phrases.
+    # Return the list of phrases (empty when no chapter pictures exist).
     return phrases
 
 
@@ -14185,7 +14185,7 @@ def chapter_picture_losses(path):
 def predicted_detail_loss(path, errors):
     # No file: nothing to predict.
     if path is None:
-        # Empty.
+        # Return an empty dict: nothing to predict without a file.
         return {}
     # Merge recording losses and inventory losses, then merge the cover conversions.
     return merge_losses(merge_losses(predicted_recording_loss(path, errors), predicted_inventory_loss(path, errors)),
@@ -14203,9 +14203,9 @@ def loss_fields(path, errors):
     try:
         # The movie description, or None without a file.
         movie = probe(path) if path is not None else None
-    # Unreadable file.
+    # The file could not be probed: carry on with phrases only.
     except (RuntimeError, ValueError, OSError):
-        # No structure available.
+        # With no probe result the loss items are built from the phrase text alone.
         movie = None
     # Build the result dict.
     return {'detailLoss': phrases,
@@ -14228,13 +14228,13 @@ def predicted_recording_loss(path, errors):
     matroska = Path(path).suffix.lower() in {'.mkv', '.mk3d', '.webm'}
     # Skip files that are neither Matroska nor checked recordings.
     if not matroska and not recording_details.checked(path):
-        # Nothing to predict.
+        # Return an empty dict: a non-Matroska file with no checked recording details has nothing to compare.
         return {}
-    # Result dict.
+    # Result: container name to list of loss phrases.
     result = {}
-    # Each target container.
+    # Go through each output container and its blockers (reasons it cannot be written).
     for container, blockers in errors.items():
-        # Extension like ".mp4".
+        # Lower-case extension such as '.mp4' used to look up the container's rules.
         extension = f'.{container.lower()}'
         # If the details are omitted by choice there is nothing to predict.
         if not blockers or 'omit' not in blockers:
@@ -14245,19 +14245,19 @@ def predicted_recording_loss(path, errors):
                         if recording_details.checked(path) else [])
                 # Matroska to MKV also loses what the Matroska keep-list names.
                 if matroska and extension == '.mkv':
-                    # Add those.
+                    # Add the Matroska details that a keep-everything MKV copy cannot preserve.
                     lost = [*lost, *matroska_keep.expected_losses(path)]
             # Many kinds of read failure.
             except (OSError, KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError):
-                # Log with traceback.
+                # Log the failure with its traceback for support, since it is not fatal here.
                 LOG.warning('Recording details could not be read.', exc_info=True)
                 # Show a single placeholder item.
                 lost = [UNREADABLE_DETAILS]
             # Record only non-empty lists.
             if lost:
-                # Store them.
+                # Store the phrases against this container name.
                 result[container] = lost
-    # Return the result.
+    # Return container name to loss phrases.
     return result
 
 
@@ -14268,7 +14268,7 @@ def predicted_recording_loss(path, errors):
 def audio_chapter_picture_left_out(path, extension, movie=None):
     # M4A can hold the pictures (unless the audio is APAC), so nothing is left out there.
     if extension == '.m4a' and not (movie is not None and audio_export.has_apac(movie)):
-        # Nothing lost.
+        # Return an empty list: nothing is left out in this case.
         return []
     # How many chapter pictures the source has.
     held = len(chapter_picture_losses(path))
@@ -14280,7 +14280,7 @@ def audio_chapter_picture_left_out(path, extension, movie=None):
 # Works out which audio-only outputs a file can have and what each would leave out.
 # Input: movie (ffprobe dict), path. Output: pair (errors dict by container, left_out dict by container). An error is a dict of blockers keyed 'keep' and 'omit'. Side effects: reads chapters and cover pictures.
 def audio_format_choices(movie, path):
-    # Two result dicts.
+    # Two dicts to fill: errors (why a format is blocked) and left_out (what a format would drop).
     errors, left_out = {}, {}
     # Each audio output extension.
     for extension in audio_export.AUDIO_OUTPUTS:
@@ -14299,11 +14299,11 @@ def audio_format_choices(movie, path):
                 left_out[container] += audio_cover_left_out(path, extension, movie)
             # An empty error dict means the output is possible.
             errors[container] = {}
-        # Not possible.
+        # The planner raised RuntimeError, meaning this audio format cannot be written for this file.
         except RuntimeError as error:
             # Same message as both the keep and the omit blocker.
             errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
-    # Return both dicts.
+    # Return both dicts to the caller.
     return errors, left_out
 
 
@@ -14315,7 +14315,7 @@ def plain_inspection(movie, path):
     errors, left_out = audio_format_choices(movie, path)
     # Containers that can take a plain copy.
     copies = []
-    # Each plain-copy container.
+    # Go through each container that can take a plain copy of the tracks.
     for extension in plain_copy.CONTAINERS:
         # Name such as "MKV".
         container = extension[1:].upper()
@@ -14325,11 +14325,11 @@ def plain_inspection(movie, path):
             library.refuse_apac(movie)
             # Record what a plain copy leaves out.
             left_out[container] = plain_copy.plan(movie, extension)[2]
-            # No error.
+            # An empty dict means no blocker for either 'keep' or 'omit'.
             errors[container] = {}
-            # Remember this container.
+            # Add the container to the list of formats offered as plain copies.
             copies.append(container)
-        # Not possible.
+        # The check raised RuntimeError, meaning this container cannot hold the file's tracks.
         except RuntimeError as error:
             # Store the message for both blockers.
             errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
@@ -14359,13 +14359,13 @@ def inspection_shapes(movie, path):
     try:
         # Too large to scan now.
         if Path(path).stat().st_size > SHAPE_SCAN_LIMIT:
-            # Empty.
+            # Return no shapes: the file is too large to scan in reasonable time.
             return []
         # The first video track, or None.
         video = next((s for s in plain_copy.media_tracks(movie) if s['codec_type'] == 'video'), None)
-        # No video.
+        # No video track, so there are no picture shapes.
         if video is None:
-            # Empty.
+            # Return no shapes.
             return []
         # End time = start time + duration (exact fractions; missing values count as 0).
         end = Fraction(movie['format'].get('start_time') or 0) + Fraction(movie['format'].get('duration') or 0)
@@ -14374,15 +14374,15 @@ def inspection_shapes(movie, path):
                                                                 raw=raw_shape_read(movie, video)))
         # Fewer than two shapes, or a shape with unknown value, means no choice is offered.
         if len(shapes) < 2 or any(shape['shape'][2] is None for shape in shapes):
-            # Empty.
+            # Return no shapes: fewer than two distinct shapes means there is nothing to choose between, and an unknown shape cannot be named.
             return []
         # Build the list with number, name, times and seconds, numbered from 1.
         return [{'number': number, 'name': picture_shapes.name_shape(shape['shape']),
                  'times': picture_shapes.times(shape['runs'], shape['shape']), 'seconds': float(shape['seconds'])}
                 for number, shape in enumerate(shapes, 1)]
-    # Any read problem.
+    # Any probe or parse problem means no shapes are offered.
     except (RuntimeError, ValueError, KeyError, OSError):
-        # Empty.
+        # Return no shapes.
         return []
 
 
@@ -14394,15 +14394,15 @@ def inspection_programmes(movie, path):
     try:
         # Only a transport stream that reports more than one programme.
         if not (plain_copy.is_transport_stream(movie) and int(movie.get('format', {}).get('nb_programs') or 0) > 1):
-            # Empty.
+            # Return no programmes: only a transport stream (TS) with more than one programme needs a choice.
             return []
         # Number and name of each usable programme.
         listed = [{'number': item['number'], 'name': item['name']} for item in usable_programmes(path, movie)]
         # Offer the choice only when there are at least two.
         return listed if len(listed) > 1 else []
-    # Any read problem.
+    # Any probe or parse problem means no programmes are offered.
     except (RuntimeError, ValueError, KeyError, OSError):
-        # Empty.
+        # Return no programmes.
         return []
 
 
@@ -14424,7 +14424,7 @@ def companion_plans(movie, languages):
                                                        choose=True)['outcomes'] for setting in SPEAKER_FALLBACKS},
             # FLAC outcomes (no speaker setting).
             'flac': plan_lossless_companions(movie, {'flac'}, extension, None, LOG.info, languages)['outcomes']}
-    # Return all plans.
+    # Return container name to the ALAC and FLAC outcomes.
     return plans
 
 
@@ -14438,26 +14438,26 @@ def queue_inspection(movie, path=None):
             and not plain_copy.needs_full_workflow(movie)):
         # Return that simple report.
         return plain_inspection(movie, path)
-    # All streams.
+    # All streams of the probed file.
     streams = movie['streams']
     # Set of capability names; closed-caption tracks (c608/c708) count as subtitles.
     capabilities = {'subtitle' if stream.get('codec_tag_string') in {'c608', 'c708'}
                     else stream['codec_type'] for stream in streams}
     # Walrus operator: scan for embedded captions and add the result if any.
     if path is not None and (caption_status := embedded_caption_capability(path, movie)):
-        # Add it.
+        # Add the capability string ('embedded-cea' or 'cea-scan-unavailable') for the app.
         capabilities.add(caption_status)
     # A video eligible for embedded CEA, with text subtitles but no existing captions: offer making them.
     if (embedded_cea_video(movie) is not None and 'embedded-cea' not in capabilities
             and any(stream.get('codec_name') in EMBEDDED_CEA_TEXT for stream in streams)):
-        # Add that flag.
+        # Flag that this MKV has text subtitles that can be embedded as CEA captions.
         capabilities.add('mkv-cea-source')
     # Indexes of IAMF (immersive audio) tracks.
     spatial = iamf_track_indices(movie)
     # Any bitmap or text subtitle can be converted to CEA captions.
     if any(stream.get('codec_name') in BITMAP_SUBTITLE_CODECS | {'subrip', 'ass', 'ssa', 'mov_text'}
            for stream in streams):
-        # Add that flag.
+        # Flag that the file has subtitle tracks that could become CEA captions.
         capabilities.add('cea-source')
     # Companion codecs to offer.
     for codec in ('alac', 'flac'):
@@ -14468,13 +14468,13 @@ def queue_inspection(movie, path=None):
             capabilities.add(f'companion-{codec}')
     # HDR summaries for each video track.
     hdr_streams = []
-    # Needs a file.
+    # HDR analysis reads the file, so it is skipped when only the probe result is known.
     if path is not None:
         # Analyse every video track's HDR metadata.
         for index, analysis in analyze_movie_hdr(path, movie).items():
             # Each action the analysis allows.
             for action in analysis['eligible']:
-                # Add "hdr-<action>".
+                # Add a capability such as 'hdr-strip_hdr10plus' for each allowed action.
                 capabilities.add('hdr-' + action)
             # Add the summary for the app.
             hdr_streams.append({
@@ -14484,19 +14484,19 @@ def queue_inspection(movie, path=None):
                 'eligible': sorted(analysis['eligible']), 'reasons': analysis['reasons']})
         # Add which HDR tools are installed.
         capabilities.update(f'tool-{name}' for name in find_hdr_tools())
-    # Audio-only format results.
+    # Blockers and left-out lists for the audio-only formats.
     errors, left_out = audio_format_choices(movie, path)
     # try: WebM planning raises RuntimeError.
     try:
-        # Reject APAC audio.
+        # refuse_apac raises RuntimeError when any track is APAC (Apple spatial audio), which this app cannot rewrite safely.
         library.refuse_apac(movie)
         # Record what a WebM copy leaves out.
         left_out['WEBM'] = plain_copy.plan(movie, '.webm')[2]
-        # No error.
+        # An empty dict means WebM has no blocker.
         errors['WEBM'] = {}
-    # Not possible.
+    # WebM cannot hold this file.
     except RuntimeError as error:
-        # Store the blockers.
+        # Use the message for both the keep and omit cases.
         errors['WEBM'] = dict.fromkeys(('keep', 'omit'), str(error))
     # Each video container writer.
     for extension in MEDIA_MUXERS:
@@ -14513,11 +14513,11 @@ def queue_inspection(movie, path=None):
             try:
                 # Check the container can hold these streams (a copy of movie with only the relevant streams).
                 check_mux_compatibility(dict(movie, streams=relevant), extension, pgs_sidecars=True)
-                # With a file...
+                # The video check needs the real file, not just the probe result.
                 if path is not None:
                     # ...also check the video can be stored natively.
                     check_native_video_compatibility(path, movie, extension)
-            # Blocked.
+            # The check raised RuntimeError: record its message as the blocker for this keep or omit case.
             except RuntimeError as error:
                 # Record the reason under "keep" or "omit".
                 blockers['keep' if keep else 'omit'] = str(error)
@@ -14571,7 +14571,7 @@ def queue_inspection(movie, path=None):
 # Gives a lossless companion's source its name for a plan: the format and its speaker layout.
 # Input: track (ffprobe dict). Output: text such as "Dolby TrueHD 7.1". No side effects.
 def lossless_source_name(track):
-    # Codec name.
+    # ffprobe codec name such as 'truehd' or 'flac'.
     name = track['codec_name']
     # For DTS use its profile (such as DTS-HD MA); TrueHD gets its proper name; other codecs use the name in capitals.
     codec = track.get('profile') if name == 'dts' and track.get('profile') else {'truehd': 'Dolby TrueHD'}.get(
@@ -14588,9 +14588,9 @@ def companion_upper_bytes(track, target, movie):
     try:
         # Track duration, else the file's, else 0.
         seconds = float(track.get('duration') or movie['format'].get('duration') or 0)
-    # Not a number.
+    # The duration text was not a number.
     except (TypeError, ValueError):
-        # Unknown size.
+        # Return 0 bytes, meaning the size is not known.
         return 0
     # seconds x samples per second x channels x bits / 8 gives bytes; only when the length is positive.
     return int(seconds * target['rate'] * target['channels'] * target['depth'] / 8) if seconds > 0 else 0
@@ -14606,13 +14606,13 @@ def spatial_bed_name(track):
     labels = ' '.join([tags.get('title', ''), tags.get('handler_name', ''), track.get('profile') or ''])
     # Case-insensitive whole word "atmos".
     if re.search(r'\batmos\b', labels, re.I):
-        # Found.
+        # Return the spatial-audio name Atmos.
         return 'Atmos'
     # "DTS:X" with optional spaces around the colon.
     if re.search(r'\bdts\s*:\s*x\b', labels, re.I):
-        # Found.
+        # Return the spatial-audio name DTS:X.
         return 'DTS:X'
-    # Not recognised.
+    # Neither name found: the track is not recognised as a spatial bed.
     return None
 
 
@@ -14632,7 +14632,7 @@ WIDE_TITLE_NOTE = '(side surrounds play from the front on Apple players)'
 def companion_title(source, codec, target, extended_language=None):
     # Only 7.1 sources going to 8 channels qualify.
     if codec not in {'alac', 'flac'} or source.get('channel_layout') != '7.1' or target.get('channels') != 8:
-        # No title.
+        # Return None so the caller falls back to the automatic title.
         return None
     # The language and the roles (such as commentary) of the source.
     language, roles = audio_language_and_role(source)
@@ -14644,7 +14644,7 @@ def companion_title(source, codec, target, extended_language=None):
     parts.append(f'{codec.upper()} 7.1' + (' wide' if wide else ''))
     # For a spatial bed, say which kind and that no objects remain (walrus operator keeps the name).
     if is_spatial_audio(source) and (bed := spatial_bed_name(source)):
-        # Add the text.
+        # Add the text naming the spatial bed and saying the object part is not carried.
         parts.append(f'{bed} bed, no {bed}')
     # Auro-3D names are kept when the codec allows.
     if keeps_auro_name(source, codec):
@@ -14683,7 +14683,7 @@ def flac_mp4_reason(track):
     holds = FLAC_MP4_LAYOUTS.get(channels)
     # Allowed when the count is unlisted or the layout is the survivor.
     if holds is None or layout in holds:
-        # No problem.
+        # Return None: FLAC in MP4 can hold this layout.
         return None
     # Words for the message: the layout name, or a description when it has no name.
     named = f'the {layout} speaker layout' if layout else f'a {channels}-channel track with no named speaker layout'
@@ -14701,7 +14701,7 @@ def authorised_change(codec, target, speaker_fallback):
     changes = target['changes']
     # Only ALAC, and only exactly one change, can be authorised.
     if codec != 'alac' or len(changes) != 1:
-        # Not authorised.
+        # Return False: only a single ALAC-related change can be pre-approved.
         return False
     # With a "wide" setting, the one change must be the wide relabel and the layout 7.1(wide).
     if speaker_fallback in WIDE_FALLBACKS:
@@ -14732,17 +14732,17 @@ def plan_track_companions(track, movie, wanted, extension, speaker_fallback, lay
     def attempt(codec):
         # No encoder for this codec on this machine.
         if codec not in layouts:
-            # Record the skip.
+            # Record this codec as skipped with its reason, and stop attempting it.
             return skipped.append((codec, f'The {codec.upper()} encoder is not available.'))
         # FLAC in MP4 has a limit on layouts (walrus operator keeps the reason).
         if codec == 'flac' and extension == '.mp4' and (reason := flac_mp4_reason(track)):
-            # Record the skip.
+            # Record the skip with the reason FLAC in MP4 cannot hold this layout.
             return skipped.append((codec, reason))
         # Work out the target format (rate, depth, channels, layout, changes) or a reason it cannot be made.
         target, reason = companion_parameters(track, codec, layouts[codec], speaker_fallback)
         # A reason means skip.
         if reason:
-            # Record the skip.
+            # Record the skip with the reason the parameters could not be made.
             return skipped.append((codec, reason))
         # Any change must be allowed by the speaker setting.
         if target['changes'] and not authorised_change(codec, target, speaker_fallback):
@@ -14750,7 +14750,7 @@ def plan_track_companions(track, movie, wanted, extension, speaker_fallback, lay
             return skipped.append((codec, ' '.join(target['changes']) + ' Use Advanced to approve these changes.'))
         # Auro-3D tracks cannot be copied where this would lose Auro.
         if holds_auro(track) and (blocker := auro_copy_blocker(track, codec, target)):
-            # Record the blocker.
+            # Record why the Auro-3D track cannot be copied to this codec.
             return skipped.append((codec, blocker))
         # The language/role group of this track.
         group = companion_source_group(track, languages)
@@ -14770,7 +14770,7 @@ def plan_track_companions(track, movie, wanted, extension, speaker_fallback, lay
                for existing in streams):
             # Record that an equivalent track exists.
             return skipped.append((codec, f'The file already has an equivalent {codec.upper()} track.'))
-        # Accept the target.
+        # Keep this target: the copy will be made.
         targets[codec] = target
         # None means no skip.
         return None
@@ -14785,7 +14785,7 @@ def plan_track_companions(track, movie, wanted, extension, speaker_fallback, lay
         cannot_hold = (track.get('channels') or 0) >= 7 and layout not in layouts.get('alac', ())
         # Plan ALAC normally when no setting, nothing to hold, or the downmix setting.
         if speaker_fallback is None or not cannot_hold or speaker_fallback == 'alac-downmix':
-            # Try ALAC.
+            # Plan an ALAC copy now.
             attempt('alac')
         # Setting "skip": no lossless copy.
         elif speaker_fallback == 'skip':
@@ -14794,16 +14794,16 @@ def plan_track_companions(track, movie, wanted, extension, speaker_fallback, lay
                                     'copy".'))
         # Setting "flac": FLAC only.
         elif speaker_fallback == 'flac':
-            # Record the skip.
+            # Record that ALAC is skipped and FLAC alone is chosen, as the setting says.
             skipped.append(('alac', f'ALAC has no layout for {layout} speakers. The setting "When ALAC cannot hold '
                                     'the speakers" gives FLAC only.'))
         # A true 7.1 track is tried anyway (it may be relabelled).
         elif layout == '7.1' and track.get('channels') == 8:
-            # Try ALAC.
+            # Plan an ALAC copy for the 7.1 layout.
             attempt('alac')
-        # Anything else.
+        # No setting covers this case.
         else:
-            # Record the skip.
+            # Record that ALAC cannot hold this layout.
             skipped.append(('alac', f'ALAC has no layout for these speakers ({layout}).'))
         # When the setting wants FLAC instead, FLAC is added even if not asked for.
         if cannot_hold and speaker_fallback in FLAC_FALLBACKS and track.get('codec_name') != 'flac':
@@ -14811,15 +14811,15 @@ def plan_track_companions(track, movie, wanted, extension, speaker_fallback, lay
             by_fallback = not flac_wanted
             # FLAC is now wanted.
             flac_wanted = True
-    # FLAC planning.
+    # Now plan the FLAC copy if one is wanted.
     if flac_wanted:
         # MOV cannot hold FLAC.
         if extension == '.mov':
-            # Record the skip.
+            # Record the skip with the reason MOV cannot hold FLAC.
             skipped.append(('flac', MOV_FLAC_REASON))
         # Otherwise try FLAC.
         else:
-            # Try FLAC.
+            # Plan the FLAC copy.
             attempt('flac')
     # Targets in the fixed order FLAC then ALAC.
     ordered = {codec: targets[codec] for codec in ('flac', 'alac') if codec in targets}
@@ -14845,7 +14845,7 @@ def lossless_encoder_layouts(codec):
 # Output: dict with 'alac' and 'flac' (sets of track indexes), 'targets' (by (index, codec)) and 'outcomes' (list for the app). Side effects: calls report for skips and logs.
 def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report, languages=None, overrides=None,
                              choose=False):
-    # All streams.
+    # All streams of the probed file.
     streams = movie['streams']
     # Indexes of IAMF (immersive) audio tracks.
     spatial = iamf_track_indices(movie)
@@ -14855,7 +14855,7 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     sources = [track for track in streams if is_lossless_source(track) and not needs_spatial_render(track, spatial)]
     # Empty result to fill in.
     result = {'alac': set(), 'flac': set(), 'targets': {}, 'outcomes': []}
-    # Layouts per codec.
+    # Speaker layouts each available encoder can write, filled in below.
     layouts = {}
     # For each wanted codec, plus FLAC if the ALAC fallback may need it.
     for codec in sorted(wanted | ({'flac'} if 'alac' in wanted and speaker_fallback in FLAC_FALLBACKS else set())):
@@ -14863,25 +14863,25 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
         try:
             # Read the encoder's layouts (cached).
             layouts[codec] = lossless_encoder_layouts(codec)
-        # Encoder unavailable.
+        # The ffmpeg encoder for this codec could not be queried.
         except RuntimeError as error:
-            # Tell the user.
+            # Tell the user (through the report callback) that this codec is skipped.
             report(f'Skipping {codec.upper()} companions. {error}')
             # Stop planning that codec.
             wanted.discard(codec)
     # Nothing to do: return the empty result.
     if not sources or not wanted or ('alac' in wanted and 'alac' not in layouts):
-        # Return it.
+        # Return the empty plan: nothing can be planned.
         return result
     # Plans by track index.
     plans = {}
-    # Each source track.
+    # Go through each lossless audio track that could have a copy.
     for track in sources:
         # Skip tracks that already are in the wanted codec (the subset test).
         if wanted <= {track.get('codec_name')}:
-            # Next track.
+            # Skip this track: it is already the only wanted codec.
             continue
-        # Plan this track.
+        # Plan the copies for this track and keep the result by track index.
         plans[track['index']] = plan_track_companions(track, movie, wanted, extension, speaker_fallback, layouts,
                                                       languages)
     # Quick lookup from index to track.
@@ -14892,7 +14892,7 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     def group_key(track):
         # Language, roles, and a flag that is set when the track needs its own decision.
         language, roles, separate = companion_source_group(track, languages)
-        # Tuple key.
+        # Tracks needing their own group (unknown language or special mix) get their own key; others group by language and roles.
         return ('track', track['index']) if separate is not None else (language, roles)
 
     # Picks the best candidate: most channels first, then the codec priority, then the lowest index. Input: tracks. Output: one track.
@@ -14919,15 +14919,15 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     extra = {index for index, (_, _, fallback) in plans.items() if fallback}
     # When choosing, pick one fallback source per group.
     if choose and extra:
-        # Groups of tracks.
+        # Tracks grouped by language and role.
         groups = {}
         # Go through the indexes in order.
         for index in sorted(extra):
             # Add each track to its group (setdefault makes a new list when needed).
             groups.setdefault(group_key(by_index[index]), []).append(by_index[index])
-        # The chosen ones.
+        # Indexes of the tracks picked as FLAC source for each group.
         picked = set()
-        # For each group...
+        # For each group, pick one track.
         for tracks in groups.values():
             # ...tracks that also have an ALAC target.
             with_alac = [track for track in tracks if track['index'] in alac]
@@ -14942,19 +14942,19 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     flac |= extra
     # Build the outcomes in track order.
     for index, (targets, skipped, _) in sorted(plans.items()):
-        # The source track.
+        # The source track dict for this index.
         track = by_index[index]
         # What is added and what is skipped (copy of the skip list).
         adds, kept = [], list(skipped)
-        # Each planned target.
+        # Go through each target codec planned for this track.
         for codec, target in targets.items():
             # Drop targets whose track was not chosen for that codec.
             if codec == 'alac' and index not in alac or codec == 'flac' and index not in flac:
                 # Add the reason this track was left out, if it is for this codec.
                 if index in left_out and left_out[index][0] == codec:
-                    # Add it.
+                    # Keep the stored reason so the track's outcome says why no copy is made.
                     kept.append(left_out[index])
-                # Next target.
+                # Skip this target: it was not chosen for the track.
                 continue
             # A description of the new track, used to give it a title.
             predicted = dict(track, codec_name=codec, channels=target['channels'], channel_layout=target['layout'])
@@ -14977,11 +14977,11 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     result['flac'] = {index for index in flac if (index, 'flac') in result['targets']}
     # Report skips to the user.
     for outcome in result['outcomes']:
-        # Each skip.
+        # Go through each skipped codec with its reason.
         for item in outcome['skipped']:
             # Skip messages that are not "already has" or "Another track" are worth reporting.
             if 'already has' not in item['reason'] and not item['reason'].startswith('Another track'):
-                # Print the message.
+                # Tell the user which codec was skipped and why.
                 report(f'Skipping {item["codec"].upper()} for track {outcome["track"]}. {item["reason"]}')
     # Return the full plan.
     return result
@@ -14999,7 +14999,7 @@ def queued_lossless_companions(movie, codec, report, languages=None, speaker_fal
 # Ranks lossless tracks (lower is better) so the best source is chosen: TrueHD, then DTS:X, then DTS, then FLAC, then PCM, then others.
 # Input: track. Output: int. No side effects.
 def alac_source_priority(track):
-    # Codec name.
+    # ffprobe codec name such as 'dts' or 'truehd'.
     codec = track['codec_name']
     # DTS: DTS:X profiles rank before plain DTS.
     if codec == 'dts':
@@ -15007,7 +15007,7 @@ def alac_source_priority(track):
         return 1 if 'DTS:X' in (track.get('profile') or '') else 2
     # PCM codecs rank low.
     if codec.startswith('pcm_'):
-        # Rank 4.
+        # PCM ranks 4: lowest priority below TrueHD, DTS and FLAC.
         return 4
     # Table for TrueHD (0) and FLAC (3); unknown codecs get 5.
     return {'truehd': 0, 'flac': 3}.get(codec, 5)
@@ -15019,11 +15019,11 @@ def alac_source_priority(track):
 def companion_source_group(track, languages=None):
     # The roles (commentary, description...).
     _, roles = audio_language_and_role(track)
-    # The language code.
+    # The language code of the track, or '' when unknown.
     language = subtitle_language_code(track, languages or {})
     # Normalised role names, sorted into a tuple ("visual_impaired" becomes "descriptions").
     roles = tuple(sorted({'descriptions' if role == 'visual_impaired' else role for role in roles}))
-    # User-visible tags.
+    # Tags shown to the user (title, handler name and so on).
     tags = user_tags(track)
     # Title, handler name and name joined into one text to search.
     title = ' '.join(tags.get(key, '') for key in ('title', 'handler_name', 'name'))
@@ -15044,18 +15044,18 @@ def companion_source_group(track, languages=None):
 # Chooses one eligible AAC source per group and keeps approved parameter changes.
 # Input: movie, layouts (AAC layouts), allow_changes (True if changes were approved), report, languages. Output: dict of source track index to its AAC target. Side effects: reports skips.
 def queued_aac_companions(movie, layouts, allow_changes, report, languages=None):
-    # All streams.
+    # All streams of the probed file.
     streams = movie['streams']
     # Indexes of IAMF tracks.
     spatial = iamf_track_indices(movie)
     # Groups of candidate (stream, target) pairs.
     groups = {}
-    # Each stream.
+    # Go through each stream looking for audio to copy to AAC.
     for stream in streams:
         # Skip non-audio, tracks that are already AAC, and tracks needing spatial rendering.
         if (stream['codec_type'] != 'audio' or stream.get('codec_name') == 'aac'
                 or needs_spatial_render(stream, spatial)):
-            # Next stream.
+            # Skip this stream: not audio, already AAC, or spatial audio needing a render.
             continue
         # Track number for messages.
         number = stream['index'] + 1
@@ -15064,7 +15064,7 @@ def queued_aac_companions(movie, layouts, allow_changes, report, languages=None)
             # Tell the user why it is skipped, and that the original stays.
             report(f'Skipping AAC for track {number}. It {auro_reason(stream)}, and no lossy copy can hold Auro-3D. '
                    f'The original track is kept.{auro_setting_way(stream)}')
-            # Next stream.
+            # Skip this stream after the report.
             continue
         # Work out the AAC target or a reason it cannot be made.
         target, reason = companion_parameters(stream, 'aac', layouts)
@@ -15074,15 +15074,15 @@ def queued_aac_companions(movie, layouts, allow_changes, report, languages=None)
             reason = 'Automatic AAC preserves channel count. Use Advanced to approve a downmix.'
         # Skip for a reason, or when changes are needed but not allowed.
         if reason or (target['changes'] and not allow_changes):
-            # Report why.
+            # Tell the user why this track gets no AAC copy.
             report(f'Skipping AAC for track {number}. {reason or "Parameter changes are disabled."}')
-            # Next stream.
+            # Skip this stream after the report.
             continue
         # Add to the group.
         groups.setdefault(companion_source_group(stream, languages), []).append((stream, target))
-    # The chosen sources.
+    # Chosen AAC sources: stream index to target.
     selected = {}
-    # Each group.
+    # Go through each language-and-role group.
     for group, candidates in groups.items():
         # Choose the candidate with most channels, then lossless, then matching layout, then the earlier track.
         stream, target = max(candidates, key=lambda pair: (
@@ -15098,10 +15098,10 @@ def queued_aac_companions(movie, layouts, allow_changes, report, languages=None)
         number = stream['index'] + 1
         # An equivalent AAC track exists.
         if matches:
-            # Report and skip.
+            # Tell the user an equivalent AAC track already exists, then skip this group.
             report(f'Skipping AAC for track {number}. Existing AAC track(s) {", ".join(matches)} '
                    'match its language, role and planned layout.')
-            # Next group.
+            # Move to the next group.
             continue
         # Record the selected source.
         selected[stream['index']] = target
@@ -15120,27 +15120,27 @@ def queued_aac_companions(movie, layouts, allow_changes, report, languages=None)
 def alac_source_groups(movie, candidates, languages=None):
     # Tracks by (language, roles).
     by_language_and_role = {}
-    # Each stream.
+    # Go through each stream to find the candidates in file order.
     for track in movie['streams']:
-        # Skip non-candidates.
+        # Skip streams that are not ALAC candidates.
         if track['index'] not in candidates:
-            # Next.
+            # Move to the next stream.
             continue
         # Companion group of the track.
         language, roles, separate = companion_source_group(track, languages)
         # Tracks needing their own decision are not grouped.
         if separate is not None:
-            # Next.
+            # Move to the next stream: this track gets its own copy and no choice.
             continue
         # Add the track to its group.
         by_language_and_role.setdefault((language, roles), []).append(track)
-    # Resulting groups.
+    # Groups the app shows for the user to choose a source in.
     groups = []
     # Each (language, roles) group.
     for (language, roles), tracks in by_language_and_role.items():
         # No choice with fewer than two tracks.
         if len(tracks) < 2:
-            # Next group.
+            # Skip this group: with one track there is no choice.
             continue
         # Best first: most channels, then source priority, then index.
         ordered = sorted(tracks, key=lambda track: (-track['channels'], alac_source_priority(track), track['index']))
@@ -15148,9 +15148,9 @@ def alac_source_groups(movie, candidates, languages=None):
         role = ', '.join(role.replace('_', ' ').capitalize() for role in roles) or 'Main audio'
         # Choices for the group.
         choices = []
-        # Each track.
+        # Build one choice per track.
         for track in ordered:
-            # Codec name.
+            # ffprobe codec name such as 'dts' or 'truehd'.
             name = track['codec_name']
             # DTS uses its profile; TrueHD gets its proper name; others use capitals.
             codec = track.get('profile') if name == 'dts' else {'truehd': 'Dolby TrueHD'}.get(name, name.upper())
@@ -15164,7 +15164,7 @@ def alac_source_groups(movie, candidates, languages=None):
         # Add the group; its id is its first track's index.
         groups.append({'id': str(tracks[0]['index']),
                        'label': f'{language_display_name(language)} · {role}', 'choices': choices})
-    # Return all groups.
+    # Return the groups (empty when there is nothing to choose).
     return groups
 
 
@@ -15172,7 +15172,7 @@ def alac_source_groups(movie, candidates, languages=None):
 # Checks the user's overrides against the current tracks, and returns the set of ALAC source tracks to use.
 # Input: movie, candidates, overrides (group id to track index), report, languages. Output: set of track indexes. Errors: ValueError when the groups changed or a chosen source is no longer eligible (the user must reload). Side effects: reports each choice.
 def choose_queued_alac_sources(movie, candidates, overrides, report, languages=None):
-    # Current groups.
+    # Rebuild the groups so the user's choices are checked against what is there now.
     groups = alac_source_groups(movie, candidates, languages)
     # Overrides must be a dict that names only existing groups.
     if not isinstance(overrides, dict) or overrides.keys() - {group['id'] for group in groups}:
@@ -15180,7 +15180,7 @@ def choose_queued_alac_sources(movie, candidates, overrides, report, languages=N
         raise ValueError('The selected ALAC source group has changed. Reload the input to review the tracks.')
     # Start with all candidates.
     selected = set(candidates)
-    # Each group.
+    # Go through each group.
     for group in groups:
         # Ids of the tracks in this group.
         track_ids = [item['id'] for item in group['choices']]
@@ -15196,9 +15196,9 @@ def choose_queued_alac_sources(movie, candidates, overrides, report, languages=N
         selected.add(chosen)
         # Label of the chosen track.
         choice = next(item['label'] for item in group['choices'] if item['id'] == chosen)
-        # Report the choice.
+        # Tell the user which track was chosen for the group.
         report(f'ALAC source for {group["label"]}: {choice}.')
-    # Return the selection.
+    # Return the set of chosen track indexes.
     return selected
 
 
@@ -15212,7 +15212,7 @@ def agreed_items(ids, given, movie, container, file=''):
     # Use the sent item when it has text, else describe it from the file; skip the legacy class marker.
     items = [sent[name] if name in sent and sent[name].get('text') else loss_items.make_item(name, movie, container, file)
              for name in sorted(ids) if name != loss_items.LEGACY_CLASS]
-    # Sort for display.
+    # Sort the items for display and return them.
     return loss_items.sort_items(items)
 
 
@@ -15247,7 +15247,7 @@ class ScaledProgress:
                 try:
                     # Replace the value by low + span x value (capped at 1), written with three decimals.
                     line = f'MEEDYA_PROGRESS={self.low + self.span * min(float(line.split("=", 1)[1]), 1.0):.3f}'
-                # Not a number.
+                # The value after '=' is not a number: leave the line unchanged.
                 except ValueError:
                     # Leave the line as it is.
                     pass
