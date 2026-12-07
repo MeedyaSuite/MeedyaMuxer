@@ -75,6 +75,7 @@ import web_optimised
 import safe_xml
 import ts_segments
 import recording_details
+import ffmpeg_choice
 import trickplay
 import video_preservation as stereo_video
 
@@ -243,6 +244,10 @@ def tool(name):
             raise RuntimeError(f'{name} was not found.')
         return path
     directories = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
+    if name in ffmpeg_choice.PROGRAMS and (chosen := ffmpeg_choice.override_directory()):
+        # A folder named by MEEDYA_FFMPEG_DIR (D-200) is looked at first; the installed copy is the fallback.
+        if found := find_tool(name, (chosen,)):
+            return found
     if name == 'mediainfo':
         bundled = Path(__file__).resolve().parent.parent / 'MacOS' / name
         if bundled.is_file() and os.access(bundled, os.X_OK):
@@ -1811,6 +1816,81 @@ def track_ids_of(path, sources):
     """{track ID in the file: source track} for a map from track numbers to source tracks."""
     tracks = mp4_edits._tracks(mp4_edits.read_movie(path))
     return {mp4_edits._track_number(tracks[number][2]): origin for number, origin in sources.items()}
+
+
+def last_end_padding(path, index):
+    """(codec name, end padding in samples) of one stream: the padding that its last packet carries, 0 when it carries
+    none. Reads only that stream, and only its last seconds when its length is stated, so a cover picture or any other
+    stream without times cannot upset it and a large file is not read through."""
+    head = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-show_entries',
+               'stream=codec_name,duration', '-of', 'compact=p=0', str(path))
+    fields = packet_fields(head.splitlines()[0]) if head.strip() else {}
+    codec = fields.get('codec_name')
+    try:
+        window = ('-read_intervals', f'{max(float(fields["duration"]) - 3, 0):.3f}%')
+    except (KeyError, ValueError):
+        window = ()
+    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), *window, '-show_entries',
+               'packet=pts_time:packet_side_data=discard_padding', '-of', 'compact=p=0', str(path))
+    padding = 0
+    for line in text.splitlines():
+        if 'pts_time' in packet_fields(line):
+            found = re.search(r'discard_padding=(\d+)', line)
+            padding = int(found[1]) if found else 0
+    return codec, padding
+
+
+def restore_end_trims(source, partial, planned, report):
+    """After FFmpeg's ordinary copy into MP4 or MOV: say, and where it is safe put back, an end trim FFmpeg dropped (A7).
+
+    A sound track's last packet may be marked to play only part of itself (its end padding). FFmpeg's MP4 writer keeps
+    that mark for AAC but, measured on FFmpeg 9.0.2 and 9.1, drops it for AC-3 in a stream copy, so the new file would
+    play the padding too (1,280 samples, 27 ms, in the measured case). The source's own edit list for such a track is
+    written into the copy by mp4_edits.carry_edits and then verified (the same code that keeps hidden pictures, D-130's
+    family). A source that is not MP4 or MOV is not examined (that would read the whole file for every remux). An edit
+    list that cannot be carried exactly is only reported: the file is still saved, as before, with the difference said
+    in the Run Log (#365). Raises RuntimeError, so nothing is saved, only when the verification of the written edit
+    list fails.
+    """
+    if source.suffix.lower() not in {'.mp4', '.m4v', '.mov'}:
+        # Only an MP4 or MOV source is examined: its sound is found without reading the whole file, and its own edit
+        # list is what is written back. An MKV or other source would need a full read of the file for each remux.
+        return
+    lost = {}
+    for number, (stream, codec, _) in enumerate(planned):
+        if codec is None and stream.get('codec_type') == 'audio':
+            try:
+                (name, before), (written, after) = last_end_padding(source, stream['index']), last_end_padding(partial, number)
+            except (RuntimeError, ValueError, OSError):
+                # Not being able to look must not stop a remux that was fine before: it is saved, as it always was.
+                LOG.warning('The end trim of track %d could not be compared.', stream['index'] + 1, exc_info=True)
+                continue
+            # The source's number and the copy's are compared only when both name the same codec.
+            if name == written == stream.get('codec_name') and before > after:
+                lost[number] = (stream, before - after)
+    if not lost:
+        return
+    rates = {number: int(stream.get('sample_rate') or 0) for number, (stream, _) in lost.items()}
+
+    def say(number, ending):
+        stream, samples = lost[number]
+        rate = rates[number]
+        return (f'Sound track {stream["index"] + 1} ({stream.get("codec_name")}): FFmpeg did not keep its end trim '
+                f'({samples} samples{f", about {samples * 1000 / rate:.0f} ms" if rate else ""} of padding sound at the '
+                f'very end). {ending}')
+
+    try:
+        mapping = {number: stream['index'] for number, (stream, _) in lost.items()}
+        carry_hidden_pictures(source, partial, mapping)
+        verify_hidden_pictures(source, partial, track_ids_of(partial, mapping))
+    except NotCarried:
+        LOG.warning('The end trim could not be carried.', exc_info=True)
+        for number in lost:
+            report(say(number, 'It could not be written back, so the new file plays that padding sound at its end. '
+                               'The sound is otherwise copied exactly.'))
+        return
+    for number in lost:
+        report(say(number, 'The source\'s own edit list for that track was written back and checked.'))
 
 
 def check_uneven_output(source_tracks, output):
@@ -4228,6 +4308,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 partial.unlink()
                 at = command.index('-ignore_editlist')
                 mux(command[:at] + command[at + 2:])
+        if extension in QUICKTIME_EXTENSIONS and not carry:
+            restore_end_trims(source, partial, planned, report)
         renamed = {before['chapters'][index].get('id', 0) & (2 ** 64 - 1): title
                    for index, title in chapter_titles.items()}
         matroska_copy = extension == '.mkv' and same_container(before, '.mkv')
@@ -7331,6 +7413,17 @@ def install_brew_formula(brew, formula, action='install'):
                            'Check the preceding output.')
 
 
+# Say which FFmpeg is in use, and when it is newer than the newest tested version say that too (D-200). A notice only:
+# nothing is refused, and every job is checked as always. Once for each job, and in Set Up Tools.
+def report_ffmpeg_choice():
+    try:
+        lines = ffmpeg_choice.describe(tool('ffmpeg'))
+    except RuntimeError:
+        return
+    for line in lines:
+        progress(line)
+
+
 # Say which MKVToolNix is in use and where it comes from, for the Run Log and Set Up Tools.
 def report_mkv_tool_choice():
     chosen = choose_mkv_tool('mkvmerge')
@@ -10369,6 +10462,7 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
 def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
+    report_ffmpeg_choice()
     # Emit structured statistics separately from the text transcript.
     def statistics(phase, fields=None):
         print('MEEDYA_STATISTICS=' + json.dumps({'phase': phase, 'fields': fields or {}}), flush=True)
@@ -12995,6 +13089,25 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             return frame - round(stored * rate)
         return None
 
+    def same_played_length(segment, slot, stored, arrived, padding, kept_padding):
+        """True when a section's last sound packet plays the same length as it did in the source (D-201). What plays is
+        the stored duration, less the end padding when the packet is stored as one whole frame: FFmpeg 9.1 and Apple's
+        encoder store the whole frame and mark the padding, while MKVToolNix may store only the part that plays with the
+        same padding mark. Both play the same samples. A packet whose played length really differs is not accepted."""
+        track = movies[segment]['streams'][slot]
+        if track.get('codec_type') != 'audio' or not (padding or kept_padding):
+            return False
+        try:
+            frame, rate = sound_frame_length(sources[segment], track), int(track['sample_rate'])
+        except (ValueError, KeyError, TypeError):
+            return False
+        whole = Fraction(frame, rate)
+
+        def played(duration, padded):
+            return duration - Fraction(padded, rate) if abs(duration - whole) <= tolerance else duration
+
+        return abs(played(stored, padding) - played(arrived, kept_padding)) <= tolerance
+
     with ExitStack() as stack:
         records = [stack.enter_context((scratch / f'packets-{i}').open('w+t')) for i in range(count)]
         for segment, (source, movie) in enumerate(zip(sources, movies)):
@@ -13059,11 +13172,14 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             if duration not in (None, 'N/A') and written not in (None, 'N/A'):
                 if abs(Fraction(duration) - Fraction(written)) > tolerance:
                     # Only the section's last packet, which the totals of the finished source scan identify.
+                    last = ordinal == totals[segment, slot]
                     added = (played_to_full_frame(segment, slot, Fraction(duration), Fraction(written))
-                             if ordinal == totals[segment, slot] else None)
-                    if added is None:
+                             if last else None)
+                    if added is None and not (last and same_played_length(segment, slot, Fraction(duration),
+                                                                           Fraction(written), padding, kept_padding)):
                         raise ValueError(f'Joining changed a packet duration in track {slot + 1}.')
-                    if ended is not None:
+                    # Stored another way but played the same (D-201): nothing was added or lost, so nothing is noted.
+                    if added is not None and ended is not None:
                         ended[segment, slot] = added
 
         scan_join_packets(output, compare)
@@ -15976,6 +16092,7 @@ def run_join_job(job, nested=False, staged=False):
     else:
         log_path, handler = start_run_log()
         progress(f'Run log: {log_path}')
+        report_ffmpeg_choice()
     stage_name = 'Checking join inputs'
     television = ExitStack()
 
@@ -16865,6 +16982,7 @@ def dispatch():
         if not check_dependencies():
             progress('FFmpeg setup was cancelled.')
             raise SystemExit(1)
+        report_ffmpeg_choice()
         for name, setup in (('MKVToolNix', setup_mkvtoolnix), ('MediaInfo', setup_mediainfo)):
             try:
                 setup()

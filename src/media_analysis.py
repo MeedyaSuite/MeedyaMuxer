@@ -22,6 +22,8 @@ import tempfile
 import threading
 import time
 
+import ffmpeg_choice
+
 WINDOWS = (1, 10)
 # The same order the remux worker uses, so both use the same FFmpeg.
 TOOL_DIRECTORIES = ('/opt/homebrew/opt/ffmpeg-full/bin', '/usr/local/opt/ffmpeg-full/bin', '/opt/homebrew/bin',
@@ -34,7 +36,10 @@ children = []
 
 
 def find(name):
-    path = next((candidate for candidate in (f'{folder}/{name}' for folder in TOOL_DIRECTORIES)
+    # A folder named by MEEDYA_FFMPEG_DIR comes first (D-200), the same as in the remux worker.
+    chosen = ffmpeg_choice.override_directory() if name in ffmpeg_choice.PROGRAMS else None
+    tool_order = ((chosen,) if chosen else ()) + TOOL_DIRECTORIES
+    path = next((candidate for candidate in (f'{folder}/{name}' for folder in tool_order)
                  if os.access(candidate, os.X_OK)), None) or shutil.which(name)
     if not path:
         raise RuntimeError(f'{name} is not installed. Use Set Up Tools first.')

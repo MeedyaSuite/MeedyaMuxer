@@ -26,7 +26,7 @@ If you added a file before the question could be asked (for example by double-cl
 
 ### First run
 
-MeedyaMuxer includes MKVToolNix, the free tools it uses for Matroska files. If you have installed a newer MKVToolNix yourself, the app uses yours instead, and never changes it. The Run Log and **Set Up Tools…** say which copy is in use. The app does not include every tool. Click **Set Up Tools…** to check what is installed and to install what is missing. A job that needs a missing tool says which one.
+MeedyaMuxer includes MKVToolNix, the free tools it uses for Matroska files. If you have installed a newer MKVToolNix yourself, the app uses yours instead, and never changes it. The Run Log and **Set Up Tools…** say which copy is in use. The app does not include every tool. Click **Set Up Tools…** to check what is installed and to install what is missing. A job that needs a missing tool says which one. The app uses the FFmpeg you installed (Homebrew's `ffmpeg-full` is recommended). It supports FFmpeg 9.0 and later, and the Run Log of every remux and join, and **Set Up Tools…**, name the version in use. If your FFmpeg is newer than the newest one this version of MeedyaMuxer was tested with, the Run Log says so as a notice and the job carries on: every job is still checked, and a job that fails its checks is not saved. After an FFmpeg update a job may be slower or refused where it was not before; the Run Log says why.
 
 ### What this release does and its limits
 
