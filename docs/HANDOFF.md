@@ -1,19 +1,21 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 6 December 2026.
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 7 December 2026.
 
-- **Branch:** `fix/join-space-and-output-names` (from `main` at build 70), pushed, **not yet reviewed**, no PR. `main`
-  holds everything through build 70.
-- **On this branch:** join space estimated stage by stage, said before the join and re-checked, and staging released
-  early (#308, #188, D-141, D-142; plan [join-space-and-output-names.md](plans/join-space-and-output-names.md));
-  output names shown and editable, joins `_joined`, same-format remuxes `_remux` (#306, D-143); exact starts keep the
-  source's pixel shape, predicted and asked, failures said (#309, D-144); DMG window instruction by pinned dmgbuild and
-  one-step install (#301, D-145; plan [dmg-one-step-install.md](plans/dmg-one-step-install.md)); percentage, step and
-  time left for long jobs, realtime and bounded (#310, D-146, D-150); leftover working folders (#315, D-147); the Mac kept awake and an optional finish action (#317, #318, D-148, D-149). Type-checked, tested on generated files and made-up folders; the app was not
-  launched and nothing was clicked, played or built as a release.
-- **Next:** Opus review of this branch; a release build after it (D-134), looking at the DMG window first; click-throughs
-  (#303 H1 to H10, #312); #311 (working-space drive), #313, #314.
+- **Branch:** `feature/language-box-source-tag` (from `main` at `a6f2cfd`), pushed, **not yet reviewed**, no PR. It
+  needs an Opus review (it writes into files). Another branch (`feature/metadata-lookups`) holds the catalog work; this
+  one does not touch it.
+- **On this branch:** the track Language box suggests tags as you type, has a labelled **Choose…** button and lists full
+  tags such as `pt-BR`, `zh-Hant`, `sr-Latn-RS` (#367, D-220; `src/LanguageSuggestionField.swift`, an AppKit text field
+  because macOS 13 has no SwiftUI key handling; ranking in `LanguageTagComposer.suggestions`; the worker's
+  `--language-tags` reply gains `tags` and `codes`). A per-track free-text **Source** note in MKV (tag name is the one
+  constant `MKV_SOURCE_TAG`, default `SOURCE`; MP4 and MOV cannot hold it and it is listed as a loss before the job;
+  #368, D-221). Tested on generated files; the windows were not clicked: two click-through steps for #367 go on #275.
+  Not done: a Source row in the Properties view (the new grouped view is on `feature/properties-view`, unmerged).
+- **Next:** Opus review of this branch; then merge with care (it edits `ChapterEditor.swift`, `ChapterModel.swift`,
+  `BuildApp.command` and the Metadata editor in `MacRemuxHelperApp.swift`); the owner may name the tag used in their
+  own files (plan question Q2). Decision numbers D-220 and D-221 are used here; D-222 to D-229 are free for this plan.
 - **Newest build:** v0.23.0 build 71 (build ID `20261206-192725`, source commit `0769fb5`), notarised and stapled on
   6 Dec 2026: app submission `907598d1-d26e-4b2d-8724-ff078b73b6b6`, DMG submission
   `2db94801-169e-4e34-ad61-6c5d71342be9`, both Accepted. `MeedyaMuxer-0.23.0-build71-macOS-arm64.dmg` SHA-256
@@ -43,7 +45,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 6 Decem
 - **Tests:** full run at `2dda274`: 1720 tests OK, 3 skipped (`/usr/bin/python3` 3.9.6, scratch HOME and TMPDIR); no
   new file appeared in the real preferences folder. Swift: type check with the BuildApp list, window-less checks, and
   the real editor and trim player measured in windows never shown. No app launch, no playback, generated files only.
-- **Settled, not open:** D-001 to D-153 in [decisions/README.md](decisions/README.md); search it before asking the owner.
+- **Settled, not open:** D-001 to D-153, D-220 and D-221 in [decisions/README.md](decisions/README.md); search it before asking the owner.
   Documentation was brought up to date after build 68 (README, guide, project plan, run plan, resume guide, this file).
 - **Open tracker issues, by theme (numbers only; the tracker has the text):**
   - Joins and exact starts: #91 to #123, #138 to #143, #146 to #181, #185 to #194, #195, #197,

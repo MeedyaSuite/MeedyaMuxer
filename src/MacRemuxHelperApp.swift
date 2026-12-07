@@ -4581,8 +4581,12 @@ private struct MetadataEditor: View {
                 }
             default:
                 LabeledContent(option.label) {
-                    TextField(option.label, text: setting).labelsHidden()
+                    TextField(option.label, text: setting,
+                              prompt: option.id == "track_source" ? Text("e.g. Blu-ray, a service or a release") : nil)
+                        .labelsHidden()
                 }
+                .help(option.id == "track_source" ? "Where this track came from, for example the release or the service. "
+                    + "Saved as a track note in MKV; MP4 and MOV cannot hold it." : "")
             }
         } else {
             let value = setting.wrappedValue

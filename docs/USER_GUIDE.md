@@ -449,6 +449,10 @@ In **Edit**, each track has a **Language** box. Start typing and a list of sugge
 
 The **Choose…** button beside the box opens the picker: search for a language, choose a script, a region and a variant, and read the tag it makes in words. Searching for a language shows its full tags indented under it, for example `en-GB`, `pt-BR`, `zh-Hant` and `sr-Latn-RS`; click one to fill the menus with it. The tags are full BCP 47 tags, checked against the official IANA registry that comes with the app, the same ones the chapter editor takes.
 
+### A track's Source note
+
+In **Edit**, each track of an MKV file also has **Source**, **Track description** and **Track comment** boxes: free text, empty unless you fill them. Source is for where the track came from, such as a release, a disc or a service. It is saved as a note on that track inside the MKV (the tag is called `SOURCE`), next to the description and comment notes, and nothing else in the file changes. Clear the box and save to remove the note. A remux or a join into MKV keeps it (a join keeps the notes of the first clip's tracks). MP4 and MOV have no place for a note on a track, so those files show no Source box, and when an MKV with a Source, description or comment note is remuxed or joined to MP4 or MOV, the list of details the format cannot keep names each note with its text before the job starts. Agree to it or choose MKV.
+
 ### Catalog accounts
 
 Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself.
