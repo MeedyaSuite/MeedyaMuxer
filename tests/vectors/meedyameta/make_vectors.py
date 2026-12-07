@@ -18,6 +18,8 @@ Inputs: assets/*.jpg and assets/*.mp4 (made once with FFmpeg and stored, so this
 Python 3.9 standard library only, so it runs under /usr/bin/python3 like the worker.
 Usage: /usr/bin/python3 tests/vectors/meedyameta/make_vectors.py
 """
+# base64: strict encoding of asset bytes; hashlib: SHA-256; json: writing the files; struct: fixed-width binary packing;
+# zlib: DEFLATE and CRC-32 for the hand-built PNGs.
 import base64
 import hashlib
 import json
@@ -25,14 +27,19 @@ import struct
 import zlib
 from pathlib import Path
 
+# Folder holding this script; every input is read from, and every output written under, this folder.
 HERE = Path(__file__).resolve().parent
+# One fixed timestamp for every vector so reruns give byte-identical files (spec: UTC with a trailing Z).
 WRITTEN = '2026-12-07T15:00:00Z'
+# The generator block every vector claims; fixed for the same reproducibility reason.
 GENERATOR = {'app': 'MeedyaSuite test vectors', 'version': '1.0', 'build': 1}
+# 2^53 - 1: the largest integer a JSON reader built on 64-bit floats keeps exactly, hence the spec's integer limit.
 MAX_SAFE = 2 ** 53 - 1
 
 
 def sha(data):
     """Lower-case hex SHA-256 of some bytes."""
+    # hexdigest() gives lower-case hex text, the form the spec uses for digests and asset keys.
     return hashlib.sha256(data).hexdigest()
 
 
@@ -41,108 +48,149 @@ def fingerprint(data):
 
     SHA-256 over: the size as an unsigned 64-bit big-endian number, then the whole file when it is 8 MiB or smaller,
     otherwise its first 4 MiB followed by its last 4 MiB."""
+    # Size of the whole file in bytes; it is part of the fingerprint so two files of different length never collide.
     size = len(data)
+    # 4 MiB: the length of the head and of the tail sampled from a large file.
     part = 4 * 1024 * 1024
+    # Small file (8 MiB or less): hash all of it; larger: hash only its first and last 4 MiB, which keeps reading cheap.
     body = data if size <= 2 * part else data[:part] + data[-part:]
+    # '>Q' packs the size as an unsigned 64-bit big-endian number, placed in front of the sampled bytes.
     return sha(struct.pack('>Q', size) + body)
 
 
 def pattern(size):
     """A deterministic byte pattern of `size` bytes (byte i is i mod 251), used for fingerprint vectors."""
+    # One 251-byte cycle (values 0 to 250). 251 is not a power of two, so the pattern does not repeat at the 4 MiB boundaries.
     block = bytes(i % 251 for i in range(251))
+    # Repeat the cycle enough times, then cut to exactly `size` bytes (size 0 gives empty bytes).
     return (block * (size // 251 + 1))[:size]
 
 
 def png(width, height):
     """A tiny valid RGB PNG of one colour, built with zlib so no image library is needed."""
+    # A PNG chunk is: 4-byte big-endian length, 4-byte type, the body, then a CRC-32 over type plus body.
     def chunk(kind, body):
+        # '>I' packs a big-endian unsigned 32-bit integer; & 0xFFFFFFFF forces the CRC to an unsigned 32-bit value.
         return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xFFFFFFFF)
+    # Each pixel row starts with filter byte 0 (none), then `width` pixels of the same RGB colour (0x80, 0x40, 0x20).
     rows = b''.join(b'\x00' + b'\x80\x40\x20' * width for _ in range(height))
+    # PNG signature, then IHDR (width, height, bit depth 8, colour type 2 = RGB, no compression flags/filter/interlace),
+    # then the compressed pixel rows (IDAT) and the empty end chunk (IEND).
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
             + chunk(b'IDAT', zlib.compress(rows, 9)) + chunk(b'IEND', b''))
 
 
 def png_claiming(width, height):
     """A PNG whose header claims a huge size but whose data is tiny (a picture bomb, D-129)."""
+    # Same chunk helper as in png(); repeated so each function stands alone.
     def chunk(kind, body):
+        # Length, type, body, CRC-32: the generic PNG chunk layout.
         return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body) & 0xFFFFFFFF)
+    # The header claims width x height pixels, which is what a reader's header check must refuse.
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+            # The pixel data is only 64 zero bytes compressed, so the file stays a few dozen bytes: a picture bomb.
             + chunk(b'IDAT', zlib.compress(b'\x00' * 64, 9)) + chunk(b'IEND', b''))
 
 
+# A minimal PDF (catalog, page tree, one 72 x 72 point page, trailer): a valid booklet attachment for the vectors.
 PDF = (b'%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n'
        b'3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n')
+# An SVG that contains a script element: the hostile input for the SVG cleaner case i06.
 SVG_WITH_SCRIPT = (b'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><script>alert(1)</script>'
                    b'<rect width="16" height="16" fill="#336"/></svg>')
 
 
 def asset(data, kind, **claims):
+    # The 'type' claim and any extra claims (width, height, frames, durationNs) go in as given, so tests can lie on purpose.
     """(key, record) for one inline asset: the key is the SHA-256 of the bytes, the data is strict base64."""
+    # `**claims` merges the extra members; 'bytes' is the decoded size a reader must verify.
     record = {'type': kind, 'bytes': len(data), **claims, 'encoding': 'base64',
               'data': base64.b64encode(data).decode('ascii')}
+    # The key is 'sha256:' plus the digest of the raw bytes, which is how a reader checks an asset's integrity.
     return 'sha256:' + sha(data), record
 
 
 def media(name, container, size, duration, data_seed):
+    # Used for entries whose media file is not stored here, only described.
     """An identity block for a media file that exists only as a description (its fingerprint is of a seed)."""
+    # Identity members the spec requires: name, container, size in bytes and duration in nanoseconds.
     return {'fileName': name, 'container': container, 'sizeBytes': size, 'durationNs': duration,
             'fingerprint': {'algorithm': 'sha256-ht4m', 'value': sha(data_seed)}}
 
 
 def entry(entry_id, identity, **sections):
     """One entry: the identity of one media file and its full metadata."""
+    # Every entry carries the generator and written time; extra sections (tags, pictures, ...) arrive as keyword arguments.
     return {'entryId': entry_id, 'media': identity, 'generator': GENERATOR, 'written': WRITTEN, **sections}
 
 
 def document(entries, assets=None, **top):
     """A whole .meedyameta document with assets placed LAST, as writers should (spec section 17.6)."""
+    # Required top-level members; 'mustUnderstand' is empty so a reader needs no extension to read the file.
     doc = {'format': 'meedyameta', 'schemaVersion': '1.0', 'mustUnderstand': [], 'generator': GENERATOR,
+           # `**top` lets a case override or add top-level members; 'entries' comes last of the fixed members.
            'written': WRITTEN, **top, 'entries': entries}
+    # Assets are optional; leave the member out entirely when there are none.
     if assets:
+        # dict(...) turns the (key, record) pairs into an object; the assets member is added after entries so it ends the file.
         doc['assets'] = dict(assets)
     return doc
 
 
 def dump(doc):
     """UTF-8 JSON bytes, no byte-order mark, keys in the order given, two-space indent, final newline."""
+    # ensure_ascii=False keeps non-ASCII text as real UTF-8 (no \u escapes); indent=2 and the newline make stable diffs.
     return (json.dumps(doc, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
 
 
 def name(text, language='en'):
     """One localised name."""
+    # A localised name is a text plus a language tag.
     return {'name': text, 'language': language}
 
 
 # ------------------------------------------------------------------------------------------------ the media and assets
+# Real image and video files, made once with FFmpeg and stored, are read as raw bytes so this script needs no FFmpeg.
 JPEG_CHAPTER = (HERE / 'assets' / 'chapter-16x16.jpg').read_bytes()
 JPEG_SQUARE = (HERE / 'assets' / 'cover-square-16x16.jpg').read_bytes()
 JPEG_PORTRAIT = (HERE / 'assets' / 'cover-portrait-12x16.jpg').read_bytes()
 MP4_ANIMATED = (HERE / 'assets' / 'animated-square-16x16.mp4').read_bytes()
+# A tiny 8 x 4 PNG built in memory, used as a logo.
 PNG_LOGO = png(8, 4)
 
+# One (key, record) pair per asset; the width, height and frames claims must match the real file contents.
 A_CHAPTER = asset(JPEG_CHAPTER, 'image/jpeg', width=16, height=16, frames=1)
 A_SQUARE = asset(JPEG_SQUARE, 'image/jpeg', width=16, height=16, frames=1)
 A_PORTRAIT = asset(JPEG_PORTRAIT, 'image/jpeg', width=12, height=16, frames=1)
+# The animated cover is a two-frame, one-second video, so it also carries durationNs.
 A_ANIMATED = asset(MP4_ANIMATED, 'video/mp4', width=16, height=16, frames=2, durationNs=1_000_000_000)
 A_LOGO = asset(PNG_LOGO, 'image/png', width=8, height=4, frames=1)
+# A PDF has no size claims, so only the type is given.
 A_PDF = asset(PDF, 'application/pdf')
 
+# Matroska media description: 5,400,000,000,000 ns is 90 minutes.
 MKV = media('Concert.mkv', 'matroska', 1_234_567_890, 5_400_000_000_000, b'Concert.mkv bytes')
+# The Matroska segment UID (16 bytes as 32 hex digits) is an identity member only Matroska files have.
 MKV['segmentUid'] = '00112233445566778899aabbccddeeff'
+# Stream list: a video track and an audio track, with their Matroska track UIDs as decimal strings (UIDs are strings).
 MKV['streams'] = [{'index': 0, 'type': 'video', 'codec': 'hevc', 'trackUid': '1'},
                   {'index': 1, 'type': 'audio', 'codec': 'eac3', 'trackUid': '2'}]
+# The same concert as MP4: no UIDs, a slightly different size.
 MP4 = media('Concert.mp4', 'mp4', 1_230_000_000, 5_400_000_000_000, b'Concert.mp4 bytes')
 
+# Chapter tree for the MKV: the first uid is 2^64 - 1 (largest legal UID) and a child uid is above 2^53, both as strings.
 CHAPTERS_MKV = [
     {'uid': '18446744073709551615', 'start': 0, 'end': 60_000_000_000, 'hidden': False, 'enabled': True,
      'names': [name('Opening'), name('Ouverture', 'fr')], 'segmentUid': None, 'segmentEditionUid': None,
      'extra': [], 'children': [
          {'uid': '9007199254740993', 'start': 1_000_000_001, 'end': None, 'hidden': False, 'enabled': True,
           'names': [name('Walk-on')], 'segmentUid': None, 'segmentEditionUid': None, 'extra': [], 'children': []}]},
+    # A hidden chapter with a skipType and a non-ASCII name; 'extra' keeps an unknown XML element verbatim.
     {'uid': '42', 'start': 60_000_000_000, 'end': 5_400_000_000_000, 'hidden': True, 'enabled': True,
      'skipType': 0, 'names': [name('Song ♫ Brighter Day')], 'segmentUid': None, 'segmentEditionUid': None,
      'extra': ['<ChapterCountry>gb</ChapterCountry>'], 'children': []},
 ]
+# Two editions: a default full one and an ordered one holding a subset, which keeps the raw XML.
 EDITIONS_MKV = [
     {'uid': '7', 'default': True, 'hidden': False, 'ordered': False, 'names': [name('Full Concert')],
      'chapters': CHAPTERS_MKV, 'raw': None, 'extra': [], 'inMedia': True},
@@ -153,6 +201,7 @@ EDITIONS_MKV = [
      'raw': '<EditionEntry><EditionUID>8</EditionUID><EditionFlagOrdered>1</EditionFlagOrdered></EditionEntry>',
      'extra': [], 'inMedia': True},
 ]
+# Tags at file, track and chapter scope from several sources (file, catalog, person, app); the last has an asset value and is not in the media.
 TAGS_MKV = [
     {'scope': {'kind': 'file'}, 'name': 'TITLE', 'standard': 'matroska',
      'values': [{'text': 'Live in Chicago', 'language': 'en'}], 'source': {'kind': 'file'}, 'inMedia': True},
@@ -163,9 +212,11 @@ TAGS_MKV = [
      'values': [{'text': 'Soundboard feed'}], 'source': {'kind': 'person'}, 'inMedia': True},
     {'scope': {'kind': 'chapter', 'chapter': {'uid': '42'}}, 'name': 'ARTIST', 'standard': 'matroska',
      'values': [{'text': 'Kirk Franklin'}], 'source': {'kind': 'file'}, 'inMedia': True},
+    # A MeedyaMeta-only tag whose value is an asset, so it is not stored in the media file (inMedia false).
     {'scope': {'kind': 'file'}, 'name': 'MeedyaMeta:LogoNote', 'standard': 'meedyameta',
      'values': [{'asset': A_LOGO[0]}], 'source': {'kind': 'app'}, 'inMedia': False},
 ]
+# Pictures: carried, downloaded, animated (with a still) and a chapter picture; most are kept only in the manifest.
 PICTURES_MKV = [
     {'role': 'cover-front', 'variant': 'square', 'asset': A_SQUARE[0], 'origin': 'carried', 'inMedia': True},
     {'role': 'cover-front', 'variant': 'portrait', 'asset': A_PORTRAIT[0], 'origin': 'downloaded', 'inMedia': False},
@@ -175,15 +226,19 @@ PICTURES_MKV = [
      'inMedia': False},
     {'role': 'logo', 'asset': A_LOGO[0], 'origin': 'chosen', 'inMedia': False},
 ]
+# One non-image attachment: a PDF booklet that is downloaded, not stored in the media.
 ATTACHMENTS_MKV = [{'role': 'booklet', 'asset': A_PDF[0], 'name': 'Booklet.pdf', 'origin': 'downloaded',
                     'inMedia': False}]
+# A recorded loss: Matroska cannot hold a chapter picture, so the manifest keeps it and says why.
 LOSSES_MKV = [{'kind': 'chapter-pictures', 'detail': 'Matroska has no chapter picture element (D-126).',
                'asset': A_CHAPTER[0], 'chapter': {'uid': '18446744073709551615'}}]
+# Every asset used by the full MKV entry, in the order they are written into the assets member.
 ALL_ASSETS = [A_SQUARE, A_PORTRAIT, A_ANIMATED, A_CHAPTER, A_LOGO, A_PDF]
 
 
 def full_mkv_entry():
     """The full-copy entry for Concert.mkv used by several vectors."""
+    # The entry uses every optional section so one vector exercises the whole schema.
     return entry('0f1e2d3c4b5a69788796a5b4c3d2e1f0', MKV, tags=TAGS_MKV, editions=EDITIONS_MKV,
                  pictures=PICTURES_MKV, attachments=ATTACHMENTS_MKV, losses=LOSSES_MKV, omitted=[],
                  extensions={'com.meedyasuite.muxer': {'version': 1}})
@@ -191,9 +246,11 @@ def full_mkv_entry():
 
 def mp4_entry(title='Live in Chicago (Remastered)'):
     """The entry for Concert.mp4: no UIDs in its chapters, so pictures name chapters by place and start time."""
+    # MP4 chapters have no UIDs, so uid is None and pictures point at a chapter by edition, path and start time.
     chapters = [{'uid': None, 'start': 0, 'end': 60_000_000_000, 'hidden': False, 'enabled': True,
                  'names': [name('Opening')], 'segmentUid': None, 'segmentEditionUid': None, 'extra': [],
                  'children': []}]
+    # The same builder as the MKV entry, with a title the caller can change so entries can differ.
     return entry('a1b2c3d4e5f60718293a4b5c6d7e8f90', MP4,
                  tags=[{'scope': {'kind': 'file'}, 'name': 'TITLE', 'standard': 'mp4-ilst',
                         'values': [{'text': title}], 'source': {'kind': 'file'}, 'inMedia': True}],
@@ -206,46 +263,64 @@ def mp4_entry(title='Live in Chicago (Remastered)'):
 
 
 # ------------------------------------------------------------------------------------------------ the cases
+# The stored cases (one row each, written to index.json) and their file contents, filled in by build().
 CASES = []
+# Map from relative file path to the exact bytes to write.
 FILES = {}
 
 
 def case(folder, stem, content, outcome, reason=None, schema_valid=None, note=''):
     """Record one stored case. `content` is a dict (dumped as JSON) or raw bytes (stored as they are)."""
+    # Relative path inside the vectors folder, e.g. valid/v01-minimal.meedyameta.
     path = f'{folder}/{stem}.meedyameta'
+    # A dict is dumped as normal JSON; bytes are stored untouched so hostile files can be malformed on purpose.
     FILES[path] = dump(content) if isinstance(content, dict) else content
+    # outcome says what a reader must do; reason is the machine-readable code it must report (or None).
     row = {'file': path, 'outcome': outcome, 'reason': reason}
+    # schemaValid is recorded only when known: it tells the schema check whether the JSON Schema should accept the file.
     if schema_valid is not None:
         row['schemaValid'] = schema_valid
     row['note'] = note
+    # Add the row to the index.
     CASES.append(row)
 
 
 def build():
     """Every stored case, in a fixed order."""
+    # The full MKV entry is reused by several valid cases.
     mkv = full_mkv_entry()
+    # Valid files: a conforming reader must read these.
     # Valid files ---------------------------------------------------------------------------------------------
+    # v01: the smallest legal file.
     case('valid', 'v01-minimal', document([entry('00000000000000000000000000000001',
                                                  media('Clip.mkv', 'matroska', 1000, 2_000_000_000, b'clip'))]),
          'valid', schema_valid=True, note='The smallest useful file: one entry, no items.')
+    # v02: one entry using every feature, with all assets.
     case('valid', 'v02-full-mkv', document([mkv], ALL_ASSETS), 'valid', schema_valid=True,
          note='A full copy of an MKV: tags of every scope, two editions (one ordered, with raw XML), nested '
               'chapters, UIDs above 2^53, a chapter picture the MKV cannot hold, square and portrait covers, a '
               'square animated cover with its still, a logo, a PDF booklet and a loss record.')
+    # v03: two entries (MKV and MP4) in one manifest, with shared assets stored once.
     case('valid', 'v03-two-entries', document([mkv, mp4_entry()], ALL_ASSETS), 'valid', schema_valid=True,
          note='Concert.mkv and Concert.mp4 share one file (D-248). Shared pictures are stored once. The TITLE '
               'differs between the entries, so a reader shows a visible note (matching cases m01, m02).')
+    # v04: a file from a future 1.x version; unknown members must be tolerated and preserved.
     future = document([dict(full_mkv_entry(), lyricsSync={'kind': 'future-section', 'refs': [A_LOGO[0]]})],
                       ALL_ASSETS, futureTopLevel={'any': ['thing', 1, True, None]})
+    # Set the minor version to 1.3 after building so the member order stays as document() wrote it.
     future['schemaVersion'] = '1.3'
+    # Add an unknown member to the first tag, leaving the remaining tags unchanged.
     future['entries'][0]['tags'] = [dict(TAGS_MKV[0], futureMember={'kept': 'exactly'})] + TAGS_MKV[1:]
+    # Add a picture with an unknown role.
     future['entries'][0]['pictures'] = PICTURES_MKV + [{'role': 'cover-hologram', 'asset': A_SQUARE[0]}]
+    # A third-party extension block that a writer must preserve untouched.
     future['entries'][0]['extensions'] = {'com.meedyasuite.muxer': {'version': 1},
                                           'com.example.thirdparty': {'version': 9, 'opaque': [1, 2, 3]}}
     case('valid', 'v04-future-minor', future, 'valid', schema_valid=True,
          note='Written by a 1.3 app: unknown members at every level, an unknown section, an unknown picture role '
               'and an unknown extension. A 1.0 reader uses what it knows; a writer keeps every unknown member '
               'byte for byte in meaning and order (spec section 13), and never lowers schemaVersion.')
+    # v05: an asset in the reserved 'external' form (a 1.0 reader must not follow it).
     external = document([entry('00000000000000000000000000000005',
                                media('Film.mkv', 'matroska', 5000, 1_000_000_000, b'film'),
                                pictures=[{'role': 'cover-front', 'asset': 'sha256:' + 'ab' * 32}])],
@@ -254,15 +329,18 @@ def build():
     case('valid', 'v05-external-reserved', external, 'valid', reason='external-not-supported', schema_valid=True,
          note='An asset in the reserved external form. A 1.0 reader reads the file, treats that asset as '
               'unavailable with this reason, never follows the reference, and keeps the member when writing.')
+    # v06: a newer major version (2.0), which a 1.0 reader must treat as read-only.
     newer = document([entry('00000000000000000000000000000006', media('Film.mkv', 'matroska', 1, 0, b'x'))])
     newer['schemaVersion'] = '2.0'
     case('valid', 'v06-newer-major', newer, 'read-only', reason='newer-major', schema_valid=True,
          note='A newer major version. The reader may show the generator and file names, uses nothing else, and '
               'never writes, replaces or deletes the file.')
+    # v07: mustUnderstand lists an extension this reader does not know, forcing read-only.
     must = document([entry('00000000000000000000000000000007', media('Film.mkv', 'matroska', 1, 0, b'x'))],
                     mustUnderstand=['com.example.crop'])
     case('valid', 'v07-must-understand', must, 'read-only', reason='must-understand', schema_valid=True,
          note='mustUnderstand names something this reader does not know: read-only, as v06.')
+    # v08: a title built to forge a worker protocol line (newline, CR, right-to-left override, NUL).
     forged = document([entry('00000000000000000000000000000008', media('Film.mkv', 'matroska', 1, 0, b'x'),
                              tags=[{'scope': {'kind': 'file'}, 'name': 'TITLE', 'values': [
                                  {'text': 'Nice\nMEEDYA_RESULT token=0000 ok\r‮evil\u0000end'}]}])])
@@ -270,11 +348,13 @@ def build():
          note='Readable, but the title holds a newline, a carriage return, a right-to-left override and NUL '
               'that try to forge a worker line. Every display, log and protocol use must show them as visible '
               'escapes (spec section 19.6).')
+    # v09: an entry that records an item the writer could not keep.
     omitted = document([entry('00000000000000000000000000000009', media('Film.mkv', 'matroska', 1, 0, b'x'),
                               omitted=[{'role': 'cover-animated', 'reason': 'item-too-large', 'type': 'video/mp4',
                                         'bytes': 300_000_000, 'detail': 'Over the animated art limit.'}])])
     case('valid', 'v09-omitted', omitted, 'valid', schema_valid=True,
          note='An entry that records an item the writer could not keep. Readers show it; the copy is not complete.')
+    # v10: the largest numbers the format allows.
     edges = document([entry('0000000000000000000000000000000a',
                             media('Long.mkv', 'matroska', MAX_SAFE, MAX_SAFE, b'long'),
                             editions=[{'uid': '18446744073709551615', 'chapters': [
@@ -282,121 +362,171 @@ def build():
     case('valid', 'v10-limits-edge', edges, 'valid', schema_valid=True,
          note='Largest allowed integers (2^53 - 1) and the largest UID (2^64 - 1); optional members left out.')
 
+    # Hostile files: a reader must refuse the whole file, each with a reason code.
     # Hostile files: refused whole --------------------------------------------------------------------------------
+    # A known-good file as bytes; the hostile cases are made by editing its text.
     small = dump(document([entry('00000000000000000000000000000001',
                                  media('Clip.mkv', 'matroska', 1000, 2_000_000_000, b'clip'))]))
+    # h01: an empty file is not JSON.
     case('hostile', 'h01-empty', b'', 'refuse-file', 'bad-json', note='An empty file.')
+    # h02: a UTF-8 byte-order mark (EF BB BF) in front is refused; the spec says no BOM.
     case('hostile', 'h02-bom', b'\xef\xbb\xbf' + small, 'refuse-file', 'bom', note='A UTF-8 byte-order mark.')
+    # h03: replace one letter with byte FF, which never occurs in valid UTF-8.
     case('hostile', 'h03-bad-utf8', small.replace(b'Clip.mkv', b'Cl\xffp.mkv'), 'refuse-file', 'bad-utf8',
          note='A byte that is not UTF-8 inside a string.')
+    # h04: a JSON escape for a lone high surrogate; it is not a character, so decoding must fail.
     case('hostile', 'h04-lone-surrogate', small.replace(b'Clip.mkv', b'Clip\\ud800.mkv'), 'refuse-file',
          'bad-utf8', note='A JSON escape for half of a surrogate pair, which is not a character.')
+    # h05: the same key twice; parsers that keep only the last one hide what the file really says.
     case('hostile', 'h05-duplicate-key', small.replace(b'"format": "meedyameta",',
                                                        b'"format": "meedyameta", "format": "meedyameta",'),
          'refuse-file', 'duplicate-key', note='The same member name twice in one object.')
+    # h06: NaN is accepted by some JSON parsers but is not JSON.
     case('hostile', 'h06-nan', small.replace(b'"sizeBytes": 1000', b'"sizeBytes": NaN'), 'refuse-file',
          'non-finite-number', note='NaN is not JSON; some parsers accept it.')
+    # h07: a fractional number where integers only are allowed.
     case('hostile', 'h07-fraction', small.replace(b'"durationNs": 2000000000', b'"durationNs": 2000000000.5'),
          'refuse-file', 'fraction-number', note='Numbers are integers only.')
+    # h08: 1e3 equals 1000 but exponent form is refused outright.
     case('hostile', 'h08-exponent', small.replace(b'"sizeBytes": 1000', b'"sizeBytes": 1e3'), 'refuse-file',
          'fraction-number', note='An exponent is refused even when the value is whole.')
+    # h09: 2^53, one above the largest safe integer.
     case('hostile', 'h09-integer-2-53', small.replace(b'"sizeBytes": 1000', b'"sizeBytes": 9007199254740992'),
          'refuse-file', 'integer-too-large', note='2^53 is one more than the largest allowed integer.')
+    # h10: ten thousand digits; must be refused by counting digits so no huge integer is ever built.
     case('hostile', 'h10-ten-thousand-digits', small.replace(b'"sizeBytes": 1000', b'"sizeBytes": ' + b'9' * 10000),
          'refuse-file', 'integer-too-large', note='A huge integer, refused by its digit count before conversion.')
+    # A UID written as a number instead of a decimal string.
     uid_number = document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'),
                                  editions=[{'uid': 18446744073709551615, 'chapters': []}])])
+    # h11: also above 2^53, so the integer-size rule fires before the schema rule.
     case('hostile', 'h11-uid-as-number', dump(uid_number),
          'refuse-file', 'integer-too-large', schema_valid=False,
          note='A UID written as a number. It is above 2^53, so the integer rule refuses it first; a small UID '
               'written as a number is a schema-violation.')
+    # h12: 5,000 nested arrays; a recursive parser would overflow its stack, so the depth limit (64) must stop it first.
     case('hostile', 'h12-deep-nesting', b'{"format": "meedyameta", "x": ' + b'[' * 5000 + b']' * 5000 + b'}',
          'refuse-file', 'too-deep', note='5,000 levels of nesting: above the limit of 64, and deep enough to '
                                           'crash a recursive parser that is not protected.')
+    # h13: a wrong 'format' member.
     case('hostile', 'h13-not-meedyameta', dump({'format': 'something-else', 'schemaVersion': '1.0'}),
          'refuse-file', 'not-meedyameta', schema_valid=False, note='The format member is wrong.')
+    # h14: valid JSON, but an array instead of an object.
     case('hostile', 'h14-root-array', b'[1, 2, 3]\n', 'refuse-file', 'not-meedyameta', schema_valid=False,
          note='The document is not an object.')
+    # h15: the valid file cut at half its length.
     case('hostile', 'h15-truncated', small[:len(small) // 2], 'refuse-file', 'bad-json', note='Cut off halfway.')
+    # h16: a file name with '..' that would escape the folder.
     case('hostile', 'h16-dot-dot-name', dump(document([entry('00000000000000000000000000000001',
                                                              media('../Clip.mkv', 'matroska', 1, 0, b'c'))])),
          'refuse-file', 'path-in-name', schema_valid=False, note='A file name that tries to leave the folder.')
+    # h17: an absolute path as the file name.
     case('hostile', 'h17-absolute-name', dump(document([entry('00000000000000000000000000000001',
                                                               media('/etc/passwd', 'matroska', 1, 0, b'c'))])),
          'refuse-file', 'path-in-name', schema_valid=False, note='An absolute path as a file name.')
+    # h18: a NUL character inside the file name.
     case('hostile', 'h18-nul-in-name', dump(document([entry('00000000000000000000000000000001',
                                                             media('Clip\u0000.mkv', 'matroska', 1, 0, b'c'))])),
          'refuse-file', 'path-in-name', schema_valid=False, note='NUL inside a file name.')
+    # h19: a raw tab inside a string; JSON requires it to be escaped.
     case('hostile', 'h19-raw-control-character', small.replace(b'Clip.mkv', b'Clip\t.mkv'), 'refuse-file',
          'bad-json', note='An unescaped tab inside a string, which RFC 8259 forbids.')
+    # h20: a negative duration violates the schema.
     case('hostile', 'h20-negative-time', dump(document([entry('00000000000000000000000000000001',
                                                               media('Clip.mkv', 'matroska', 1, -5, b'c'))])),
          'refuse-file', 'schema-violation', schema_valid=False, note='A negative duration.')
+    # h21: schemaVersion '1' lacks the MINOR part.
     case('hostile', 'h21-bad-version', dump(dict(document([entry('00000000000000000000000000000001',
                                                                  media('Clip.mkv', 'matroska', 1, 0, b'c'))]),
                                                  schemaVersion='1')),
          'refuse-file', 'schema-violation', schema_valid=False, note='schemaVersion must be MAJOR.MINOR.')
+    # h22: an empty entries list.
     case('hostile', 'h22-no-entries', dump(document([])), 'refuse-file', 'schema-violation', schema_valid=False,
          note='A file must describe at least one media file.')
+    # h23: a time with a +01:00 offset instead of Z.
     local_time = document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'))])
     local_time['written'] = '2026-12-07T15:00:00+01:00'
     case('hostile', 'h23-local-time', dump(local_time), 'refuse-file', 'schema-violation', schema_valid=False,
          note='Times are written in UTC with a Z.')
+    # h24: an asset key written in upper-case hex.
     bad_key = document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'))],
                        [('sha256:' + 'AB' * 32, A_SQUARE[1])])
     case('hostile', 'h24-upper-case-asset-key', dump(bad_key), 'refuse-file', 'schema-violation',
          schema_valid=False, note='Asset keys are lower-case hex.')
+    # h25: a small UID written as a number rather than a string.
     small_uid = document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'),
                                 editions=[{'uid': 7, 'chapters': []}])])
     case('hostile', 'h25-small-uid-as-number', dump(small_uid), 'refuse-file', 'schema-violation',
          schema_valid=False, note='UIDs are decimal strings, even small ones.')
 
+    # Hostile items: the file is still read, but one item inside is refused or cleaned.
     # Hostile items: the file is read, one item is refused ----------------------------------------------------------
+    # Builds a one-entry file with one front cover pointing at `key`; `record` is the asset stored under that key.
     def with_cover(key, record, note, reason, stem, outcome='refuse-item'):
+        # Entry with a single cover picture.
         doc = document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'),
                               pictures=[{'role': 'cover-front', 'asset': key}])], [(key, record)])
+        # Store it in the hostile folder with the chosen outcome and reason; the document is schema-valid, so only the reader's own checks refuse the item.
         case('hostile', stem, dump(doc), outcome, reason, schema_valid=True, note=note)
 
+    # Reuse the genuine square JPEG asset as the base for the corrupted variants.
     key, record = A_SQUARE
+    # i01: the key does not match the digest of the data.
     with_cover('sha256:' + '00' * 32, record, 'The key is not the SHA-256 of the decoded bytes.',
                'digest-mismatch', 'i01-digest-mismatch')
+    # i02: the declared type is PNG but the bytes are JPEG.
     with_cover(key, dict(record, type='image/png'), 'Claims PNG; the first bytes say JPEG.', 'type-mismatch',
                'i02-type-mismatch')
+    # The first bytes of a 64-bit Mach-O program (magic CF FA ED FE), then zeros.
     macho = b'\xcf\xfa\xed\xfe' + b'\x00' * 60
+    # i03: a program file; its type is not on the allow-list of asset types.
     with_cover('sha256:' + sha(macho), {'type': 'application/x-mach-binary', 'bytes': len(macho),
                                         'encoding': 'base64', 'data': base64.b64encode(macho).decode()},
                'A program file. Its type is not on the allow-list.', 'type-not-allowed', 'i03-type-not-allowed')
+    # i04: the declared size is one more than the real size.
     with_cover(key, dict(record, bytes=record['bytes'] + 1), 'The bytes claim does not match the data.',
                'size-mismatch', 'i04-size-mismatch')
+    # A PNG whose header claims 100,000 x 100,000 pixels.
     bomb = png_claiming(100_000, 100_000)
+    # i05: refused from the header alone, without decoding the pixels.
     with_cover('sha256:' + sha(bomb), {'type': 'image/png', 'bytes': len(bomb), 'encoding': 'base64',
                                        'data': base64.b64encode(bomb).decode()},
                'A PNG whose header claims 100,000 x 100,000 pixels (D-129 header limits).', 'picture-too-large',
                'i05-picture-header-too-large')
+    # The key of the SVG, which does match its digest, so only the content is at issue.
     svg_key = 'sha256:' + sha(SVG_WITH_SCRIPT)
+    # i06: the cleaner removes the script; the outcome is clean-item, not refuse-item.
     with_cover(svg_key, {'type': 'image/svg+xml', 'bytes': len(SVG_WITH_SCRIPT), 'encoding': 'base64',
                          'data': base64.b64encode(SVG_WITH_SCRIPT).decode()},
                'An SVG holding a script. A reader with an allow-list cleaner (D-132) uses only the cleaned '
                'drawing, without the script; a reader without one treats the item as unavailable with reason '
                'svg-not-supported. It is never shown uncleaned.', 'svg-cleaned', 'i06-svg-with-script',
                outcome='clean-item')
+    # i07: the picture names an asset key that the assets member does not contain.
     missing = document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'),
                               pictures=[{'role': 'cover-front', 'asset': 'sha256:' + 'cd' * 32}])])
     case('hostile', 'i07-missing-asset', dump(missing), 'refuse-item', 'missing-asset', schema_valid=True,
          note='A picture names an asset the file does not hold.')
+    # Base64 faults must be written as raw bytes, because a JSON parser would otherwise decode the escapes before a schema sees them.
     # Base64 that a schema cannot see as wrong because JSON escapes hide it: stored as bytes.
+    # A good file whose base64 text we will damage below.
     good = dump(document([entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1, 0, b'c'),
                                 pictures=[{'role': 'cover-front', 'asset': key}])], [A_SQUARE]))
+    # The base64 text as bytes so it can be found and replaced in the file.
     data = record['data'].encode()
+    # i08: insert a JSON-escaped newline after 40 characters of base64.
     case('hostile', 'i08-base64-line-break', good.replace(data, data[:40] + b'\\n' + data[40:]), 'refuse-item',
          'bad-base64', schema_valid=False, note='A line break inside the base64 (written as a JSON escape).')
+    # Replace the first base64 character by its JSON unicode escape: \u00XX.
     escaped = ('\\u%04x' % data[0]).encode('ascii') + data[1:]
+    # i09: the JSON escape decodes to a legal base64 character, so only the 'no escapes inside data' rule catches it.
     case('hostile', 'i09-base64-escape', good.replace(data, escaped), 'refuse-item', 'bad-base64',
          schema_valid=True, note='A JSON escape inside the base64 data. Data strings hold only the base64 '
                                            'alphabet, so readers can skip them without decoding escapes.')
 
 
 # Cases a test GENERATES, because a stored copy would be large or cannot be stored in Git.
+# Each row names the case id, how to make it, and the outcome and reason code a reader must give.
 GENERATED = [
     {'id': 'g01-file-over-ceiling', 'make': 'A sparse file of 1,073,741,825 bytes (1 GiB + 1).',
      'outcome': 'refuse-file', 'reason': 'too-large', 'note': 'Refused from its size before any byte is parsed.'},
@@ -426,18 +556,25 @@ GENERATED = [
                                                                      'allows 20 digits, the reader checks the value.'},
 ]
 
+# Sizes around the 8 MiB switch point (and 0, 1, 4 MiB and 12 MiB) so both fingerprint branches are covered.
 FINGERPRINT_SIZES = [0, 1, 1000, 4 * 1024 * 1024, 8 * 1024 * 1024, 8 * 1024 * 1024 + 1, 12 * 1024 * 1024]
 
 
 def matching_cases():
+    # Each row: a media file description, which manifest it is looked up in, and the expected result (use, stale, none or conflict).
     """Which entry of v03 a reader uses for a given media file (spec section 6.3).
 
     `folder` lists the media files present beside the manifest: section 6.5 compares the used entry only with the
     entries of media files that are present."""
+    # Copies the identity members of a known media description, then applies the changes for this case.
     def ident(base, **changes):
+        # Dict comprehension picking only the identity members a reader compares.
         out = {key: base[key] for key in ('fileName', 'container', 'sizeBytes', 'durationNs', 'fingerprint')}
+        # Apply this case's changes on top of the copy.
         out.update(changes)
+        # Give back the new description.
         return out
+    # m01 to m08: the matching rules from the spec section 6.3.
     rows = [
         {'id': 'm01-same-mkv', 'manifest': 'valid/v03-two-entries.meedyameta', 'media': ident(MKV),
          'result': 'use', 'entryId': '0f1e2d3c4b5a69788796a5b4c3d2e1f0', 'notes': ['entries-differ'],
@@ -470,20 +607,28 @@ def matching_cases():
          'media': ident(MKV), 'result': 'conflict', 'entryId': None, 'notes': ['entries-conflict'],
          'note': 'Two entries claim the same file: neither is used and nothing is written until the person chooses.'},
     ]
+    # For the cases where the folder differs from the default, the list of media files that are present beside the manifest.
     folders = {'m04-other-media': ['Concert.mkv', 'Concert.mp4', 'Concert.mov'],
                'm07-renamed-file': ['Concert (2).mkv', 'Concert.mp4']}
+    # Fill in the default folder content (the MKV and the MP4) for every row that has none of its own.
     for row in rows:
+        # dict.get with a default returns the row's own folder list when there is one.
         row['folder'] = folders.get(row['id'], ['Concert.mkv', 'Concert.mp4'])
+    # Hand the rows back for index.json.
     return rows
 
 
 def main():
     """Write every file and the index; remove nothing that is not a vector."""
+    # Fill CASES and FILES.
     build()
+    # Make sure both output folders exist.
     for folder in ('valid', 'hostile'):
         (HERE / folder).mkdir(exist_ok=True)
+    # Write each stored case; write_bytes replaces any older copy so a rerun is byte-identical.
     for path, data in FILES.items():
         (HERE / path).write_bytes(data)
+    # The index lists every case and its expected result, so other readers can run the same cases.
     index = {
         'about': 'Shared .meedyameta test vectors (docs/specs/meedyameta.md section 22). Generated by '
                  'make_vectors.py; do not edit by hand.',
@@ -501,8 +646,10 @@ def main():
         'fingerprints': [{'size': size, 'bytes': 'byte i is i mod 251', 'algorithm': 'sha256-ht4m',
                           'value': fingerprint(pattern(size))} for size in FINGERPRINT_SIZES],
     }
+    # Write the index last, in the same JSON style as the vectors.
     (HERE / 'index.json').write_bytes(dump(index))
 
 
+# Run only when started as a script, not when a test imports the module.
 if __name__ == '__main__':
     main()
