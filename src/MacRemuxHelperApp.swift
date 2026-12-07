@@ -447,9 +447,9 @@ private struct JoiningSettings: View {
             SettingNote(summary: "Automatic aims for frame-exact starts; applies to joins and trims started after you change it.",
                         detail: "Automatic tries to start every section on the exact frame you chose, so a join is frame-precise. "
                         + "For HEVC video it re-compresses the frames between that frame and the next keyframe without any loss, "
-                        + "and copies everything after. Where that is not possible (H.264 video, interlaced or 4:2:2 video, or "
+                        + "and copies everything after. Where that is not possible (for example H.264 video, interlaced or 4:2:2 video, or "
                         + "FFmpeg with x265 or MKVToolNix missing) the section starts at the keyframe before, and the Run Log says "
-                        + "why. Always start at a keyframe never re-compresses. Applies to joins started after you change it. You "
+                        + "why, or the app asks you first. Always start at a keyframe never re-compresses. Applies to joins started after you change it. You "
                         + "can also choose a method for one section in the player.")
         }
     }
