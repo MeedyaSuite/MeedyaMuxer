@@ -2041,6 +2041,9 @@ final class ChapterEditorModel: ObservableObject {
     // Wait up to 5 seconds for helpers to finish.
     static func stopWorkers() { ChapterWorker.stopAll(waitingUpTo: 5) }
 
+    /// Create the model for one chapter job. The first tab is the target's own file, the model registers itself
+    /// (weakly) in the list of open editors so that quitting can ask about unsaved work (see `unsavedWork`), and the
+    /// time resolver is wired to the player. It does not read the file: `start()` does that.
     /// - Parameter target: what to edit.
     init(target: ChapterTarget) {
         // Keep the target.
@@ -2500,6 +2503,7 @@ struct ChapterCommands: Commands {
             Button("Go to Chapter Start") { actions?.goToStart() }
                 // Option-Command-G: "go to", matching the player's own G key.
                 .keyboardShortcut("g", modifiers: [.option, .command]).disabled(actions?.canGo != true)
+            // A separator line in the menu between groups of items.
             Divider()
             // Choose a picture file for the chapter.
             Button("Choose Chapter Picture…") { actions?.choosePicture() }.disabled(actions?.canPicture != true)
@@ -2511,6 +2515,7 @@ struct ChapterCommands: Commands {
             Button("Remove Chapter Picture") { actions?.removePicture() }.disabled(actions?.canRemovePicture != true)
             // A checkbox bound to the picture setting.
             Toggle("Show Chapter Pictures", isOn: $showPictures)
+            // A separator line in the menu between groups of items.
             Divider()
             // Play or pause the player's video.
             Button("Play or Pause") { actions?.playPause() }
@@ -2532,11 +2537,13 @@ struct ChapterCommands: Commands {
             Button("Step Forward by Ten") { actions?.bigStepForward() }
                 // Adding Shift to the arrow gives the bigger step.
                 .keyboardShortcut(.rightArrow, modifiers: [.option, .command, .shift]).disabled(actions?.canUse != true)
+            // A separator line in the menu between groups of items.
             Divider()
             // Unfold every row of the chapter tree.
             Button("Expand All") { actions?.expandAll() }.disabled(actions?.canUse != true)
             // Fold every row that has children.
             Button("Collapse All") { actions?.collapseAll() }.disabled(actions?.canUse != true)
+            // A separator line in the menu between groups of items.
             Divider()
             // The label changes with the state: show or hide the chapter list.
             Button(actions?.listHidden == true ? "Show Chapter List" : "Hide Chapter List") { actions?.toggleList() }
@@ -2544,6 +2551,7 @@ struct ChapterCommands: Commands {
                 .keyboardShortcut("s", modifiers: [.control, .command]).disabled(actions == nil)
             // Put the panes back to default sizes.
             Button("Reset Layout") { actions?.resetLayout() }.disabled(actions == nil)
+            // A separator line in the menu between groups of items.
             Divider()
             // Read chapters from a file into the list (the list is then checked as for any change).
             Button("Import Chapters…") { actions?.importChapters() }.disabled(actions?.canUse != true)
@@ -2593,6 +2601,7 @@ private struct ChapterMenuContent: View {
         Button("Add New Edition Before") { session.addEdition(before: true, relativeTo: path) }.disabled(path == nil)
         // Add a set after the row (or at the end for the empty part).
         Button("Add New Edition After") { session.addEdition(before: false, relativeTo: path) }
+        // A separator line in the menu between groups of items.
         Divider()
         // Add a chapter before the row.
         Button("Add New Chapter Before") { session.addChapter(before: true, relativeTo: path, player: player) }
