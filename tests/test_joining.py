@@ -1866,7 +1866,7 @@ class SoundPositionTests(unittest.TestCase):
         rate = Fraction(30000, 1001)
         clips = [media.make_clip(self.folder / f'padded-{n}.mp4', media.H264, n, codec='ac3', bursts=True,
                                  picture_rate=rate) for n in range(3)]
-        padding = worker.last_end_padding(clips[0], 1)
+        padding = worker.last_end_padding(clips[0], 1)[1]
         count = len(media.picture_times(clips[0]))
         output, planned, text = self.join(clips, 'padded-end.mp4', False)
         if padding > 1000:

@@ -1819,15 +1819,25 @@ def track_ids_of(path, sources):
 
 
 def last_end_padding(path, index):
-    """The end padding, in samples, that the last packet of one sound track carries (0 when it carries none)."""
-    last = [0]
-
-    def note(stream, packet):
-        if stream == index:
-            last[0] = int(packet.get('discard_padding', 0))
-
-    scan_join_packets(path, note, hashed=False)
-    return last[0]
+    """(codec name, end padding in samples) of one stream: the padding that its last packet carries, 0 when it carries
+    none. Reads only that stream, and only its last seconds when its length is stated, so a cover picture or any other
+    stream without times cannot upset it and a large file is not read through."""
+    head = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-show_entries',
+               'stream=codec_name,duration', '-of', 'compact=p=0', str(path))
+    fields = packet_fields(head.splitlines()[0]) if head.strip() else {}
+    codec = fields.get('codec_name')
+    try:
+        window = ('-read_intervals', f'{max(float(fields["duration"]) - 3, 0):.3f}%')
+    except (KeyError, ValueError):
+        window = ()
+    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), *window, '-show_entries',
+               'packet=pts_time:packet_side_data=discard_padding', '-of', 'compact=p=0', str(path))
+    padding = 0
+    for line in text.splitlines():
+        if 'pts_time' in packet_fields(line):
+            found = re.search(r'discard_padding=(\d+)', line)
+            padding = int(found[1]) if found else 0
+    return codec, padding
 
 
 def restore_end_trims(source, partial, planned, report):
@@ -1837,15 +1847,26 @@ def restore_end_trims(source, partial, planned, report):
     that mark for AAC but, measured on FFmpeg 9.0.2 and 9.1, drops it for AC-3 in a stream copy, so the new file would
     play the padding too (1,280 samples, 27 ms, in the measured case). The source's own edit list for such a track is
     written into the copy by mp4_edits.carry_edits and then verified (the same code that keeps hidden pictures, D-130's
-    family). A source that is not MP4 or MOV, or an edit list that cannot be carried exactly, is only reported: the file
-    is still saved, as before, with the difference said in the Run Log (#365, D-201). Raises RuntimeError, so nothing is
-    saved, only when the verification of the carried edit list fails.
+    family). A source that is not MP4 or MOV is not examined (that would read the whole file for every remux). An edit
+    list that cannot be carried exactly is only reported: the file is still saved, as before, with the difference said
+    in the Run Log (#365). Raises RuntimeError, so nothing is saved, only when the verification of the written edit
+    list fails.
     """
+    if source.suffix.lower() not in {'.mp4', '.m4v', '.mov'}:
+        # Only an MP4 or MOV source is examined: its sound is found without reading the whole file, and its own edit
+        # list is what is written back. An MKV or other source would need a full read of the file for each remux.
+        return
     lost = {}
     for number, (stream, codec, _) in enumerate(planned):
         if codec is None and stream.get('codec_type') == 'audio':
-            before, after = last_end_padding(source, stream['index']), last_end_padding(partial, number)
-            if before > after:
+            try:
+                (name, before), (written, after) = last_end_padding(source, stream['index']), last_end_padding(partial, number)
+            except (RuntimeError, ValueError, OSError):
+                # Not being able to look must not stop a remux that was fine before: it is saved, as it always was.
+                LOG.warning('The end trim of track %d could not be compared.', stream['index'] + 1, exc_info=True)
+                continue
+            # The source's number and the copy's are compared only when both name the same codec.
+            if name == written == stream.get('codec_name') and before > after:
                 lost[number] = (stream, before - after)
     if not lost:
         return
@@ -1858,10 +1879,6 @@ def restore_end_trims(source, partial, planned, report):
                 f'({samples} samples{f", about {samples * 1000 / rate:.0f} ms" if rate else ""} of padding sound at the '
                 f'very end). {ending}')
 
-    if source.suffix.lower() not in {'.mp4', '.m4v', '.mov'}:
-        for number in lost:
-            report(say(number, 'The new file plays that padding sound at its end. The sound is otherwise copied exactly.'))
-        return
     try:
         mapping = {number: stream['index'] for number, (stream, _) in lost.items()}
         carry_hidden_pictures(source, partial, mapping)

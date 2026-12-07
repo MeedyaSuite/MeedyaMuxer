@@ -35,7 +35,7 @@ class DecisionTests(unittest.TestCase):
     def run_it(self, source, before, after, carried=None):
         said = []
         paddings = {'source': before, 'copy': after}
-        with patch.object(worker, 'last_end_padding', lambda path, index: paddings[Path(path).stem]), \
+        with patch.object(worker, 'last_end_padding', lambda path, index: ('ac3', paddings[Path(path).stem])), \
                 patch.object(worker, 'carry_hidden_pictures', side_effect=carried) as carry, \
                 patch.object(worker, 'verify_hidden_pictures') as verify, \
                 patch.object(worker, 'track_ids_of', lambda path, mapping: {1: 1}):
@@ -47,6 +47,21 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(said, [])
         carry.assert_not_called()
 
+    def test_a_track_of_another_codec_in_the_copy_is_left_alone(self):
+        said = []
+        with patch.object(worker, 'last_end_padding',
+                          lambda path, index: (('ac3', 1280) if Path(path).stem == 'source' else ('aac', 0))), \
+                patch.object(worker, 'carry_hidden_pictures') as carry:
+            worker.restore_end_trims(Path('source.mp4'), Path('copy.mp4'), PLANNED, said.append)
+        self.assertEqual(said, [])
+        carry.assert_not_called()
+
+    def test_a_file_that_cannot_be_looked_at_does_not_stop_the_remux(self):
+        said = []
+        with patch.object(worker, 'last_end_padding', side_effect=RuntimeError('ffprobe exited')):
+            worker.restore_end_trims(Path('source.mp4'), Path('copy.mp4'), PLANNED, said.append)
+        self.assertEqual(said, [])
+
     def test_a_lost_end_trim_of_an_mp4_source_is_written_back_and_checked(self):
         said, carry, verify = self.run_it('source.mp4', 1280, 0)
         carry.assert_called_once()
@@ -55,10 +70,10 @@ class DecisionTests(unittest.TestCase):
         self.assertIn('1280 samples, about 27 ms', said[0])
         self.assertIn('written back and checked', said[0])
 
-    def test_a_source_that_is_not_mp4_is_only_reported_and_still_saved(self):
+    def test_a_source_that_is_not_mp4_is_not_examined_at_all(self):
         said, carry, verify = self.run_it('source.mkv', 1280, 0)
+        self.assertEqual(said, [])
         carry.assert_not_called()
-        self.assertIn('plays that padding sound at its end', said[0])
 
     def test_an_edit_list_that_cannot_be_carried_is_reported_not_refused(self):
         def refuse(*arguments):
@@ -68,7 +83,7 @@ class DecisionTests(unittest.TestCase):
         verify.assert_not_called()
 
     def test_a_failed_check_of_the_written_edit_list_stops_the_job(self):
-        with patch.object(worker, 'last_end_padding', lambda path, index: 1280 if Path(path).stem == 'source' else 0), \
+        with patch.object(worker, 'last_end_padding', lambda path, index: ('ac3', 1280 if Path(path).stem == 'source' else 0)), \
                 patch.object(worker, 'carry_hidden_pictures'), patch.object(worker, 'track_ids_of', lambda *a: {1: 1}), \
                 patch.object(worker, 'verify_hidden_pictures', side_effect=RuntimeError('does not match')):
             with self.assertRaisesRegex(RuntimeError, 'does not match'):
