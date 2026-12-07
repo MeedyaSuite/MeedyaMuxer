@@ -43,8 +43,8 @@ struct WorkerTextCheck {
         process.environment = environment
         // Send the child's standard output into the pipe so we can read it.
         process.standardOutput = pipe
-        // Start the child; try? turns a launch error into nil, leaving empty output that the checks then flag.
-        try? process.run()
+        // Start the child; a launch error stops the check with its own message, so it is not mistaken for empty output.
+        do { try process.run() } catch { print("could not start \(program): \(error)"); exit(1) }
         // Read until the child closes its output; reading before waiting avoids a deadlock on a full pipe buffer.
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         // Reap the child so no zombie process is left behind.
@@ -62,10 +62,8 @@ struct WorkerTextCheck {
         // Valid text of every kind survives, including a character split by nothing and emoji with a joiner.
         // A mix of ASCII, bullets, dashes, curly quotes, accented, CJK, emoji and a joined emoji family sequence.
         let valid = "SDH / English [\u{2022}] CEA-708 \u{B7} \u{2013} \u{201C}q\u{201D} \u{E9} \u{65E5}\u{672C} \u{1F600} \u{1F468}\u{200D}\u{1F469}"
-        // Round trip: encoding to UTF-8 and decoding must give the same string back. The replacingOccurrences call
-        // swaps the joiner for itself, so it changes nothing (a no-op that only keeps the joiner visible in the source).
-        expect(WorkerText.text(Data(valid.utf8)) == valid.replacingOccurrences(of: "\u{200D}", with: "\u{200D}"),
-               "valid text is unchanged")
+        // Round trip: encoding to UTF-8 and decoding must give the same string back, joiner included.
+        expect(WorkerText.text(Data(valid.utf8)) == valid, "valid text is unchanged")
         // Invalid bytes are the replacement character; nothing is dropped.
         // Bytes 0xB7 and 0xE9 are single-byte (Latin-1) characters that are not valid UTF-8 on their own, so each
         // must become U+FFFD while the valid 'a' and 'b' between them are kept. Failure means data is dropped or mangled.

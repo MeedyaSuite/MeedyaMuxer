@@ -154,16 +154,16 @@ func describeLayout(_ layout: UnsafePointer<AudioChannelLayout>, size: Int) -> S
                 }
                 // Get the raw bytes of this buffer; skip a buffer that has none.
                 guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
-                // Filled in with the byte count.
-                var length = 0
-                // Pointer to the buffer's bytes.
-                var pointer: UnsafeMutablePointer<CChar>?
-                // Ask CoreMedia for a pointer to the data and its total length (the return status is not checked here).
-                CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &pointer)
+                // The total byte count of the buffer (the block may be several pieces, so it is copied out below, not pointed at).
+                let length = CMBlockBufferGetDataLength(block)
                 // A Swift Data value of the right size to copy into.
                 var data = Data(count: length)
+                // The status of the copy; anything but noErr means the samples written would be wrong.
+                var copied: OSStatus = noErr
                 // Copy the bytes out of the block buffer, because the block may not be contiguous memory.
-                data.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
+                data.withUnsafeMutableBytes { copied = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
+                // A failed copy stops the check with a message, instead of writing silence or stale bytes.
+                guard copied == noErr else { print("copying the sample bytes failed: \(copied)"); exit(1) }
                 // Append the bytes to the output file.
                 handle.write(data)
                 // Add this buffer's frame count to the total.
