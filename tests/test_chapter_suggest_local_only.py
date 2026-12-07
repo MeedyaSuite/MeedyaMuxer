@@ -5,6 +5,8 @@ of loading one from text. (2) A whole run, in a separate process in which every 
 been made to fail loudly, still analyses a file and suggests chapters.
 
 HOME and TMPDIR must be scratch folders when this runs. The run needs FFmpeg and FFprobe."""
+# ast parses Python source into a tree so imports and calls can be inspected without running the code; re for the Swift
+# pattern; subprocess and sys to run a separate Python process for the offline run.
 import ast
 from pathlib import Path
 import re
@@ -12,55 +14,93 @@ import subprocess
 import sys
 import unittest
 
+# Repository root.
 ROOT = Path(__file__).resolve().parents[1]
+# src/ for the product modules and tests/ for the shared fixture module.
 sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chapter_suggest_fixtures as fx
 
+# The Python files that make up Suggest Chapters (and the test fixtures); each must stay free of network code.
 PYTHON_FILES = ('src/chapter_signals.py', 'src/chapter_suggest.py', 'tests/chapter_suggest_fixtures.py')
+# The Swift helper added for streaming; checked only if it exists.
 SWIFT_FILES = ('src/ChapterWorkerStream.swift',)
+# Top-level Python module names that can open a network connection or load code from text/elsewhere (importlib and
+# selectors/asyncio are included because they can reach sockets or import by name).
 NETWORK_MODULES = {'socket', 'socketserver', 'urllib', 'http', 'ssl', 'requests', 'ftplib', 'smtplib', 'poplib',
                    'imaplib', 'nntplib', 'telnetlib', 'xmlrpc', 'asyncio', 'webbrowser', 'aiohttp', 'httpx',
                    'importlib', 'selectors'}
+# Built-in calls that run or import code chosen at run time, which could hide a network import from the check above.
 DYNAMIC = {'__import__', 'import_module', 'eval', 'exec', 'compile'}
+# Swift names of networking types (URLSession, Network.framework, WebKit and so on) that must not appear.
 SWIFT_NETWORK = re.compile(r'\b(URLSession|NWConnection|NWListener|CFNetwork|NSURLConnection|URLRequest|Network|WebKit)\b')
 
 
+# NoNetworkInTheCode protects the promise that Suggest Chapters works entirely on the user's machine and never sends
+# media or its analysis anywhere. These are static checks: they read the source and fail if a network library, a
+# dynamic import, an outside program or a Swift network type appears.
 class NoNetworkInTheCode(unittest.TestCase):
+    # Scenario: parse each Python file into a syntax tree and look at every import and every call. Failure means a
+    # file imports a network-capable module, or calls __import__/eval/exec/compile that could do so unseen.
     def test_no_new_python_file_names_a_network_library_or_loads_one_from_text(self):
+        # Check each listed file in turn.
         for name in PYTHON_FILES:
+            # Parse the file text into an abstract syntax tree (no code is run).
             tree = ast.parse((ROOT / name).read_text(encoding='utf-8'))
+            # Visit every node of the tree.
             for node in ast.walk(tree):
+                # Module names this node imports (empty for other nodes).
                 modules = []
+                # "import a, b" form: take each name.
                 if isinstance(node, ast.Import):
                     modules = [alias.name for alias in node.names]
+                # "from a import b" form: take the module (None for a bare relative import, so use '').
                 elif isinstance(node, ast.ImportFrom):
                     modules = [node.module or '']
+                # Compare only the first part of a dotted name, so urllib.request is caught as urllib.
                 for module in modules:
                     self.assertNotIn(module.split('.')[0], NETWORK_MODULES, f'{name} imports {module}')
+                # A function call: find its name, either a plain name or the attribute after a dot.
                 if isinstance(node, ast.Call):
                     target = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, 'attr', '')
                     self.assertNotIn(target, DYNAMIC, f'{name} calls {target}')
 
+    # Scenario: scan the two product modules (not the fixtures) for words that would start another program or a shell.
+    # Failure means someone added a way to reach the network or run arbitrary commands (curl, ssh, shell=True and so on).
+    # This is a plain text search, so a comment containing one of the words would also trip it.
     def test_the_only_programs_started_are_ffmpeg_and_ffprobe(self):
+        # The first two entries are chapter_signals.py and chapter_suggest.py.
         for name in PYTHON_FILES[:2]:
             text = (ROOT / name).read_text(encoding='utf-8')
+            # Words for download tools, remote shells and ways of running a shell command.
             for word in ('curl', 'wget', 'nc ', 'ssh', 'scp', 'osascript', 'shell=True', 'os.system', 'os.popen'):
                 self.assertNotIn(word, text, f'{name} mentions {word}')
 
+    # Scenario: search the Swift streaming helper for network type names. Failure means that helper started to use the
+    # network. The file is optional so the test passes if it has been renamed or removed (a weak point).
     def test_no_new_swift_helper_uses_a_network_type(self):
         for name in SWIFT_FILES:
             path = ROOT / name
+            # Only check a file that exists.
             if path.exists():
                 self.assertIsNone(SWIFT_NETWORK.search(path.read_text(encoding='utf-8')), name)
 
 
+# NoNetworkInARun protects the same promise at run time: the whole analyse-then-suggest path, run in a separate Python
+# process where every socket entry point raises, still produces chapters. Skipped when FFmpeg or FFprobe is missing.
 @unittest.skipUnless(fx.AVAILABLE, 'FFmpeg and FFprobe are needed')
 class NoNetworkInARun(unittest.TestCase):
+    # Scenario: take a shared FLAC test clip, then run analyse and suggest_job in a child process whose socket
+    # functions are replaced by ones that raise. Failure means the code tried to open a connection (the child exits
+    # non-zero), or produced fewer than two suggested rows.
     def test_a_whole_run_works_with_every_connection_made_to_fail(self):
+        # The shared set of generated test clips (built once per run); the FLAC sound clip is the input.
         clips = fx.shared()
         path = clips['sound-flac'][0]
+        # Analysis cache folder beside the clip, named so it cannot clash with other tests.
         cache = path.parent / 'cache-offline'
+        # The child program as text, built from joined string pieces (comments cannot go inside the strings): it blocks
+        # the socket functions, analyses the file, suggests chapters and prints how many rows came back.
         code = (
             "import sys, socket\n"
             f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
@@ -73,10 +113,14 @@ class NoNetworkInARun(unittest.TestCase):
             f"job = {{'cache': {str(cache)!r}, 'key': reply['key']}}\n"
             "result = chapter_suggest.suggest_job(job)\n"
             "print(len(result['rows']))\n")
+        # Run the program with the same Python, -B so no .pyc files are written; wait at most 120 seconds.
         done = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=120)
+        # Exit 0 means no socket call was attempted and nothing crashed; the tail of stderr is shown if it failed.
         self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        # The last printed word is the row count; the suggestion must contain at least two rows.
         self.assertGreaterEqual(int(done.stdout.split()[-1]), 2)
 
 
+# Lets the file be run directly with python3 as well as through unittest discovery.
 if __name__ == '__main__':
     unittest.main()
