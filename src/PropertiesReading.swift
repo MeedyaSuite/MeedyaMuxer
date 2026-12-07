@@ -49,10 +49,11 @@ enum PropertiesWorker {
 
     /// Where the worker keeps its cache and the files it writes for the app.
     // The caches directory of the current user (a computed property, so it is looked up each time).
+    /// The caches folder of the current user; looked up each time because it is computed.
     static var cacheFolder: URL {
         // First match of the list of cache folders for this user, then the app's own folder, then "Properties" inside it.
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(AppIdentity.bundleID).appendingPathComponent("Properties")
+            .appendingPathComponent(AppIdentity.bundleID).appendingPathComponent("Properties") // the app's own folder (its bundle id) and then "Properties" inside it
     }
 
     /// The worker's environment: the bundled MediaInfo, the cache folder and the build, on top of the app's own.
@@ -173,7 +174,9 @@ enum PropertiesWorker {
                        URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("MeedyaProperties").standardizedFileURL.path]
         // Accept the file only if it sits directly in an allowed folder, is not larger than the limit, and can be read; otherwise return nil.
         guard allowed.contains(url.deletingLastPathComponent().path),
+              // The second condition: the file's size must be known and no larger than the limit.
               let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= fileLimit,
+              // The third condition: the file must be readable as bytes.
               let data = try? Data(contentsOf: url) else { return nil }
         // Delete a `run-` file now that it is in memory; try? ignores a failed delete.
         if url.lastPathComponent.hasPrefix("run-") { try? FileManager.default.removeItem(at: url) }
@@ -187,6 +190,7 @@ enum PropertiesWorker {
 /// Presents NSSavePanel dialogs, so the save functions run on the main thread (@MainActor).
 enum PropertiesExport {
     // The two formats offered in the save panel; the raw value is the menu title.
+    /// The two formats the save panel offers; the raw value is the menu title.
     enum Format: String, CaseIterable { case text = "Text (grouped)", json = "JSON (schema 1, every source's value)" }
 
     /// Ask where to save, with a format choice. Returns an error sentence, or nil when saved or cancelled.
@@ -254,6 +258,7 @@ enum PropertiesExport {
             }
             // Saved: no error to report.
             return nil
+        // The save threw an error; it is turned into text below.
         } catch {
             // A plain-English sentence for the screen.
             return "Could not save the report. \(error.localizedDescription)"
@@ -287,6 +292,7 @@ enum PropertiesExport {
             try (text + "\n").write(to: destination, atomically: true, encoding: .utf8)
             // Saved.
             return nil
+        // The save threw an error; it is turned into text below.
         } catch {
             // A plain-English sentence for the screen.
             return "Could not save the report. \(error.localizedDescription)"

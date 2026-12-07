@@ -177,7 +177,9 @@ enum CompanionRows {
             var skipped: [CompanionSkip] = []
             // Keep a skip only if that codec is not being added for this track and is not already listed.
             for skip in mine.flatMap(\.skipped)
+            // `where` filters the loop: the skip is kept only when its codec is neither being added nor already listed.
             where !adds.contains(where: { $0.codec == skip.codec }) && !skipped.contains(where: { $0.codec == skip.codec }) {
+                // Add the skip to the list.
                 skipped.append(skip)
             }
             // The merged outcome; the source description comes from the first list that had this track.
@@ -197,6 +199,7 @@ enum CompanionRows {
         let made = outcomes.filter { !$0.adds.isEmpty }
         // Tracks that get none and have a reason worth showing (not merely "already covered").
         let none = outcomes.filter { outcome in
+            // The second condition: a skip whose reason is something other than "already covered".
             outcome.adds.isEmpty && outcome.skipped.contains { !isCovered($0.reason) }
         }
         // The pieces of the sentence, joined at the end.

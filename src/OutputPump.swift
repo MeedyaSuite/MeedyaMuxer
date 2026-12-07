@@ -28,9 +28,9 @@ final class OutputBatcher: @unchecked Sendable {
         // True if at least one MEEDYA_BEAT= sign of life arrived (the beat text itself is not needed).
         var alive = false
         /// Plain log lines and the lines the app acts on, in the order they came.
-        var lines: [String] = []
+        var lines: [String] = [] // the lines in arrival order
         /// How many plain log lines were left out of this batch because of the limit.
-        var dropped = 0
+        var dropped = 0 // a count; the lines themselves are gone
     }
 
     // The four line kinds that are replaced by newer ones or only flagged. NOTE: nothing in src or tests reads this list (add(_:) repeats the prefixes as string literals), so the two can drift apart.
@@ -53,6 +53,7 @@ final class OutputBatcher: @unchecked Sendable {
     private var failed: Error?
 
     // Defaults: about 8 batches a second (0.12 s) and 400 plain lines per batch.
+    /// Sets the batch interval (default 0.12 s, about 8 batches a second) and the plain-line limit (default 400 per batch).
     init(interval: Double = 0.12, plainLinesPerBatch: Int = 400) {
         // Store the interval.
         self.interval = interval
@@ -112,6 +113,7 @@ final class OutputBatcher: @unchecked Sendable {
         guard force || now - last >= interval || now < last else { return nil }
         // True when the pending batch holds nothing at all.
         let empty = pending.progress == nil && pending.step == nil && pending.statistics == nil && !pending.alive
+            // The second half of the condition: no lines and nothing dropped.
             && pending.lines.isEmpty && pending.dropped == 0
         // Nothing to hand over.
         guard !empty else { return nil }

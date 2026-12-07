@@ -52,6 +52,7 @@ struct SecretStore {
 
     /// The real store, backed by Keychain Services. Static so everyone shares the one implementation.
     /// Each closure maps to one SecItem call; errors are thrown, never swallowed.
+    // The query for each Keychain call comes from `query(service, account)` above; the closures below are read, write and delete.
     static let keychain = SecretStore(
         // read: look the item up and return its data.
         read: { service, account in
@@ -113,6 +114,7 @@ struct TVDBCredentials: Codable {
     /// The UserDefaults key that records an account no longer needs checking under the old app name.
     /// The value is only a yes/no flag; no secret is kept in preferences.
     // One-expression function: the account name prefixed by "keychainMoved.".
+    /// The settings key of the yes/no "moved to Keychain" flag for an account.
     private static func movedKey(_ account: String) -> String { "keychainMoved." + account }
 
     /// Read the saved credentials for an account without putting secrets in preferences.
@@ -208,6 +210,7 @@ private final class CatalogSettingsModel: ObservableObject {
             tmdb = try TVDBCredentials.load(account: "TMDB")
             // Mark it loaded.
             tmdbLoaded = true
+        // The catch clause: the Keychain read threw an error.
         } catch {
             // On failure, say so in plain words instead of showing an empty field as if nothing were saved.
             tmdbStatus = "Could not read TMDB settings from Keychain."
@@ -224,6 +227,7 @@ private final class CatalogSettingsModel: ObservableObject {
             tmdbStatus = tmdb.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 // Blank means lookup is turned off.
                 ? "TMDB lookup disabled." : "TMDB settings saved."
+        // The catch clause: the Keychain write threw an error.
         } catch {
             // On a failed save, tell the user plainly.
             tmdbStatus = "Could not save TMDB settings to Keychain."
@@ -241,6 +245,7 @@ private final class CatalogSettingsModel: ObservableObject {
             loaded = true
             // Clear any earlier error message.
             status = ""
+        // The catch clause: the Keychain read threw an error.
         } catch {
             // Tell the user the read failed.
             status = "Could not read TheTVDB settings from Keychain."
@@ -258,6 +263,7 @@ private final class CatalogSettingsModel: ObservableObject {
             if !enabled { credentials = TVDBCredentials() }
             // Choose the message to match.
             status = enabled ? "TheTVDB settings saved." : "TheTVDB lookup disabled."
+        // The catch clause: the Keychain write threw an error.
         } catch {
             // A failed Keychain write is reported to the user.
             status = "Could not save TheTVDB settings to Keychain."
@@ -269,13 +275,16 @@ private final class CatalogSettingsModel: ObservableObject {
 /// and the Metadata tab say the same thing (D-243, D-246).
 enum CatalogCredit {
     /// The credit line.
-    static let musicLine = "Music data from MusicBrainz"
+    static let musicLine = "Music data from MusicBrainz" // the line shown on the Credits page
     /// MusicBrainz's home page.
-    static let musicBrainzURL = URL(string: "https://musicbrainz.org/")!
+    static let musicBrainzURL = URL(string: "https://musicbrainz.org/")! // MusicBrainz's home page; the force-unwrap is safe because the text is a fixed valid URL
     /// What the music lookup sends and under what terms, in plain words.
-    static let musicCaption = "Looks up songs and albums in MusicBrainz, a free service that needs no key. Only the artist, title and album, taken from the file's tags or its name, "
+    static let musicCaption = "Looks up songs and albums in MusicBrainz, a free service that needs no key. Only the artist, title and album, taken from the file's tags or its name, " // the first sentence of the caption; the next three lines are joined to it with +
+        // The data sent: artist, title, album, and length, ISRC or MusicBrainz ID when present.
         + "are sent, with the length, ISRC (a recording's international code) or MusicBrainz ID when the file has them; never the file or its folder. "
+        // The rate limit and the licence terms of the service.
         + "The app makes at most one request a second. MusicBrainz is free for non-commercial apps such as this one. Cover pictures come from the Cover Art Archive. "
+        // The data licence and the per-file tick.
         + "MusicBrainz data is public domain (CC0); cover art has its own licences. Each audio file has its own Look Up Music tick, which starts ticked."
 }
 
@@ -326,6 +335,7 @@ private struct AutomaticLookupSettings: View {
 
     /// The short reason shown in brackets beside a catalog that cannot be used yet. Apple TV needs nothing, so it has none.
     private func reason(_ provider: CatalogProvider) -> String {
+        // One sentence per catalog; Apple TV needs nothing so its reason is empty.
         switch provider {
         // Always available, so no reason.
         case .apple: return ""
@@ -370,9 +380,9 @@ private struct AutomaticLookupSettings: View {
                                                        set: { CatalogChoices.setMusicBrainz($0, in: store); refresh += 1 }))
             // The explanation, with secondary (grey) callout styling and room to grow taller instead of being cut off.
             Text(CatalogCredit.musicCaption)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .font(.callout) // medium-small text
+                .foregroundStyle(.secondary) // grey, as secondary text
+                .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
         }
     }
 
@@ -424,6 +434,7 @@ struct CatalogSettings: View {
     @AppStorage("imdbDatasetDirectory") private var imdbDirectory = ""
 
     // The page content.
+    /// The page's content: credentials, the choice of catalogs and the lookup settings.
     var body: some View {
         // SettingsPage (defined elsewhere) wraps the rows with the section's title.
         SettingsPage(title: SettingsSection.catalogs.title) {
@@ -500,6 +511,7 @@ struct CatalogSettings: View {
 /// The Credits page: the attribution the catalog providers require (TheTVDB, the complete TMDB notice, IMDb) and the MKVToolNix licence note.
 struct CatalogCredits: View {
     // The page content.
+    /// The credits page's content: where each catalog's data comes from and its licence.
     var body: some View {
         // SettingsPage wraps the rows with the section's title.
         SettingsPage(title: SettingsSection.credits.title) {
@@ -530,10 +542,10 @@ struct CatalogCredits: View {
             Link(CatalogCredit.musicLine, destination: CatalogCredit.musicBrainzURL)
             // The Cover Art Archive credit and licence note that go with the MusicBrainz link, in small text with no line limit.
             Text("Cover pictures from the Cover Art Archive. MusicBrainz data is public domain (CC0); cover art has its own licences.")
-                .font(.footnote)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(.footnote) // small text
+                .lineLimit(nil) // no limit on the number of lines
+                .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
+                .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
             // IMDb non-commercial datasets link.
             Link("IMDb non-commercial datasets", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
             // MKVToolNix is bundled and licensed GPL-2.0-or-later, so the app credits it.

@@ -14,15 +14,19 @@ import Foundation
 /// one caller is seen by the others. The three methods deliberately match UserDefaults' own signatures.
 protocol SettingsStore: AnyObject {
     // Read a saved value, or nil when nothing is saved under that key.
+    /// Reads a saved value, or nil when nothing is saved under that key.
     func object(forKey key: String) -> Any?
     // Save a value (nil removes it) under a key.
+    /// Saves a value under a key; nil removes it.
     func set(_ value: Any?, forKey key: String)
     // Forget a key, so reads return nil again.
+    /// Forgets a key, so reads return nil again.
     func removeObject(forKey key: String)
 }
 
 // UserDefaults already has these three methods with exactly these signatures, so this empty extension is all it
 // needs to be used as a SettingsStore. https://developer.apple.com/documentation/foundation/userdefaults
+/// UserDefaults already has these three methods with exactly these signatures, so an empty extension makes it a SettingsStore.
 extension UserDefaults: SettingsStore {}
 
 /// Keeps the Mac from sleeping while any work is running (D-148). One assertion, taken when the first piece of work
@@ -66,10 +70,13 @@ final class AwakeKeeper: @unchecked Sendable {
         // Unique key for this Hold in the keeper's dictionary.
         private let id = UUID()
         // Only AwakeKeeper itself (same file) can make a Hold; registers it straight away.
+        /// Only AwakeKeeper itself (this file) can make a Hold; it registers the Hold at once.
         fileprivate init(_ keeper: AwakeKeeper, _ why: String) { self.keeper = keeper; keeper.add(id, why) }
         // Ends this Hold. Safe to call twice: the second call finds nothing to remove.
+        /// Ends this Hold. Safe to call twice: the second call finds nothing to remove.
         func release() { keeper?.remove(id) }
         // Runs when the last reference to the Hold disappears.
+        /// Runs when the last reference to the Hold disappears, which also releases it.
         deinit { release() }
     }
 
@@ -91,9 +98,10 @@ final class AwakeKeeper: @unchecked Sendable {
     /// Told, in words, when the assertion is taken and when it is let go.
     /// Told, in words, when the assertion is taken and when it is let go.
     /// Called outside the lock, so it may call back into the keeper.
-    var say: ((String) -> Void)?
+    var say: ((String) -> Void)? // optional, so a keeper with no listener says nothing
 
     // Inputs: the settings to read and the system calls to use (tests pass stand-ins).
+    /// Keeps the settings store and the system calls (tests pass stand-ins).
     init(store: SettingsStore, system: System) {
         // Keep the settings.
         self.store = store
@@ -114,10 +122,12 @@ final class AwakeKeeper: @unchecked Sendable {
 
     /// After the setting changes.
     // Re-evaluates immediately so turning the setting off ends a running assertion and turning it on starts one.
+    /// Re-evaluates at once, so turning the setting off ends a running assertion and turning it on starts one.
     func settingChanged() { update() }
 
     /// For quitting: nothing stays held.
     // Drops every Hold (the app is quitting) and ends the assertion.
+    /// Drops every Hold (the app is quitting) and ends the assertion.
     func releaseAll() {
         // Empty the dictionary under the lock.
         lock.lock(); holds = [:]; lock.unlock()
@@ -126,8 +136,10 @@ final class AwakeKeeper: @unchecked Sendable {
     }
 
     // Record a Hold and refresh the assertion. update() is called after unlocking because it takes the lock itself (NSLock is not re-entrant).
+    /// Records a Hold and refreshes the assertion; update() is called after unlocking because it takes the lock itself (NSLock is not re-entrant).
     fileprivate func add(_ id: UUID, _ why: String) { lock.lock(); holds[id] = why; lock.unlock(); update() }
     // Forget a Hold. Only refreshes the assertion if the Hold was really present.
+    /// Forgets a Hold; refreshes the assertion only if the Hold was really present.
     fileprivate func remove(_ id: UUID) {
         // removeValue returns the old value, or nil if the id was not there.
         lock.lock(); let had = holds.removeValue(forKey: id) != nil; lock.unlock()
@@ -137,6 +149,7 @@ final class AwakeKeeper: @unchecked Sendable {
 
     // Bring the assertion in line with the setting and the Holds: begin it when wanted and not running, end it when running
     // and not wanted. Sends a message to `say` after releasing the lock, so listeners cannot deadlock the keeper.
+    /// Brings the assertion in line with the setting and the Holds, and tells `say` after releasing the lock so listeners cannot deadlock the keeper.
     private func update() {
         // Take the lock for the whole decision.
         lock.lock()

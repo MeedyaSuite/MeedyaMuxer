@@ -19,6 +19,7 @@ enum LookupMode: String, CaseIterable, Identifiable {
     // Identifiable lets SwiftUI pickers list the cases; the stored string is a stable id.
     var id: String { rawValue }
     // The wording shown beside the choice in Settings.
+    /// The wording shown beside this lookup mode in Settings.
     var title: String {
         // One wording per mode, shown beside the choice in Settings.
         switch self {
@@ -40,6 +41,7 @@ enum UncertainChoice: String, CaseIterable, Identifiable {
     // Stable id for pickers.
     var id: String { rawValue }
     // The wording shown in Settings.
+    /// The wording shown beside this choice in Settings.
     var title: String {
         // One wording per choice.
         switch self {
@@ -63,6 +65,7 @@ enum CatalogProvider: String, CaseIterable, Identifiable {
     // Stable id for lists and pickers.
     var id: String { rawValue }
     // The name shown to the person.
+    /// The name shown to the person for this choice.
     var title: String {
         // The names people know the catalogs by.
         switch self {
@@ -97,6 +100,7 @@ struct HeldLookup: Identifiable, Codable, Equatable {
     let name: String?
 
     // Leaving id out of the keys means JSON decoding neither needs nor writes it, so id keeps its default UUID.
+    /// The JSON keys read and written; `id` is left out so decoding neither needs nor writes it.
     private enum CodingKeys: String, CodingKey { case file, path, kind, reason, name }
 }
 
@@ -107,6 +111,7 @@ enum JoinLookup {
     // The settings key holding a Bool.
     static let key = "join.lookup"
     // Reads the Bool; `as? Bool ?? false` gives false when nothing was saved or the saved value is another type.
+    /// True when the "Look up catalog metadata when joining" setting is ticked; false when nothing (or something else) is saved.
     static func isOn(in store: SettingsStore) -> Bool { store.object(forKey: key) as? Bool ?? false }
 }
 
@@ -124,9 +129,9 @@ enum CatalogChoices {
     // Settings key for the movie providers: an array of provider raw names.
     static let movieKey = "catalog.movieProviders"
     /// The music catalogs the person ticked: a list of names, today only "musicbrainz" (#391, D-243, D-246).
-    static let musicKey = "catalog.musicProviders"
+    static let musicKey = "catalog.musicProviders" // settings key for the ticked music catalogs
     /// The one music catalog's name, as the worker reads it in `catalog_settings['music']`.
-    static let musicBrainzName = "musicbrainz"
+    static let musicBrainzName = "musicbrainz" // the name the worker reads
 
     /// The saved lookup mode.
     ///
@@ -247,10 +252,12 @@ enum CatalogChoices {
     ///   lists with no known provider names.
     // @discardableResult lets callers ignore the Bool without a compiler warning.
     @discardableResult
+    /// Reads the worker's "remember these catalogs" line and saves the chosen lists for episodes and films.
     static func remember(line: String, token: String, in store: SettingsStore) -> Bool {
         // Two steps in one guard: the line must carry the token, and its body must be a JSON object mapping
         // strings to string lists. Either failing returns false and changes nothing.
         guard let data = body(of: line, name: "MEEDYA_REMEMBER_CATALOGS", token: token),
+              // The second condition of the guard: the body must decode as a dictionary of string lists.
               let found = try? JSONSerialization.jsonObject(with: data) as? [String: [String]] else { return false }
         // Tracks whether any setting was written.
         var changed = false
