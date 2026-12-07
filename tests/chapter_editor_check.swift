@@ -301,6 +301,37 @@ struct ChapterEditorCheck {
         expect(!locked.isEditable(ChapterPath(edition: 0)), "read-only")
         expect(locked.insert(locked.makeChapter(start: .nanoseconds(0), name: "x"), into: ChapterPath(edition: 0), at: 0) == nil, "no insert into a read-only set")
         expect(!locked.remove(ChapterPath(edition: 0)), "no removal of a read-only set")
+        expect(locked.copy(of: ChapterPath(edition: 0)) == nil, "a read-only set is never copied (the copy would lose its links)")
+        // An ordered set (D-238): it keeps its stored order, its copy stays ordered, and its chapters can be moved
+        var playlist = ChapterDocument()
+        playlist.addEdition(at: 0)
+        playlist.editions[0].ordered = true
+        let late = playlist.makeChapter(start: .nanoseconds(5_000_000_000), name: "Late")
+        let early = playlist.makeChapter(start: .nanoseconds(1_000_000_000), name: "Early")
+        playlist.insert(late, into: ChapterPath(edition: 0), at: 0)
+        playlist.insert(early, into: ChapterPath(edition: 0), at: 1)
+        playlist.sortByTime { $0.knownNanoseconds }
+        expect(playlist.editions[0].chapters.map(\.firstName) == ["Late", "Early"], "an ordered set is never sorted by time")
+        if case .edition(let twin)? = playlist.copy(of: ChapterPath(edition: 0)) {
+            expect(twin.ordered && !twin.readOnly, "the copy of an ordered set stays ordered and editable")
+            expect(twin.chapters.map(\.firstName) == ["Late", "Early"], "the copy keeps the stored order")
+        } else {
+            expect(false, "copy of an ordered set")
+        }
+        expect(playlist.moveChapter(ChapterPath(edition: 0, chapter: [1]), by: -1) == ChapterPath(edition: 0, chapter: [0]), "Move Up in an ordered set")
+        expect(playlist.editions[0].chapters.map(\.firstName) == ["Early", "Late"], "the chapters changed places")
+        expect(playlist.moveChapter(ChapterPath(edition: 0, chapter: [0]), by: -1) == nil, "the first chapter cannot move up")
+        expect(playlist.moveChapter(ChapterPath(edition: 0, chapter: [1]), by: 1) == nil, "the last chapter cannot move down")
+        let nested = playlist.makeChapter(start: .nanoseconds(0), name: "Inner")
+        playlist.insert(nested, into: ChapterPath(edition: 0, chapter: [0]), at: 0)
+        playlist.insert(playlist.makeChapter(start: .nanoseconds(1), name: "Inner2"), into: ChapterPath(edition: 0, chapter: [0]), at: 1)
+        expect(playlist.moveChapter(ChapterPath(edition: 0, chapter: [0, 1]), by: -1) == ChapterPath(edition: 0, chapter: [0, 0]), "a nested chapter moves too")
+        expect(playlist.chapter(at: ChapterPath(edition: 0, chapter: [0, 0]))?.firstName == "Inner2", "the nested chapter moved")
+        var simple = ChapterDocument()
+        simple.addEdition(at: 0)
+        simple.insert(simple.makeChapter(start: .nanoseconds(0), name: "One"), into: ChapterPath(edition: 0), at: 0)
+        simple.insert(simple.makeChapter(start: .nanoseconds(1), name: "Two"), into: ChapterPath(edition: 0), at: 1)
+        expect(simple.moveChapter(ChapterPath(edition: 0, chapter: [1]), by: -1) == nil, "a simple set stays in time order, so no chapter moves")
         // Times taken from a checked reply
         var pending = doc
         pending.update(ChapterPath(edition: 0, chapter: [0])) { $0.start = .frame(4) }

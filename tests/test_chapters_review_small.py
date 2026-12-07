@@ -39,7 +39,7 @@ class SmallFindings(unittest.TestCase):
         self.assertIn(('error', 'no-name'), self.codes(doc(None), 'mp4'))
 
     def test_a_read_only_default_set_leaves_no_second_default(self):
-        text = fx.ORDERED.replace('<EditionFlagDefault>0</EditionFlagDefault>', '<EditionFlagDefault>1</EditionFlagDefault>')
+        text = fx.LINKED.replace('<EditionFlagDefault>0</EditionFlagDefault>', '<EditionFlagDefault>1</EditionFlagDefault>')
         document = chapters.from_matroska_xml(text)
         self.assertTrue(any(e['readOnly'] and e['default'] for e in document['editions']))
         self.assertTrue(any(not e['readOnly'] and e['default'] for e in document['editions']))

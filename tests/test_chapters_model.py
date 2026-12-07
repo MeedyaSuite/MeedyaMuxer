@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chapter_files
 import chapter_fixtures as fx
 import chapters
+import loss_items
 import media_fixtures as media
 
 NS = chapters.NS
@@ -48,11 +49,11 @@ class ModelTests(unittest.TestCase):
         written = chapters.to_matroska_xml(document)
         self.assertEqual([e.findtext('EditionFlagDefault') for e in written.findall('EditionEntry')], ['1', '0'])
 
-    def test_a_playlist_set_is_read_only_and_written_back_unchanged(self):
-        document = chapters.from_matroska_xml(fx.ORDERED)
+    def test_an_ordered_set_with_a_segment_link_is_read_only_and_written_back_unchanged(self):
+        document = chapters.from_matroska_xml(fx.LINKED)
         ordered, plain = document['editions']
         self.assertTrue(ordered['readOnly'] and ordered['ordered'])
-        self.assertIn('plays parts of the file', ordered['readOnlyReason'])
+        self.assertIn('links to other files', ordered['readOnlyReason'])
         self.assertFalse(plain['readOnly'])
         plain['chapters'][0]['names'][0]['name'] = 'Changed'
         written = chapters.to_matroska_xml(document)
@@ -61,6 +62,45 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(first.findtext('ChapterAtom/ChapterDisplay/ChapterString'), 'Part A')
         self.assertEqual(written.findall('EditionEntry')[1].findtext('ChapterAtom/ChapterDisplay/ChapterString'),
                          'Changed')
+
+    def test_a_same_file_ordered_set_is_editable_keeps_its_order_and_its_flag(self):
+        document = chapters.from_matroska_xml(fx.ORDERED_SWAPPED)
+        ordered, plain = document['editions']
+        self.assertTrue(ordered['ordered'])
+        self.assertFalse(ordered['readOnly'])
+        self.assertIsNone(ordered['raw'])
+        self.assertEqual([c['names'][0]['name'] for c in ordered['chapters']], ['Part B', 'Part A'])
+        ordered['chapters'][0]['names'][0]['name'] = 'Changed'
+        written = chapters.to_matroska_xml(document).findall('EditionEntry')[0]
+        self.assertEqual(written.findtext('EditionFlagOrdered'), '1')
+        self.assertEqual([a.findtext('ChapterDisplay/ChapterString') for a in written.findall('ChapterAtom')],
+                         ['Changed', 'Part A'])
+
+    def test_the_checks_use_the_ordered_rules_for_an_ordered_set(self):
+        document = chapters.from_matroska_xml(fx.ORDERED_SWAPPED)
+        codes = [p['code'] for p in chapters.check(document, 'mkv', duration=10 * 10 ** 9)]
+        # The same start and overlap rules of a simple set do not apply; a play list in out-of-time order is fine.
+        self.assertNotIn('overlap', codes)
+        self.assertNotIn('same-start', codes)
+        document['editions'][0]['chapters'][0]['end'] = None
+        problems = chapters.check(document, 'mkv', duration=10 * 10 ** 9)
+        self.assertTrue(any(p['code'].startswith('ordered-') or p['level'] == 'error' for p in problems))
+        self.assertTrue(any(p.get('edition') == 0 and p['level'] == 'error' for p in problems))
+
+    def test_an_ordered_set_is_never_the_plain_list_and_is_named_as_lost(self):
+        document = chapters.from_matroska_xml(fx.ORDERED_SWAPPED)
+        rows, _ = chapters.plain_list(document, 'mp4')
+        self.assertEqual([names['eng'] if 'eng' in names else list(names.values())[0] for _, _, names in rows], ['Plain'])
+        phrases, _ = chapters.losses_for(document, 'mp4')
+        self.assertTrue(any(p.startswith('chapter ordered:') for p in phrases))
+        self.assertEqual(loss_items.classify(next(p for p in phrases if p.startswith('chapter ordered:')))[0],
+                         'chapter-ordered')
+        # Only ordered sets: nothing can be written as plain marks.
+        document['editions'].pop()
+        self.assertEqual(chapters.plain_list(document, 'mp4')[0], [])
+        self.assertEqual(sum(p.startswith('chapter ordered:') for p in chapters.losses_for(document, 'mp3')[0]), 1)
+        # A Matroska output keeps it.
+        self.assertEqual(chapters.losses_for(document, 'mkv')[0], [])
 
     def test_segment_links_make_a_set_read_only(self):
         xml = fx.RICH.replace('<ChapterUID>201</ChapterUID>',
@@ -335,11 +375,19 @@ class ReadingTests(unittest.TestCase):
         self.assertFalse(first['chapters'][2]['enabled'])
         self.assertEqual(document['origin'], 'mkv')
 
-    def test_reading_an_ordered_set_keeps_it_read_only(self):
-        mkv = fx.with_xml(self.folder, fx.ORDERED, 'ordered.mkv')
+    def test_reading_a_linked_ordered_set_keeps_it_read_only_and_a_same_file_one_editable(self):
+        mkv = fx.with_xml(self.folder, fx.LINKED, 'linked.mkv')
         document, info = chapter_files.read_document(mkv, fx.TOOLS)
         self.assertTrue(document['editions'][0]['readOnly'])
         self.assertTrue(chapter_files.inspect_job(mkv, fx.TOOLS)['info']['readOnly'])
+        same = fx.with_xml(self.folder, fx.ORDERED, 'ordered.mkv')
+        document, info = chapter_files.read_document(same, fx.TOOLS)
+        self.assertTrue(document['editions'][0]['ordered'])
+        self.assertFalse(document['editions'][0]['readOnly'])
+        self.assertFalse(chapter_files.inspect_job(same, fx.TOOLS)['info']['readOnly'])
+        job = {'document': document, 'action': 'sort', 'edition': 0, 'path': []}
+        with self.assertRaisesRegex(ValueError, 'not sorted by time'):
+            chapter_files.modify_job(job)
 
     def test_an_mkv_without_chapters_is_an_empty_document(self):
         plain = fx.clip(self.folder, 'plain.mkv')

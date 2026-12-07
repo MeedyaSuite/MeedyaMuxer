@@ -14,8 +14,8 @@ A document is plain data, so that it is also the JSON the app and the worker pas
     name    = {'name', 'language'}            language is a BCP 47 tag from the app's own list ('und' if none)
 
 Times are whole nanoseconds (Matroska's own clock); `end` is None when the chapter states none. A set that plays
-parts of the file or of other files in an order (ordered, segment links, chapter commands) is read-only: `raw` holds
-its XML exactly as it was read and it is written back unchanged. `extra` holds XML elements the model does not name,
+parts of other files, or runs commands (segment links, chapter tracks, chapter commands) is read-only: `raw` holds
+its XML exactly as it was read and it is written back unchanged. A same-file ordered set is editable (D-238). `extra` holds XML elements the model does not name,
 so that they survive an edit.
 
 This module never runs a program and never reads a file; the files are read and written in chapter_files.py.
@@ -45,8 +45,8 @@ FLAG_TAGS = ('EditionFlagHidden', 'EditionFlagDefault', 'EditionFlagOrdered')
 KNOWN_EDITION = {'EditionUID', 'EditionDisplay', 'ChapterAtom', *FLAG_TAGS}
 KNOWN_ATOM = {'ChapterUID', 'ChapterTimeStart', 'ChapterTimeEnd', 'ChapterFlagHidden', 'ChapterFlagEnabled',
               'ChapterDisplay', 'ChapterAtom', *PLAYLIST_TAGS}
-READ_ONLY_REASON = ('This chapter set plays parts of the file, or of other files, in a set order. The editor keeps '
-                    'it exactly as it is, but cannot change it yet.')
+READ_ONLY_REASON = ('This chapter set links to other files, or has a chapter track or chapter commands. The editor '
+                    'keeps it exactly as it is, but cannot change it yet.')
 
 
 # ---------------------------------------------------------------- languages (BCP 47, checked in language_tags.py)
@@ -301,9 +301,12 @@ def _read_atom(element, depth, counter, default_code='und'):
             'children': [_read_atom(child, depth + 1, counter, default_code) for child in element.findall('ChapterAtom')]}
 
 
+# Whether a set must stay read-only and be written back byte for byte (D-119, D-238).
+# Only a segment link, a chapter track or a chapter command makes a set read-only. A same-file ordered set (the
+# ordered flag alone) is editable: its stored order is its play order and the editor never sorts it.
 def _is_playlist(element):
-    return (_flag(element, 'EditionFlagOrdered', False)
-            or any(next(element.iter(tag), None) is not None for tag in PLAYLIST_TAGS))
+    # Any of the four tags anywhere inside the set (the tags of a link, a track or a command) means read-only.
+    return any(next(element.iter(tag), None) is not None for tag in PLAYLIST_TAGS)
 
 
 def from_matroska_xml(data, origin='mkv'):
@@ -697,6 +700,8 @@ def check(document, output='mkv', duration=None, frame_ns=None, frame_times=None
     shortest = frame_ns or 1_000_000
     uids = {}
     on_frame = set(frame_times) if frame_times else None
+    # The one set a one-list format receives (the first set that is not ordered, D-241); the others are left out.
+    written_number = plain_edition(document)[0]
     for number, edition in enumerate(document['editions']):
         if edition.get('uid'):
             uids.setdefault(edition['uid'], []).append(('edition', number))
@@ -707,12 +712,18 @@ def check(document, output='mkv', duration=None, frame_ns=None, frame_times=None
         if not edition['chapters']:
             problems.append(_problem('error', 'empty-edition', f'Chapter set {number + 1} has no chapters.',
                                      fix='remove-edition', edition=number))
-        if plain_output and number > 0:
+        if plain_output and number != written_number:
             problems.append(_problem('warning', 'edition-left-out',
                                      f'Chapter set {number + 1} is left out of {output.upper()} files.',
                                      edition=number))
-        _check_list(problems, edition['chapters'], (), number, plain_output, output, shortest, duration, uids, on_frame,
-                    None)
+        if edition.get('ordered'):
+            # An ordered set is a play list: its own rules replace the time-order rules of a simple set (D-238). The
+            # import is inside the function because ordered_editions imports this module.
+            import ordered_editions
+            problems.extend(ordered_editions.ordered_problems(edition, duration, number=number))
+        else:
+            _check_list(problems, edition['chapters'], (), number, plain_output, output, shortest, duration, uids,
+                        on_frame, None)
         if (len(edition['names']) != len({primary_key(n) for n in edition['names']})):
             problems.append(_problem('error', 'duplicate-language', f'Chapter set {number + 1} has two names in one '
                                      'language.', edition=number))
@@ -753,7 +764,7 @@ def _rounding_collisions(problems, document, output):
     keys = [0 if output in MP4_FAMILY and position == 0 else units(chapter['start'], per_sec)
             for position, chapter in enumerate(written)]
     # Where each written chapter sits in the first set's own list, for the "Chapter 3" numbers shown to the person.
-    own = document['editions'][0]['chapters']
+    own = (plain_edition(document)[1] or {'chapters': []})['chapters']
     # Compare each chapter with the one before it (rounding keeps order, so equal keys are always neighbours).
     for position in range(1, len(written)):
         before, chapter = written[position - 1], written[position]
@@ -803,8 +814,8 @@ def _picture_problems(problems, document, output, frame_ns):
     if total > PICTURE_WARNING_BYTES:
         problems.append(_problem('warning', 'pictures-large', f'Chapter pictures add about {total / 1e6:.0f} MB to the '
                                  'file.'))
-    if output in MP4_FAMILY and document['editions']:
-        top = [chapter for chapter in document['editions'][0]['chapters']
+    if output in MP4_FAMILY and plain_edition(document)[1] is not None:
+        top = [chapter for chapter in plain_edition(document)[1]['chapters']
                if not (chapter.get('hidden') or not chapter.get('enabled', True))]
         with_picture = sum(1 for chapter in top if chapter.get('picture'))
         if top and 0 < with_picture < len(top):
@@ -1005,10 +1016,20 @@ def losses_for(document, output):
     if output in MATROSKA_FAMILY:
         return phrases, notes
     editions = document['editions']
-    for number, edition in enumerate(editions[1:], 2):
-        name = _first_name(edition) or f'number {number}'
-        phrases.append(f'chapter set {number} ({name}) left out')
-    first = editions[0]
+    # The set that is written is the first one that is not ordered (D-241); every other set is named as left out, and
+    # an ordered one gets its own item because what is lost is its play order, not only a list.
+    written_number, first = plain_edition(document)
+    for number, edition in enumerate(editions):
+        if number == written_number:
+            continue
+        name = _first_name(edition) or f'number {number + 1}'
+        if edition.get('ordered'):
+            phrases.append(f'chapter ordered: chapter set {number + 1} ({name}) plays its chapters in a set order and '
+                           'is left out')
+        elif written_number is None or number > written_number:
+            phrases.append(f'chapter set {number + 1} ({name}) left out')
+    if first is None:
+        return phrases, notes
     kept = [chapter for chapter in first['chapters'] if not (chapter.get('hidden') or not chapter.get('enabled', True))]
     for position, chapter in enumerate(first['chapters'], 1):
         if chapter.get('children'):
@@ -1099,12 +1120,26 @@ def plain_languages(chapters, output):
     return result
 
 
+def plain_edition(document):
+    """(number, edition) of the set a one-list format (MP4, MOV, MP3, ...) receives: the first set that is not ordered
+    (D-241), because an ordered set's ranges would look like ordinary chapter marks and its play order would be lost.
+    (None, None) when there is no such set."""
+    # Walk the sets in stored order and stop at the first one that is not a play list.
+    for number, edition in enumerate(document['editions']):
+        # An ordered set is never written as plain marks.
+        if not edition.get('ordered'):
+            return number, edition
+    # Every set is ordered (or there are none): nothing can be written as plain marks.
+    return None, None
+
+
 def plain_chapters(document):
-    """The chapters `plain_list` turns into rows, in the same order: the first set's top level without the hidden and
-    disabled ones, sorted by start."""
-    if not document['editions']:
+    """The chapters `plain_list` turns into rows, in the same order: the top level of the first set that is not
+    ordered (D-241), without the hidden and disabled ones, sorted by start."""
+    edition = plain_edition(document)[1]
+    if edition is None:
         return []
-    kept = [chapter for chapter in document['editions'][0]['chapters']
+    kept = [chapter for chapter in edition['chapters']
             if not (chapter.get('hidden') or not chapter.get('enabled', True))]
     return sorted(kept, key=lambda chapter: chapter['start'])
 

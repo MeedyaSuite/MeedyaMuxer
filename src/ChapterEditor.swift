@@ -1270,8 +1270,9 @@ final class ChapterSession: ObservableObject, Identifiable {
     func duplicate(_ path: ChapterPath) {
         // Nothing was copied (the path points at nothing), so there is nothing to duplicate.
         guard let clip = document.copy(of: path) else { return }
-        // NOTE: `|| true` makes this condition always true for a set, so a read-only set can also be duplicated; whether that is intended is not recorded.
-        if path.isEdition, !document.editions[path.edition].readOnly || true {
+        // A set is duplicated only when it can be edited. (`copy(of:)` already gives nil for a read-only set; this
+        // keeps the rule visible here.) A same-file ordered set is duplicated and stays ordered (D-238).
+        if path.isEdition, !document.editions[path.edition].readOnly {
             // Only a set clip fits here.
             guard case .edition(let clone) = clip else { return }
             // Insert the copy after the original.
@@ -1300,6 +1301,30 @@ final class ChapterSession: ObservableObject, Identifiable {
         change("Move Chapter Set") { moved = $0.moveEdition(number, by: step) }
         // Keep the selection on the set that moved.
         if let moved { selection = ChapterPath(edition: moved) }
+    }
+
+    /// Move a chapter up or down among its siblings. Only offered in an ordered set, where the order is the play order.
+    /// - Parameters:
+    ///   - path: the chapter.
+    ///   - step: how far (negative is up).
+    func moveChapter(_ path: ChapterPath, by step: Int) {
+        // The new path, set in the closure.
+        var moved: ChapterPath?
+        // One undo step.
+        change("Move Chapter") { moved = $0.moveChapter(path, by: step) }
+        // Keep the selection on the chapter that moved.
+        if let moved { selection = moved }
+    }
+
+    /// Whether a chapter can move by `step` (it is in an ordered, editable set and has a neighbour that way).
+    func canMoveChapter(_ path: ChapterPath, by step: Int) -> Bool {
+        // Only a chapter in an editable ordered set.
+        guard !path.isEdition, document.isEditable(path), document.edition(path)?.ordered == true,
+              let parent = path.parent, let position = path.chapter.last else { return false }
+        // The size of the list the chapter sits in.
+        let count = parent.isEdition ? document.editions[path.edition].chapters.count : (document.chapter(at: parent)?.children.count ?? 0)
+        // The place it would move to must exist.
+        return (0..<count).contains(position + step)
     }
 
     /// Make one set the default (the one players use). Read-only sets are left as they are.
@@ -2495,6 +2520,11 @@ private struct ChapterMenuContent: View {
         Button("Generate Sub-chapters…") { session.bulk = ChapterBulkRequest(kind: .generate, selection: path) }
             // Only an editable chapter (not a set) can be given generated sub-chapters.
             .disabled(!isChapter || !editable)
+        // Move the chapter up or down: only in an ordered set, where the order is the play order.
+        Button("Move Chapter Up") { if let path { session.moveChapter(path, by: -1) } }
+            .disabled(path.map { !session.canMoveChapter($0, by: -1) } ?? true)
+        Button("Move Chapter Down") { if let path { session.moveChapter(path, by: 1) } }
+            .disabled(path.map { !session.canMoveChapter($0, by: 1) } ?? true)
         Divider()
         // Duplicate the selected set or chapter just after itself.
         Button("Duplicate Selected Edition or Chapter") { if let path { session.duplicate(path) } }
@@ -3361,7 +3391,7 @@ private struct ChapterDetailView: View {
                 // Locked for a read-only set.
                 .disabled(!editable)
             // Ordered sets cannot be changed here.
-            LabeledContent("Ordered", value: edition.ordered ? "Yes (cannot be changed here)" : "No")
+            LabeledContent("Ordered", value: edition.ordered ? (editable ? "Yes (plays in the order listed)" : "Yes (cannot be changed here)") : "No")
             // A row with the set's UID and a button to make a new one.
             uidRow("UID", edition.uid, path, editable)
             // The two move buttons side by side.
@@ -3454,6 +3484,16 @@ private struct ChapterDetailView: View {
                                            set: { value in session.change("Hide Chapter") { $0.update(path) { $0.hidden = value } } }))
                 // Locked for a read-only chapter.
                 .disabled(!editable)
+        }
+        // In an ordered set the order is the play order, so the chapter can be moved up or down.
+        if session.document.edition(path)?.ordered == true {
+            Section("Play order") {
+                // The two move buttons side by side.
+                HStack {
+                    Button("Move Up") { session.moveChapter(path, by: -1) }.disabled(!session.canMoveChapter(path, by: -1))
+                    Button("Move Down") { session.moveChapter(path, by: 1) }.disabled(!session.canMoveChapter(path, by: 1))
+                }
+            }
         }
         // The identifiers section: numbers that identify the chapter in Matroska.
         Section("Identifiers") {
@@ -3701,7 +3741,12 @@ private struct ChapterBulkSheet: View {
         _inside = State(initialValue: request.kind == .generate || request.kind == .renumber)
     }
 
-    private var chosenKinds: [ChapterBulkKind] { [.shift, .stretch, .language, .rename, .sort] }
+    // Sorting by start time is not offered for an ordered set: its stored order is its play order (D-238).
+    private var chosenKinds: [ChapterBulkKind] {
+        // The set the sheet works on (the first one when nothing is selected).
+        let orderedSet = session.document.edition(request.selection ?? ChapterPath(edition: 0))?.ordered == true
+        return orderedSet ? [.shift, .stretch, .language, .rename] : [.shift, .stretch, .language, .rename, .sort]
+    }
     private var fixedKind: Bool { request.kind == .generate || request.kind == .renumber }
     private var selectedChapter: ChapterPath? { request.selection.flatMap { $0.isEdition ? nil : $0 } }
 

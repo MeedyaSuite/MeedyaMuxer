@@ -158,7 +158,7 @@ class FromTheWorker(unittest.TestCase):
 
     def test_every_field_of_a_read_reply_survives_the_app_unchanged(self):
         cases = [fx.with_xml(self.folder, fx.RICH, 'rich.mkv', source=self.base),
-                 fx.with_xml(self.folder, fx.ORDERED, 'ordered.mkv', source=self.base),
+                 fx.with_xml(self.folder, fx.LINKED, 'ordered.mkv', source=self.base),
                  fx.flat_mp4(self.folder, 'flat.mp4')]
         for path in cases:
             with self.subTest(path.name):

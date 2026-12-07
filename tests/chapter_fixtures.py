@@ -89,6 +89,25 @@ ORDERED = """<?xml version="1.0" encoding="UTF-8"?>
 </Chapters>
 """
 
+# The same set with a segment link in its first chapter: it pulls in part of another file, so it stays read-only (D-238).
+LINKED = ORDERED.replace('<ChapterUID>9101</ChapterUID>', '<ChapterUID>9101</ChapterUID>\n'
+                         '      <ChapterSegmentUID format="hex">00112233445566778899aabbccddeeff</ChapterSegmentUID>')
+
+# An ordered set of the file's own parts played out of file order: B (2 to 4 s) first, then A (0 to 2 s).
+ORDERED_SWAPPED = ORDERED.replace("""      <ChapterTimeStart>00:00:00.000000000</ChapterTimeStart>
+      <ChapterTimeEnd>00:00:02.000000000</ChapterTimeEnd>
+      <ChapterDisplay><ChapterString>Part A</ChapterString><ChapterLanguage>eng</ChapterLanguage></ChapterDisplay>
+    </ChapterAtom>""", """      <ChapterTimeStart>00:00:02.000000000</ChapterTimeStart>
+      <ChapterTimeEnd>00:00:04.000000000</ChapterTimeEnd>
+      <ChapterDisplay><ChapterString>Part B</ChapterString><ChapterLanguage>eng</ChapterLanguage></ChapterDisplay>
+    </ChapterAtom>
+    <ChapterAtom>
+      <ChapterUID>9102</ChapterUID>
+      <ChapterTimeStart>00:00:00.000000000</ChapterTimeStart>
+      <ChapterTimeEnd>00:00:02.000000000</ChapterTimeEnd>
+      <ChapterDisplay><ChapterString>Part A</ChapterString><ChapterLanguage>eng</ChapterLanguage></ChapterDisplay>
+    </ChapterAtom>""")
+
 FLAT = [(0, 1500, 'Intro'), (1500, 4000, 'Main')]
 
 

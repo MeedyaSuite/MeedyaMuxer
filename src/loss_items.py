@@ -48,6 +48,9 @@ KINDS = {
     'chapters': ('Chapters', PLAYBACK, 'Not kept. Players will show a different list of chapters.'),
     'chapter-sets': ('Chapter set', PLAYBACK,
                      'Not kept in {c}. Players will show only the first chapter set; the others are not written.'),
+    'chapter-ordered': ('Ordered chapter set', PLAYBACK,
+                        'Not kept in {c}. The set plays its chapters in a set order, and {c} cannot hold that, so the '
+                        'set is left out instead of being written as ordinary chapters.'),
     'chapter-nesting': ('Sub-chapters', PLAYBACK,
                         'Not kept in {c}. Players will show only the chapters at the top level.'),
     'chapter-languages': ('Chapter names in another language', COSMETIC,
@@ -121,6 +124,7 @@ PREDICTION = {
     'file-tag': ('cannot be predicted', 'which tags a muxer writes is known only from the written file'),
     'chapters': ('predicted', 'joins to MP4 or MOV with chapter structure; remuxes name it only after the copy'),
     'chapter-sets': ('predicted', 'chapters.losses_for: every chapter set after the first, for MP4, M4A, MOV, MP3, OGG, FLAC'),
+    'chapter-ordered': ('predicted', 'chapters.losses_for: every ordered chapter set, for MP4, M4A, MOV, MP3, OGG, FLAC (D-241)'),
     'chapter-nesting': ('predicted', 'chapters.losses_for: each top-level chapter that has sub-chapters, same outputs'),
     'chapter-languages': ('predicted', 'chapters.losses_for: names in a language the output cannot hold (D-121)'),
     'chapter-language-detail': ('predicted', 'chapters.losses_for: the language, region or script of chapter names that WebM, MP3, FLAC and Ogg cannot hold'),
@@ -200,7 +204,7 @@ def classify(phrase):
         return 'track-flag', None, int(found[2]), text
     if re.match(r'^\d+ video track\(s\) of the first clip became \d+', low):
         return 'video-track-count', 'video', None, text
-    for start, kind in (('cover picture converted:', 'cover-converted'), ('chapter set ', 'chapter-sets'), ('chapter nesting:', 'chapter-nesting'),
+    for start, kind in (('cover picture converted:', 'cover-converted'), ('chapter set ', 'chapter-sets'), ('chapter ordered:', 'chapter-ordered'), ('chapter nesting:', 'chapter-nesting'),
                         ('chapter languages:', 'chapter-languages'), ('chapter picture:', 'chapter-pictures'), ('chapter language detail:', 'chapter-language-detail'),
                         ('chapter hidden:', 'chapter-hidden'),
                         ('chapter ids ', 'chapter-ids'), ('chapter pictures:', 'chapter-parts'), ('tag frame:', 'tag-frames')):
@@ -284,7 +288,7 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None):
         detail = f'Track note "{rest.split("track note ", 1)[-1].split(" (", 1)[0].strip()}"'
     elif kind == 'timecode-tag' and shown:
         detail, shown = f'Time code detail "{shown}"', ''
-    elif kind in ('chapter-sets', 'chapter-nesting', 'chapter-languages', 'chapter-language-detail', 'chapter-pictures',
+    elif kind in ('chapter-sets', 'chapter-ordered', 'chapter-nesting', 'chapter-languages', 'chapter-language-detail', 'chapter-pictures',
                   'chapter-hidden', 'chapter-ids', 'chapter-parts', 'tag-frames',
                   'recording-detail', 'matroska-structure', 'video-units', 'video-track-count', 'other'):
         detail = named[:1].upper() + named[1:]

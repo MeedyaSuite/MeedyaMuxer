@@ -680,7 +680,7 @@ MP4, M4A, M4B, MOV and MP3 files keep chapter pictures; the app reads the pictur
 
 ### Chapter sets and sub-chapters
 
-A set (edition) is one chapter list. MKV and WebM hold several, with chapters inside chapters up to eight levels deep, and one set marked default. A sub-chapter must lie inside its parent's times. Sets that play parts of the file or of other files in an order (ordered chapters and segment links) are kept exactly but are read-only, and the editor says so.
+A set (edition) is one chapter list. MKV and WebM hold several, with chapters inside chapters up to eight levels deep, and one set marked default. A sub-chapter must lie inside its parent's times. A set that plays its chapters in the order they are stored (an ordered set) and takes them all from this file can be edited; it is never sorted by time, so use Move Up and Move Down to change the order it plays in, and the checks use rules for a play list. Sets that link to other files or carry chapter tracks or chapter commands are kept exactly but are read-only, and the editor says so. MP4, MOV and the other one-list formats never receive an ordered set as plain chapters: the next set that is not ordered is written and the ordered one is listed as not kept.
 
 ### What each format keeps
 

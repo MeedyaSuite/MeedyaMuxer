@@ -242,8 +242,18 @@ class SaveMkvTests(unittest.TestCase):
         self.assertEqual(chapter_save.packet_digest(path, fx.TOOLS), digest)
         self.assertEqual(len(before['attachments']), 1)
 
-    def test_an_ordered_set_stays_byte_identical_while_another_set_is_edited(self):
-        path = self.rich('ordered.mkv', fx.ORDERED)
+    def test_a_same_file_ordered_set_is_saved_in_its_stored_order(self):
+        path = self.rich('swapped.mkv', fx.ORDERED_SWAPPED)
+        before = self.saver.read(path)[0]['editions'][0]
+        self.assertFalse(before['readOnly'])
+        document = self.saved(path, lambda d: d['editions'][0]['chapters'][0]['names'][0].update(name='Part B2'))
+        saved = document['editions'][0]
+        self.assertTrue(saved['ordered'])
+        self.assertEqual([c['names'][0]['name'] for c in saved['chapters']], ['Part B2', 'Part A'])
+        self.assertEqual([c['start'] for c in saved['chapters']], [2 * NS, 0])
+
+    def test_a_linked_ordered_set_stays_byte_identical_while_another_set_is_edited(self):
+        path = self.rich('ordered.mkv', fx.LINKED)
         original = self.saver.read(path)[0]['editions'][0]
         self.assertTrue(original['readOnly'])
         document = self.saved(path, lambda d: d['editions'][1]['chapters'][0]['names'][0].update(name='Edited'))

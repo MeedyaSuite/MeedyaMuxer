@@ -900,6 +900,10 @@ def modify_job(job):
     elif action == 'renumber':
         chapters.renumber(target, job.get('pattern', 'Chapter {n}'))
     elif action == 'sort':
+        # An ordered set plays in the order it is stored, so sorting it by time would change what plays (D-238).
+        if edition.get('ordered'):
+            raise ValueError('This chapter set plays its chapters in the order they are stored, so it is not sorted by '
+                             'time. Use Move Up and Move Down to change the order.')
         chapters.sort_chapters(target)
     elif action == 'generate':
         if node is None:

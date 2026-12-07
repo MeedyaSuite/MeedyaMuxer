@@ -1112,6 +1112,44 @@ struct ChapterDocument: Codable, Equatable {
         return target
     }
 
+    /// Move a chapter up or down among its siblings. Only a chapter of an ordered set can be moved, because only there
+    /// does the stored order mean something (the play order); a simple set stays in time order (D-238, #250).
+    ///
+    /// - Parameters:
+    ///   - path: the chapter.
+    ///   - step: -1 for up, 1 for down.
+    /// - Returns: the chapter's new path, or nil when it is not in an editable ordered set or has nowhere to go.
+    @discardableResult
+    mutating func moveChapter(_ path: ChapterPath, by step: Int) -> ChapterPath? {
+        // Only a chapter in an editable, ordered set.
+        guard !path.isEdition, isEditable(path), editions[path.edition].ordered,
+              let parent = path.parent, let position = path.chapter.last else { return nil }
+        // Where it would end up.
+        let target = position + step
+        // Local helper: swap two neighbours in a list when both exist.
+        func swap(_ list: inout [Chapter]) -> Bool {
+            // Both places must exist.
+            guard list.indices.contains(position), list.indices.contains(target) else { return false }
+            // Neighbours change places; a step of one is the only use.
+            list.swapAt(position, target)
+            return true
+        }
+        // The result, set inside the branch below.
+        var moved = false
+        // A top-level chapter lives in the set's list.
+        if parent.isEdition {
+            moved = swap(&editions[path.edition].chapters)
+        // A nested chapter lives in its parent's children.
+        } else {
+            // `update` finds the parent and lets the closure change its children; it returns false when the parent is missing.
+            var done = false
+            _ = update(parent) { done = swap(&$0.children) }
+            moved = done
+        }
+        // The new path, or nil when nothing moved.
+        return moved ? parent.child(target) : nil
+    }
+
     /// A deep copy of a set or chapter with new UIDs everywhere. A copy of a set is never the default one.
     ///
     /// - Parameter path: what to copy.
@@ -1137,13 +1175,15 @@ struct ChapterDocument: Codable, Equatable {
         if path.isEdition {
             // A missing set gives nil.
             guard var clone = edition(path) else { return nil }
+            // A set that links to other files or carries chapter commands is kept exactly as it is and is never copied:
+            // a copy would have to be written from the model and would silently lose those links and commands. A
+            // same-file ordered set is copied and stays ordered (D-238); its chapters keep their stored order.
+            guard !clone.readOnly else { return nil }
             // New UID for the set.
             clone.uid = Self.newUID(avoiding: &used)
             // Two sets cannot both be the default, so the copy is not.
             clone.isDefault = false
-            // The copy is a normal editable set, so drop the read-only state, its explanation and the preserved XML.
-            clone.readOnly = false
-            clone.readOnlyReason = nil
+            // The copy is an editable set, so drop the preserved XML (it holds none for an editable set, but be sure).
             clone.raw = nil
             // Renew every chapter inside.
             clone.chapters = clone.chapters.map(renew)
@@ -1203,6 +1243,8 @@ struct ChapterDocument: Codable, Equatable {
             guard let target = number else { return nil }
             // The chapter with its UIDs checked.
             let fresh = renew(chapter)
+            // An ordered set plays in stored order, so the pasted chapter goes last rather than in time order (D-238).
+            if editions[target].ordered { return insert(fresh, into: ChapterPath(edition: target), at: editions[target].chapters.count) }
             // Find the first top-level chapter that starts after the new one, so the new one goes before it; the `?? count` puts it last when none does.
             let place = editions[target].chapters.firstIndex {
                 // If either time is a picture number (unknown), do not treat it as later: the new chapter then goes after it.
@@ -1215,7 +1257,8 @@ struct ChapterDocument: Codable, Equatable {
         }
     }
 
-    /// Put every list in time order where the times are known, parents' children too. Chapters whose time is a picture
+    /// Put every list of every simple set in time order where the times are known, parents' children too. Ordered and
+    /// read-only sets are left alone (see the loop below). Chapters whose time is a picture
     /// number keep their place until the worker has turned the number into a time (`nanoseconds` knows it when it can).
     ///
     /// The sort is stable: chapters with equal times keep their current order. A list in which any chapter has an
@@ -1238,8 +1281,9 @@ struct ChapterDocument: Codable, Equatable {
                 // Drop the pairing and numbering, keeping the chapters.
                 .map { $0.element.0 }
         }
-        // Skip read-only sets: they must be written back exactly as read.
-        for number in editions.indices where !editions[number].readOnly {
+        // Skip read-only sets (written back exactly as read) and ordered sets (the stored order is the play order, so
+        // sorting would silently change what plays, D-238).
+        for number in editions.indices where !editions[number].readOnly && !editions[number].ordered {
             // Replace the set's chapters with the sorted ones.
             editions[number].chapters = sorted(editions[number].chapters)
         }
