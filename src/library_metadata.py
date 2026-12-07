@@ -2072,7 +2072,7 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
         # A date given as only a day must not replace a fuller date with a time already in the file, unless a person edited the date.
         if field == 'date' and field not in edited_fields and _fuller_date(current, record.get(field)):
             # The record keeps only the day. The file's own date, with its time, stays.
-            # Skip this field.
+            # Leave the file's more detailed date (with its time) as it is and go on to the next field.
             continue
         # Write the field if it has a value, or clear it if a person emptied it.
         if record.get(field) or field in edited_fields:
@@ -2098,11 +2098,11 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
         # cnID is a four-byte field, so remove a stale cnID when it cannot represent this match.
         # The 'cnID' field is exactly 32 bits, so it is written only when the number fits and removed otherwise.
         changes[b'cnID'] = data(struct.pack('>I', number), 21) if 0 < number <= 0xffffffff else None
-    # Is a cover given?
+    # A new front cover picture was supplied by the caller.
     if cover is not None:
         # Only JPEG and PNG are accepted here.
         if not cover.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
-            # Refuse other types.
+            # Refuse other picture types: only JPEG and PNG are written as the front cover here.
             raise ValueError('Cover must be a JPEG or PNG.')
         # Only the front picture is replaced. The others, and the kept names, stay.
         # Put the new picture first and keep the others.
@@ -2141,18 +2141,18 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
     for provider, key in [('imdb', 'IMDbId'), ('tmdb', 'TMDbId')]:
         # The ID for this provider.
         value = record.get('ids', {}).get(provider)
-        # Only if present.
+        # Only write an identifier tag when the record has a value for this provider.
         if value:
-            # Add the freeform tag.
+            # Store the ID as a freeform tag so players ignore it but this app can read it back.
             additions.append((b'----', freeform(key, str(value), b'MeedyaMeta')))
     # Use the structured provider or tag identifier as the comparison key.
     # identity(payload): return (mean, name) boxes of a freeform tag; this pair identifies it.
     def identity(payload):
-        # Child boxes.
+        # Child boxes of the freeform tag: 'mean' (domain), 'name' (label) and 'data' (value).
         parts = dict(atoms(payload))
-        # Return the pair.
+        # The domain and label boxes together identify the tag, whatever its value is.
         return parts.get(b'mean'), parts.get(b'name')
-    # Tags to keep.
+    # keep collects the existing tags that survive unchanged; tags we rewrite are left out of it.
     keep = []
     # Identities of the freeform tags this function writes.
     managed = {identity(payload) for _, payload in additions}
@@ -2174,17 +2174,17 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
         for source, target in credit_fields.items():
             # Leave existing credits alone unless this field was edited.
             if movie_info in prior and source not in edited_credits:
-                # Skip this field.
+                # This field was not edited and the file already has credits, so keep what the file says and go to the next field.
                 continue
-            # New value.
+            # The record's value for this field (a list of names, a name, or the studio text).
             value = record.get(source)
             # Empty value removes the credit.
             if not value:
-                # Remove it.
+                # No value in the record: remove the credit entry so an emptied field really disappears from the file.
                 credits.pop(target, None)
-            # Studio is plain text.
+            # Studio is stored as one plain text value, not a list of people.
             elif source == 'studio':
-                # Set it.
+                # Store the studio text as it is.
                 credits[target] = value
             # Other credit fields are lists of names.
             else:
@@ -2198,58 +2198,58 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
         if credits:
             # Make the freeform tag from the property list.
             payload = freeform('iTunMOVI', plistlib.dumps(credits), b'com.apple.iTunes')
-            # Add it.
+            # Add the credits tag as a freeform tag in Apple's own domain so iTunes and the TV app can read it.
             additions.append((b'----', payload))
         # Mark the tag as managed so the old one is dropped.
         if credits or edited_credits:
-            # Mark it.
+            # Record the credits identity so any old credits tag in the file is dropped instead of duplicated.
             managed.add(movie_info)
     # Track former provider IDs when an ID changes.
     for provider, key in [('imdb', 'IMDb'), ('tmdb', 'TMDb')]:
-        # The new ID.
+        # The ID in the new record, as it may have changed since the file was last tagged.
         current_id = record.get('ids', {}).get(provider)
-        # Domain box content.
+        # The domain box content for this app's own tags: 4 zero version bytes then the domain name.
         domain = bytes(4) + b'MeedyaMeta'
         # The tag holding the previous ID.
         existing_id = prior.get((domain, bytes(4) + (key + 'Id').encode()))
-        # Nothing to compare.
+        # Nothing to compare when the file had no earlier ID or the record has no new one.
         if not existing_id or not current_id:
-            # Skip.
+            # Go to the next provider; there is no ID history to keep.
             continue
-        # The old ID text.
+        # The earlier ID text, read from the existing data box after its 8-byte header.
         previous_id = dict(atoms(existing_id))[b'data'][8:].decode()
         # Name of the former-IDs tag.
         former_name = key + 'FormerIds'
-        # Existing former IDs.
+        # The tag that already lists earlier IDs for this provider, or empty bytes when none exists.
         former = prior.get((domain, bytes(4) + former_name.encode()), b'')
-        # Their values.
+        # Earlier IDs as text, one per data box in that tag.
         previous = [value[8:].decode() for kind, value in atoms(former) if kind == b'data']
         # Same ID: nothing to record.
         if previous_id == str(current_id):
-            # Skip.
+            # The ID has not changed, so no history entry is needed.
             continue
         # Old IDs without the new one and without duplicates (dict keeps order).
         values = dict.fromkeys(value for value in [*previous, previous_id] if value != str(current_id))
         # Build the tag by hand with one data box per old ID.
         payload = (box(b'mean', domain) + box(b'name', bytes(4) + former_name.encode()) +
                    b''.join(data(value) for value in values))
-        # Add it.
+        # Add the history tag so the earlier IDs are not lost when the ID is replaced.
         additions.append((b'----', payload))
-        # Mark managed.
+        # Mark the history tag as managed so the old copy of it is dropped.
         managed.add(identity(payload))
     # Walk the current tags.
     for key, payload in current:
         # Tags written by this function replace the old ones.
         if key in changes:
-            # Skip the old tag.
+            # A tag this function writes afresh replaces the old one, so do not keep the old copy.
             continue
-        # Freeform tags.
+        # A freeform tag may be managed by identity (domain and name) rather than by its box type.
         if key == b'----':
             # Managed ones are replaced.
             if identity(payload) in managed:
-                # Skip the old tag.
+                # The old copy of a managed freeform tag is replaced by the one in additions, so drop it.
                 continue
-        # Keep this tag.
+        # An untouched tag is carried over unchanged so tags from other tools survive.
         keep.append((key, payload))
     # Changes that have a value (None means remove).
     written = [(key, payload) for key, payload in changes.items() if payload is not None]
@@ -2265,20 +2265,20 @@ def write_mp4(path, record, resolution, cover=None, *, edited_fields=()):
     with path.open('r+b') as file:
         # Inspect the file: moov info, old user data info, body, iTunes children and meta position.
         (_, start, size, _), old, body, meta, apple_index = inspect_mp4(file)
-        # Current tag list.
+        # Read the tag list ('ilst') of the iTunes-style meta box as (type, content) pairs.
         current = list(atoms(dict(meta)[b'ilst']))
         # Compute the new tag list.
         keep = packaged_items(current, record, resolution, cover, edited_fields)
-        # Encode it.
+        # Turn the new tag pairs back into box bytes.
         ilst = encode_boxes(keep)
         # Rebuild meta with new list.
         updated_meta = bytes(4) + encode_boxes((k, ilst if k == b'ilst' else v) for k, v in meta)
         # Replace the meta child (or keep others).
         replaced = [(k, updated_meta if index == apple_index else v)
                     for index, (k, v) in enumerate(body)]
-        # No iTunes meta yet.
+        # The file had no iTunes-style meta box, so a new one must be added to the user data.
         if apple_index is None:
-            # Add one.
+            # Append the freshly built meta box; apple_metadata_first() later puts it before any other meta box.
             replaced.append((b'meta', updated_meta))
         # Build the new user data box.
         updated = box(b'udta', encode_boxes(apple_metadata_first(replaced)))
@@ -2286,9 +2286,9 @@ def write_mp4(path, record, resolution, cover=None, *, edited_fields=()):
         end = start + size
         # Is the movie index not at the end of the file?
         if end != file.seek(0, 2):
-            # Go to its payload.
+            # Go to the start of the movie index payload so its children can be read.
             file.seek(start + 8)
-            # Parse its children.
+            # Parse the children of the movie index: track boxes, user data, free padding and so on.
             entries = list(atoms(file.read(size - 8)))
             # Size change of the user data box.
             delta = len(updated) - (old[2] if old else 0)
@@ -2301,83 +2301,83 @@ def write_mp4(path, record, resolution, cover=None, *, edited_fields=()):
                 # Preserve absolute media offsets by leaving the old box's space in place.
                 # Compressed or fragmented indexes cannot be moved.
                 if any(k in {b'cmov', b'mvex'} for k, _ in entries):
-                    # Refuse.
+                    # Refuse: a compressed or fragmented index cannot safely be written again at the end of the file.
                     raise ValueError('This MP4 movie index cannot be safely relocated.')
                 # Entries without the old user data.
                 replacement = [(k, v) for k, v in entries if k != b'udta']
-                # Add the new children.
+                # Add the children of the new user data box (the new udta) to the rebuilt index.
                 replacement.extend(atoms(updated))
-                # Go to file end.
+                # Move to the end of the file, where the new index will be appended.
                 file.seek(0, 2)
-                # Write the new index.
+                # Append the complete new index; media offsets stay valid because nothing before it moved.
                 file.write(box(b'moov', encode_boxes(replacement)))
-                # Go to old type field.
+                # Return to the old index and step over its 4-byte size to reach its type field.
                 file.seek(start + 4)
-                # Rename it 'free'.
+                # Rename the old index to 'free' so players skip it; its bytes stay in place.
                 file.write(b'free')
-                # Done.
+                # Finished: the in-place rewrite below is for the case where the new size still fits.
                 return
             # New children for in-place edit.
             resized = []
-            # Walk children.
+            # Rebuild each child of the index as a complete box so the total size can be checked afterwards.
             for i, (key, value) in enumerate(entries):
                 # Replace the user data.
                 if key == b'udta':
-                    # Use the new box.
+                    # Put the new user data in the position of the old one.
                     resized.append(updated)
                 # The free box that absorbs growth.
                 elif i == reserve[1] and delta > 0:
                     # Shrink it by the growth.
                     resized.append(box(key, value[:-delta]))
-                # Other children.
+                # A child that is not the user data and not the padding that must shrink.
                 else:
-                    # Keep as is.
+                    # Keep it exactly as it was.
                     resized.append(box(key, value))
-            # No user data existed.
+            # The file had no user data box before, so the new one is added at the end of the index.
             if not old:
-                # Add it.
+                # Append the new user data box.
                 resized.append(updated)
-            # Shrinking.
+            # The new user data is smaller, which leaves a gap that must be filled to keep the index size.
             if delta < 0:
                 # A gap below 8 bytes cannot be a box.
                 if -delta < 8:
-                    # Refuse.
+                    # Refuse: a gap under 8 bytes cannot hold a box header, so no padding box can fill it.
                     raise ValueError('This edit needs a larger padding adjustment.')
                 # Fill the gap with a free box.
                 resized.append(box(b'free', bytes(-delta - 8)))
-            # Join the children.
+            # Join all the rebuilt children into the new index payload.
             index = b''.join(resized)
             # The index must keep its size.
             if len(index) != size - 8:
-                # Refuse a size change.
+                # Refuse: a changed size would move everything after the index and break the media offsets.
                 raise ValueError('Front movie index size changed.')
-            # Go to the payload.
+            # Go to the start of the index payload.
             file.seek(start + 8)
-            # Write.
+            # Overwrite the old payload with the new one, which has exactly the same length.
             file.write(index)
-            # Done.
+            # Finished: the front index was edited in place without moving any media.
             return
         # Index at end and old user data last in it.
         if old and old[1] + old[2] == end:
             # Rewrite at the old position.
             write_at = old[1]
-        # Otherwise.
+        # The index is at the end of the file, or the old user data is not its last child.
         else:
-            # Append at the end.
+            # The new user data is appended at the end of the file.
             write_at = end
             # If old user data existed.
             if old:
-                # Go to its type field.
+                # Go to the old user data box's type field (4 bytes after its start).
                 file.seek(old[1] + 4)
-                # Rename to free.
+                # Rename the old box to 'free' so players skip it; this leaves the old bytes in place.
                 file.write(b'free')
-        # Go to write position.
+        # Go to where the new user data box will be written.
         file.seek(write_at)
-        # Write new box.
+        # Write the new user data box.
         file.write(updated)
-        # Remove leftovers.
+        # Cut off any bytes left after the new box.
         file.truncate()
-        # Go to index start.
+        # Go back to the start of the movie index box.
         file.seek(start)
         # Update the index size.
         file.write(struct.pack('>I', write_at + len(updated) - start))
