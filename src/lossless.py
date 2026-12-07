@@ -3,6 +3,12 @@
 
 """Step 4 of docs/plans/exact-starts.md (#65, D-040, D-047), parts 4.3.1 and 4.3.2.
 
+Main entry points: encode_lossless_run() (called from exact_sections.py to write the re-compressed pictures),
+read_source() and uncopied_data() (what the source's pictures carry and what cannot be copied; uncopied_data is also
+used by remux_helper.py), reference_hashes() and picture_hashes() (the checksums every new picture is compared with)
+and the H.265 unit helpers (nal_units, sei_messages, sei_unit). H.265 itself is described in
+https://www.itu.int/rec/T-REC-H.265 ; FFmpeg options are in https://ffmpeg.org/ffmpeg.html .
+
 An MKV cannot hide pictures, so a section that starts between keyframes has the pictures from the chosen
 one up to the next keyframe encoded again by x265 in its lossless mode. Every decoded picture must be
 identical to the source's. The per-picture data of the source (HDR10+, captions, time codes and other messages)
@@ -91,6 +97,7 @@ def picture_hashes(text):
     base = re.search(r'^#tb 0: (\d+)/(\d+)', text, re.M)
     # Without a time base the times cannot be turned into seconds, so refuse.
     if not base:
+        # ValueError is what callers catch to refuse the plan.
         raise ValueError('The picture listing has no time base.')
     # One tick of the time base, as an exact fraction of a second.
     unit = Fraction(int(base[1]), int(base[2]))
@@ -591,6 +598,7 @@ def aspect_signals(ffmpeg, path, index, seek=None, frames=None):
     for line in result.stderr.splitlines():
         # Ignore lines that are not trace output.
         if '[trace_headers' not in line:
+            # Skip it.
             continue
         # Split into words.
         words = line.split()
