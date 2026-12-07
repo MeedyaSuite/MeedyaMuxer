@@ -218,6 +218,8 @@ struct Countdown: Equatable {
     private let length: Int // the total wait in seconds
     /// Current state; only this type can change it (`private(set)`).
     private(set) var state: State // counting, due or cancelled; only this type changes it
+    /// The most seconds seen to have passed so far; a clock reading from before it never takes time back.
+    private var furthest: Double = 0 // the largest elapsed time (seconds) any tick has reported
 
     /// Starts a countdown.
     /// - Parameters:
@@ -235,20 +237,20 @@ struct Countdown: Equatable {
         state = .counting(seconds)
     }
 
-    /// Time only moves forward: a clock set back does not extend the wait, and one set far ahead does not skip it, because
-    /// the wait is counted in whole ticks of at most a few seconds.
+    /// Time only moves forward: a clock set back does not extend the wait, because the largest elapsed time seen is kept.
+    /// A clock set far ahead can end the wait at once; the caller passes the system uptime, which never goes back or jumps.
     /// - Parameter now: the current clock reading in seconds.
     mutating func tick(now: Double) {
         // Only a counting countdown changes; due and cancelled are final.
         guard case .counting = state else { return }
+        // The largest elapsed time seen is kept, so a clock set back leaves the time already counted alone.
+        furthest = max(furthest, now - started)
         // Seconds elapsed, held between 0 and the full length.
-        let passed = min(max(now - started, 0), Double(length))
+        let passed = min(max(furthest, 0), Double(length))
         // Whole seconds left; Int() drops the fraction, so a part-second still counts as elapsed.
         let left = length - Int(passed)
         // Zero left means due; otherwise keep counting with the new number.
         state = left <= 0 ? .due : .counting(left)
-        // NOTE: elapsed time is recomputed from `started` on every tick, so a clock set back after the start does
-        // lengthen the wait (the comment above says it does not). A clock set far ahead can end it at once.
     }
 
     /// Stops the countdown if it is still counting.
