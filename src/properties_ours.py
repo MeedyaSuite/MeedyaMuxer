@@ -1,5 +1,13 @@
 # Our own checks for the Properties tab: what FFprobe and MediaInfo cannot tell (D-190, D-192).
 # Copyright © 2026 MWBM Partners. All rights reserved.
+#
+# The Properties tab shows facts about a media file. FFprobe and MediaInfo supply most of them; this module adds
+# the ones they miss or show badly: spatial-audio labels (Atmos, IAMF, APAC), lossless audio, HDR and Dolby Vision
+# details, embedded CEA captions, Matroska language tags and flags (through mkvmerge), camera and place from the
+# QuickTime tags, whether an MP4 is web-optimised ("fast start"), and the chapter lists. `make_checks` is the entry
+# point: it returns the list of checks that apply to one file, and properties_read runs each with a time limit and
+# merges the results through properties_model.build_model. Every check returns a dict in the shape described
+# below, and a check that cannot decide returns nothing rather than a guess.
 
 """Each check is a function that returns a piece of what properties_model.build_model calls `ours`:
 {'file': {fact id: value}, 'streams': {'<FFprobe index>': {fact id: value}}, 'chapters': [list]}.
@@ -10,252 +18,441 @@ fake. No check reads a whole file into memory; the heavy ones are limited in tim
 that did not finish. Not used here, on purpose: matroska_details.read (it can read a whole Tags or Chapters element
 and walks every cluster), packet hashes and anything that decodes (D-020).
 """
+# json parses the `mkvmerge -J` output.
 import json
+# Path is used to read a file's suffix in a case-aware way.
 from pathlib import Path
+# re matches title text and profile names.
 import re
+# struct.unpack reads the big-endian size and name fields of MP4 box headers.
 import struct
 
+# Shared model module: row limit and the clock (time) formatter used for chapter rows.
 import properties_model
 
+# File suffixes that mean Matroska (and WebM, a Matroska subset).
 MKV_SUFFIXES = {'.mkv', '.mka', '.mk3d', '.webm'}
+# File suffixes that mean the MP4/QuickTime family of containers.
 QUICKTIME_SUFFIXES = {'.mp4', '.m4v', '.mov', '.m4a', '.qt'}
+# Internal HDR format ids (from the worker's analysis) mapped to the names shown to the user.
 HDR_NAMES = {'dolby-vision': 'Dolby Vision', 'hdr10plus': 'HDR10+', 'hdr10': 'HDR10', 'hlg': 'HLG'}
 
 
+# The usable streams of an FFprobe result.
 def streams_of(movie):
+    """The stream dictionaries of an FFprobe `movie` that have an integer `index`; empty for a missing movie."""
+    # `(movie or {})` copes with None; the filter drops malformed entries so later code can trust the keys.
     return [s for s in (movie or {}).get('streams', []) if isinstance(s, dict) and isinstance(s.get('index'), int)]
 
 
+# Small helper naming what kind of stream this is.
 def kinds(stream):
+    """The FFprobe codec_type of a stream ('video', 'audio', 'subtitle', ...), or None."""
+    # codec_type is FFprobe's name for the stream kind.
     return stream.get('codec_type')
 
 
+# Spatial-audio and lossless checks, from stream metadata only.
 def audio_facts(worker, movie):
-    """Spatial and lossless tests that read nothing (names, codec tags and profiles only)."""
+    """Spatial and lossless tests that read nothing (names, codec tags and profiles only).
+
+    Returns {'streams': {index text: {fact id: value}}} with facts audio.spatial, audio.title_hint,
+    audio.compression and audio.auro. A stream whose test raises is skipped silently."""
+    # Result per stream index text.
     found = {}
+    # Track indexes the worker recognises as IAMF; stays empty if the worker cannot say.
     iamf = set()
+    # The IAMF test may fail on odd input; a failure just means no IAMF labels.
     try:
         iamf = set(worker.iamf_track_indices(movie))
+    # Broad catch on purpose: an advisory check must never stop the whole tab.
     except Exception:  # noqa: BLE001
         pass
+    # Look only at audio streams.
     for stream in streams_of(movie):
+        # Skip video, subtitle and other kinds.
         if kinds(stream) != 'audio':
             continue
+        # Facts found for this one stream.
         facts = {}
+        # Wrap each stream so one bad stream does not hide the others.
         try:
+            # The codec name, the four-character tag (case-folded for matching), and the profile text.
             codec = str(stream.get('codec_name', ''))
             tag = str(stream.get('codec_tag_string', '')).casefold()
             profile = str(stream.get('profile') or '')
             # Only the codec, its tag, its profile or its channel layout can say a track is spatial. A title or a handler
             # name is whatever somebody typed, so it only gives a hint (a stereo AAC titled "Dolby Atmos" is not Atmos).
+            # Conditional-expression chain: Apple APAC, IAMF, MPEG-H 3D Audio (tags mha*/mhm*), then Ambisonics.
             label = ('APAC' if codec == 'apple_apac' or tag == 'apac' else 'IAMF' if codec == 'iamf' or stream['index'] in iamf
                      else 'MPEG-H 3D Audio' if codec == 'mpegh_3d_audio' or tag.startswith(('mha', 'mhm'))
                      else 'Ambisonics' if 'ambisonic' in str(stream.get('channel_layout', '')).casefold() else None)
+            # FFprobe reports Dolby Atmos in the profile of an E-AC-3 (JOC) or TrueHD stream; this overrides above.
             if re.search(r'dolby atmos', profile, re.I):
                 label = 'Dolby Atmos'
+            # DTS:X shows in the DTS profile; allow spaces around the colon.
             elif re.search(r'dts\s*:\s*x', profile, re.I):
                 label = 'DTS:X'
+            # A real label is shown as a list so more than one could be shown later.
             if label:
                 facts['audio.spatial'] = [label]
+            # No technical evidence: look at the free-text names only to give a hint.
             else:
+                # Join the title and handler name (what the person or tool typed) into one string.
                 words = ' '.join(str((stream.get('tags') or {}).get(k, '')) for k in ('title', 'handler_name'))
+                # Look for spatial-audio words in that text.
                 named = re.search(r'dolby atmos|dts\s*:\s*x|ambisonic|apple spatial audio|iamf|mpeg[- ]?h', words, re.I)
+                # Report a hint, clearly marked as not coming from the stream itself.
                 if named:
                     facts['audio.title_hint'] = f'The title or track name mentions "{named.group(0)}"; the stream itself does not say so'
+            # The worker's own lossless test (FLAC, ALAC, PCM, TrueHD and similar).
             if worker.is_lossless_source(stream):
                 facts['audio.compression'] = 'Lossless'
+            # Auro-3D hides inside DTS-HD and TrueHD (lossless) audio and can only be seen by decoding, so say
+            # that the test was not run rather than saying "no".
             if str(stream.get('codec_name')) in ('dts', 'truehd', 'mlp') or worker.is_lossless_source(stream):
                 facts['audio.auro'] = 'Not checked (it needs the audio to be decoded; use the Remuxing tab)'
+        # Broad catch on purpose: a test that cannot decide adds nothing for this stream.
         except Exception:  # noqa: BLE001 - a test that cannot decide adds nothing
             continue
+        # Keep only streams that produced a fact; the key is the FFprobe index as text (JSON-style key).
         if facts:
             found[str(stream['index'])] = facts
+    # The shape build_model expects.
     return {'streams': found}
 
 
+# HDR and Dolby Vision facts for each video stream.
 def hdr_facts(worker, path, movie):
+    """HDR format names, Dolby Vision profile and light levels per video stream, from the worker's HDR sampling.
+
+    Returns {'streams': {index text: {fact id: value}}}. Reads a sample of the file (time-limited by the caller)."""
+    # Result per stream index text.
     found = {}
+    # analyze_movie_hdr returns {stream index: analysis dict}; `or {}` copes with None.
     for index, analysis in (worker.analyze_movie_hdr(path, movie) or {}).items():
+        # Ignore entries that are not dictionaries.
         if not isinstance(analysis, dict):
             continue
+        # Facts for this stream.
         facts = {}
+        # Translate known format ids to display names; unknown ids are dropped.
         names = [HDR_NAMES[f] for f in analysis.get('formats', []) if f in HDR_NAMES]
+        # Show them as one comma-separated line.
         if names:
             facts['video.hdr'] = ', '.join(names)
+        # Dolby Vision configuration (profile, compatibility id, level) as found in the stream.
         dolby = analysis.get('dolby_vision')
+        # Needs a profile at least; the other parts are added only when present.
         if isinstance(dolby, dict) and dolby.get('profile') is not None:
+            # Builds text such as "Profile 8.1, level 6" from the parts that exist.
             facts['video.dolby_vision'] = f'Profile {dolby["profile"]}' + (
                 f'.{dolby["compatibility"]}' if dolby.get('compatibility') is not None else '') + (
                 f', level {dolby["level"]}' if dolby.get('level') is not None else '')
+        # HDR10 light levels: MaxCLL (brightest pixel) and MaxFALL (brightest frame average), in cd/m2 (nits).
         light = analysis.get('content_light')
+        # Only when the analysis found a light-level record.
         if isinstance(light, dict):
+            # Show each figure, or say it was not stated, so a missing value is visible rather than blank.
             for key, fact in (('max_cll', 'video.maxcll'), ('max_fall', 'video.maxfall')):
                 facts[fact] = f'{light[key]} cd/m2' if light.get(key) is not None else 'not stated'
+        # Keep only streams with something to show.
         if facts:
             found[str(index)] = facts
+    # The shape build_model expects.
     return {'streams': found}
 
 
+# Notes whether the video carries embedded closed captions.
 def caption_facts(worker, path, movie):
+    """Tell the user when CEA-608/708 captions are hidden inside the video (or could not be checked).
+
+    Returns {'streams': {...}} for each non-cover-art video stream, or {} when the answer is 'none'."""
+    # The worker returns a short code such as 'embedded-cea' or 'cea-scan-unavailable'.
     result = worker.embedded_caption_capability(path, movie)
+    # Map only the two codes worth showing to text; anything else gives None.
     text = {'embedded-cea': 'CEA-608/708 closed captions are carried inside the picture',
             'cea-scan-unavailable': 'Could not be checked'}.get(result)
+    # Nothing worth saying.
     if not text:
         return {}
+    # Attach the text to every real video stream; attached_pic marks cover art, which is not video.
     return {'streams': {str(s['index']): {'video.captions': text} for s in streams_of(movie)
                         if kinds(s) == 'video' and not (s.get('disposition') or {}).get('attached_pic')}}
 
 
+# Reads Matroska language and flags through mkvmerge.
 def matroska_facts(run_tool, mkvmerge, path, movie):
-    """Matroska language tags (IETF, with regions) and flags, which FFprobe shows only as old codes."""
+    """Matroska language tags (IETF, with regions) and flags, which FFprobe shows only as old codes.
+
+    `run_tool` is the worker's bounded process runner; `mkvmerge` the tool path. Runs `mkvmerge -J` (JSON
+    identification) with a 15 second limit and a 16 MiB output cap. Raises RuntimeError if it does not finish,
+    and json errors if the output is not JSON. Returns {'streams': {...}}."""
+    # Run mkvmerge in JSON identify mode; arguments after the command are: seconds, output byte limit, no stdin
+    # input, and a label for messages.
     result = run_tool([mkvmerge, '-J', path], 15, 16 * 1024 * 1024, None, 'mkvmerge')
+    # Anything but "done" means a timeout, a crash or an over-long output.
     if result.state != 'done':
         raise RuntimeError(result.message or 'mkvmerge did not answer.')
+    # Decode the bytes as UTF-8, replacing bad bytes, then parse the JSON.
     data = json.loads(result.out.decode('utf-8', 'replace'))
     # Match each mkvmerge track to the FFprobe stream of the same kind and the same place among that kind. When the two
     # programs list a different number of tracks of a kind, that kind is skipped rather than guessed.
+    # kind -> FFprobe stream indexes in order (cover art excluded; mkvmerge lists it as an attachment instead).
     ours = {}
+    # Walk FFprobe's streams.
     for stream in streams_of(movie):
+        # This stream's kind.
         kind = kinds(stream)
+        # Only the kinds that mkvmerge lists as tracks.
         if kind in ('video', 'audio', 'subtitle') and not (stream.get('disposition') or {}).get('attached_pic'):
             ours.setdefault(kind, []).append(stream['index'])
+    # kind -> mkvmerge tracks in order.
     theirs = {}
+    # Take only dictionary entries from the tracks list.
     for track in [t for t in data.get('tracks', []) if isinstance(t, dict)]:
+        # mkvmerge calls subtitles 'subtitles'; FFprobe calls them 'subtitle'. Unknown types give None.
         kind = {'video': 'video', 'audio': 'audio', 'subtitles': 'subtitle'}.get(track.get('type'))
+        # Group the track under its kind.
         if kind:
             theirs.setdefault(kind, []).append(track)
+    # Result per FFprobe stream index text.
     found = {}
+    # Handle each kind separately.
     for kind, tracks in theirs.items():
+        # FFprobe's indexes of the same kind.
         indexes = ours.get(kind, [])
+        # Different counts: the pairing would be a guess, so skip this kind.
         if len(indexes) != len(tracks):
             continue
+        # Pair the nth track of this kind in both lists.
         for index, track in zip(indexes, tracks):
+            # mkvmerge puts the details in a 'properties' object.
             props = track.get('properties') if isinstance(track.get('properties'), dict) else {}
+            # Facts for this stream.
             facts = {}
+            # Prefer the IETF BCP 47 tag (such as en-GB), which keeps the region; fall back to the old
+            # three-letter code.
             language = props.get('language_ietf') or props.get('language')
+            # Use only a non-empty text value.
             if isinstance(language, str) and language:
                 facts[f'{kind}.language'] = language
+            # Names of the Matroska track flags that are set to true, in a fixed display order.
             flags = [name for key, name in (('default_track', 'default'), ('forced_track', 'forced'),
                                             ('flag_original', 'original'), ('flag_commentary', 'commentary'),
                                             ('flag_hearing_impaired', 'hearing impaired'),
                                             ('flag_visual_impaired', 'audio description')) if props.get(key) is True]
+            # Show the list only when something is set.
             if flags:
                 facts[f'{kind}.flags'] = flags
+            # Keep only streams with something to show.
             if facts:
                 found[str(index)] = facts
+    # The shape build_model expects.
     return {'streams': found}
 
 
+# Camera, place and date from QuickTime tags.
 def recording_facts(movie):
     """Camera, place and date from the file's own QuickTime tags, which FFprobe has already read."""
+    # The container-level tags from FFprobe, tolerating a missing or wrongly typed 'format'.
     tags = (movie or {}).get('format', {}).get('tags') if isinstance((movie or {}).get('format'), dict) else None
+    # Make sure it is a dictionary from here on.
     tags = tags if isinstance(tags, dict) else {}
+    # Tag names compared in lower case, since FFprobe may vary the case.
     lowered = {str(k).lower(): v for k, v in tags.items()}
+    # Facts found.
     facts = {}
+    # Apple's make and model keys (for example "Apple" and "iPhone 15").
     make, model_ = lowered.get('com.apple.quicktime.make'), lowered.get('com.apple.quicktime.model')
+    # Join whichever are present with a space.
     camera = ' '.join(str(p) for p in (make, model_) if p)
+    # Show only when at least one is present.
     if camera:
         facts['file.camera'] = camera
+    # The GPS position as an ISO 6709 string (such as +51.5074-000.1278/), shown as written.
     if lowered.get('com.apple.quicktime.location.iso6709'):
         facts['file.place'] = lowered['com.apple.quicktime.location.iso6709']
+    # The recording date and time with its time zone, as the camera wrote it.
     if lowered.get('com.apple.quicktime.creationdate'):
         facts['file.recorded'] = lowered['com.apple.quicktime.creationdate']
+    # Nothing found gives an empty result, not an empty 'file' section.
     return {'file': facts} if facts else {}
 
 
+# Lists the top-level box names of an MP4/MOV file.
 def top_level_boxes(path, limit=200):
-    """The names of the first top-level boxes of an MP4 or MOV file, by reading box headers only."""
+    """The names of the first top-level boxes of an MP4 or MOV file, by reading box headers only.
+
+    An MP4/QuickTime file is a sequence of boxes (atoms): a 4-byte big-endian size, a 4-byte name, then data.
+    Size 1 means a 64-bit size follows the name; size 0 means the box runs to the end of the file. Stops after
+    `limit` boxes or on a bad size. Reads only about 16 bytes per box. Raises OSError if the file cannot be read."""
+    # Box names in file order.
     names = []
+    # The with-statement closes the file even on error.
     with open(path, 'rb') as handle:
+        # Offset of the next box header.
         position = 0
+        # seek(0, 2) moves to the end and returns the file size in bytes.
         size_total = handle.seek(0, 2)
+        # Stop at the limit or at the end of the file.
         while len(names) < limit and position < size_total:
+            # Jump to the box header.
             handle.seek(position)
+            # 16 bytes covers the normal 8-byte header and the 16-byte form with a 64-bit size.
             head = handle.read(16)
+            # Too short to hold a header: end of file or damage.
             if len(head) < 8:
                 break
+            # '>I4s' = big-endian unsigned 32-bit size and a 4-byte name.
             size, name = struct.unpack('>I4s', head[:8])
+            # 64-bit size form: the real size is the next 8 bytes ('>Q' = big-endian unsigned 64-bit).
             if size == 1 and len(head) >= 16:
                 size = struct.unpack('>Q', head[8:16])[0]
+            # Size 0 means this last box extends to the end of the file.
             elif size == 0:
                 size = size_total - position
+            # A box cannot be smaller than its own header; stop rather than loop forever.
             if size < 8:
                 break
+            # Box names are ASCII; latin1 never fails on odd bytes.
             names.append(name.decode('latin1'))
+            # Move to the next box.
             position += size
+    # The names found.
     return names
 
 
+# Tells whether an MP4 is laid out for streaming.
 def web_optimised_facts(path):
+    """Report whether the `moov` box (the index) comes before `mdat` (the media), so playback can begin while
+    downloading ("fast start"). Returns {} when either box is missing in the first boxes read."""
+    # Read the box names.
     names = top_level_boxes(path)
+    # Without both boxes there is nothing to compare.
     if 'moov' not in names or 'mdat' not in names:
         return {}
+    # True when the index is stored before the media.
     first = names.index('moov') < names.index('mdat')
+    # A plain-English answer with the reason.
     return {'file': {'file.streamable': 'Yes (the index is before the media)' if first else
                      'No (the index is after the media)'}}
 
 
 
+# Turns the chapter reader's document into rows for display.
 def chapter_lists(document, info):
-    """The chapter reader's document as lists of rows: each edition one list, nested chapters indented."""
+    """The chapter reader's document as lists of rows: each edition one list, nested chapters indented.
+
+    Each list is {'title', 'rows': [[start, name, length], ...], 'note'}. Rows are capped at
+    properties_model.MAX_ROWS per edition. `info` is passed by the caller but is not used here."""
+    # One entry per edition (a Matroska edition is one complete chapter list; a file can hold several).
     lists = []
+    # Number editions from 1 for the titles.
     for number, edition in enumerate((document or {}).get('editions', []) or [], 1):
+        # rows: table rows for this edition; extra: how many chapters were left out for the row cap.
         rows, extra = [], 0
 
+        # Recursive helper: adds one row per chapter, then its children one level deeper.
         def walk(items, depth):
+            # `extra` belongs to the enclosing function, so it must be declared nonlocal to be changed here.
             nonlocal extra
+            # `items or []` copes with a missing child list.
             for item in items or []:
+                # Over the row cap: count the chapter but do not add it.
                 if len(rows) >= properties_model.MAX_ROWS:
                     extra += 1
                     continue
+                # The chapter's names, one per language.
                 names = item.get('names') or []
+                # With several names, prefix each with its language so they can be told apart; with one, just the
+                # name. Non-dictionary entries are skipped.
                 label = '; '.join(f'{n.get("language", "und")}: {n.get("name", "")}' if len(names) > 1 else str(n.get('name', ''))
                                   for n in names if isinstance(n, dict))
+                # Start time in nanoseconds (Matroska's unit); missing means 0.
                 start = item.get('start') or 0
+                # End time in nanoseconds, if the file has one.
                 end = item.get('end')
+                # Duration as a clock string, only when the end is a number not before the start.
                 length = properties_model.clock((end - start) / 1e9) if isinstance(end, (int, float)) and end >= start else ''
+                # Row: start time, name indented two spaces per depth level, duration.
                 rows.append([properties_model.clock(start / 1e9), '  ' * depth + label, length])
+                # Nested chapters go below their parent, one level deeper.
                 walk(item.get('children'), depth + 1)
 
+        # Start at the top level of this edition.
         walk(edition.get('chapters'), 0)
+        # Number the editions only when there is more than one.
         title = f'Edition {number}' if len(document.get('editions', [])) > 1 else 'Chapters'
+        # The edition's own display names, if any.
         names = [n.get('name') for n in edition.get('names', []) if isinstance(n, dict) and n.get('name')]
+        # Append the first name to the title.
         if names:
             title += f' - {names[0]}'
+        # Short notes for the edition flags.
         notes = []
+        # The default edition is the one players start with.
         if edition.get('default'):
             notes.append('default edition')
+        # An ordered edition plays chapters in the listed order and may skip parts of the file.
         if edition.get('ordered'):
             notes.append('ordered edition')
+        # Marked read-only by the file's author.
         if edition.get('readOnly'):
             notes.append('read-only')
+        # Add this edition to the result.
         lists.append({'title': title, 'rows': rows, 'note': ', '.join(notes)})
+        # NOTE: `extra` (the number of chapters left out by the row cap) is counted above but never shown or
+        # returned, so the user is not told when chapters were cut off.
+    # All editions.
     return lists
 
 
+# Chapter check: reads the file's chapters.
 def chapter_facts(worker, path):
+    """Read the chapters with the worker's reader and return {'chapters': [lists]}."""
+    # read_chapter_document returns the parsed document and extra information.
     document, info = worker.read_chapter_document(path)
+    # Convert it into display lists.
     return {'chapters': chapter_lists(document, info)}
 
 
+# Chooses which checks apply to this file.
 def make_checks(worker, run_tool, path, movie, mediainfo=None):
-    """[(name, function, limit seconds)] for this file."""
+    """[(name, function, limit seconds)] for this file.
+
+    Each function takes no arguments and returns a piece of `ours`. The name is what the tab shows if the
+    check does not finish in its time limit. `mediainfo` is accepted but not used."""
+    # Lower-case suffix, for example '.mkv'.
     suffix = Path(path).suffix.lower()
+    # Checks that suit any file: audio kind and recording details, each limited to 5 seconds. The lambdas delay
+    # the work until properties_read runs them.
     checks = [('audio kind', lambda: audio_facts(worker, movie), 5),
               ('recording details', lambda: recording_facts(movie), 5)]
+    # True if there is at least one real video stream (not cover art).
     video = any(kinds(s) == 'video' and not (s.get('disposition') or {}).get('attached_pic') for s in streams_of(movie))
+    # Video-only checks.
     if video:
+        # HDR sampling reads parts of the file, so it gets 15 seconds.
         checks.append(('HDR', lambda: hdr_facts(worker, path, movie), 15))
+        # The caption scan reads packets, so 20 seconds.
         checks.append(('caption', lambda: caption_facts(worker, path, movie), 20))
+    # Matroska files get the mkvmerge check.
     if suffix in MKV_SUFFIXES:
+        # Find mkvmerge; it may not be installed.
         try:
             mkvmerge = worker.tool('mkvmerge')
+        # Broad catch: no mkvmerge simply means the check is not offered.
         except Exception:  # noqa: BLE001 - not installed: the check is simply not offered
             mkvmerge = None
+        # Add the check only when the tool was found.
         if mkvmerge:
             checks.append(('Matroska details', lambda: matroska_facts(run_tool, mkvmerge, path, movie), 15))
+    # MP4/MOV files get the fast-start check.
     if suffix in QUICKTIME_SUFFIXES:
         checks.append(('web-optimised', lambda: web_optimised_facts(path), 5))
+    # Both families can have chapters; 30 seconds because the chapter reader may scan.
     if suffix in MKV_SUFFIXES | QUICKTIME_SUFFIXES:
         checks.append(('chapter', lambda: chapter_facts(worker, path), 30))
+    # The list for properties_read to run.
     return checks
