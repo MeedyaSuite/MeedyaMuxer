@@ -9736,12 +9736,18 @@ def publish_pgs_export(media, destination, sidecars):
         library.publish_file(media, destination)
     # On any failure, including a keyboard interrupt, undo what was published.
     except BaseException:
-        # Walk the companions that were already published.
-        for target in published:
-            # Delete each one.
-            target.unlink()
-        # Remove the now-empty folder (rmdir fails if anything else is in it, which protects unrelated files).
-        folder.rmdir()
+        # The clean-up must not replace the real error, so a failure in it is only logged (#440 A5).
+        try:
+            # Walk the companions that were already published.
+            for target in published:
+                # Delete each one.
+                target.unlink()
+            # Remove the now-empty folder (rmdir fails if anything else is in it, which protects unrelated files).
+            folder.rmdir()
+        # A file already gone, or a folder that is not empty.
+        except OSError as problem:
+            # Record it; the original error is still raised below.
+            LOG.warning('Could not clean up %s after a failed subtitle export: %s', folder, problem)
         # Re-raise the original error after cleaning up, so the caller still sees the failure.
         raise
 
