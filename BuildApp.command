@@ -473,8 +473,8 @@ PLIST
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"
 "${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
-# Signed without --force, unlike the other helpers. Reason not recorded.
-"${sign[@]}" "$bundle/Contents/MacOS/TrashOriginal"
+# --force replaces the signature the compiler already put on the program, as for the other helpers, so it carries the hardened runtime (D-095).
+"${sign[@]}" --force "$bundle/Contents/MacOS/TrashOriginal"
 # Local builds only: sign the FDK program.
 if [[ "$release_build" == false ]]; then
     # Sign it.
