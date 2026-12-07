@@ -26,26 +26,38 @@ outputs, what can be kept as text tags is checked, and everything else is named 
 # Standard library imports. Counter counts repeated tag values (see doubled); hashlib gives SHA-256 digests so
 # big tag values can be compared cheaply; json parses ffprobe output; datetime handles creation dates.
 from collections import Counter
+# hashlib: SHA-256 digests (https://docs.python.org/3/library/hashlib.html).
 import hashlib
+# json: parses ffprobe output (https://docs.python.org/3/library/json.html).
 import json
+# datetime and timezone: creation dates (https://docs.python.org/3/library/datetime.html).
 from datetime import datetime, timezone
+# Path: file paths as objects (https://docs.python.org/3/library/pathlib.html).
 from pathlib import Path
 # re finds com.apple.* names inside sample descriptions; shutil.which locates ffprobe; secrets makes a random name
 # for the temporary file used in restore; struct reads and writes big-endian box numbers; subprocess runs ffprobe and
 # ffmpeg; tempfile makes the scratch folder for the trial copy (see _trial_losses).
 import re
+# shutil.which finds ffprobe on the PATH (https://docs.python.org/3/library/shutil.html).
 import shutil
+# secrets gives the random name of the temporary file used in restore (https://docs.python.org/3/library/secrets.html).
 import secrets
+# struct reads and writes big-endian box numbers (https://docs.python.org/3/library/struct.html).
 import struct
+# subprocess runs ffprobe and ffmpeg (https://docs.python.org/3/library/subprocess.html).
 import subprocess
+# tempfile makes the scratch folder for the trial copy (https://docs.python.org/3/library/tempfile.html).
 import tempfile
 
 # Project modules. inventory (as inventory_rules) says which tags are a muxer's note about itself; library_metadata
 # (as library) holds the box reader and writer used everywhere below; plain_damage turns low-level parse errors into
 # one plain message; plain_copy lists the input file types that are copied as they are.
 import inventory as inventory_rules
+# library_metadata is imported under the short name `library`: the box reader and writer.
 import library_metadata as library
+# plain_damage turns low-level parse errors into one plain message.
 from damaged_input import plain_damage
+# plain_copy lists the input file types that are copied as they are.
 import plain_copy
 
 # File types that can hold these boxes.
@@ -121,6 +133,7 @@ FREEFORM = '----:'
 # applies(source): True when the file's extension is in QUICKTIME_FAMILY, that is a file whose movie index can be read
 # by this module. Decides by name only; the file is not opened. Input is a path or string; no side effects.
 def applies(source):
+    # True when the file name ends with a QuickTime-family extension (lower-cased first).
     return Path(source).suffix.lower() in QUICKTIME_FAMILY
 
 
@@ -129,6 +142,7 @@ def applies(source):
 def checked(source):
     # Both parts are cheap extension tests, so the whole function never touches the disk.
     """QuickTime-family files, and the other inputs that are copied as they are (their text tags)."""
+    # A QuickTime-family file, or one of the other inputs copied as they are.
     return applies(source) or Path(source).suffix.lower() in plain_copy.OTHER_INPUTS
 
 
@@ -141,6 +155,7 @@ NOT_DETAILS = {b'free', b'skip', b'hnti', b'hinf', b'WLOC', b'LOOP', b'SelO', b'
 # _describes(kind): True when a user-data child of this type is a recording detail: not a 'meta' box (those are
 # read separately as tag lists) and not one of the NOT_DETAILS types. Pure function.
 def _describes(kind):
+    # Everything except the 'meta' box and the NOT_DETAILS types.
     return kind != b'meta' and kind not in NOT_DETAILS
 
 
@@ -164,6 +179,7 @@ def _name(key):
         domain, name = key[len(FREEFORM):].split(':', 1)
         # The cover-picture names record that this app stores as a tag gets a fixed plain name.
         if name == library.COVER_DETAILS_LABEL:
+            # Return the fixed plain name.
             return 'cover picture names'
         # An entry whose name is empty or only spaces is still shown, and says so (P19, #72).
         # Make the name printable, or say there is none when it is blank.
@@ -201,6 +217,7 @@ def _text_key(key):
 # tag ('----') is keyed by its own domain and name so two different free-form tags never collide.
 def _listed(entries):
     """An iTunes-style list as {tag: value}, with every free-form tag under its own domain and name."""
+    # Dictionary to fill: tag key -> value.
     found = {}
     # Walk the list's child boxes in file order.
     for kind, value in entries:
@@ -219,6 +236,7 @@ def _listed(entries):
             value = found.get(key, b'') + value
         # Store (or overwrite) the payload under its key.
         found[key] = value
+    # All the entries read.
     return found
 
 
@@ -339,6 +357,7 @@ def _with_keys(meta, entries):
     """A keyed metadata box with further (key box, value) entries after its own."""
     # Nothing to add means the box is returned as it was.
     if not entries:
+        # Return it unchanged.
         return meta
     # Split the box into its prefix (version/flags bytes if any) and children.
     prefix, children = library._meta_parts(meta)
@@ -380,6 +399,7 @@ def _movie(path):
 # order. The handler type is a four-letter code such as b'vide', b'soun' or b'meta'.
 def _tracks(movie):
     """(handler, boxes) for every track, in file order."""
+    # The (handler, boxes) pairs, in file order.
     result = []
     # Walk the movie's top-level children.
     for key, value in movie:
@@ -390,6 +410,7 @@ def _tracks(movie):
             # mdia -> hdlr: the handler payload holds version/flags (4 bytes), a predefined field (4 bytes), then the
             # four-byte handler type, hence [8:12].
             result.append((dict(library.atoms(boxes[b'mdia']))[b'hdlr'][8:12], boxes))
+    # All the tracks found.
     return result
 
 
@@ -627,9 +648,11 @@ def instant(text):
     """The moment a date tag names, or the text itself when it is not a date."""
     # datetime.fromisoformat in Python 3.9 does not accept a trailing Z, so Z is changed to +00:00 first.
     try:
+        # Z means UTC: replace it with +00:00 so fromisoformat accepts it.
         when = datetime.fromisoformat(text.strip().replace('Z', '+00:00'))
     # Not a date: hand the text back so callers can compare it as text.
     except ValueError:
+        # Return the original text.
         return text
     # Add UTC to a date that states no zone so all moments can be compared.
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
@@ -889,6 +912,7 @@ def all_names(source):
     """Every recording detail a file holds, by name."""
     # Other kinds of file: names of their non-packaging tags.
     if not applies(source):
+        # The sorted names of the tags that are not packaging tags (a generator expression).
         return sorted(key for key, values in text_tags(source).items() if not packaging_tag(key, values))
     # Set comprehension removes duplicates; timed tracks and ordinary keys each have their own naming function.
     return sorted({_timed_name(key) if place == 'timed' else _name(key) for place, key in inventory(source)})
@@ -968,6 +992,7 @@ def text_details(movie):
     for kind, value in movie:
         # Skip every other top-level box.
         if kind != b'udta':
+            # Skip it.
             continue
         # Each child of the user data.
         for child, payload in library.atoms(value):
@@ -975,16 +1000,19 @@ def text_details(movie):
             if child == b'meta':
                 # Keyed lists are handled elsewhere (as keys, not text).
                 if _is_keyed(payload):
+                    # Skip it.
                     continue
                 # Each tag of the iTunes-style list.
                 for key, entry in _keyed(payload).items():
                     # Cover pictures and the writing program's name are not text details.
                     if key in ('covr', '©too'):
+                        # Skip it.
                         continue
                     # Decode each 'data' box of the tag.
                     values = [_decoded(key, item) for name, item in library.atoms(entry) if name == b'data']
                     # Keep the tag only if every value decoded to something non-empty.
                     if values and all(values):
+                        # Keep the tag with its decoded values.
                         found[key] = values
             # A QuickTime text entry: the code starts with the 0xA9 byte.
             elif child[:1] == b'\xa9':
@@ -1034,6 +1062,7 @@ def _tag_names(key):
 # whole-file tag ('movie/' or 'episode/').
 def _plain_tags(tags):
     """Tags under comparable names, without the level Matroska may put in front of a whole-file tag."""
+    # The renamed tags.
     result = {}
     # Each name with its set of values.
     for name, values in tags.items():
@@ -1043,6 +1072,7 @@ def _plain_tags(tags):
         name = rest if level in ('movie', 'episode') and rest else name
         # Merge the values of names that become equal.
         result.setdefault(_plain(name), set()).update(values)
+    # The comparable tag names with their value sets.
     return result
 
 
@@ -1065,14 +1095,19 @@ def tag_options(source, extension):
     """FFmpeg options that write the text details an MKV copy would otherwise drop."""
     # Only tagged outputs (MKV) from QuickTime-family sources need this; MOV, MP4 and M4A outputs are repaired by restore().
     if extension not in TAGGED_OUTPUTS or not applies(source):
+        # Nothing to add: an empty list.
         return []
     # A damaged or unreadable movie index means no extra tags: the copy goes on without them.
     try:
+        # Read the text details of the source's movie index.
         details = text_details(_movie(source))
+    # The index is damaged or unreadable.
     except (OSError, ValueError, KeyError, struct.error):
+        # No extra tags.
         return []
     # A source with no text details has nothing to write.
     if not details:
+        # Nothing to write: an empty list.
         return []
     # Tags FFmpeg already copies on its own, under comparable names, so the same value is not written twice.
     carried = _plain_tags(text_tags(source))
@@ -1082,15 +1117,18 @@ def tag_options(source, extension):
     for key, values in details.items():
         # The cover-picture names record is not written as a tag: an MKV keeps pictures and names as attachments (see cover_names).
         if key.startswith(FREEFORM) and key.endswith(':' + library.COVER_DETAILS_LABEL):
+            # Skip it.
             continue
         # An entry with no name, or a name of control characters, cannot be passed to FFmpeg as a tag name.
         if any(not char.isprintable() for char in key) or (
                 key.startswith(FREEFORM) and not key[len(FREEFORM):].split(':', 1)[1].strip()):
+            # Skip it.
             continue
         # Candidate tag names for this detail, best first (see _tag_names).
         names = _tag_names(key)
         # FFmpeg copies what it reads, except the writing program's name, which it replaces with its own.
         if names[0] != 'encoder' and _holds(carried, names[:1], values):
+            # Skip it: FFmpeg already carries this value.
             continue
         # The first candidate name that FFmpeg has not already written and no earlier detail has taken; None when all are taken.
         name = next((name for name in names if name not in carried and name not in used), None)
@@ -1145,7 +1183,9 @@ def lost(source, output, title=None, cover=None, packaged=None):
         placed = _own_box(_movie(output))
         # Compare the digest of each key the source (after the deliberate changes) holds in its own metadata box with the output's; a missing or different value is reported by name.
         for key, value in _own_box(_intended(_movie(source), title, cover, packaged)).items():
+            # The value differs or is missing in the output.
             if placed.get(key) != value:
+                # Name the lost detail in plain words.
                 names.add(_name(key))
         # Walk every expected detail; place is 'movie', 'timed' or the number of a source track.
         for (place, key), value in wanted.items():
@@ -1153,6 +1193,7 @@ def lost(source, output, title=None, cover=None, packaged=None):
             if place == 'timed':
                 # Missing from the output: report it by the plain label of its kind of timed data.
                 if held.get((place, key)) != value:
+                    # Name the lost timed data.
                     names.add(_timed_name(key))
             else:
                 # Movie-level details keep their place; a track-level detail is looked up on the output track that source track became (None when it was not matched, so it counts as lost).
@@ -1161,6 +1202,7 @@ def lost(source, output, title=None, cover=None, packaged=None):
                 plain = key.removeprefix(USER_TEXT)
                 # Kept when the output holds the same digest under the plain key or under the udta: form; otherwise reported by name.
                 if value not in (held.get((at, plain)), held.get((at, USER_TEXT + plain))):
+                    # Name the lost detail.
                     names.add(_name(key))
     else:
         # The output is another kind of file: compare ffprobe text tags. original and held map lower-case names to sets of values.
@@ -1179,34 +1221,47 @@ def lost(source, output, title=None, cover=None, packaged=None):
         for place, key in wanted:
             # Timed data cannot be written into these outputs, so it is always reported as lost (by its kind of data).
             if place == 'timed':
+                # Name the timed data kind.
                 names.add(_timed_name(key))
+                # Go to the next detail.
                 continue
             # A deliberately given new title that the output holds as its title is not a loss of the old one.
             if title is not None and place == 'movie' and key in TITLE_KEYS and title in held.get('title', set()):
+                # Skip: not a loss.
                 continue
             # The creation date is lost only when none of the moments the source states in its creation_time tag appears in the output's creation_time; either way the loop then moves to the next detail.
             if key == CREATED:
+                # The creation moments the source states.
                 expected = moments(';'.join(original.get('creation_time', ())))
+                # None of them appears in the output.
                 if expected and not expected & moments(';'.join(held.get('creation_time', ()))):
+                    # The creation date is reported as lost.
                     names.add(CREATED)
+                # Done with this detail.
                 continue
             # Movie-level keys may carry the udta: marker, which is not part of the tag's name; track keys do not.
             key = key.removeprefix(USER_TEXT) if place == 'movie' else key
             # A movie-level detail that can be written as text: look for its values in the output under any of its names; if found, it is kept.
             if place == 'movie' and key in details:
+                # The output holds the value.
                 if _holds(plain, _tag_names(key), details[key]):
+                    # It is kept: go to the next detail.
                     continue
                 # A package may state a tag anew from its record. The new value must then be there.
                 new = changed.get(key)
+                # The package's new value is there.
                 if new and new != details[key] and any(_holds(plain, [name], new) for name in plain):
+                    # It is kept: go to the next detail.
                     continue
                 # Neither the old value nor a package's new value is present: report the detail by name.
                 names.add(_name(key))
+                # Go to the next detail.
                 continue
             # Any other detail (a track-level one, or a movie-level one with no text form): the values ffprobe reports for the same name in the source.
             expected = original.get(_text_key(key))
             # Kept only for a movie-level detail whose text value also appears in the output; track-level details cannot be kept in these outputs, so they are reported by name.
             if place != 'movie' or not expected or not expected & held.get(_text_key(key), set()):
+                # Name the lost detail.
                 names.add(_name(key))
     # Also include tags the output repeats more often than the source (see doubled); sorted so the message is stable.
     return sorted(names | set(doubled(source, output)))
@@ -1241,6 +1296,7 @@ def doubled(source, output):
     for key, value in _whole_file_tags(output).items():
         # Packaging tags do not matter, and creation_time legitimately holds several dates joined by semicolons (see dates_kept); skip both.
         if key in PACKAGING_TAGS | {'creation_time'}:
+            # Skip it.
             continue
         # How often each semicolon-separated part occurs in the source's value (Counter returns 0 for a part it has not seen).
         theirs = Counter(original.get(key, '').split(';'))
@@ -1282,24 +1338,30 @@ def _carried_with_audio(movie):
     tracks = _tracks(movie)
     # Only a file with a spatial audio sound track is affected. 'apac' is looked for as raw bytes inside the sound track's media box; that it marks Apple's spatial audio format is assumed from the function's purpose (reason not recorded).
     if not any(handler == b'soun' and b'apac' in boxes[b'mdia'] for handler, boxes in tracks):
+        # No spatial audio: no timed data kinds to add.
         return set()
     # identities maps each track's ID number to its handler type, so a track reference can later be resolved to 'vide' (picture) or something else.
     identities = {}
     # Read each track's ID from its header: the ID sits at byte 20 in version 1 headers (64-bit times) and byte 12 in version 0; '>I' is a big-endian unsigned 32-bit number.
     for handler, boxes in tracks:
+        # The track header box.
         head = boxes[b'tkhd']
+        # Record the track's ID with its handler.
         identities[struct.unpack_from('>I', head, 20 if head[0] == 1 else 12)[0]] = handler
     # The kinds of timed data (see _timed_keys) that travel with the audio.
     carried = set()
     # Only timed metadata tracks (handler 'meta') are of interest; all other tracks are skipped.
     for handler, boxes in tracks:
+        # Not a timed metadata track.
         if handler != b'meta':
+            # Skip it.
             continue
         # The track numbers this timed track refers to through its 'tref' (track reference) box; struct.iter_unpack reads the payload as a series of 4-byte numbers, each given as a 1-tuple (hence the comma after 'number').
         targets = [number for _, data in library.atoms(boxes.get(b'tref', b''))
                    for number, in struct.iter_unpack('>I', data)]
         # When none of the referenced tracks is a picture ('vide') track, the data is carried with the audio, so add its kind.
         if not any(identities.get(number) == b'vide' for number in targets):
+            # Add the kind of data this track carries.
             carried.add(_timed_keys(boxes))
     # Return the set of timed data kinds that survive an audio-only copy.
     return carried
@@ -1311,11 +1373,15 @@ def cover_record(source):
     """The names and descriptions a source keeps beside its cover pictures, if they still match them."""
     # Only QuickTime-family files can hold a cover record; for others the answer is none.
     if not applies(source):
+        # No cover record.
         return []
     # library reads the record and checks that it still matches the pictures; a damaged file, a missing box or a read error gives no record.
     try:
+        # Read the record from the file.
         return library.mp4_cover_details(source)
+    # A damaged file or a missing box.
     except (OSError, ValueError, KeyError, struct.error):
+        # No record.
         return []
 
 
@@ -1335,6 +1401,7 @@ def cover_pictures(source):
     """The cover pictures of an MP4 or MOV file, in order."""
     # Only QuickTime-family files have 'covr' pictures; for others the answer is none.
     if not applies(source):
+        # No pictures.
         return []
     # Reading can fail on a damaged or missing file; that gives no pictures.
     try:
@@ -1344,6 +1411,7 @@ def cover_pictures(source):
             return library.mp4_pictures(library.inspect_mp4(file)[3])
     # Read errors, damaged boxes and missing boxes all mean no pictures.
     except (OSError, ValueError, KeyError, struct.error):
+        # No pictures.
         return []
 
 
@@ -1358,6 +1426,7 @@ def cover_names(source):
     pictures = len(cover_pictures(source))
     # No pictures: no names, count zero.
     if not pictures:
+        # No names and a count of zero.
         return set(), 0
     # The plain name for the cover pictures themselves.
     names = {_name('covr')}
@@ -1376,11 +1445,13 @@ def expected_loss(source, extension, audio_only=False):
     """What an output of this type is expected to lose, so that it can be asked about beforehand."""
     # A source of another kind: the only reliable test is a trial copy of the first second (see _trial_losses).
     if not applies(source):
+        # Test with a trial copy.
         return _trial_losses(source, extension)
     # True for MOV, MP4, M4A and M4V outputs, which restore() can repair.
     exact = extension in EXACT_OUTPUTS
     # A full copy to an exact output loses nothing that restore() cannot put back, so nothing is expected to be lost.
     if exact and not audio_only:
+        # Nothing is lost.
         return []
     # For other outputs the source's ffprobe tags decide what the new kind of file keeps; exact outputs need no such map.
     original = {} if exact else text_tags(source)
@@ -1402,16 +1473,20 @@ def expected_loss(source, extension, audio_only=False):
             if not exact or audio_only and key not in carried:
                 # Name the lost kind of data.
                 names.add(_timed_name(key))
+            # Go to the next detail.
             continue
         # The creation date is put back by restore() and creation_date_options(), so it is never listed here.
         if key == CREATED:
+            # Skip it.
             continue
         # Details on the picture track go when the picture goes. Other file types keep only whole-file text tags.
         if (audio_only and isinstance(place, int) and tracks[place][0] == b'vide'
                 or not exact and (place != 'movie' or key not in written and _text_key(key) not in original)):
+            # Name the lost detail.
             names.add(_name(key))
     # An MKV copy keeps cover pictures and their names as attachments, so those names are removed from the list (only for the input types the full copy handles).
     if extension == '.mkv' and Path(source).suffix.lower() in plain_copy.FULL_INPUTS:
+        # Take the cover names off the list.
         names -= cover_names(source)[0]
     # Sorted so the message is stable.
     return sorted(names)
@@ -1497,6 +1572,7 @@ def _set_matrix(header, original):
     turning = (0, 4, 12, 16)
     # Do nothing when a matrix is cut short or the turning numbers differ (the output was rotated differently, so the source's placement would be wrong).
     if len(wanted) != 36 or any(wanted[at:at + 4] != held[at:at + 4] for at in turning):
+        # Return the header unchanged.
         return header
     # Same turning: take the source's exact matrix (including its small offset values) and keep everything else of the output's header.
     return header[:mine] + wanted + header[mine + 36:]
@@ -1539,6 +1615,7 @@ def _with_itunes_list(movie, wanted):
     wanted = [(kind, value) for kind, value in wanted if kind != b'\xa9too']
     # Only the program name was wanted: the movie is unchanged.
     if not wanted:
+        # Return the movie unchanged.
         return movie
     # The entries the output already holds.
     held = _itunes_list(movie)
@@ -1553,6 +1630,7 @@ def _with_itunes_list(movie, wanted):
     items = [(kind, value) for kind, value in held if _identity(kind, value) not in names] + wanted
     # If the merge changes nothing, return the movie untouched so there is no needless rewrite.
     if _listed(items) == _listed(held):
+        # Return the movie untouched.
         return movie
     # A dict view of the movie's top-level boxes, to find its user data.
     result = dict(movie)
@@ -1562,9 +1640,13 @@ def _with_itunes_list(movie, wanted):
     at, meta = None, [(b'hdlr', bytes(8) + b'mdirappl' + bytes(9)), (b'ilst', b'')]
     # Look for an existing iTunes-style meta box; if there are several, the last one is used.
     for index, (kind, value) in enumerate(body):
+        # A meta box that is not keyed.
         if kind == b'meta' and not _is_keyed(value):
+            # Its child boxes.
             parts = list(library.atoms(value[4:]))
+            # Its handler is 'mdir': the iTunes-style list.
             if dict(parts).get(b'hdlr', b'')[8:12] == b'mdir':
+                # Remember its position and parts.
                 at, meta = index, parts
     # The merged list encoded as 'ilst' payload bytes.
     listed = library.encode_boxes(items)
@@ -1604,9 +1686,11 @@ def _without_keys(meta, unwanted):
             if name.decode('utf-8', 'replace').lower() not in unwanted]
     # Nothing is being removed: return the box as it was.
     if len(kept) == len(keys):
+        # Return the box unchanged.
         return meta
     # Every key would go: no box at all.
     if not kept:
+        # No box.
         return None
     # Old key number to new key number, both counting from 1, because values name their key by number.
     renumbered = {old + 1: new + 1 for new, old in enumerate(kept)}
@@ -1641,6 +1725,7 @@ def _keys_in_own_box(source, original, rebuilt):
     theirs = _without_keys(theirs, FILE_BRAND_KEYS)
     # Only wrapping keys: nothing to put back, so the output is left as it is.
     if theirs is None:
+        # Return the output as it is.
         return rebuilt
     # Index the output's top-level boxes.
     present = dict(rebuilt)
@@ -1652,6 +1737,7 @@ def _keys_in_own_box(source, original, rebuilt):
     placed = _own_box(rebuilt)
     # When the output has no keyed box in its user data and its own box already holds every source value, nothing needs to change.
     if not _user_keyed(rebuilt) and all(placed.get(key) == value for key, value in _own_box(original).items()):
+        # Return the output as it is.
         return rebuilt
     # Lower-case names already in the source's box; later additions must not repeat them.
     known = {key.lower() for key in _recording_keys(theirs)}
@@ -1661,8 +1747,11 @@ def _keys_in_own_box(source, original, rebuilt):
     for box in _user_keyed(original):
         # For each recording key of such a box, add it once unless the source's own box already has it.
         for name, entry in _key_entries(box).items():
+            # Not yet known.
             if name.lower() not in known:
+                # Remember the name.
                 known.add(name.lower())
+                # Add the entry.
                 added.append(entry)
     # Names FFmpeg derives from user-data entries are repeats, never additions.
     known |= DERIVED_KEYS
@@ -1670,27 +1759,34 @@ def _keys_in_own_box(source, original, rebuilt):
     stated = None
     # Keys that only the output holds are kept, unless they repeat something the source states.
     for box in mine:
+        # The entries of the box.
         for name, entry in _key_entries(box).items():
             # Already present in the source's box or derived: nothing to add.
             if name.lower() in known:
+                # Skip it.
                 continue
             # FFmpeg also reads the source's user-data entries as tags and writes them as keys. Those are
             # repeats of entries that are put back where they were. A value the source never stated stays.
             if stated is None:
+                # Read the source's text tags once.
                 stated = text_tags(source)
             # texts: the text of each value of this key in the output (each 'data' box minus its 8 header bytes).
             texts = {data[8:].decode('utf-8', 'replace') for kind, data in library.atoms(entry[1]) if kind == b'data'}
             # The output's key just repeats a source tag when all its values are among the source's ffprobe values for that name.
             if texts and texts <= stated.get(name.lower(), set()):
+                # Skip it: a repeat.
                 continue
             # Otherwise it is a genuine addition: remember the name and append the entry.
             known.add(name.lower())
+            # Add the entry.
             added.append(entry)
     # Rebuild the output's top-level boxes without any keyed meta boxes.
     result = []
+    # Each top-level box.
     for kind, value in rebuilt:
         # A top-level keyed meta box is removed here; the source's goes in at the end.
         if kind == b'meta' and _is_keyed(value):
+            # Drop it.
             continue
         # In the user data, drop keyed meta children.
         if kind == b'udta':
@@ -1723,8 +1819,11 @@ def _drop_repeats(movie, original):
     for key in _listed(entries):
         # A free-form tag comes back as a key named by its bare name; an ordinary code comes back under FFmpeg's own name (FFMPEG_NAMES).
         if key.startswith(FREEFORM):
+            # The bare free-form name, lower-cased.
             repeats.add(key[len(FREEFORM):].split(':', 1)[1].lower())
+        # An ordinary tag code that FFmpeg returns under its own name (FFMPEG_NAMES).
         elif key in FFMPEG_NAMES:
+            # The name FFmpeg gives it.
             repeats.add(FFMPEG_NAMES[key])
     # Index the source's top-level boxes.
     top = dict(original)
@@ -1743,6 +1842,7 @@ def _drop_repeats(movie, original):
     def repeated(kind, payload):
         # Only QuickTime text entries (a code starting with the 0xA9 byte) that the source does not itself have can be repeats.
         if kind[:1] != b'\xa9' or kind in present:
+            # Not a repeat.
             return False
         # The entry's (language, text) pairs, or None when it is damaged.
         texts = library._user_texts(payload)
@@ -1802,6 +1902,7 @@ def _list_in_own_box(movie, original, own):
     for kind, entry in _keyed(own).items():
         # The writing program's entry is not a recording detail.
         if kind == '©too':
+            # Skip it.
             continue
         # The tag's name as FFmpeg would write it: the bare name of a free-form tag, else the FFMPEG_NAMES name, else the code; lower case.
         name = (kind[len(FREEFORM):].split(':', 1)[1] if kind.startswith(FREEFORM)
@@ -1858,6 +1959,7 @@ def _list_in_own_box(movie, original, own):
     def repeated_text(kind, payload):
         # Only a QuickTime text entry (0xA9 code) that the source's user data lacks and whose name the list has can be a repeat.
         if kind[:1] != b'\xa9' or kind in kept or name_of(kind.decode('latin1')) not in names:
+            # Not a repeat.
             return False
         # The entry's (language, text) pairs, or None when it is damaged.
         texts = library._user_texts(payload)
@@ -1870,6 +1972,7 @@ def _list_in_own_box(movie, original, own):
     for kind, value in movie:
         # A meta box other than the source's own list: prune its repeats.
         if kind == b'meta' and value != own:
+            # Replace it with the pruned copy.
             value = pruned(value)
         # The user data: prune its meta children and drop text entries that repeat the list.
         elif kind == b'udta':
