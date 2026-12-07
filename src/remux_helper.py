@@ -24277,11 +24277,13 @@ def run_join_job(job, nested=False, staged=False):
         destination = Path(job['destination']).absolute()
         # Refuse an empty clip list or any file type a join cannot read.
         if not sources or any(path.suffix.lower() not in JOIN_FILES for path in sources):
+            # Refuse before anything is read: the message lists every file type a join accepts.
             raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MOD, TOD).')
         # Output container chosen by the destination's extension, lower-case.
         extension = destination.suffix.lower()
         # Refuse an unknown container, or a path that already exists (lexists also catches broken symlinks), so nothing is overwritten.
         if extension not in MEDIA_MUXERS or os.path.lexists(destination):
+            # Refuse an output type that is not MKV, MP4 or MOV, or a path that already exists.
             raise ValueError('Choose an unused MKV, MP4 or MOV output path.')
         # Only a top-level job checks the output name; a nested join's name is made by the outer job.
         if not nested:
@@ -24313,6 +24315,7 @@ def run_join_job(job, nested=False, staged=False):
             agreed = set(shown)
             # given_up holds what the join would drop; any name not approved is missing. The walrus operator := stores the sorted list and tests it in one step.
             if missing := sorted({predicted_name(name) for name in given_up} - agreed):
+                # Refuse: some details would be lost that the user did not agree to give up (the message names them and suggests MKV, which can hold them).
                 raise ValueError('Some recording details would not be kept, and they were not among the details '
                                  f'you agreed to leave out: {", ".join(missing)}. Choose MKV, which can hold them. '
                                  + ' '.join(details))
@@ -24321,6 +24324,7 @@ def run_join_job(job, nested=False, staged=False):
         else:
             # Older-app path: any loss needs the single acceptDetailLoss yes.
             if details and not job.get('acceptDetailLoss'):
+                # Refuse: details would be lost and no approval was sent, so ask the user to approve or choose MKV.
                 raise ValueError('Some recording details would not be kept. Approve that or choose MKV. '
                                  + ' '.join(details))
             # The approval covers the losses shown when it was given and the ones the first clip is predicted to lose
@@ -24672,6 +24676,7 @@ def run_join_job(job, nested=False, staged=False):
                     output = attempt(number)
                     # Success: leave the loop.
                     break
+                # Only these errors are retried; anything else (and a stop request, which is not an Exception) goes straight out.
                 except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
                     # A re-compressed start is given up when the joined file cannot be made or checked; a hidden
                     # lead-in when anything about the join with it cannot (4.4). The whole join is made again with
@@ -25120,135 +25125,237 @@ def prepare_track_property_edits(document, requested, state):
         if 'fallback' not in edits:
             # Nothing more for this track.
             continue
-        # Tracks already followed.
+        # Tracks already visited in this chain; a repeat means a loop.
         seen = {key}
-        # Walk the fallback chain.
+        # Follow the fallback links one track at a time until a track has none.
         while target:
+            # Meeting a track already followed means the links go round in a circle.
             if target in seen:
+                # Stop: a circular fallback chain would never end.
                 raise ValueError('Audio fallback links cannot form a loop.')
+            # Remember this track as followed.
             seen.add(target)
+            # Step to the next track in the chain (None ends the while loop).
             target = final[target].get('fallback')
 
     # Validate native properties on the staged output before allowing publication.
     def verify(path):
+        # Matroska output is checked through mkvmerge; MP4 and MOV through their own header reader (the else branch).
         if identify:
+            # Read the output file's native track properties again.
             output = library.mkv_track_properties(path, identify)
+            # Editing must never add or remove tracks.
             if len(output) != len(native):
+                # Stop: publication must not happen with a changed track count.
                 raise ValueError('Matroska track count changed.')
+            # Read the track-level text tags back from the output file.
             written_text = library.matroska_track_text(library.matroska_tags(path, extract))
+            # Look at each editable track by stream index and its position in the track list.
             for key, index in keys.items():
+                # Properties before and after the edit, side by side.
                 before, after = (item[index]['properties'] for item in (native, output))
+                # This track's requested changes, or none.
                 edits = changes.get(int(key), {})
+                # Check each editable Matroska flag (default, enabled, forced and so on) against the request.
                 for flag, name in library.MKV_EDITABLE_FLAGS.items():
+                    # Expected value: the edit if there is one, otherwise what the file said before (or the default of on for default/enabled and off otherwise).
                     expected = edits.get(flag, before.get(name, flag in {'default', 'enabled'}))
+                    # Compare it with what the written file holds.
                     if after.get(name, flag in {'default', 'enabled'}) != expected:
+                        # Stop: the output file does not hold the requested flag.
                         raise ValueError(f'Matroska {flag} flag readback failed.')
+                # Check the text tags (description, comment, source).
                 for field, name in library.MKV_TRACK_TEXT_TAGS.items():
+                    # Only tags that were edited.
                     if field in edits:
+                        # The track's unique id and the new text.
                         uid, expected = edits[field]
+                        # The text actually found in the output for that track and tag.
                         actual_text = [simple.findtext('String') for _, simple in written_text.get((uid, name), [])]
+                        # The expected value is one text, or no tag at all when the text was emptied.
                         if actual_text != ([expected] if expected else []):
+                            # Stop: the output file does not hold the requested tag.
                             raise ValueError('Matroska track tag readback failed.')
+                # Matroska stores the language twice: the older three-letter field and the IETF (BCP 47) field.
                 for field in ('language', 'language_ietf'):
+                    # What the output file says in this field.
                     actual = after.get(field)
+                    # This track's language was edited.
                     if 'language' in edits:
+                        # The output must state a language.
                         if not actual:
+                            # Stop: the language was not written.
                             raise ValueError('Matroska language readback failed.')
+                        # The requested BCP 47 tag and its legacy three-letter code.
                         requested, legacy = edits['language']
+                        # Normalise what was written the same way as the request.
                         actual_code, actual_legacy = editor_language(actual)
+                        # The legacy code must match; for the IETF field the part after the first hyphen (region, script) must also match, ignoring case.
                         if actual_legacy != legacy or (
                                 field == 'language_ietf'
                                 and actual_code.partition('-')[2].casefold() != requested.partition('-')[2].casefold()):
+                            # Stop: the language written differs from the one requested.
                             raise ValueError('Matroska language readback failed.')
+                    # A language that was not edited must be unchanged.
                     elif before.get(field) != actual:
+                        # Stop: an edit changed a language the user did not touch.
                         raise ValueError('An unedited Matroska language changed.')
         else:
+            # MP4 or MOV: read the track headers of the output file.
             output = library.mp4_track_properties(path)
+            # Build the expected result by applying the edits to a copy of the headers read before the edit.
             expected = deepcopy(native)
+            # Apply each requested track edit to the expected copy, keyed by stream index.
             for key, edits in changes.items():
+                # The expected record for that track.
                 track = expected[keys[str(key)]]
+                # Go through each edited option of this track.
                 for field, value in edits.items():
+                    # Plain header values are copied as they are.
                     if field in {'enabled', 'group', 'volume'}:
+                        # Enabled, group and volume are plain header values, so the expected value is the requested one.
                         track[field] = value
+                    # The language lives in the mdhd box (3 packed letters) and an elng box (the full tag).
                     elif field == 'language':
+                        # The BCP 47 tag and its legacy three-letter code.
                         language, legacy = value
+                        # Copy of the mdhd (media header) box payload, as a mutable bytearray.
                         media = bytearray(dict(track['language_boxes'])[b'mdhd'])
+                        # Pack the three letters as 5 bits each, with a being 1 (ord minus 96), into one 16-bit value, as the mdhd language field stores them.
                         packed = sum((ord(char) - 96) << shift for char, shift in zip(legacy, (10, 5, 0)))
+                        # The language field sits at byte 32 of a version 1 mdhd (64-bit times) and byte 20 of version 0; media[0] is the version byte.
                         offset = 32 if media[0] else 20
+                        # Write the 16-bit value big-endian over the old language field.
                         media[offset:offset + 2] = packed.to_bytes(2, 'big')
+                        # Expected boxes: the changed mdhd and an elng (extended language) box made of a 4-byte version and flags field of zeros, the tag in ASCII and a terminating zero byte.
                         track['language_boxes'] = [(b'mdhd', bytes(media)),
                                                    (b'elng', bytes(4) + language.encode('ascii') + b'\0')]
+                    # Characteristic tags (main content, dubbed and so on).
                     elif field in library.MP4_EDITABLE_CHARACTERISTICS:
+                        # The track's set of tag names.
                         tags = track['tags']
+                        # The tag bytes for this characteristic.
                         tag = library.MP4_EDITABLE_CHARACTERISTICS[field]
+                        # Remove it first so a switched-off tag is gone.
                         tags.discard(tag)
+                        # The legacy original-track tag is removed together with the standard one.
                         if field == 'original':
+                            # Also remove the older tag this app used for original-language tracks, so only one marker can remain.
                             tags.discard(library.LEGACY_ORIGINAL_TRACK_TAG)
+                        # Switched on: put the tag back.
                         if value:
+                            # Switched on: add the characteristic tag to the track's tag set.
                             tags.add(tag)
                     else:
+                        # Track references (fallback and follow-on subtitles): the 4-byte atom name.
                         atom = library.MP4_EDITABLE_REFERENCES[field]
+                        # The track's list of references.
                         refs = track['references']
+                        # Drop every old reference of that kind, in place.
                         refs[:] = [(key, data) for key, data in refs if key != atom]
+                        # None means the reference was cleared.
                         if value is not None:
+                            # Add one reference holding the target track id as a 4-byte big-endian number.
                             refs.append((atom, value.to_bytes(4, 'big')))
+            # The output must equal the expected headers exactly.
             if output != expected:
+                # Stop: the written file does not match the edits.
                 raise ValueError('MP4 track flags, language, tags or references did not verify.')
+    # Hand back the parsed changes and the readback checker.
     return changes, verify
 
 
 # Describe editable fields and visible tracks, including protected technical tracks.
 def metadata_editor_document(source, movie, record):
+    # Start with the common field labels.
     labels = dict(METADATA_FIELDS)
+    # Episodes have extra fields (show, season, episode, network).
     if record['type'] == 'episode':
+        # Add the episode-only fields (show, season, episode, network) to the label table.
         labels.update(EPISODE_METADATA_FIELDS)
+    # The list of editable fields shown to the user.
     fields = []
+    # Go through each field in display order; the dict keeps the order it was built in.
     for key, label in labels.items():
+        # Current value from the record.
         value = record.get(key)
+        # List values are shown one per line.
         if isinstance(value, list):
+            # Join them with line breaks.
             value = '\n'.join(value)
+        # Add the field; multi-line editing for list fields and the plot.
         fields.append({'id': key, 'label': label, 'value': '' if value is None else str(value),
                        'multiline': key in METADATA_LIST_FIELDS or key == 'plot'})
+    # Only when the file has real moving video (not just cover art) is there a video quality tag to edit.
     if any(stream['codec_type'] == 'video' and stream.get('width') and stream.get('height')
            and not stream.get('disposition', {}).get('attached_pic') for stream in movie['streams']):
+        # Classify the picture size (SD, 720-class, 1080-class, 4K).
         resolution = library.dimensions(movie)
+        # The tag the app would write automatically for that size.
         automatic = library.video_quality_code({}, resolution)
+        # The record's own choice, or automatic.
         current = record.get('video_quality_tag', 'automatic')
+        # MP4 and MOV can already carry an iTunes quality tag ('hdvd'); MKV and television recordings are skipped.
         if source.suffix.lower() not in ({'.mkv'} | plain_copy.TELEVISION):
+            # Read the tag the file holds now.
             native = library.read_apple_tags(source).get(b'hdvd')
+            # Only a whole number from 0 to 255 is taken as the current value.
             if type(native) is int and 0 <= native <= 255:
+                # Use it as the current value and store it in the record.
                 current = record['video_quality_tag'] = native
+        # The choices: automatic (named by its quality), then none.
         choices = [{'id': 'automatic', 'label': f'Automatic ({library.VIDEO_QUALITY_TAGS[automatic]})'},
                    {'id': 'none', 'label': 'No tag'}]
+        # Then every tag the app knows (0 SD, 1 720p, 2 1080p, 3 4K).
         choices.extend({'id': str(code), 'label': label} for code, label in library.VIDEO_QUALITY_TAGS.items())
+        # A value in the file the app does not know is kept as a choice so it is not lost.
         if type(current) is int and current not in library.VIDEO_QUALITY_TAGS:
+            # Keep a tag value the file already holds but this app does not know, so saving does not lose it.
             choices.append({'id': str(current), 'label': f'Existing value ({current})'})
+        # Place the field second, after the title.
         fields.insert(1, {'id': 'video_quality_tag', 'label': 'Video quality tag',
                           'value': 'none' if current is None else str(current), 'multiline': False,
                           'choices': choices})
+    # Indexes of the streams that are chapter tracks, so they are not shown as captions.
     chapters = chapter_index_streams(source, movie)
+    # The list of track rows for the app.
     tracks = []
+    # Build one row per stream so the app can list every track, editable or not.
     for stream in movie['streams']:
+        # audio, video, subtitle and so on.
         kind = stream['codec_type']
+        # c608 and c708 are CEA-608/708 closed-caption tracks, which FFprobe lists as video.
         caption = stream.get('codec_tag_string') in {'c608', 'c708'}
+        # Cover art is a still picture attached to the file, not a track.
         cover = bool(stream.get('disposition', {}).get('attached_pic'))
+        # Whether this stream is a chapter track.
         chapter = stream['index'] in chapters
+        # Editable: video, audio, subtitle or caption tracks that are not cover art or chapters, and never in a television recording.
         editable = (not (cover or chapter) and (kind in {'video', 'audio', 'subtitle'} or caption)
                     and source.suffix.lower() not in plain_copy.TELEVISION)
+        # The tags of the stream, without those that the muxers regenerate.
         tags = user_tags(stream)
+        # The track's name: MKV uses title or filename; MP4 and MOV use name or handler_name.
         name = (tags.get('title') or tags.get('filename') if source.suffix.lower() == '.mkv'
                 else tags.get('name') or tags.get('handler_name'))
+        # The row's kind label: cover art, chapter data, caption, else the track kind in capitals as a title.
         label = 'Cover Art' if cover else 'Chapter Data' if chapter else 'Caption' if caption else kind.title()
+        # The row: id, title, codec, kind, no options yet and the label shown to the user (track number counted from 1, kind, codec, language).
         tracks.append({'id': str(stream['index']), 'title': name or '', 'codec': stream.get('codec_name', ''),
                        'mediaKind': 'subtitle' if caption else kind, 'options': [], 'editable': editable,
                        'label': f'Track {stream["index"] + 1} · {label} · '
                                 f'{stream.get("codec_name", "unknown")} · {tags.get("language", "und")}'})
+    # The document: file identity (to detect later change), record type, fields and tracks.
     document = {'revision': list(file_revision(source)), 'kind': record['type'], 'fields': fields, 'tracks': tracks}
+    # A television recording can only be shown.
     if source.suffix.lower() in plain_copy.TELEVISION:
+        # Tell the app why, with the standard text.
         document['readOnlyReason'] = TELEVISION_READ_ONLY
     # TheTVDB asks for a credit with a link wherever its data is shown (D-212); the Metadata tab shows it as a link.
     if 'tvdb' in (record.get('attributions') or {}) or 'tvdb' in (record.get('ids') or {}):
+        # Flag the document so the app shows the TheTVDB credit link (D-212).
         document['tvdbCredit'] = True
+    # Hand the finished document back to the caller.
     return document
 
 
@@ -25259,198 +25366,339 @@ TELEVISION_READ_ONLY = ('A television recording (a transport stream) is shown as
 
 # Verify descriptive and track edits before packaging or replacing the source.
 def save_metadata_editor(source, record, document, changes, log_path, matroska_tools, state=None):
+    # The file must still be the one that was shown: its identity must equal the one in the document.
     if changes.get('revision') != document['revision']:
+        # Stop: another program changed the file during editing.
         raise ValueError('The source changed while editing. Close the editor and reopen the file.')
+    # The values the user was shown, by field id.
     field_values = {field['id']: field['value'] for field in document['fields']}
+    # The titles shown for editable tracks.
     original_titles = {track['id']: track['title'] for track in document['tracks'] if track['editable']}
+    # The fields that really changed.
     edited_fields = set()
+    # Check each requested field.
     for key, value in changes['fields'].items():
+        # Only shown fields; values must be text without a NUL character.
         if key not in field_values or not isinstance(value, str) or '\0' in value:
+            # Stop: refuse anything the editor did not offer.
             raise ValueError('Only the fields shown in the editor may be changed.')
+        # Unchanged values are skipped.
         if value == field_values[key]:
+            # Unchanged: leave the record alone and move to the next field.
             continue
+        # Spaces or line ends at the ends of the text are never intended.
         value = value.strip()
+        # The video quality tag is a choice, not free text.
         if key == 'video_quality_tag':
+            # Automatic: drop the stored choice.
             if value == 'automatic':
+                # Automatic means no stored choice: delete the key so the size-based default applies.
                 record.pop(key, None)
+            # 'none' stores None in the record, which means write no quality tag.
             elif value == 'none':
+                # None in the record means no tag.
                 record[key] = None
+            # Accept only the numbers of tags this app knows.
             elif value in {str(code) for code in library.VIDEO_QUALITY_TAGS}:
+                # Store the tag as a whole number, as the record keeps it.
                 record[key] = int(value)
             else:
+                # Stop: not a supported choice.
                 raise ValueError('Choose a supported video quality tag.')
+            # Remember this field changed.
             edited_fields.add(key)
+            # No further checks for this field.
             continue
+        # A title or show name may not be emptied.
         if key in {'title', 'show'} and not value:
+            # A file title or show name cannot be blank.
             raise ValueError('Enter a nonempty title.')
+        # Season and episode are numbers.
         if key in {'season', 'episode'}:
+            # Season and episode must be one to four digits.
             if not re.fullmatch(r'[0-9]{1,4}', value):
+                # Refuse text that is not a whole number in that range.
                 raise ValueError('Season and episode numbers must be between 0 and 9999.')
+            # Store it as an integer, as the record keeps season and episode.
             value = int(value)
+        # List fields (genres, cast and so on) come in one entry per line.
         elif key in METADATA_LIST_FIELDS:
+            # Split into lines, strip each and drop empty ones.
             value = [entry.strip() for entry in value.splitlines() if entry.strip()]
+        # Put the value into the record.
         record[key] = value
+        # Remember this field changed.
         edited_fields.add(key)
 
+    # Titles to write, by stream index.
     track_names = {}
+    # Check each requested track title.
     for key, value in changes['tracks'].items():
+        # Only editable tracks; the title must be text without NUL.
         if key not in original_titles or not isinstance(value, str) or '\0' in value:
+            # Refuse: this title is not for an editable track, or has a NUL character.
             raise ValueError('Only the track titles shown in the editor may be changed.')
+        # Only a title that differs from the one shown needs checking and writing.
         if value != original_titles[key]:
+            # Remove spaces or line ends at the ends of the text.
             value = value.strip()
+            # A track title must be one non-empty line.
             if not value or '\n' in value or '\r' in value:
+                # Refuse: a track title must be one non-empty line.
                 raise ValueError('Enter a nonempty, single-line track title.')
+            # Remember the new title for this stream index.
             track_names[int(key)] = value
+    # Typed track property edits, or none.
     requested = changes.get('trackProperties', {})
+    # Validate them and get a checker, only when there are any.
     track_properties, verify_properties = prepare_track_property_edits(document, requested, state) if requested else ({}, None)
+    # Saving must change something.
     if not edited_fields and not track_names and not track_properties:
+        # Refuse a save that would change nothing.
         raise ValueError('Change a metadata field or track property before saving.')
 
+    # True only when the caller asked for exactly true to replace the original.
     replace_original = changes.get('replaceOriginal') is True
+    # Replacement needs a plain file with no extra links.
     if replace_original and not can_replace_source(source):
+        # Refuse: a file with extra links or without write access cannot be replaced safely.
         raise ValueError('This file is not eligible for replacement. Save a tagged copy instead.')
     # D-122: the setting decides. On: the saved file is web-optimised, a full rewrite if need be (after the room check).
     # Off: a fast-start file stays so (the index edit keeps it), anything else keeps its layout.
+    # None means: no layout change requested.
     faststart = None
+    # For MP4 and MOV (no Matroska tools in use), apply the setting described above.
     if not matroska_tools:
+        # Keep the file's fast-start layout (index at the front) as it is.
         faststart = layout_step(keep_fast_start=library.movie_layout(source)['fast_start'])
+    # The identity recorded when the editor was opened.
     revision = tuple(document['revision'])
+    # Check again just before writing.
     if file_revision(source) != revision:
+        # Refuse: another program changed the file after the editor opened it.
         raise ValueError('The source changed while editing. Close the editor and reopen the file.')
 
     # Stage the requested metadata edits, selecting artwork only for a separate package.
     def write(output):
+        # Tell the user the write has started; verification follows inside package().
         progress('Writing and verifying the edited metadata…')
+        # A separate copy may take artwork from beside the source; replacing in place does not.
         artwork = None if replace_original else library.local_artwork(source)
+        # Write the tagged copy through the shared packaging function; media_only makes it check that the pictures and sound are unchanged when replacing the original.
         return library.package(source, output, record, probe, artwork, faststart=faststart,
                                matroska_tools=matroska_tools, track_names=track_names, edited_fields=edited_fields,
                                track_properties=track_properties, verify_track_properties=verify_properties,
                                media_only=replace_original)
 
+    # Remove leftover working files in the folder that will be written into.
     leftovers.tidy(source.parent if replace_original else Path(changes['destination']), progress)
+    # Replace-in-place mode: the edited file takes the original's place and the original goes to the Trash.
     if replace_original:
+        # Show progress for the write, with a staging folder beside the source (named with a prefix so leftovers can be recognised); the backslash continues the with-statement onto the next line.
         with job_progress.writing('Writing and checking the edited file', source, source.parent, '.meedya-metadata-'), \
                 job_control.staging('.meedya-metadata-', source.parent) as folder:
+            # The edited copy is written in a subfolder of the staging folder, under the original's own file name.
             staged = Path(folder) / 'edited'
+            # Write and check the edited file there.
             write(staged)
+            # Move the original to the Trash and publish the edited file at the original's path (checking the original is unchanged).
             trash_original_and_publish(staged / source.name, source, revision)
+        # Tell the user; this runs after the with-block, so the staging folder has been removed.
         progress(f'Replaced {source.name}. The original is in Trash.')
+        # Nothing more to do in this mode.
         return
 
+    # Package mode: write a new library package folder in a chosen folder.
     destination = Path(changes['destination'])
+    # The destination must be an existing folder given as an absolute path.
     if not destination.is_absolute() or not destination.is_dir():
+        # Refuse a missing or relative folder.
         raise ValueError('Choose an existing destination folder.')
+    # The package folder, named after the source file.
     output = destination / (source.stem + ' - library package')
+    # Show progress for writing into the destination.
     with job_progress.writing('Writing and checking the library package', source, destination, output.name):
+        # Write the package; the result holds quality and picture size, which the completion dialog shows.
         res = write(output)
+    # Say where the package was saved, so the run log and the app show it.
     progress(f'Saved tagged copy and sidecars: {output}')
+    # Show the completion dialog: the quality label and picture size on one line, then the path.
     confirm_completion('Library package saved', f'{res["quality"]} · {res["width"]} × {res["height"]}\n{output}',
                        output, log_path)
 
 
 # Route inspect, local edit or catalog lookup requests and keep diagnostics scoped to the job.
 def run_metadata_job(path, mode="--metadata", edits=None):
+    # Start the run log; the handler is closed in the finally block.
     log_path, handler = start_run_log()
     try:
+        # The first line of the log tells the user where it is kept.
         progress(f'Run log: {log_path}')
+        # The file as an absolute path (expanduser expands a leading ~).
         source = Path(path).expanduser().absolute()
+        # Only MKV, MP4, M4V, MOV and television recordings are accepted, and it must be an existing file.
         if source.suffix.lower() not in JOIN_INPUTS or not source.is_file():
+            # Refuse a file this editor does not handle; the message lists the accepted types.
             raise ValueError('Choose an existing MKV, MP4, M4V or MOV file, or a television recording (TS, M2TS, MTS).')
+        # A television recording may be inspected but never changed.
         if source.suffix.lower() in plain_copy.TELEVISION and mode != '--metadata-inspect':
+            # Refuse with the standard explanation.
             raise ValueError(TELEVISION_READ_ONLY)
+        # Progress line naming the file being read.
         progress(f'Reading metadata: {source.name}')
+        # The plain '--metadata' mode opens the interactive Tag and Package workflow.
         if mode == '--metadata':
+            # Interactive mode: the Tag and Package workflow runs with its metadata-only variant (no MP4-specific steps or previews).
             library_ui(source, log_path, metadata_only=True)
         else:
+            # Whether this file may be replaced in place (a plain, writable file with no extra links).
             replace_allowed = can_replace_source(source)
+            # Refuse early when an edit asks for replacement but the file cannot be replaced.
             if mode == '--metadata-edit' and edits.get('replaceOriginal') is True and not replace_allowed:
+                # Plain English: save a tagged copy instead.
                 raise ValueError('This file is not eligible for replacement. Save a tagged copy instead.')
+            # Resolve symbolic links now that the replacement check is done; strict=True fails if the path is missing.
             source = source.resolve(strict=True)
+            # MKV needs the MKVToolNix tools; other formats do not.
             matroska = matroska_package_tools() if source.suffix.lower() == '.mkv' else None
+            # Read the file's streams and format once, and reuse the result.
             movie = probe(source)
+            # Build the record from tags already in the file, handing library the already-read result instead of probing again.
             record = library.from_embedded(source, lambda _: movie, matroska[1] if matroska else None)
+            # Episodes also take show, season and episode from the file name.
             if record['type'] == 'episode':
+                # Fill in show, season and episode taken from the file name.
                 apply_filename_episode(record, library.episode_from_filename(source))
+            # Build the editor description the app shows.
             document = metadata_editor_document(source, movie, record)
+            # Replacement is offered only when allowed and the file is not read-only.
             document['replaceAllowed'] = replace_allowed and 'readOnlyReason' not in document
             # A television recording has no editable tracks, so there is nothing to read the state of.
+            # Track editing state is not built for read-only files.
             state = None if 'readOnlyReason' in document else track_editor_state(source, movie, document['tracks'])
+            # Inspect mode prints the document and changes nothing.
             if mode == '--metadata-inspect':
+                # MEEDYA_METADATA= followed by JSON is the line the app reads back; flush=True sends it at once.
                 print('MEEDYA_METADATA=' + json.dumps(document), flush=True)
             else:
+                # Save the edits (the app has already shown the document).
                 save_metadata_editor(source, record, document, edits, log_path, matroska, state)
+    # Any error is caught here so it is reported once, in the log and to the app.
     except Exception as error:
+        # Write the error and traceback to the run log and tell the app which step failed.
         report_failure('Looking up metadata or saving tags', error)
+        # A non-zero exit status tells the app the job failed.
         raise SystemExit(1)
     finally:
+        # Close the log file whether the job worked or failed.
         close_run_log(handler)
 
 
 # The chapter editor's commands (docs/plans/chapter-editor-and-release-items.md, packages C1 to C5): JSON in, one
 # MEEDYA_CHAPTERS= line out. A failure is a plain message on standard error and exit status 1.
 def chapter_tools():
+    # The two FFmpeg tools every chapter command needs.
     tools = {'ffprobe': tool('ffprobe'), 'ffmpeg': tool('ffmpeg')}
+    # MKVToolNix tools are optional; mkv_tool_path gives None when one is missing.
     for name in ('mkvextract', 'mkvpropedit', 'mkvmerge'):
+        # Record each one, even when None.
         tools[name] = mkv_tool_path(name)
+    # Hand the tools mapping to the caller.
     return tools
 
 
+# Answer the app's --check-language question for one typed language tag. Input: the tag as text (or anything else, which counts as empty). Output: a dict for the app, with 'valid' and either the details or a 'reason'. No side effects (D-123).
 def check_language_tag(tag):
     """The answer to --check-language for one typed tag (D-123): valid or not, the stored form, the tag in words, the
     old three-letter codes, and the plain reason when it is not valid."""
+    # Imported here so the language data loads only when asked.
     import language_tags
+    # Strip spaces and lower-case text; anything that is not text becomes an empty string.
     code = tag.strip().lower() if isinstance(tag, str) else ''
+    # A plain three-letter ISO 639-2 code is accepted as it stands.
     if re.fullmatch(r'[a-z]{3}', code) and language_tags.is_iso_639_2(code):
         # A stored three-letter code (MP4 always holds one; older MKVs do) is accepted, exactly as the saver
         # (editor_language) accepts it (D-123 point 5, D-211). It is shown with the name of its language.
         known = language_tags.tag_from_code(code)
+        # The matching full tag read from the code ('eng' gives 'en'), or 'und'.
         named = language_tags.parts(known) if known != 'und' else None
+        # The answer for a code: valid, the tag as stored, its name in words, and the legacy codes (script, region and variants are empty).
         return {'valid': True, 'tag': code, 'name': named['name'] if named else 'Undetermined',
                 'legacyCode': language_tags.legacy_code(known if named else 'und'),
                 'mp4Code': language_tags.to_terminologic(code), 'script': '', 'region': '', 'variants': []}
+    # A problem text, or None when the tag is valid.
     reason = language_tags.problem(tag)
+    # The tag is invalid.
     if reason:
+        # ...answer 'not valid' with the reason.
         return {'valid': False, 'reason': reason}
+    # Break the tag into its parts (language, script, region, variants).
     parts = language_tags.parts(tag)
+    # A valid tag: its stored form, name, the legacy three-letter code (what MKVToolNix writes) and the code for the MP4 language field.
     return {'valid': True, 'tag': parts['tag'], 'name': parts['name'], 'legacyCode': language_tags.legacy_code(tag),
             'mp4Code': language_tags.legacy_code(tag, 'terminologic'),
             'script': (parts['script'] or {}).get('subtag', ''), 'region': (parts['region'] or {}).get('subtag', ''),
             'variants': [item['subtag'] for item in parts['variants']]}
 
 
+# Handle one chapter-related command from the app, printing one MEEDYA_CHAPTERS= line of JSON for it to read.
 def run_chapter_command(mode, argument):
     if mode == '--language-tags':   # no tools needed: the app asks once per run for the picker's lists
+        # Imported here so the language data loads only when asked.
         import language_tags
+        # Print the lists for the language picker; ensure_ascii=False keeps names readable.
         print('MEEDYA_CHAPTERS=' + json.dumps(language_tags.lists(), ensure_ascii=False), flush=True)
+        # Nothing else to run for this command.
         return
+    # Check one typed language tag, with no other tools needed.
     if mode == '--check-language':
+        # Print the answer as JSON on the line the app reads.
         print('MEEDYA_CHAPTERS=' + json.dumps(check_language_tag(argument), ensure_ascii=False), flush=True)
+        # Nothing else to run for this command.
         return
+    # All other commands need the tools; look them up once.
     tools = chapter_tools()
+    # Save edited chapters back to the file.
     if mode == '--save-chapters':
+        # The argument is a JSON text describing the job.
         job = json.loads(argument)
+        # A JSON array or text would be valid JSON but is not a job.
         if not isinstance(job, dict):
+            # Refuse a job that is not a JSON object.
             raise ValueError('The chapter job is not in the expected form.')
+        # Write the chapters into the file (a replacement, so save_chapters checks the caller's approval).
         result = save_chapters(job, tools)
+    # Reading chapters from a file.
     elif mode == '--read-chapters':
+        # An MKV needs mkvextract to read chapters.
         if tools['mkvextract'] is None and Path(argument).suffix.lower() in chapter_files.MATROSKA:
+            # Matroska chapters can only be read with mkvextract, so refuse when it is missing.
             raise ValueError('MKVToolNix is needed to read the chapters of an MKV file.')
+        # Read the chapters and keep the result to print below.
         result = chapter_files.inspect_job(argument, tools)
+    # All other chapter commands take a JSON job.
     else:
+        # The argument is a JSON text describing the job.
         job = json.loads(argument)
+        # A JSON array or text would be valid JSON but is not a job.
         if not isinstance(job, dict):
+            # Refuse a job that is not a JSON object.
             raise ValueError('The chapter job is not in the expected form.')
         job['tools'] = tools   # never the caller's: the worker runs only the tools it found itself
+        # Each chapter command mapped to the function that runs it; a lambda delays the call until the chosen command is looked up and called.
         runners = {'--check-chapters': lambda: chapter_files.check_job(job, tools),
                    '--chapter-picture': lambda: chapter_files.picture_job(job, tools),
                    '--chapter-bars': lambda: chapter_files.bars_job(job),
                    '--import-chapters': lambda: chapter_files.import_job(job),
                    '--export-chapters': lambda: chapter_files.export_job(job),
                    '--modify-chapters': lambda: chapter_files.modify_job(job)}
+        # Run the chosen command and keep its result.
         result = runners[mode]()
+    # Print the JSON result on the one line the app reads.
     print('MEEDYA_CHAPTERS=' + json.dumps(result), flush=True)
 
 
+# The chapter commands the app may send; dispatch() uses this list to choose run_chapter_command.
 CHAPTER_COMMANDS = ('--read-chapters', '--check-chapters', '--import-chapters', '--export-chapters',
                     '--modify-chapters', '--save-chapters', '--language-tags', '--check-language', '--chapter-picture',
                     '--chapter-bars')
@@ -25459,130 +25707,229 @@ CHAPTER_COMMANDS = ('--read-chapters', '--check-chapters', '--import-chapters', 
 # Replace a file with a copy that has the edited chapters (plan section 6.4). The person has agreed to the original
 # going to the Trash (job['replaceOriginal']); the original is never written to, only replaced after every check.
 def save_chapters(job, tools):
+    # The file whose chapters are edited, as an absolute path.
     source = Path(job['source']).expanduser().absolute()
+    # Only when the caller sends replaceOriginal as exactly true, because saving replaces the file.
     if job.get('replaceOriginal') is not True:
+        # Refuse: replacing the file needs the person's approval first, which the app sends as replaceOriginal.
         raise ValueError('Saving chapters replaces the file. Ask the person first, then send replaceOriginal.')
+    # Only editable chapter formats, and an existing file.
     if source.suffix.lower() not in chapter_files.EDITABLE or not source.is_file():
+        # Refuse a missing file or a file type that has no chapter writer.
         raise ValueError('Choose an existing MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC or Ogg file.')
+    # The file must be one that can be replaced safely.
     if not can_replace_source(source):
+        # Refuse: a link, a file with several names (hard links) or a read-only file cannot be replaced safely.
         raise ValueError('This file is not eligible for replacement (it is a link, has several names, or is read-only).')
+    # The file identity the editor saw when it opened the file.
     revision = tuple(job.get('revision') or ())
+    # The file's identity must still equal the one the editor saw when it opened the file.
     if file_revision(source) != revision:
+        # Refuse: the file changed while it was open.
         raise ValueError('The file changed while it was open in the editor. Close the editor and open the file again.')
+    # Use the absolute path from here on.
     job['source'] = str(source)
+    # Check the job and build the chapter document to write; it returns the document, the file's facts and the file family (kind).
     document, info, kind = chapter_save.prepare(job, tools)
+    # Remove old, abandoned staging folders for chapters.
     job_control.sweep_staging('.meedya-chapters-', source.parent)
+    # Remove leftover working files in the folder.
     leftovers.tidy(source.parent, progress)
+    # Show progress for the write; staging folder beside the source.
     with job_progress.writing('Writing and checking the new chapters', source, source.parent, '.meedya-chapters-', 1), \
             job_control.staging('.meedya-chapters-', source.parent) as folder:
+        # Write the new chapters into a staged copy and check it.
         staged = chapter_save.stage(source, Path(folder), document, kind, tools, progress)
+        # Copy file attributes (dates, permissions and so on) of the original to the copy.
         library.copy_file_attributes(source, staged)
+        # No stop request may arrive between trashing the original and publishing the copy.
         with job_control.unstoppable():
+            # Move the original to the Trash and publish the staged file at its path.
             trash_original_and_publish(staged, source, revision)
+            # Record that the publication is done so a later stop cannot undo it.
             job_control.commit()
+    # Tell the user the chapters were saved and where the original went.
     progress(f'Saved the chapters of {source.name}. The original is in the Trash.')
+    # Return the saved path and the new file identity, which the editor needs for further edits.
     return {'saved': str(source), 'revision': chapter_save.revision(source)}
 
 
 # Read worker settings from standard input and route the requested operation.
 def dispatch():
+    # These module-level names are rebound below, so global is needed.
     global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN
+    # Settings sent by the app (none unless --settings-input is given).
     settings = {}
+    # The app may pass settings as JSON on standard input.
     if sys.argv[1:2] == ['--settings-input']:
+        # Remove that flag so the rest of the arguments are plain.
         del sys.argv[1]
+        # Parse the whole of standard input as one JSON object.
         settings = json.load(sys.stdin)
+        # TheTVDB key and PIN (the catalogue login values), stripped of spaces.
         tvdb_credentials = (settings['key'].strip(), settings['pin'].strip())
+        # TMDB credential, empty if none.
         tmdb_credential = settings.get('tmdb', '').strip()
+        # Folder with the IMDb data files, empty if none.
         imdb_directory = settings.get('imdbDirectory', '').strip()
+        # A token that identifies this run, or None.
         RUN_TOKEN = str(settings.get('runToken') or '') or None
         # The app sends these as JSON text, like the metadata edits.
         def structured(value):
             try:
+                # The value may already be parsed, or be JSON text.
                 value = json.loads(value) if isinstance(value, str) else value
+            # The text was not valid JSON.
             except ValueError:
+                # Treat bad JSON as no value, so the caller ignores it.
                 return None
+            # Only an object counts; anything else is None.
             return value if isinstance(value, dict) else None
+        # Apply the catalogue settings the app sent (parse_settings validates them).
         catalog_settings.update(catalog_lookup.parse_settings(structured(settings.get('catalogs'))))
+        # Record whether every catalogue lookup is to be skipped.
         catalog_skip_all_set(structured(settings.get('catalogs')))
     # What the app showed about the file the Advanced workflow is opened on.
     if len(sys.argv) == 2 and not sys.argv[1].startswith('--') and settings.get('auroShown'):
+        # The app tells the worker which Auro-3D tracks it showed the user.
         shown = json.loads(settings['auroShown'])
+        # Record which Auro-3D tracks the app showed for this file (detected, not checked, not examined) for the job to use.
         note_shown_auro(sys.argv[1], shown.get('detected'), shown.get('unchecked'), shown.get('unexamined'))
+    # True when the first argument is --batch.
     batch = sys.argv[1:2] == ['--batch']
+    # Batch mode: the flag is consumed.
     if batch:
+        # Take the flag off the argument list so later checks see only the job's own arguments.
         del sys.argv[1]
+    # These commands may be stopped by the user, so stop handling (job_control) is switched on first.
     if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
                          ['--metadata-edit']):
+        # Commands that may be stopped by the app turn on stop handling.
         job_control.enable()
+    # --job: run a native job (a remux or similar) described by the JSON argument.
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
+        # Run the job; it is the second argument, as JSON text.
         run_native_job(json.loads(sys.argv[2]), batch=batch)
+    # --leftovers: list working files that earlier runs left behind.
     elif sys.argv[1:] == ['--leftovers']:
+        # Report any leftover working files from earlier runs.
         leftovers.at_start(progress)
+    # --leftover-trash: move one named leftover item to the Trash.
     elif len(sys.argv) == 3 and sys.argv[1] == '--leftover-trash':
+        # Move one leftover item to the Trash.
         item = leftovers.move_to_trash(sys.argv[2], trash_path)
+        # Tell the user which leftover item was moved to the Trash.
         progress(f'Moved to the Trash: {leftovers.words(item)}.')
+    # --setup-tools: install or check the tools the worker needs.
     elif sys.argv[1:] == ['--setup-tools']:
+        # Install or check FFmpeg; False means the user cancelled.
         if not check_dependencies():
+            # The user cancelled the FFmpeg setup.
             progress('FFmpeg setup was cancelled.')
+            # A non-zero exit status tells the app setup did not finish.
             raise SystemExit(1)
+        # Say which FFmpeg build is in use.
         report_ffmpeg_choice()
+        # Set up MKVToolNix and MediaInfo, one at a time.
         for name, setup in (('MKVToolNix', setup_mkvtoolnix), ('MediaInfo', setup_mediainfo)):
             try:
+                # Run this tool's installer.
                 setup()
+            # A failure of one tool must not stop the other.
             except (OSError, RuntimeError) as error:
+                # Say which tool failed and why, then go on to the next tool.
                 progress(f'{name} setup did not complete: {error}')
+    # --properties: read and report a file's properties.
     elif len(sys.argv) == 3 and sys.argv[1] == '--properties':
+        # Show the properties of one file (the Properties tab).
         run_properties(sys.argv[2])
+    # --metadata, --metadata-inspect and --metadata-edit: the Metadata tab's commands.
     elif len(sys.argv) == 3 and sys.argv[1] in {'--metadata', '--metadata-inspect', '--metadata-edit'}:
+        # Edit commands carry a JSON document in the settings.
         edits = json.loads(settings['metadataEdits']) if sys.argv[1] == '--metadata-edit' else None
+        # Run the metadata job with the mode, and the edits for --metadata-edit.
         run_metadata_job(sys.argv[2], sys.argv[1], edits)
+    # Chapter commands (the CHAPTER_COMMANDS list).
     elif len(sys.argv) == 3 and sys.argv[1] in CHAPTER_COMMANDS:
         try:
+            # Run it; its result is printed as one MEEDYA_CHAPTERS= line by run_chapter_command.
             run_chapter_command(sys.argv[1], sys.argv[2])
+        # Any ordinary error becomes a short message on standard error instead of a traceback, because the app shows that text to the user.
         except (ValueError, RuntimeError, OSError, LookupError, TypeError, ArithmeticError, AttributeError,
                 UnicodeError) as error:
             # One plain line: a line break in the text (a chapter name can hold one) must not forge a reply line.
             text = ' '.join(''.join(c if c.isprintable() else ' ' for c in str(error)).split())
+            # Print the message cut to 2000 characters, or a plain fallback sentence when it is empty; standard error is where the app looks.
             print(f'Chapters: {text[:2000]}' if text else 'Chapters: the request could not be read.',
                   file=sys.stderr, flush=True)
+            # Exit with failure so the app knows the command did not work.
             raise SystemExit(1)
+    # --join: join clips described by the JSON argument (run_join_job).
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
+        # Run the join; its result is not needed here.
         run_join_job(json.loads(sys.argv[2]))
+    # --join-check: report whether the clips could be joined, without writing media.
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
+        # Run the check.
         run_join_check(json.loads(sys.argv[2]))
+    # --auro-tracks: list the tracks the user may mark as Auro-3D.
     elif len(sys.argv) == 3 and sys.argv[1] == '--auro-tracks':
+        # Print the list as JSON; listed_in_time reads the file with a time limit.
         print(json.dumps(auro_track_list(listed_in_time(sys.argv[2]))))
+    # --auro-detect: examine the sound to find Auro-3D tracks.
     elif len(sys.argv) == 3 and sys.argv[1] == '--auro-detect':
+        # Print the result as JSON.
         print(json.dumps(auro_detection_list(Path(sys.argv[2]))))
+    # --inspect and --queue-inspect: report what a file can do before it is queued.
     elif len(sys.argv) == 3 and sys.argv[1] in ('--inspect', '--queue-inspect'):
+        # Build the full report with a time limit on reading the file.
         info = queue_inspection(listed_in_time(sys.argv[2]), sys.argv[2])
+        # --queue-inspect prints everything; --inspect prints only the capabilities part.
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
     else:
+        # No known command: start the interactive remux (main), with the file path if one was given.
         main(sys.argv[1] if len(sys.argv) > 1 else None)
 
 
 
+# Run only when the file is started as a program, not when another module imports it.
 if __name__ == '__main__':
     try:
         try:
+            # Choose and run the command from the arguments.
             dispatch()
         finally:
+            # NOTE: stop handling is switched on in dispatch() for --metadata-edit as well, but this finish() call is not made for it; reason not recorded.
             if sys.argv[1:2] in (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters']):
+                # End stop handling so a late stop request cannot kill the worker after it has reported its result.
                 job_control.finish()
+    # A user stop: Cancelled is not an Exception, so it is caught on its own.
     except job_control.Cancelled:
+        # Tell the user, without a traceback.
         print('Stopped at your request. Nothing was saved.', flush=True)
+        # Exit with the agreed status for a stopped worker (130).
         raise SystemExit(job_control.STOPPED)
+    # Any other failure that dispatch() did not handle.
     except Exception as error:
+        # True for commands that only read a file.
         reading = sys.argv[1:2] in (['--inspect'], ['--queue-inspect'], ['--auro-tracks'], ['--auro-detect'])
+        # The step name for the failure report.
         operation = 'Inspecting the input file' if reading else 'Starting the worker'
         try:
+            # Try to open a run log so the failure is recorded.
             log_path, handler = start_run_log()
+        # If even the log cannot be opened (a disk problem, say)...
         except OSError:
+            # ...report the failure without one.
             report_failure(operation, error)
         else:
             try:
+                # Tell the app where the log is.
                 print(f'Run log: {log_path}', file=sys.stderr, flush=True)
+                # Write the error and traceback to the log and report the failing step.
                 report_failure(operation, error)
             finally:
+                # Close the log whatever happened.
                 close_run_log(handler)
+        # Exit with failure status after the failure has been reported.
         raise SystemExit(1)
