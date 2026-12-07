@@ -20000,201 +20000,388 @@ def avcc_units(data):
 
 
 # The units listed in HEVC setup data (hvcC), as (type, bytes) in the order stored.
+# Input: the raw hvcC record (the HEVC decoder configuration box payload of an MP4/MOV track, ISO 14496-15).
+# Layout used here: byte 0 is configurationVersion (must be 1), byte 22 is numOfArrays, and from byte 23 each array is
+# one NAL-unit type byte, a 2-byte unit count, then each unit as a 2-byte length plus its bytes.
+# Output: a list of (nal_type, bytes) in stored order. Returns [] when the record is too short or not version 1, so the
+# caller treats it as "no setup data". Raises ValueError (plain wording) if a length runs past the end of the data.
+# No side effects. The AVC counterpart is avcc_units.
 def hvcc_units(data):
+    # A valid hvcC has a 22-byte fixed header plus the array count byte (23 bytes); version 1 is the only layout defined.
+    # Anything else is not parsed, because guessing at offsets would mis-read setup data.
     if len(data) < 23 or data[0] != 1:
+        # Not a usable hvcC: report no units rather than raising, so a clip without HEVC setup data is simply "empty".
         return []
+    # units collects the result; position starts at 23, the first byte after the fixed header and numOfArrays.
     units, position = [], 23
+    # data[22] is numOfArrays: how many groups of same-type units follow (for example VPS, SPS, PPS, SEI).
     for _ in range(data[22]):
+        # An array header needs 3 bytes (type + 2-byte count); a shorter tail means the record is truncated.
         if position + 3 > len(data):
+            # Truncated record: refuse with a plain message instead of returning half the units.
             raise ValueError('The video setup data could not be read.')
+        # Low 6 bits of the first byte are the NAL unit type (32 VPS, 33 SPS, 34 PPS, 39 prefix SEI); the top bits are the
+        # array_completeness flag and a reserved bit, so they are masked away with 0x3f.
         kind = data[position] & 0x3f
+        # Big-endian 16-bit count of units in this array.
         count = int.from_bytes(data[position + 1:position + 3], 'big')
+        # Step past the 3-byte array header to the first unit.
         position += 3
+        # The loop variable is unused; this just repeats once per unit in the array.
         for _ in range(count):
+            # Big-endian 16-bit byte length of this unit (hvcC stores units without start codes).
             size = int.from_bytes(data[position:position + 2], 'big')
+            # Step past the 2-byte length field to the unit's first byte.
             position += 2
+            # A unit that would run beyond the end of the data means the record is damaged.
             if position + size > len(data):
+                # Damaged record: stop with the plain message rather than keeping a clipped unit.
                 raise ValueError('The video setup data could not be read.')
+            # Keep (type, copy of bytes); bytes() makes an immutable copy so it does not depend on the source buffer.
             units.append((kind, bytes(data[position:position + size])))
+            # Move to the next unit's length field.
             position += size
+    # Every array has been read; hand back the units in stored order.
     return units
 
 
 # Every SEI unit in the keyframes, counted by content.
+# Read every SEI unit (type 39) out of the video keyframes of a copied clip and count identical ones.
+# Input: file path and the stream index of the video. Output: a Counter mapping unit bytes to how often it occurs.
+# Raises the error built by command_failure when FFmpeg fails. Runs FFmpeg once (reads only, no files written).
+# Why: SEI messages (extra picture data such as HDR or timing info) may be stored in the hvcC and in the keyframes; the
+# verifier compares them as a multiset because their order or repetition is not guaranteed to be the same.
 def keyframe_sei(path, video_index):
+    # Build the FFmpeg command that outputs only the SEI units of keyframes (the filter_units bitstream filter keeps
+    # just the listed unit types) as raw Annex B data on standard output.
     command = keyframe_command(path, video_index, f'filter_units=pass_types={HEVC_SEI_UNIT}',
                                ('-f', 'rawvideo', '-'))
+    # Run it and capture both streams as bytes; capture_output=True keeps the raw video data off the terminal.
     result = subprocess.run(command, capture_output=True)
+    # A non-zero exit code means FFmpeg failed.
     if result.returncode:
+        # Turn the failure into the project's readable error; errors='replace' avoids a crash on odd bytes in the message.
         raise command_failure(command[0], result.returncode, result.stderr.decode(errors='replace'))
     # The filter hands units on between start codes. A unit never ends in a zero byte.
     return Counter(unit.rstrip(b'\0') for unit in re.split(b'\0\0\x01', result.stdout)[1:])
 
 
 # Confirm that a copy differs from its source only by setup data added to video keyframes.
+# Prove that a copy made by add_inband_setup differs from its source only by setup data (VPS/SPS/PPS, or SPS/PPS for
+# H.264) added to the video keyframes: the same tracks, packet times and flags, the same non-keyframe content, the same
+# keyframe pictures, every keyframe now complete, and nothing added that the source did not hold.
+# Inputs: before and after file paths, the source video stream index, and the codec name. Output: None.
+# Raises ValueError with a plain message on the first difference. Reads both files with FFmpeg and ffprobe only.
+# Why: copying with in-band setup must not alter the picture or the timing, so any difference means the copy is unsafe.
 def verify_inband_setup(before, after, video_index, codec='hevc'):
     # The copy is Matroska, which keeps times to the millisecond.
     tolerance = Fraction(1, 1000)
+    # Read the per-packet facts (time, size, flags, hash) of every track in both files, keyed by track index.
     old, new = read_clip_packets(before), read_clip_packets(after)
+    # Position of the video among the tracks in the sorted order, or None when the source does not hold that index.
     video = sorted(old).index(video_index) if video_index in old else None
+    # A missing video or a different number of tracks means the copy changed the track layout.
     if video is None or len(old) != len(new):
+        # Refuse with a plain message: this is not just added setup data.
         raise ValueError('Adding setup data changed the tracks.')
+    # Pair the tracks in order; the copy may renumber them, but their order is kept.
     for source_index, written_index in zip(sorted(old), sorted(new)):
+        # wanted = the source packets, written = the copy's packets for the matching track.
         wanted, written = old[source_index], new[written_index]
+        # A different packet count means packets were added, dropped or merged.
         if len(wanted) != len(written):
+            # Refuse; track numbers are shown to people starting at 1.
             raise ValueError(f'Adding setup data changed the number of packets in track {source_index + 1}.')
+        # Compare each pair of packets in order.
         for first, second in zip(wanted, written):
+            # A packet differs if its time or duration moved by more than 1 ms (the Matroska timestamp unit) or if its keyframe,
+            # skip (audio start-up samples) or padding (end padding samples) flags differ.
             if (abs(first['pts'] - second['pts']) > tolerance
                     or abs(first['duration'] - second['duration']) > tolerance
                     or any(first[key] != second[key] for key in ('key', 'skip', 'padding'))):
+                # Refuse: timing or flags changed, which could shift sync or break gapless playback.
                 raise ValueError(f'Adding setup data changed packet timing or flags in track {source_index + 1}.')
+            # Content must match byte for byte (by hash) except for the video's keyframes, which are meant to gain setup data.
             if not (source_index == video_index and first['key']) and first['hash'] != second['hash']:
+                # Refuse: a packet other than a video keyframe changed.
                 raise ValueError(f'Adding setup data changed packet content in track {source_index + 1}.')
+    # The copy's index for the video track.
     written_video = sorted(new)[video]
+    # H.264 has its own unit types, so it uses its own verifier.
     if codec == 'h264':
+        # Run the H.264 checks (same ideas, SPS/PPS instead of VPS/SPS/PPS).
         verify_h264_inband_setup(before, after, video_index, written_video, new)
+        # Done: the H.264 verifier covers everything else, so skip the HEVC checks below.
         return
+    # Parse the units stored in the source's hvcC so the checks know what setup data it holds.
     stored = hvcc_units(video_extradata(before, video_index))
+    # sei = the multiset of SEI units stored in the hvcC; empty when the source has none.
     sei = Counter(unit for kind, unit in stored if kind == HEVC_SEI_UNIT)
+    # Build the list of unit types to strip before comparing pictures: VPS/SPS/PPS, plus SEI only when the setup data holds
+    # SEI (then the copy's keyframes may gain it too). str() and '|' make the filter argument "32|33|34|39".
     removed = '|'.join(map(str, (*HEVC_SETUP_UNITS, *((HEVC_SEI_UNIT,) if sei else ()))))
+    # Bitstream filter option that removes those unit types.
     strip = f'filter_units=remove_types={removed}'
+    # With setup units removed from both, every keyframe picture must hash the same; otherwise the picture data changed.
     if keyframe_hashes(before, video_index, strip) != keyframe_hashes(after, written_video, strip):
+        # Refuse: the copy altered an actual keyframe picture.
         raise ValueError('Adding setup data changed a keyframe picture.')
+    # Only when the setup data holds SEI messages do the SEI checks apply.
     if sei:
         # The stored SEI messages are inserted with the setup data. Each keyframe's own must remain, and
         # nothing may appear that the setup data does not hold.
+        # Count the SEI units in the source's keyframes and the copy's keyframes.
         had, has = keyframe_sei(before, video_index), keyframe_sei(after, written_video)
+        # Fail if the copy lost a keyframe's own SEI (had - has is non-empty) or has a kind of SEI that neither the source
+        # keyframes nor the stored setup data hold (the set difference minus the stored set).
         if had - has or set(has - had) - set(sei):
+            # Refuse: a keyframe message was lost or invented.
             raise ValueError('Adding setup data lost or added a keyframe message.')
+        # Tell the user how the SEI comparison was done; progress() writes a status line.
         progress('Keyframe SEI messages were compared as a count of each message.')
+    # Count keyframes in the copy and how many carry each kind of setup data.
     coverage = setup_coverage(after, written_video)
+    # Every keyframe must now hold the full setup data, and the keyframe count must equal the number flagged as key in the
+    # copy's packet list (sum of booleans counts the True values).
     if not setup_is_complete(coverage) or coverage['keyframes'] != sum(p['key'] for p in new[written_video]):
+        # Refuse: some keyframe has no setup data, which would defeat the purpose of the copy.
         raise ValueError('Some keyframes still lack their setup data.')
+    # Filter that keeps only VPS/SPS/PPS units, to look at what setup data each keyframe now holds.
     passed = 'filter_units=pass_types=' + '|'.join(map(str, HEVC_SETUP_UNITS))
+    # allowed = the set of hashes of setup data the source's own keyframes carried.
     allowed = set(keyframe_hashes(before, video_index, passed))
+    # Rebuild the setup block that the stored hvcC would produce: each setup unit preceded by the 4-byte Annex B start code
+    # 00 00 00 01, joined together, which is what the copy inserts into a keyframe.
     packet = b''.join(b'\0\0\0\x01' + unit for kind, unit in stored if kind in HEVC_SETUP_UNITS)
+    # Also allow that rebuilt block, by its SHA-256 hash.
     allowed.add(hashlib.sha256(packet).hexdigest())
+    # Every setup block found in the copy's keyframes must be one of the allowed ones (subset test).
     if not set(keyframe_hashes(after, written_video, passed)) <= allowed:
+        # Refuse: setup data appeared that the source does not hold.
         raise ValueError('Setup data that the source does not hold was added to a keyframe.')
 
 
 # The H.264 end of verify_inband_setup: the pictures are the same once setup units are taken out, every keyframe now has
 # its setup data, and the only setup units added are the ones the source's own setup data (or its keyframes) holds.
+# Fail if the copy's keyframes differ from the source's in anything but H.264 setup units (SPS type 7, PPS type 8).
+# Inputs: before/after paths, the source video index, the copy's video index and the copy's packet map. Output: None.
+# Raises ValueError with plain wording. Reads the files with FFmpeg only.
 def verify_h264_inband_setup(before, after, video_index, written_video, new):
+    # With SPS and PPS removed from both, every keyframe picture must hash the same.
     if keyframe_hashes(before, video_index, H264_SETUP_REMOVAL) != keyframe_hashes(after, written_video,
                                                                                    H264_SETUP_REMOVAL):
+        # Refuse: a picture changed.
         raise ValueError('Adding setup data changed a keyframe picture.')
+    # Count keyframes and how many carry SPS and PPS in the copy.
     coverage = h264_setup_coverage(after, written_video)
+    # Every keyframe must be complete and the keyframe count must match the packet flags.
     if not h264_setup_is_complete(coverage) or coverage['keyframes'] != sum(p['key'] for p in new[written_video]):
+        # Refuse: a keyframe still lacks setup data.
         raise ValueError('Some keyframes still lack their setup data.')
+    # Filter that keeps only the H.264 setup units (SPS and PPS).
     passed = 'filter_units=pass_types=' + '|'.join(map(str, H264_SETUP_UNITS))
+    # allowed = hashes of the setup data the source's own keyframes carried.
     allowed = set(keyframe_hashes(before, video_index, passed))
+    # Rebuild the block the source's avcC would give: each unit with the 4-byte Annex B start code in front.
     packet = b''.join(b'\0\0\0\x01' + unit for kind, unit in avcc_units(video_extradata(before, video_index)))
+    # Also allow that block by its SHA-256 hash.
     allowed.add(hashlib.sha256(packet).hexdigest())
+    # Every setup block in the copy's keyframes must be an allowed one.
     if not set(keyframe_hashes(after, written_video, passed)) <= allowed:
+        # Refuse: setup data not held by the source was added.
         raise ValueError('Setup data that the source does not hold was added to a keyframe.')
 
 
 # Copy a part into MKV with its setup data inside every keyframe, and prove that nothing else changed.
+# Copy one part to a new MKV in `folder`, adding the setup data to every video keyframe, then verify the copy.
+# Inputs: the part's path, a folder that must not exist yet, the video stream index. Output: path of the new MKV.
+# Raises ValueError (from verify_inband_setup) or the error run() raises when FFmpeg fails. Creates the folder and file.
+# Why: MKVToolNix appends clips by packets and would otherwise write one clip's setup data into another (see
+# stage_for_append).
 def add_inband_setup(before, folder, video_index):
+    # Probe the part for its streams.
     movie = probe(before)
+    # Stream indexes of all video tracks; the bitstream filter is addressed by video-track order, not file index.
     videos = [track['index'] for track in movie['streams'] if track['codec_type'] == 'video']
+    # Codec name (hevc or h264) of the chosen video track; used to pick the matching mp4toannexb filter.
     codec = next(track['codec_name'] for track in movie['streams'] if track['index'] == video_index)
+    # Create the output folder; fails if it already exists, so nothing is overwritten.
     folder.mkdir()
+    # Output file name: the part's name with an .mkv suffix.
     after = folder / f'{before.stem}.mkv'
     # The part's own times are kept. Otherwise FFmpeg moves it so that sound kept before a cut starts at zero.
     run(tool('ffmpeg'), '-nostdin', '-v', 'error', '-n', '-copyts', '-i', str(before), '-map', '0', '-c', 'copy',
         f'-bsf:v:{videos.index(video_index)}', f'{codec}_mp4toannexb', *stale_statistic_options(movie['streams']),
+        # The filter converts the stored length-prefixed format to Annex B, which carries setup data in every keyframe.
+        # -map 0 and -c copy keep all tracks without re-encoding; -n never overwrites; -nostdin stops FFmpeg reading the
+        # terminal; -v error keeps the log quiet; stale_statistic_options drops statistics that stop being true.
+        # -avoid_negative_ts disabled leaves times as they were.
         '-avoid_negative_ts', 'disabled', str(after))
+    # Prove the copy changed nothing but the setup data.
     verify_inband_setup(before, after, video_index, codec)
+    # Return the verified MKV path.
     return after
 
 
 # Prepare the parts that MKVToolNix would not append faithfully as they are. An MP4 or MOV clip whose sound
 # declares start-up samples is first copied to MKV by FFmpeg, which keeps that mark. HEVC keyframes without
 # their own setup data are given it, or MKVToolNix would write one clip's setup data into another's.
+# Make a staged copy of each clip that needs one before MKVToolNix appends them, and describe it.
+# Inputs: sources (original paths), staged (current working paths, same order), movies (probe results), scratch folder,
+# release_cuts. Output: (parts, described), two lists in the same order, where a changed entry now points at the new MKV
+# and its probe result. Raises ValueError on a failed check and shows progress. Writes copies under scratch; the
+# sources are never altered. A clip that needs nothing is passed through unchanged.
+# Three reasons for a copy: setup data missing from HEVC/H.264 keyframes, audio that declares start-up samples (kept
+# only by FFmpeg), and MP4 text subtitles that MKV cannot hold as they are.
 def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
+    # Copies of the two lists that are changed in place as clips are replaced; the inputs stay untouched.
     parts, described = list(staged), list(movies)
+    # Walk the clips together with their number (0-based).
     for number, (source, part, movie) in enumerate(zip(sources, staged, movies)):
+        # The streams of this clip.
         tracks = movie['streams']
+        # The first motion video track (not a still-picture cover); every clip must have one or next() raises StopIteration.
         video = next(track for track in tracks if is_motion_video(track))
+        # Codec name of that video, or None if absent.
         codec = video.get('codec_name')
         # H.264 clips of different picture shapes keep each one's own setup data in the packets for the append, as
         # HEVC always does, or MKVToolNix would write one clip's setup data over another's (D-101).
+        # H.264 shape-join mode is on only for clips of different picture shapes (D-101); otherwise H.264 is left alone.
         if codec == 'h264' and SHAPE_JOIN:
+            # Count keyframes and the SPS/PPS each carries.
             coverage = h264_setup_coverage(part, video['index'])
+            # True when some keyframe lacks its setup data.
             needs_setup = not h264_setup_is_complete(coverage)
+            # True when no keyframe held any SPS or PPS, so the setup came wholly from this copy and may be taken out later.
             added_setup = needs_setup and not (coverage['sps'] or coverage['pps'])
         else:
+            # HEVC clips are measured the same way; any other codec gets None (no setup handling).
             coverage = setup_coverage(part, video['index']) if codec == 'hevc' else None
+            # Setup is needed only for a measured clip with at least one incomplete keyframe; bool(None) is False.
             needs_setup = bool(coverage) and not setup_is_complete(coverage)
             # Only setup data that no keyframe of the part carried may be taken out again after joining.
             added_setup = needs_setup and not (coverage['vps'] or coverage['sps'] or coverage['pps'])
+        # original is True when the working part is still the unchanged source and is an MP4/MOV/M4V file; those need FFmpeg
+        # to copy to MKV, while other sources are already Matroska-like.
         original = part == source and part.suffix.lower() in ORIGINAL_CLIP_TYPES
+        # skips will hold (track index, samples) for audio tracks that declare start-up samples.
         skips = []
+        # Only a source still in its original MP4/MOV form carries start-up marks that must be rescued.
         if original:
+            # Look at each track.
             for track in tracks:
+                # For audio, compute the declared start-up skip from the first packet or stream; the walrus assignment keeps it, and 0 counts as none.
                 if track['codec_type'] == 'audio' and (skip := declared_skip(track, first_packet(part, track))):
+                    # Remember it for the later check that the copy kept it.
                     skips.append((track['index'], skip))
+        # Indexes of MP4 text subtitle tracks (mov_text), which MKV cannot hold unchanged.
         texts = [track['index'] for track in tracks if track.get('codec_name') == 'mov_text']
+        # No setup, no skips and no MP4 text to convert: the part is fine as it is, so go on to the next clip.
         if not needs_setup and not skips and not (texts and original):
+            # Leave this clip unchanged.
             continue
+        # Check there is room in scratch for the copy before writing it.
         require_room(scratch, file_bytes(part), f'preparing section {number + 1} for MKVToolNix')
+        # Report progress for this copy; the size given is twice the part's size (one read plus one write).
         job_progress.step(('copy', number), f'Preparing section {number + 1} of {len(sources)} for MKVToolNix', 'write',
                           2 * file_bytes(part), watch=scratch)
         # Asked of the part's own packets, before any setup data is added to them.
         own_sei = bool(added_setup and codec == 'hevc' and sei_packet_count(part, video['index']))
+        # An MP4/MOV source is copied by FFmpeg to MKV.
         if original:
+            # A per-clip folder inside scratch.
             folder = scratch / f'stage-{number}'
+            # Create it; fails if it exists.
             folder.mkdir()
+            # Output file name: the source name with .mkv.
             output = folder / f'{source.stem}.mkv'
+            # -map options for every track so all are kept.
             mapping = [option for track in tracks for option in ('-map', f'0:{track["index"]}')]
+            # When setup is needed, convert the first video stream to Annex B so each keyframe carries its setup data (-bsf:v:0).
             filters = ['-bsf:v:0', f'{codec}_mp4toannexb'] if needs_setup else []
+            # Will hold the disposition options (default, forced and so on).
             flags = []
+            # Go through the tracks with their output position.
             for position, track in enumerate(tracks):
+                # Join the names of the dispositions that are on with '+' (FFmpeg's flag syntax).
                 value = '+'.join(key for key, on in track.get('disposition', {}).items() if on)
+                # Set it explicitly for each output stream; '0' clears all flags so none are guessed by the muxer.
                 flags.extend((f'-disposition:{position}', value or '0'))
             # Clips with chapters keep them. The check after the append expects each clip's chapters.
+            # Copy everything without re-encoding; text_conversion_options turns mov_text into SubRip; map_chapters 0 keeps the
+            # clip's chapters when it has any and -1 drops them when it has none.
             run(tool('ffmpeg'), '-nostdin', '-v', 'error', '-n', '-i', str(part), *mapping, '-c', 'copy',
                 *text_conversion_options(tracks), *filters,
                 '-map_chapters', '0' if movie.get('chapters') else '-1', *flags,
                 *stale_statistic_options(tracks), str(output))
+            # Map each source track index to its position in the output (the output is renumbered from 0).
             positions = {track['index']: position for position, track in enumerate(tracks)}
+            # Only when setup data was added is the stronger verifier used.
             if needs_setup:
+                # Prove that only setup data was added.
                 verify_inband_setup(part, output, video['index'], codec)
+                # Packet lists of the copy for the audio-skip check below.
                 after = read_clip_packets(output)
             else:
+                # Read the packets of the source part for comparison.
                 before = read_clip_packets(part)
+                # Read the packets of the copy.
                 after = read_clip_packets(output)
+                # Compare everything but the converted text tracks packet by packet; the text is checked separately.
                 verify_staged_packets({i: p for i, p in before.items() if i not in texts}, output, positions, after)
+                # Check each converted text track.
                 for index in texts:
+                    # Compare cue text between the source and the converted copy.
                     verify_converted_text(source.name, cues_in_section(part, index), output, positions[index])
+                # A different track count means a track was lost or added.
                 if len(after) != len(before):
+                    # Refuse with the clip's name.
                     raise ValueError(f'{source.name}: preparing the clip changed its tracks.')
+                # For each source track, compare the start-up (skip) and end-padding values of every packet.
                 for index, packets in before.items():
+                    # Text tracks have no audio priming.
                     if index in texts:
+                        # Skip them.
                         continue
+                    # Differences in priming or padding would break gapless audio, so compare the lists of pairs.
                     if [(p['skip'], p['padding']) for p in packets] != [
                             (p['skip'], p['padding']) for p in after[positions[index]]]:
+                        # Refuse: audio priming or padding changed.
                         raise ValueError(f'{source.name}: preparing the clip changed audio priming or end padding '
                                          f'in track {index + 1}.')
+            # Check the clip kept each start-up value found earlier.
             for index, skip in skips:
+                # The copy's first packet must carry the same skip as the source.
                 if not (kept := after.get(positions[index])) or kept[0]['skip'] != skip:
+                    # Refuse: the start-up setting was lost.
                     raise ValueError(f'{source.name}: preparing the clip lost the start-up setting of track '
                                      f'{index + 1}.')
         else:
+            # Other sources get setup data through add_inband_setup instead.
             output = add_inband_setup(part, scratch / f'setup-{number}', video['index'])
+        # Probe the staged copy with the join probe, which reads the facts the join compares.
         result = join_probe(output)
+        # The copy's tracks must still match the original ones by signature.
         if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
+            # Refuse: the copy changed the track parameters.
             raise ValueError(f'{source.name}: preparing the clip changed its track parameters.')
+        # Pair the original and the copy's tracks.
         for old, new in zip(tracks, result['streams']):
+            # Copy across the facts that probing the new file cannot rediscover.
             for key in ('slot', 'generated', *AURO_FACTS, 'source_lead', 'source_cut'):
+                # Only keys that exist in the original.
                 if key in old:
+                    # Carry the value over to the new track description.
                     new[key] = old[key]
+        # Chapters are not re-read from the copy; the original's list is kept.
         result['chapters'] = movie.get('chapters', [])
+        # Carry over the clip-level facts the join needs, listed in CARRIED_CLIP_FACTS.
         result.update({key: movie[key] for key in CARRIED_CLIP_FACTS if key in movie})
+        # Remember whether this copy added all the setup data, so it can be removed later.
         result['setup_added'] = added_setup
+        # Remember whether the added setup brought along SEI.
         result['own_sei'] = own_sei
+        # Replace the clip in both lists with its staged copy and description.
         parts[number], described[number] = output, result
         # The copy has just been checked against its part. A cut section is then needed again only by FFmpeg's own
         # append, so it goes where that append cannot be reached. A source is never released.
