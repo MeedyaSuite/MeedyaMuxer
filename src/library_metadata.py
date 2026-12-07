@@ -19,6 +19,8 @@
 # Imported first: job_control provides the "precious file" and staging helpers
 # used when a finished file is placed in the library.
 import job_control
+# check_steps: names each long checking step of a package and moves the bar through it (#405).
+import check_steps
 # errno gives the symbolic error numbers (ENOTSUP, EXDEV ...) used to decide when a hard link is not possible.
 import errno
 # base64 encodes poster pictures inside the Synology video-station sidecar.
@@ -4962,6 +4964,16 @@ def _matroska_edit_losses(source, target, movie, track_names, track_properties, 
                                      info_changes={'Title'} if retitled else (), check_blocks=False)
 
 
+# package(*arguments, update_progress=None, **named): the public entry; it runs _package below (same arguments, same result,
+# same errors) with the bar values of its named checks going to update_progress (0..1 over the whole package) and, with no
+# update_progress, to nowhere, so that a package made inside another job never moves that job's bar by mistake (#405).
+def package(*arguments, update_progress=None, **named):
+    # Send the checks' bar values to this package's own scale for as long as the package is being written.
+    with check_steps.scale(update_progress):
+        # Do the work; the result is the picture size the caller shows.
+        return _package(*arguments, update_progress=update_progress, **named)
+
+
 # package(source, output, record, probe, ...): build one library package folder: the tagged media file plus sidecars.
 # Stages everything in a private scratch folder next to output, verifies it, and only then moves it into place, so a failure or a
 # stop never leaves a half-made package. Steps: copy the source (a clone with cp -c), write the native tags (MKVToolNix for MKV,
@@ -4975,7 +4987,7 @@ def _matroska_edit_losses(source, target, movie, track_names, track_properties, 
 # (callable run on the result); media_only (return after the media file is placed, with no sidecars).
 # Returns the video size dict from dimensions(). Raises ValueError with a plain sentence for any refusal or failed verification,
 # RuntimeError for APAC audio. Side effects: writes files in the scratch folder and finally in output; runs cp and MKVToolNix.
-def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False):
+def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False):
     # Accept str or Path for both arguments.
     source, output = Path(source), Path(output)
     # Never write into a name that is taken, including a broken symlink (exists() is False for those, is_symlink() catches them).
@@ -5078,9 +5090,29 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
         staging.mkdir()
         # The media file keeps its original name inside the package.
         target = staging / source.name
+        # The size of the file the checks read, so each check learns how fast this Mac reads (#405).
+        media_bytes = source.stat().st_size
+        # The first tenth of the package's bar is the copy of the media file; the checks share the rest in the order the
+        # code reaches them. A Matroska package fingerprints the packets of both files; an MP4 or MOV package moves the
+        # index to the front and compares the boxes. Each name says what is being done.
+        steps = check_steps.Sequence(0.10, 1.0, [
+            ('writing the catalog tags into the copy', 1 if matroska else 2, None)]
+            + ([('fingerprinting every packet of the original', 4, media_bytes),
+                ('fingerprinting every packet of the tagged copy', 4, media_bytes)] if matroska else
+               ([('moving the index to the front and checking every sample', 4, media_bytes)] if faststart else [])
+               + [('comparing the file boxes with the original', 2, media_bytes)])
+            + [('comparing tracks, chapters, tags and pictures with the original', 1, None),
+               ('writing artwork, sidecars and the manifest', 1, None)]
+            + ([('making the trickplay preview', 5, media_bytes)] if preview else []))
+        # The copy is the first step of the package's bar (0 to 10 percent of it).
+        copying = check_steps.start('copying the media file into the package', 0.0, 0.10, media_bytes)
         # cp -c asks macOS for a copy-on-write clone (instant, no extra space on APFS) and falls back to a real copy where that is not possible. Progress is 90% to 91% of the whole job.
         copy_with_progress(['/bin/cp', '-c', str(source), str(target)], source, target,
-                           (lambda value: update_progress(0.90 + 0.01 * value)) if update_progress else None)
+                           lambda value: check_steps.units(value, 1.0))
+        # The copy is done.
+        check_steps.finish(copying)
+        # Writing the tags is the first of the checks' steps.
+        steps.next()
         # MKV branch: edit with MKVToolNix.
         if matroska:
             # write_matroska returns the (level, tag name) pairs it replaced and whether it changed the segment title.
@@ -5089,10 +5121,18 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
                 track_properties=property_selectors, edited_fields=edited_fields, resolution=resolution)
             # The third item of matroska_tools is a function that hashes every media packet of a file.
             packet_hashes = matroska_tools[2]
+            # Fingerprint the original's packets first, then the tagged copy's: they must be the same.
+            steps.next()
+            # The original's packet fingerprints.
+            original_packets = packet_hashes(source)
+            # The tagged copy's come next.
+            steps.next()
             # Header-only edits must leave every packet identical; any difference means the media data changed.
-            if packet_hashes(source) != packet_hashes(target):
+            if original_packets != packet_hashes(target):
                 # Plain sentence for the person.
                 raise ValueError('Media packet verification failed after Matroska tagging.')
+            # The comparison of tracks and chapters follows.
+            steps.next()
             # Names of anything the tagged copy no longer holds, ignoring what the job changed on purpose. (walrus := assigns and tests in one step.)
             if lost := _matroska_edit_losses(source, target, before, track_names, track_properties, replaced,
                                              retitled):
@@ -5120,9 +5160,16 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
             if faststart:
                 # faststart is the worker's fast-start step: it checks every sample and keeps the file as it is, with
                 # a note in the Run Log, when there is no room or the file cannot be rewritten (D-116).
-                faststart(target, (lambda value: update_progress(0.91 + 0.07 * value)) if update_progress else None)
+                # The fast-start step is the next of the checks; its own count of samples checked goes to it.
+                steps.next()
+                # Run the fast-start step.
+                faststart(target, lambda value: check_steps.units(value, 1.0))
+            # The box comparison is the next step (the fast-start step is skipped when there is none).
+            steps.next()
             # Prove every media data (mdat) box has the same bytes as in the source.
             verify_media_boxes(source, target)
+            # Then the comparison of tracks, tags and pictures.
+            steps.next()
             # Optional conversion callable applied to the staged file.
             if transform:
                 # Runs in place on the staged copy.
@@ -5240,12 +5287,16 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
             verify_cover_pictures(source, target, chosen_cover)
         # Caller only wants the media file, with no sidecars.
         if media_only:
+            # The checks are over.
+            steps.done()
             # Create the output folder (refuses if it appeared meanwhile).
             output.mkdir()
             # Move the media file in; rename is cheap because both are on the same drive.
             target.rename(output / target.name)
             # Report the video size.
             return resolution
+        # The sidecars are the next step.
+        steps.next()
         # The NFO is named after the media file, e.g. "Film.nfo".
         filename_nfo = target.stem + '.nfo'
         # Write the NFO bytes.
@@ -5281,6 +5332,10 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
             # Hidden file name; Plex reads it from the folder.
             (staging / '.plexmatch').write_text(matching, encoding='utf-8')
         # Optional trick-play (scrubbing preview) images, written to "<name>.trickplay" using the finished file's probe result.
+        # The trickplay preview is a step of its own when it is asked for.
+        if preview:
+            # Name it and give it its share of the bar.
+            steps.next()
         preview_info = preview(target, staging / (target.stem + '.trickplay'), after) if preview else None
         # The manifest records what the package holds so later tools can check it.
         manifest = {'schema_version': 1, 'media': target.name, 'metadata': record,
@@ -5303,6 +5358,8 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
         if subtitle_sidecars and Path(subtitle_sidecars).is_dir():
             # copytree copies the whole folder under its own name.
             shutil.copytree(subtitle_sidecars, staging / Path(subtitle_sidecars).name)
+        # Every check of the package is over; the bar stands at the end of its share.
+        steps.done()
         # Reserve the output directory without ever replacing existing files.
         # A request to stop waits while the finished folder is put in place. Inside: mkdir() without exist_ok fails when the
         # folder already exists, so nothing is replaced; then each finished item is moved in with a same-drive rename.

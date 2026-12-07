@@ -113,6 +113,8 @@ import flac_removal
 import inventory
 # job_progress: one percentage that never goes back, plus the current step in words.
 import job_progress
+# check_steps: names each long checking step, moves the bar through it and logs its start and end (#405).
+import check_steps
 # leftovers: finds and clears working folders left behind by a job that could not clean up.
 import leftovers
 # join_space: works out the drive space a join needs and releases staging files once their checks pass.
@@ -1175,10 +1177,14 @@ def packet_hashes(path):
     # FFprobe lists every packet with its stream number and a SHA-256 hash of its data; 'compact=p=0' prints one
     # 'key=value|key=value' line per packet without section names.
     command = [tool('ffprobe'), '-v', 'error', '-show_packets',
-               '-show_entries', 'packet=stream_index,data_hash',
+               '-show_entries', 'packet=stream_index,size,data_hash',
                '-show_data_hash', 'sha256', '-of', 'compact=p=0', str(path)]
     # Stream number to a running SHA-256, built up packet by packet.
     hashes = {}
+    # The packet bytes read so far and the size of the file, for the progress of the check that is running (#405).
+    read_so_far, whole = 0, job_progress.size_of(path)
+    # When the last progress report was made (a report for every packet would be thousands a second).
+    reported = time.monotonic()
     # Keep FFprobe's error text in a temporary file (not a pipe) so a large amount of it cannot fill a pipe and make the
     # program wait for ever.
     with tempfile.TemporaryFile(mode='w+t') as errors:
@@ -1196,6 +1202,14 @@ def packet_hashes(path):
                     # The packet hash arrives as 'SHA256:<hex>'; take the hex part, turn it into bytes and feed them to
                     # the stream's hash, so the result depends on every packet's content in order.
                     digest.update(bytes.fromhex(fields['data_hash'].split(':', 1)[1]))
+                    # Count the packet's bytes (the size is in bytes; a missing or odd value counts as nothing).
+                    read_so_far += int(fields.get('size') or 0) if str(fields.get('size', '0')).isdigit() else 0
+                    # At most twice a second, tell the running check how much of the file has been read.
+                    if time.monotonic() - reported >= 0.5:
+                        # Remember when.
+                        reported = time.monotonic()
+                        # Packet bytes are the file less its headers and index, so this is a little under the truth.
+                        check_steps.units(read_so_far, whole)
             # wait() returns the exit status; the walrus operator := also keeps it; non-zero means FFprobe failed.
             if status := process.wait():
                 # Go back to the start of the error file so it can be read.
@@ -5935,8 +5949,18 @@ def refuse_limited_range_mjpeg_for_mov(name, movie, extension):
 # Raises RuntimeError or ValueError with a plain-English reason when a check fails; nothing is published then. Side
 # effects: staging folder, external tools, the output file.
 # The main remux: copies a source MKV, MP4, M4V or MOV into MKV, MP4 or MOV, converting or checking tracks according to
-# the options, then verifies.
-def remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
+# the options, then verifies. It is _remux below, run with the bar values of its named checks going to its own
+# update_progress (given by name, as every caller does) and put back afterwards, so a remux that is a step of a join does
+# not leave the join's bar pointing at the wrong place (#405).
+def remux(*arguments, **named):
+    # Send the checks' bar values to this remux's own 0..1 scale while it runs.
+    with check_steps.scale(named.get('update_progress')):
+        # Do the work; the result is the message the callers show.
+        return _remux(*arguments, **named)
+
+
+# The remux itself; see remux above.
+def _remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
@@ -7355,6 +7379,22 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             update_progress(0.75)
 
         mux(command)
+        # What follows the copy is seven named steps that share 75 to 95 percent of this function's own 0..1 scale, so the bar
+        # moves through the finishing and the checks instead of parking (#405). Each step names itself in the app and in the
+        # Run Log.
+        # The sizes of the files the checks read, used to learn how fast a check runs on this Mac.
+        checked_bytes = job_progress.size_of(partial)
+        # The steps in order with their weights (what each costs to read).
+        checks = check_steps.Sequence(0.75, 0.95, [
+            ('finishing the new file: edit lists, start skips, links and cover pictures', 3, checked_bytes),
+            ('reading the tracks, chapters and layout of the new file', 1, checked_bytes),
+            ('comparing the video and track details with the original', 3, checked_bytes),
+            ('fingerprinting every packet of the original', 4, job_progress.size_of(source)),
+            ('fingerprinting every packet of the new file', 4, checked_bytes),
+            ('comparing each track with the original', 3, checked_bytes),
+            ('the remaining checks of covers, subtitles, captions and layout', 2, checked_bytes)])
+        # Begin the first step.
+        checks.next()
         # Carry the edit lists.
         if carry:
             report('Copying the source\'s edit lists…')
@@ -7587,6 +7627,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             except (KeyError, IndexError, struct.error, ValueError, OSError, subprocess.CalledProcessError):
                 # Log a warning with the traceback so the maintainer can look at it later.
                 LOG.warning('Recording details could not be put back before verification.', exc_info=True)
+        # The second step of the checks: the new file is read back.
+        checks.next()
         # Tell the user the checking phase has begun.
         report('Checking track offsets, chapters and compressed packets…')
         # Probe the finished file; everything below compares it with what was expected.
@@ -7632,6 +7674,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             # Check video signals (HDR, colour, picture shape) are the same as the source's.
             verify_video_signals(source, partial, before, actual, planned, expected, shape_tracks=set(shapes_kept))
         # Check every track's details against what was expected; returns the written tracks in plan order.
+        # The second step: the details of each track against the original.
+        checks.next()
         tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks,
                                  quantize_both=bool(hdr_writes), shape_tracks=set(shapes_kept))
         # The inventory check (E.1 step 1): what else the new file no longer holds, named, never passed. Converted
@@ -7662,8 +7706,14 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                    + '; '.join(f'chapter {number} “{name}” (a gap of {float(gap):.3f} s closed)'
                                for number, name, gap in chapter_gaps)
                    + '. Chapter names and starts are kept. Choose MKV to keep the gaps.')
-        # SHA-256 style hashes of the compressed packets of each track, for the source and for the output.
-        source_hash, output_hash = packet_hashes(source), packet_hashes(partial)
+        # The third step: SHA-256 style hashes of the compressed packets of each track of the source.
+        checks.next()
+        source_hash = packet_hashes(source)
+        # The fourth step: the same for the output.
+        checks.next()
+        output_hash = packet_hashes(partial)
+        # The fifth step: each track is compared with its original.
+        checks.next()
         # Stream indexes of the written reviewed-SRT tracks.
         reviewed_indices = [written['index'] for written in tracks[len(planned):len(planned) + len(reviewed_inputs)]]
         # Stream indexes of the converted text tracks.
@@ -7674,6 +7724,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         text_packets = None
         # Check each planned track against what was written.
         for index, ((original, codec, _), written) in enumerate(zip(planned, tracks)):
+            # Tell the running check how many tracks have been compared so far (#405).
+            check_steps.units(index, len(planned))
             # Text subtitles that became mov_text are compared by their text and timing, not by packet bytes.
             if original.get('codec_name') in {'subrip', 'ass', 'ssa'} and written.get('codec_name') == 'mov_text':
                 # The cues the conversion read, if kept.
@@ -7821,6 +7873,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 # Compare the profile and the hash of the setup data.
                 if any(original.get(field) != written.get(field) for field in ('profile', 'extradata_hash')):
                     raise RuntimeError(f'Track {original["index"] + 1} changed its spatial codec configuration.')
+        # The last step of the checks: covers, subtitles, captions and layout.
+        checks.next()
         # The cover pictures are the last tracks of the output.
         for stream, written in zip(covers, tracks[len(tracks) - len(covers):]):
             # A converted cover.
@@ -8013,6 +8067,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             # Verify the details.
             verify_matroska_details(source, partial, matroska_plan, left_out, report, renamed)
         # Last of all the edits to the file: the index goes to the front, with a reserve (D-116).
+        # The checks are over; the bar stands at 95 percent.
+        checks.done()
         # Optimise the layout with progress from 95 to 99 percent.
         optimise_layout(partial, report, (lambda value: update_progress(0.95 + 0.04 * value)) if update_progress else None)
         # Bitmap and text subtitle sidecars are written to a folder beside the output.
@@ -19304,8 +19360,14 @@ def run_native_job(job, batch=False):
                 value = max(TRIM_CUT_SHARE + (1 - TRIM_CUT_SHARE) * value, reached[0])
                 # Remember it.
                 reached[0] = value
+            # Any other job: the percentage never goes back either (it parked at 98 and then jumped to 90 before, #405).
+            else:
+                # Keep the larger of old and new, and remember it.
+                value = reached[0] = max(value, reached[0])
             # Print the MEEDYA_PROGRESS line the Swift app reads; flush sends it at once.
             print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
+        # The long checks name themselves, move the bar through their share and log their times (#405).
+        check_steps.begin(progress, statistics, fraction)
         # Stage.
         stage_name = 'Preparing tracks and staging files'
         # Tell the app.
@@ -19423,6 +19485,8 @@ def run_native_job(job, batch=False):
                     progress('Continuing with timed text because CEA encoding is unavailable.')
             # Whether to make the library package.
             package = job.get('package', False)
+            # With a library package the remux takes the first 60 percent of the bar; the package and publishing the rest.
+            remux_share = 0.60 if package else 1.0
             # Folder for the remux output.
             work = stage / 'remux'
             # Create it.
@@ -19449,13 +19513,14 @@ def run_native_job(job, batch=False):
                             auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
-                            update_progress=fraction, bitmap_ocr_results=bitmap_results,
+                            update_progress=(lambda value: fraction(remux_share * value)) if package else fraction,
+                            bitmap_ocr_results=bitmap_results,
                             sort_tracks=True, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters)
-            # Progress 90 percent.
-            fraction(0.9)
+            # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
+            fraction(0.60 if package else 0.9)
             # When a library package is requested.
             if package:
                 # Stage.
@@ -19575,20 +19640,30 @@ def run_native_job(job, batch=False):
                                 faststart=layout_step() if quicktime else None,
                                 matroska_tools=matroska_tools,
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'),
-                                update_progress=fraction)
+                                update_progress=lambda value: fraction(0.60 + 0.30 * value))
                 # The packaged media file.
                 packaged = output / destination.name
+                # The steps after the package use the whole job's own bar again: 90 to 94 percent for the recording details.
+                check_steps.rescale(fraction)
                 # When it was written.
                 if packaged.is_file():
+                    # Name the step and give it its share of the bar.
+                    details = check_steps.start('putting the recording details back into the package', 0.90, 0.94,
+                                                file_bytes(packaged))
                     # Restore recording details from the source into the packaged file.
                     keep_recording_details(source, packaged, progress, title=new_title(source, record),
                                            cover=poster, packaged=(record, resolution))
+                    # The step is over.
+                    check_steps.finish(details)
                 # When replacing the original, the publish step first moves the original to Trash; otherwise nothing special.
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
                 # Stage.
                 stage_name = 'Publishing the verified library package'
                 # Tell the app.
                 statistics(stage_name)
+                # Name the publishing step and give it the last part of the bar (94 to 99 percent).
+                publishing = check_steps.start('moving the package into the destination folder', 0.94, 0.99,
+                                               job_progress.size_of(output))
                 # Block stop requests while publishing.
                 with job_control.unstoppable():
                     # Move the package into the destination folder (with the replace step when overwriting).
@@ -19597,6 +19672,8 @@ def run_native_job(job, batch=False):
                     if overwrite:
                         # ...tell job control the save is done.
                         job_control.commit()
+                # The step is over.
+                check_steps.finish(publishing)
                 # Tell the user.
                 progress(f'Tagged media and sidecars saved beside each other: {destination}')
             # A trimmed job (no package).
@@ -19752,6 +19829,8 @@ def run_native_job(job, batch=False):
     finally:
         # Reset the approval state.
         detail_approval.update(movie=None, container=None, named=False, shown=False, join=False, last_line=None)
+        # Stop the helper thread of the checks.
+        check_steps.end()
         # Close the cleanup stack (removes staging folders).
         conversion.close()
         # Close the run log.
@@ -28847,6 +28926,8 @@ def run_join_job(job, nested=False, staged=False):
             if not nested:
                 # Tell the progress meter the steps of this join.
                 job_progress.begin(join_steps(sources, original_movies, trims, extension))
+                # The named checks of the join report to that meter: each step logs its start and end and keeps moving (#405).
+                check_steps.begin(progress, None, job_progress.inner)
             # Everything the build and finish steps need, in one dict (the at function lets them name the step running).
             plan = {'extension': extension, 'layout': layout, 'reference': reference, 'speakers': speakers,
                     'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
@@ -29121,6 +29202,8 @@ def run_join_job(job, nested=False, staged=False):
             with job_control.unstoppable():
                 # Publish the file at the destination; this can no longer be stopped.
                 library.publish_file(output, destination)
+        # The last step of the join is over: its check is logged with its time before the job says 100 percent.
+        job_progress.checks_done()
         # A staged file is only a step in a larger job, which reports its own progress; any other join reports done.
         if not staged:
             # Tell the app the join is at 100 percent.
@@ -29154,6 +29237,8 @@ def run_join_job(job, nested=False, staged=False):
         if not nested:
             # Close the progress meter so the app stops showing this job's steps.
             job_progress.end()
+            # And the checks that reported to it.
+            check_steps.end()
         # Switch the shape mode off.
         set_shape_join(False)
         # Run the clean-up actions (such as removing staged television clips).

@@ -280,3 +280,4 @@ machine-detectable:
 | [D-272](272-phases-1-and-2-of-suggest-chapters-make-no-network-request-and-log-nothing-personal.md) | 2026-12-07 | Phases 1 and 2 of Suggest Chapters make no network request and log nothing personal | in force |
 | [D-273](273-a-chapter-for-each-joined-file-is-a-join-setting-off-by-default-which-keeps-today-s-joins-as-they-are.md) | 2026-12-07 | A chapter for each joined file is a Join setting, off by default, which keeps today's joins as they are | in force |
 | [D-274](274-suggesting-chapters-is-not-automatic-in-the-queue-or-in-batch-remuxes-in-this-work.md) | 2026-12-07 | Suggesting chapters is not automatic in the queue or in batch remuxes in this work | in force |
+| [D-275](275-a-silent-checking-step-moves-the-bar-by-a-capped-estimate-that-stops-after-four-times-the-expected-time.md) | 2026-12-07 | A silent checking step moves the bar by a capped estimate that stops after four times the expected time | in force |

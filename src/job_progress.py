@@ -16,6 +16,8 @@ import stat
 import threading
 import time
 
+import check_steps
+
 # Progress is printed at most this often, except when the step changes.
 EVERY = 0.5
 CEILING = 0.99
@@ -55,9 +57,15 @@ class Tracker:
         self.printed = 0.0
         self.stop = threading.Event()
         self.thread = None
+        # The check_steps step running for the current step, if the checks report here.
+        self.check = None
 
     def step(self, key, words=None, kind=None, size=None, watch=None):
         """Begin a step. A planned step is named by its key; another is added, with the words and size given."""
+        # The check of the step before ends, and the next begins, outside this tracker's lock: the check's helper thread
+        # takes its own lock and then this one, so taking them the other way round could deadlock.
+        finished, self.check = self.check, None
+        check_steps.finish(finished)
         with self.lock:
             self._finish_step()
             found = next((item for item in self.plan if item[0] == key), None)
@@ -77,7 +85,13 @@ class Tracker:
             measure = watch if callable(watch) else (lambda: size_of(watch)) if watch else None
             self.watched = (measure, measure()) if measure else None
             self._emit(True)
+            words_now, size_now = self.step_now[0], self.step_now[2]
         self._start_watching()
+        # A join's steps are named checks too when the checks report to this tracker (#405): the Run Log gets a line at
+        # the start and end of each with its time, and a step that reads or writes silently still moves its bar.
+        reporter = check_steps.current
+        if reporter is not None and reporter.fraction is inner:
+            self.check = check_steps.start(words_now, 0.0, 1.0, size_now)
 
     def overall(self, value):
         """A part reports the whole job's fraction (its own scale): it only ever raises the whole."""
@@ -153,6 +167,9 @@ class Tracker:
         self.thread.start()
 
     def close(self):
+        # The last step's check ends with the job.
+        finished, self.check = self.check, None
+        check_steps.finish(finished, quiet=True)
         self.stop.set()
         if self.thread:
             self.thread.join(timeout=5)
@@ -171,6 +188,13 @@ def end():
     if current:
         current.close()
         current = None
+
+
+def checks_done():
+    """The step running is over and its check is logged with its time, before the job says 100 percent."""
+    if current:
+        finished, current.check = current.check, None
+        check_steps.finish(finished)
 
 
 def step(*args, **named):
