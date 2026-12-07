@@ -188,6 +188,7 @@ def start_run_log():
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         # mkstemp creates a uniquely named empty file and returns an open descriptor, so two jobs can never share a log.
         descriptor, name = tempfile.mkstemp(prefix='remux-', suffix='.log', dir=folder)
+    # OSError covers a missing or unwritable log folder (permission, read-only disk or full disk).
     except OSError:
         # If the log folder cannot be used (read-only disk, no permission) fall back to the system temporary folder, so
         # a job still gets a log.
@@ -659,24 +660,45 @@ def read_chapter_document(path):
 def properties_plan(path):
     """What `properties_read.read_properties` needs: the programs to run and the checks to make for this file."""
     try:
+        # Find FFprobe, the program that lists a file's streams.
         ffprobe = tool('ffprobe')
+    # tool() raises RuntimeError when the program is not installed.
     except RuntimeError:
+        # Carry on without it: the Properties read then reports that part as unavailable instead of failing.
         ffprobe = None
+    # The app can name its own MediaInfo through MEEDYA_MEDIAINFO; an empty value counts as not set (the `or None`).
     mediainfo = os.environ.get('MEEDYA_MEDIAINFO') or None
+    # Ignore the named program unless it is a file this user may run (X_OK).
     if mediainfo and not os.access(mediainfo, os.X_OK):
+        # Drop an unusable name so the normal lookup below takes over.
         mediainfo = None
+    # No usable override: look for MediaInfo in the bundled and installed places.
     if not mediainfo:
         try:
+            # Ask tool() for MediaInfo (the bundled copy is preferred, see tool above).
             mediainfo = tool('mediainfo')
+        # MediaInfo is optional for Properties, so a missing program is not an error here.
         except RuntimeError:
+            # Record it as absent.
             mediainfo = None
+    # The version text of each program, shown in the Properties tab and used in the cache key.
     versions = {}
+    # Only ask FFprobe for its version if it exists.
     if ffprobe:
+        # Take the first line of 'ffprobe -version' and cut it down to just the version number: remove the leading
+        # 'ffprobe version ' and everything from ' Copyright' on.
         versions['ffprobe'] = first_line(ffprobe, '-version').replace('ffprobe version ', '').split(' Copyright')[0]
+    # Likewise for MediaInfo.
     if mediainfo:
+        # Take the last line of 'mediainfo --Version' (see first_line) and remove the 'MediaInfoLib - ' label.
         versions['mediainfo'] = first_line(mediainfo, '--Version').replace('MediaInfoLib - ', '')
+    # 'ours' is the app's own build number from the environment (empty if not given), so a new build does not reuse an
+    # old cache.
     versions['ours'] = os.environ.get('MEEDYA_APP_BUILD', '')
+    # The folder for the Properties cache, if the app gave one.
     cache = os.environ.get('MEEDYA_PROPERTIES_CACHE') or None
+    # Return the plan as a dict that properties_read.read_properties understands: the commands to run (None for a
+    # program that is not installed), the versions, the cache folder, and two functions to call afterwards.
     return {
         'ffprobe': [ffprobe, *PROPERTIES_PROBE_OPTIONS, path] if ffprobe else None,
         'mediainfo': [mediainfo, '--Output=JSON', '--Full', path] if mediainfo else None,
@@ -691,24 +713,41 @@ def properties_plan(path):
 def run_properties(path):
     """`--properties <path>`: print MEEDYA_PROPERTIES_FILE=<json file> for each revision and MEEDYA_PROPERTIES_STATUS=<text>."""
     try:
+        # Check that the path is a plain readable file (not a folder, device or pipe) and give a plain reason if it is
+        # not.
         properties_read.regular_file(path)
+    # regular_file raises ValueError with a plain-English reason.
     except ValueError as error:
+        # Print the reason as a protocol line for the app; flush so it is seen at once.
         print(f'MEEDYA_PROPERTIES_ERROR={error}', flush=True)
+        # Exit status 2 tells the app the request was refused (as opposed to 1 for a crash).
         raise SystemExit(2)
     try:   # the words and the file names are UTF-8 whatever the person's locale says (a non-UTF-8 LANG would break printing)
+        # Make standard output UTF-8 whatever the locale says; errors='replace' prints a ? rather than raising for a
+        # character it cannot show.
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        # Do the same for standard error.
         sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    # Very old streams have no reconfigure method (AttributeError), or the encoding name may be refused (ValueError).
     except (AttributeError, ValueError):
+        # Nothing more can be done, so carry on with the stream as it is.
         pass
+    # When the app stops this worker with SIGTERM, first stop all running child programs, then end at once with os._exit
+    # (which skips normal clean-up, because this runs inside a signal handler).
     signal.signal(signal.SIGTERM, lambda *_: (properties_read.stop_all(), os._exit(properties_read.STOPPED)))
+    # Switch the module to worker mode: it now tracks every program it starts so stop_all can end them.
     properties_read.worker_mode()
+    # Read the file: this prints each revision of the result as it becomes available (first quick parts, then slower
+    # ones), using the callbacks below.
     properties_read.read_properties(
         path, properties_plan(path), lambda name: print(f'MEEDYA_PROPERTIES_FILE={name}', flush=True),
         lambda text: print(f'MEEDYA_PROPERTIES_STATUS={text}', flush=True))
+    # Make sure everything printed so far has left the buffer before the process ends.
     sys.stdout.flush()
     # A check that was stopped may still be running in a thread; the program ends here whatever it is doing, after any
     # program such a thread started in the meantime has been stopped too.
     properties_read.stop_all()
+    # End the process now with status 0; os._exit skips waiting for threads that may still be running.
     os._exit(0)
 
 
@@ -716,75 +755,119 @@ def run_properties(path):
 # reference names and that hold one picture for each chapter (D-125). An empty set when the file has none or cannot be read.
 def hidden_picture_track_ids(path):
     try:
+        # Open the file read-only in binary mode.
         with open(path, 'rb') as file:
+            # Find the movie index ('moov' box) of the MP4 and read it; only the third value (the parsed index) is
+            # needed.
             _, _, movie = library.mp4_movie_index(file)
+        # plan_all gives several things; the second item is the track numbers of the chapter picture tracks.
         return set(chapter_mp4.plan_all(movie)[1])
+    # A file that cannot be read or has damaged boxes counts as having no hidden tracks.
     except (OSError, ValueError, KeyError, struct.error, IndexError):
+        # Return an empty set.
         return set()
 
 
 # Give MP4 and MOV cover pictures back the names and descriptions kept beside them.
 def restore_cover_details(path, media):
+    # The picture tracks FFprobe marks as attached pictures (cover art).
     pictures = [track for track in media['streams'] if track.get('disposition', {}).get('attached_pic')]
+    # Nothing to restore if the file has no cover pictures.
     if not pictures:
+        # Return without changing anything.
         return
     try:
+        # Read the names and descriptions kept beside the covers inside the MP4's metadata.
         details = library.mp4_cover_details(path)
+    # A file that cannot be read or has odd boxes: do not fail the whole probe over cover names.
     except (OSError, KeyError, ValueError, struct.error):
+        # Note it in the Run Log with the stack trace, for diagnosis.
         LOG.info('Could not read cover picture names.', exc_info=True)
+        # Give up on cover names.
         return
+    # The names must match the pictures one to one; if the counts differ they no longer belong together.
     if len(details) != len(pictures):
+        # So change nothing.
         return
+    # Pair each cover track with its saved details, in picture order.
     for track, entry in zip(pictures, details):
+        # Add the saved details to the track's tags, keeping only text values.
         track.setdefault('tags', {}).update({key: value for key, value in entry.items() if isinstance(value, str)})
+    # The file-level tags.
     tags = media.get('format', {}).get('tags', {})
+    # Find tag names equal to the cover-details label (case-insensitive via casefold), which is the app's own
+    # bookkeeping tag...
     for key in [key for key in tags if key.casefold() == library.COVER_DETAILS_LABEL.casefold()]:
+        # ...and remove it so it is not shown as ordinary metadata.
         del tags[key]
 
 
+# Cover picture codecs that FFmpeg reports, each with its MIME type and the file extension used when saving it.
 PICTURE_TYPES = {'mjpeg': ('image/jpeg', '.jpg'), 'png': ('image/png', '.png'), 'gif': ('image/gif', '.gif'),
                  'bmp': ('image/bmp', '.bmp'), 'webp': ('image/webp', '.webp'), 'tiff': ('image/tiff', '.tif')}
+# The picture codecs that MP4 and MOV hold as cover pictures without conversion.
 QUICKTIME_PICTURES = {'mjpeg', 'png', 'bmp'}
 # Pictures MKV holds as plain attachments that FFmpeg does not report as cover pictures (measured: WebP). To MP4 and MOV they are
 # carried as covers after conversion to JPEG (D-131).
 CONVERTIBLE_COVER_MIMES = {'image/webp', 'image/tiff', 'image/avif', 'image/heic', 'image/jxl'}
+# The advice shown with a cover loss: either agree to the conversion or choose MKV.
 COVER_ADVICE = 'Agree to the cover picture being converted, or choose MKV, which keeps it as it is.'
 
 
 def converts_cover(stream, extension):
     """True when `stream` is a cover picture (or an image attachment taken as one) that an MP4 or MOV cannot hold as it is, and
     so is converted to JPEG at most 5000 pixels (D-131). MKV keeps carried covers as they are."""
+    # Only MP4-family outputs convert covers.
     if extension not in QUICKTIME_EXTENSIONS:
+        # Other containers keep covers as they are.
         return False
+    # A stream FFprobe marks as an attached picture is a cover.
     if stream.get('disposition', {}).get('attached_pic'):
+        # It needs converting when its codec is not one MP4/MOV can hold.
         return stream.get('codec_name') not in QUICKTIME_PICTURES
+    # An attachment (MKV stores some pictures as attachments) counts when its MIME type is on the convertible list.
     return (stream.get('codec_type') == 'attachment'
             and str(stream.get('tags', {}).get('mimetype', '')).lower() in CONVERTIBLE_COVER_MIMES)
 
 
 def cover_bytes(source, stream):
     """The bytes of a carried cover: a picture track is copied out, an attachment is dumped."""
+    # A picture track is taken out with FFmpeg; anything else is an attachment.
     if stream.get('codec_type') != 'attachment':
+        # Take the track's single picture out of the file.
         return picture_bytes(source, stream['index'])
+    # A temporary folder that is deleted when the block ends, even after an error.
     with tempfile.TemporaryDirectory(prefix='.cover-') as scratch:
+        # Where FFmpeg will write the attachment.
         target = Path(scratch) / 'attachment'
+        # -dump_attachment writes the attachment to a file. FFmpeg exits with an error here because it is given no
+        # output file; that is expected, so the result is not checked.
         subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-y', f'-dump_attachment:{stream["index"]}', str(target),
                         '-i', str(source)), capture_output=True)   # FFmpeg exits 1 here: it has no output file
         try:
+            # Read what was written.
             return target.read_bytes()
+        # No file means the attachment could not be read.
         except OSError:
+            # Raise a plain error with the track number counted from 1 for people; 'from None' hides the technical
+            # cause.
             raise RuntimeError(f'The picture on track {stream["index"] + 1} could not be read.') from None
 
 
+# The display name of the cover's picture format (JPEG, WebP, GIF ...), taken from the codec name or, when FFmpeg says
+# unknown, from the attachment's MIME type.
 def cover_conversion_name(stream):
+    # The codec name, or the part after '/' of the MIME type when FFmpeg says 'unknown' or gives none.
     kind = stream.get('codec_name') if stream.get('codec_name') not in (None, 'unknown') else \
         str(stream.get('tags', {}).get('mimetype', 'image/picture')).split('/')[-1]
+    # Map the codec to a display name; any other name is shown in capitals.
     return {'mjpeg': 'JPEG', 'webp': 'WebP', 'gif': 'GIF', 'tiff': 'TIFF', 'png': 'PNG', 'bmp': 'BMP'}.get(kind, kind.upper())
 
 
 def cover_conversion_phrase(stream, container, before, after):
     """One loss phrase for a converted cover. Its detail in brackets (the sizes) is left out of its approval name, so the
     phrase the person approved before the job and the one made at the job are the same item."""
+    # Return the sentence naming the track, the old and new formats, the reason and the picture sizes.
     return (f'cover picture converted: the cover picture on track {stream["index"] + 1} is converted from '
             f'{cover_conversion_name(stream)} to JPEG, because {container} files hold JPEG, PNG and BMP cover pictures '
             f'({before[0]} x {before[1]} to {after[0]} x {after[1]})')
@@ -792,40 +875,75 @@ def cover_conversion_phrase(stream, container, before, after):
 
 def predicted_cover_conversions(path, errors):
     """{container: [phrase]} for the cover pictures an offered MP4 or MOV would have to convert, from the headers only."""
+    # image_rules is imported here, not at the top, because it is only needed by this prediction.
     import image_rules
     try:
+        # Read the file's streams.
         movie = probe(path)
+    # A file that cannot be listed gives no predictions.
     except (RuntimeError, ValueError, OSError):
+        # Return an empty answer.
         return {}
+    # Container name -> list of phrases.
     result = {}
+    # For each output container offered and the reasons it is blocked...
     for container, blockers in errors.items():
+        # ...make the extension, such as '.mp4'.
         extension = f'.{container.lower()}'
+        # Audio outputs (FLAC, OGG, M4A) handle covers by their own rules, unless the cover is already set to be
+        # omitted.
         if extension in AUDIO_COVER_HOLDS and not (blockers and 'omit' in blockers):
+            # Only the first cover picture is used for audio outputs.
             covers = audio_export.cover_pictures(movie)[:1]
+            # Predict only when there is a cover and the file holds no APAC audio (Apple's spatial audio format). Audio
+            # outputs are not predicted for APAC files; the reason is not recorded here.
             if covers and not audio_export.has_apac(movie):
                 try:
+                    # Take the picture's bytes out of the file.
                     data = picture_bytes(path, covers[0]['index'])
+                # Not readable: log and skip this container's prediction.
                 except (RuntimeError, OSError):
+                    # Log a warning with the stack trace.
                     LOG.warning('A cover picture could not be read for the prediction.', exc_info=True)
+                    # Go on to the next container.
                     continue
+                # Decide: keep as is, convert, or lost.
                 kind, before, after = audio_cover_decision(data, covers[0], extension)
+                # Only a conversion needs a phrase.
                 if kind == 'convert':
+                    # Store the phrase for this container.
                     result[container] = [audio_cover_phrase(covers[0], extension, before, after)]
+            # Audio containers are done; skip the video rules below.
             continue
+        # Skip containers that are not MP4 or MOV, or where covers are already set to be omitted.
         if extension not in QUICKTIME_EXTENSIONS or (blockers and 'omit' in blockers):
+            # Move on.
             continue
+        # Phrases for this container.
         phrases = []
+        # Look at every stream.
         for stream in movie['streams']:
+            # Only covers that would be converted.
             if not converts_cover(stream, extension):
+                # Skip the others.
                 continue
             try:
+                # Predict the conversion from the picture's header only; the first returned value (the kind) is not
+                # needed.
                 _, before, after = image_rules.predict_carried_cover(cover_bytes(path, stream))
+            # A picture that is refused or cannot be read cannot be predicted.
             except (image_rules.PictureRefused, RuntimeError, OSError):
+                # Log it.
                 LOG.warning('A cover picture could not be read for the prediction.', exc_info=True)
+                # Skip this stream.
                 continue
+            # Add the sentence for this cover.
             phrases.append(cover_conversion_phrase(stream, container, before, after))
+        # Only record containers that have phrases.
         if phrases:
+            # Store them.
             result[container] = phrases
+    # Return the map of container to phrases.
     return result
 
 
@@ -836,7 +954,9 @@ AUDIO_COVER_HOLDS = {'.flac': ('mjpeg', 'png'), '.ogg': ('mjpeg', 'png'), '.m4a'
 def audio_cover_limit(extension):
     """The most bytes the output's cover picture may have (FLAC: 8 MB; OGG: 1 MB, because a large comment header can stop
     hardware players), or None for no limit of its own (M4A)."""
+    # Imported here because only this function needs it.
     import image_rules
+    # Look up the byte limit for the extension (OGG 1 MB, FLAC 8 MB; M4A has no entry so gives None).
     return {'.ogg': image_rules.BYTE_LIMIT['ogg-cover'], '.flac': image_rules.BYTE_LIMIT['cover']}.get(extension)
 
 
@@ -844,31 +964,52 @@ def audio_cover_decision(data, stream, extension):
     """What an audio output does with the cover picture `data` of track `stream`, decided the same way before the job (the
     lists) and at the job: ('keep', info) when it is stored as it is, ('convert', size before, size after) when it must be made
     a JPEG first (an item the person approves), ('lost', None, None) when it cannot be read, so it is left out."""
+    # Helpers for reading JPEG and PNG pictures.
     import chapter_pictures
+    # Rules about how big a cover can be and how it is converted.
     import image_rules
+    # The size limit of this output, or None.
     limit = audio_cover_limit(extension)
+    # The codec name of the cover track.
     codec = stream.get('codec_name')
+    # Reading a picture can fail, handled at the bottom.
     try:
+        # The output holds this codec as it is, and the picture is within the size limit (or there is none).
         if codec in AUDIO_COVER_HOLDS[extension] and (limit is None or len(data) <= limit):
+            # No details are read for M4A.
             info = None
+            # For M4A no information is needed.
             if extension != '.m4a':
+                # For FLAC and OGG read the width and height from the JPEG or PNG header.
                 info = chapter_pictures.jpeg_info(data) if codec == 'mjpeg' else chapter_pictures.png_info(data)
+            # 'keep' with the information.
             return 'keep', info, None
+        # Otherwise it must be converted; ask what the conversion would do (sizes before and after).
         _, before, after = image_rules.predict_carried_cover(data)
+        # 'convert' with the sizes.
         return 'convert', before, after
+    # A picture that cannot be read or is refused.
     except (image_rules.PictureRefused, ValueError):
+        # 'lost': the cover is left out.
         return 'lost', None, None
 
 
 def audio_cover_phrase(stream, extension, before, after):
     """The loss phrase for a cover picture an audio output converts (the same words before and during the job)."""
+    # The container name in capitals, such as 'FLAC'.
     container = extension[1:].upper()
+    # The size limit of this output, if any.
     limit = audio_cover_limit(extension)
+    # The names of the formats this output holds, such as ['JPEG', 'PNG'].
     names = [{'mjpeg': 'JPEG', 'png': 'PNG', 'bmp': 'BMP'}[codec] for codec in AUDIO_COVER_HOLDS[extension]]
+    # Join them as 'JPEG and PNG' or 'JPEG, PNG and BMP'.
     held = ', '.join(names[:-1]) + ' and ' + names[-1]
+    # The reason: either the format is not held, or the picture is too big (the size in whole megabytes, with 'an'
+    # before OGG and M4A because they start with a vowel sound).
     why = (f'{container} files hold {held} cover pictures' if stream.get('codec_name') not in AUDIO_COVER_HOLDS[extension]
            else f'{"an" if extension in (".ogg", ".m4a") else "a"} {container} file holds a cover picture of at most '
                 f'{limit // 1_000_000} MB')
+    # Build the loss sentence with track number, formats, reason and picture sizes.
     return (f'cover picture converted: the cover picture on track {stream["index"] + 1} is converted from '
             f'{cover_conversion_name(stream)} to JPEG, because {why} ({before[0]} x {before[1]} to {after[0]} x {after[1]})')
 
@@ -876,15 +1017,25 @@ def audio_cover_phrase(stream, extension, before, after):
 def audio_cover_left_out(source, extension, movie):
     """['the cover picture on track N (it could not be read)'], or [] : the cover picture that an audio output leaves out
     because it cannot be read. The lists before the job and the job itself both ask this."""
+    # The first cover picture.
     covers = audio_export.cover_pictures(movie)[:1]
+    # With no cover, an output that does not carry covers, or APAC audio (the same rule as in
+    # predicted_cover_conversions), no cover is left out.
     if not covers or extension not in AUDIO_COVER_HOLDS or audio_export.has_apac(movie):
+        # So nothing is listed.
         return []
     try:
+        # Take the picture's bytes.
         data = picture_bytes(source, covers[0]['index'])
+    # Not readable.
     except (RuntimeError, OSError):
+        # List it as left out, naming the track from 1.
         return [f'the cover picture on track {covers[0]["index"] + 1} (it could not be read)']
+    # It can also be unreadable once opened.
     if audio_cover_decision(data, covers[0], extension)[0] == 'lost':
+        # List it as left out too.
         return [f'the cover picture on track {covers[0]["index"] + 1} (it could not be read)']
+    # Otherwise nothing is left out.
     return []
 
 
@@ -894,118 +1045,197 @@ def plan_audio_cover(source, movie, extension, stage, report):
     {'omit': True} for a cover that cannot be read: it is left out and the file is still saved (it was listed as left out
     before the job). A cover that is not held as it is, or is too big for the output, is converted to JPEG and the change is
     an item the person approves first."""
+    # Imported here because only this function needs it.
     import image_rules
+    # The first cover picture of the file.
     covers = audio_export.cover_pictures(movie)[:1]
+    # Nothing to plan when the file has no cover or the output type (not FLAC, OGG or M4A) carries none.
     if not covers or extension not in AUDIO_COVER_HOLDS:
+        # Return None, meaning no cover work.
         return None
+    # The one cover picture track that will be used.
     stream = covers[0]
+    # The answer for a cover that must be left out.
     lost = {'omit': True}
     try:
+        # Take the picture out of the file.
         data = picture_bytes(source, stream['index'])
+    # If it cannot be taken out...
     except (RuntimeError, OSError):
         return lost   # the picture cannot even be taken out of the file: it is left out, and was listed as left out
+    # Decide keep, convert or lost.
     kind, first, second = audio_cover_decision(data, stream, extension)
+    # It cannot be read.
     if kind == 'lost':
+        # Leave it out.
         return lost
+    # The output can hold it as it is.
     if kind == 'keep':
+        # M4A takes it without any work.
         if extension == '.m4a':
+            # So no plan is needed.
             return None
+        # FLAC and OGG need to be told whether it is a JPEG or PNG.
         mime = 'image/jpeg' if stream.get('codec_name') == 'mjpeg' else 'image/png'
+        # The cover details as they are.
         result = {'data': data, 'width': first['width'], 'height': first['height'], 'mime': mime}
     else:
+        # Convert: make the loss phrase.
         phrase = audio_cover_phrase(stream, extension, first, second)
+        # The person must agree to the loss (raises if not agreed).
         agree_to_losses([phrase], report, COVER_ADVICE)
         try:
+            # Make a JPEG small enough for the output.
             done = image_rules.convert_carried_cover(data, max_bytes=audio_cover_limit(extension))
+        # A picture that cannot be converted.
         except image_rules.PictureRefused:
+            # Tell the person, in plain words, that the cover is left out.
             report(f'The cover picture on track {stream["index"] + 1} could not be converted, so it is left out. '
                    'The audio was copied as it is.')
+            # Leave it out.
             return lost
+        # The converted picture.
         result = {'data': done['data'], 'width': done['width'], 'height': done['height'], 'mime': 'image/jpeg'}
+    # FLAC and M4A need a file on disk when the data was changed (the `is not` test means converted).
     if extension in ('.flac', '.m4a') and result['data'] is not data:
+        # The file's place in the staging folder.
         path = Path(stage) / 'cover.jpg'
+        # Write the bytes.
         path.write_bytes(result['data'])
+        # Record the file's place.
         result['path'] = path
+    # OGG takes the cover as a text comment inside the file.
     if extension == '.ogg':
+        # Where that comment file is written.
         result['comment'] = Path(stage) / 'cover.ffmeta'
+        # Write the comment file with the picture data and its type.
         audio_export.comment_file(result['comment'], result['data'], result['width'], result['height'], result['mime'],
                                   audio_export.picture_type(stream))
+    # Return the plan: the picture data, its size and type, and the file or comment file to write.
     return result
 
 
 def plan_cover_conversions(source, covers, extension):
     """{stream index: {'data', 'phrase', 'width', 'height'}} for the carried covers an MP4 or MOV output converts. Raises
     RuntimeError with a plain sentence when a cover cannot be read."""
+    # Imported here because only this function needs it.
     import image_rules
+    # Results by stream index.
     changes = {}
+    # Look at each cover picture track in turn.
     for stream in covers:
+        # Only those that need converting.
         if not converts_cover(stream, extension):
+            # Skip the others.
             continue
         try:
+            # Convert to JPEG (read from the file first).
             done = image_rules.convert_carried_cover(cover_bytes(source, stream))
+        # A refused picture.
         except image_rules.PictureRefused as refused:
+            # Raise with the refusal's own plain message.
             raise RuntimeError(str(refused)) from None
+        # The sentence naming the sizes before and after.
         phrase = cover_conversion_phrase(stream, extension[1:].upper(), done['source_size'], (done['width'], done['height']))
+        # Store the data, the phrase and the size by the stream's index.
         changes[stream['index']] = {'data': done['data'], 'phrase': phrase, 'width': done['width'],
                                     'height': done['height']}
+    # Return the conversions to make; each carries the new picture data, the loss sentence and the new size.
     return changes
 
 
 # Read one attached picture exactly as it is stored.
 def picture_bytes(source, index):
+    # Find FFmpeg; tool() raises a plain error if it is not installed.
     ffmpeg = tool('ffmpeg')
+    # Ask FFmpeg for exactly one packet of stream `index` copied as it is (-c copy, no re-encoding) in the image2pipe
+    # format, which writes the picture bytes to standard output ('-'); -nostdin stops FFmpeg reading the keyboard.
     result = subprocess.run((ffmpeg, '-v', 'error', '-nostdin', '-i', str(source), '-map', f'0:{index}',
                              '-frames:v', '1', '-c', 'copy', '-f', 'image2pipe', '-'), capture_output=True)
+    # A non-zero exit status means FFmpeg failed.
     if result.returncode:
+        # Raise an error that names FFmpeg and carries its error text (decoded leniently because it is bytes).
         raise command_failure(ffmpeg, result.returncode, result.stderr.decode(errors='replace'))
+    # Return the raw picture bytes.
     return result.stdout
 
 
 # Hash encoded packets by stream to check copied media without decoding it.
 def packet_hashes(path):
+    # FFprobe lists every packet with its stream number and a SHA-256 hash of its data; 'compact=p=0' prints one
+    # 'key=value|key=value' line per packet without section names.
     command = [tool('ffprobe'), '-v', 'error', '-show_packets',
                '-show_entries', 'packet=stream_index,data_hash',
                '-show_data_hash', 'sha256', '-of', 'compact=p=0', str(path)]
+    # Stream number to a running SHA-256, built up packet by packet.
     hashes = {}
+    # Keep FFprobe's error text in a temporary file (not a pipe) so a large amount of it cannot fill a pipe and make the
+    # program wait for ever.
     with tempfile.TemporaryFile(mode='w+t') as errors:
+        # Start FFprobe with its output on a pipe we read line by line; the with-block waits for it to finish and closes
+        # the pipe.
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            # One line for each packet.
             for line in process.stdout:
+                # Split the line at '|' into 'key=value' pieces and build a dict, ignoring pieces with no '='.
                 fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+                # Use the line only if it carries both the stream number and the packet hash.
                 if 'stream_index' in fields and 'data_hash' in fields:
+                    # Find or start the running hash for this stream (setdefault keeps an existing one).
                     digest = hashes.setdefault(int(fields['stream_index']), hashlib.sha256())
+                    # The packet hash arrives as 'SHA256:<hex>'; take the hex part, turn it into bytes and feed them to
+                    # the stream's hash, so the result depends on every packet's content in order.
                     digest.update(bytes.fromhex(fields['data_hash'].split(':', 1)[1]))
+            # wait() returns the exit status; the walrus operator := also keeps it; non-zero means FFprobe failed.
             if status := process.wait():
+                # Go back to the start of the error file so it can be read.
                 errors.seek(0)
+                # Raise an error with FFprobe's own message.
                 raise command_failure(command[0], status, errors.read())
+    # Return stream number -> final hash as hex text.
     return {index: digest.hexdigest() for index, digest in hashes.items()}
 
 
 # Hash a stream's copied bytes without regard to where its packets are divided.
 def copied_stream_hash(path, index):
+    # Run FFmpeg to copy (-c copy) the one stream into the md5 muxer, which writes a single checksum to standard output
+    # ('pipe:1'); -xerror makes FFmpeg stop on the first error instead of carrying on, and .strip() removes the trailing
+    # newline.
     return run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-i', str(path),
                '-map', f'0:{index}', '-c', 'copy', '-f', 'md5', 'pipe:1').strip()
 
 
 # Hash decoded PCM so equivalent lossless encodings can be compared.
 def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=None):
+    # An optional audio filter to apply before hashing, as FFmpeg arguments.
     filters = ('-af', audio_filter) if audio_filter else ()
+    # An optional decoder to force for this stream, as FFmpeg arguments.
     decoder_option = (f'-c:{index}', decoder) if decoder else ()
+    # Decode the track to raw PCM audio in the chosen sample format (default 32-bit signed little endian), and let
+    # FFmpeg's hash muxer print a SHA-256 of that sound.
     digest = run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', *decoder_option, '-i', str(path),
                  '-map', f'0:{index}', *filters, '-c:a', codec, '-f', 'hash', '-hash', 'sha256', '-').strip()
+    # Reject a missing result, and the SHA-256 of nothing (the empty-input hash), which would mean no sound was decoded.
     if not digest.startswith('SHA256=') or digest == f'SHA256={hashlib.sha256().hexdigest()}':
+        # Say so plainly, counting tracks from 1 as the person does.
         raise ValueError(f'No decoded PCM could be verified for track {index + 1}.')
+    # Return the 'SHA256=...' text.
     return digest
 
 
 # MakeMKV and MKVToolNix write track statistics with a language suffix, such as BPS-eng.
 LOCALISED_STATISTIC = re.compile(
     r'(?:bps|duration|number_of_frames|number_of_bytes|_statistics_\w+)-[a-z]{3}', re.I)
+# Like the pattern above but with the language suffix optional (the +? is the non-greedy form of +), so it matches a
+# statistic tag with or without the suffix; used further down in this file where tags are listed for the stream-copy
+# check.
 STATISTIC_TAG = re.compile(
     r'(?:bps|duration|number_of_frames|number_of_bytes|_statistics_\w+?)(?:-[a-z]{3})?', re.I)
 
 
 # Normalize tag keys while excluding values that muxers regenerate.
 def user_tags(data):
+    # Tag names that a muxer writes by itself, so they are not the person's own tags and must not be compared.
     generated = {'encoder', 'duration', 'bps', 'number_of_frames', 'number_of_bytes',
                  '_statistics_writing_app', '_statistics_writing_date_utc', '_statistics_tags',
                  'major_brand', 'minor_version', 'compatible_brands'}
@@ -1016,125 +1246,205 @@ def user_tags(data):
 
 # Drop routine default service information before comparing playback metadata.
 def significant_side_data(stream):
+    # Keep every side-data item except the routine 'Audio Service Type' entry with service type 0, which some writers
+    # add and others leave out.
     return [item for item in stream.get('side_data_list', [])
             if item != {'side_data_type': 'Audio Service Type', 'service_type': 0}]
 
 
 # Normalize representation differences before comparing HDR or other side data.
 def comparable_side_data(item, quantize_mastering=False):
+    # Only 'Mastering display metadata' (HDR colour volume, SMPTE ST 2086) needs normalising.
     if item.get('side_data_type') != 'Mastering display metadata':
+        # Everything else is returned unchanged.
         return item
+    # Work on a copy so the caller's data is not changed.
     result = dict(item)
+    # The colour volume values: the x and y position of the red, green and blue primaries and the white point, and the
+    # lowest and highest brightness.
     for field in ('red_x', 'red_y', 'green_x', 'green_y', 'blue_x', 'blue_y',
                   'white_point_x', 'white_point_y', 'min_luminance', 'max_luminance'):
+        # Skip a field the item does not have.
         if field in result:
             try:
+                # FFprobe writes these as fractions such as '34000/50000'; Fraction reads them exactly.
                 value = Fraction(result[field])
+                # Optionally round to the unit the stored format uses, never for negative values.
                 if quantize_mastering and value >= 0:
+                    # Chromaticity is stored in steps of 1/50000 and brightness in steps of 1/10000 (units from the HEVC
+                    # mastering display SEI).
                     scale = 10000 if field.endswith('_luminance') else 50000
+                    # Round to the nearest step (adding one half before int() truncates) and write it back as an exact
+                    # fraction.
                     value = Fraction(int(value * scale + Fraction(1, 2)), scale)
+                # Store the value as text so two forms of the same number compare equal.
                 result[field] = str(value)
+            # An unreadable value is left as it was.
             except (TypeError, ValueError, ZeroDivisionError):
+                # Nothing to do.
                 pass
+    # Return the normalised copy.
     return result
 
 
 # Resolve QuickTime chapter references so their internal streams are not treated as captions.
 def chapter_index_streams(path, movie):
+    # Only MOV-family files with chapters can have chapter picture or text tracks; FFprobe lists 'mov' for MP4 too.
     if not movie.get('chapters') or 'mov' not in movie['format']['format_name'].split(','):
+        # Otherwise none.
         return set()
+    # Candidate tracks: timed-text data tracks (tag 'text'), keyed by their track id (as a number) with FFprobe's stream
+    # index as the value.
     candidates = {int(stream['id'], 0): stream['index'] for stream in movie['streams']
                   if stream['codec_type'] == 'data' and stream.get('codec_tag_string') == 'text'
                   and stream.get('id')}
+    # No text tracks, so none can be chapter tracks.
     if not candidates:
+        # Return the empty set.
         return set()
+    # Track ids that a 'chap' reference names.
     chapter_ids = set()
+    # Open the file read-only to look at its boxes.
     with Path(path).open('rb') as file:
+        # Walk the top-level boxes (kind, offset, size, header length) from the start to the end of the file.
         for kind, offset, size, header in library.find_boxes(file, 0, os.fstat(file.fileno()).st_size):
+            # Only the 'moov' box (the movie index) holds track references.
             if kind != b'moov':
+                # Skip other boxes.
                 continue
+            # Move to just after the moov header.
             file.seek(offset + header)
+            # Read the moov contents and step through its child boxes.
             for track_kind, track in library.atoms(file.read(size - header)):
+                # Only 'trak' boxes (one per track).
                 if track_kind != b'trak':
+                    # Skip others.
                     continue
+                # Look inside the track for its child boxes.
                 for reference_kind, reference in library.atoms(track):
+                    # Only 'tref' (track reference) boxes.
                     if reference_kind != b'tref':
+                        # Skip others.
                         continue
+                    # Each entry in a tref is a reference type with a list of track ids.
                     for subtype, ids in library.atoms(reference):
+                        # The 'chap' type means 'these tracks hold chapters'; ids are 4 bytes each, so the length must
+                        # divide by 4.
                         if subtype == b'chap' and len(ids) % 4 == 0:
+                            # Read each 4-byte big-endian number as a track id and add it to the set.
                             chapter_ids.update(int.from_bytes(ids[i:i+4], 'big') for i in range(0, len(ids), 4))
+    # Return the stream indexes of the candidate tracks that are chapter tracks.
     return {candidates[track_id] for track_id in chapter_ids if track_id in candidates}
 
 
 def side_data_key(items):
     """Order-independent comparison key: container hops can reorder side data, values must still match."""
+    # Turn each item into JSON text with sorted keys (default=str writes unknown types as text) and sort the texts, so
+    # the result does not depend on the order of the items.
     return sorted(json.dumps(item, sort_keys=True, default=str) for item in items)
 
 
 # MP4's one "caption" role is read back as both hearing impaired and captions, while MKV and MOV
 # record only hearing impaired. On a subtitle already marked hearing impaired the two say the same.
 def comparable_disposition(source, output, after_format):
+    # The subtitle's flags before (old) and after (new).
     old, new = source.get('disposition'), output.get('disposition')
+    # Only subtitle tracks that both say 'hearing impaired' need this special handling.
     if (source.get('codec_type') != 'subtitle' or not old or not new
             or not old.get('hearing_impaired') or not new.get('hearing_impaired')):
+        # Otherwise compare the flags as they are.
         return old, new
+    # The container names that FFprobe lists for the output.
     names = after_format.get('format_name', '').split(',')
+    # QuickTime files have the brand 'qt'.
     quicktime = after_format.get('tags', {}).get('major_brand', '').strip() == 'qt'
+    # An MP4 (not QuickTime) reads the single caption role back as both hearing impaired and captions.
     gained = new.get('captions') and not old.get('captions') and 'mp4' in names and not quicktime
+    # Matroska and QuickTime record only hearing impaired, so the captions flag is lost there.
     lost = old.get('captions') and not new.get('captions') and ('matroska' in names or quicktime)
+    # In either case the difference is only how the container writes it...
     if gained or lost:
+        # ...so set the captions flag to 0 on both sides before they are compared.
         return dict(old, captions=0), dict(new, captions=0)
+    # Otherwise return the flags unchanged.
     return old, new
 
 
 # The colour value a video states inside itself, read from its first decoded picture, or None when it cannot be read.
 def video_own_colour(movie, stream, field):
+    # The path of the file the data came from.
     path = movie.get('format', {}).get('filename')
+    # Only a video stream of a file that still exists can be asked.
     if not path or not Path(path).is_file() or stream.get('codec_type') != 'video':
+        # Return None, meaning unknown.
         return None
     try:
+        # Ask FFprobe for the field of the first frame only (-read_intervals '%+#1' means one frame from the start),
+        # with a 120 second limit.
         output = run_with_timeout(
             tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']), '-read_intervals', '%+#1',
             '-show_frames', '-show_entries', f'frame={field}', '-of', 'json', str(path), timeout=120)
+        # Take the first frame's value, or None when there are no frames.
         return (json.loads(output).get('frames') or [{}])[0].get(field)
+    # If the program cannot run, fails, prints bad JSON or times out, the value is unknown.
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        # Return None.
         return None
 
 
 # Compare expected and written tracks before publication, including playback-affecting fields.
 def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_both=False, shape_tracks=()):
+    # The streams (tracks) before and after the copy.
     old, new = before['streams'], after['streams']
+    # The number of tracks must be the same.
     if len(old) != len(new):
+        # Say how many were expected and found.
         raise RuntimeError(f'Track count changed. Expected {len(old)} media tracks and found {len(new)}.')
+    # The fields compared for every track.
     properties = ('codec_name', 'codec_type', 'width', 'height', 'sample_aspect_ratio',
                   'pix_fmt', 'sample_rate', 'channels', 'channel_layout', 'bits_per_raw_sample',
                   'color_space', 'color_transfer', 'color_primaries', 'color_range')
+    # True for an MKV source and a MOV output, where HDR mastering values are rounded to the file format's own steps.
     mastering_to_quicktime = (
         'matroska' in before['format'].get('format_name', '').split(',')
         and 'mov' in after['format'].get('format_name', '').split(','))
+    # Compare each track with its partner in the output (they are in the same order).
     for source, output in zip(old, new):
+        # A label for messages, counting from track 1.
         prefix = f'Track {source["index"] + 1}'
         # Extract native signaling used by the output verification step.
         def side_data(stream, quantize=False):
+            # Prepare a track's side data for comparison: normalise each item and, when asked, leave out 'fallback
+            # track' items (compared separately).
             items = [comparable_side_data(item, quantize) for item in significant_side_data(stream) if not (
                 verify_fallbacks_separately and item.get('side_data_type', '').casefold() == 'fallback track')]
+            # Sort so the order of the items does not matter.
             return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
+        # The source's side data, rounded when the output format is the QuickTime kind (or both are to be rounded).
         original_side_data = side_data(source, mastering_to_quicktime or quantize_both)
+        # The output's side data.
         written_side_data = side_data(output, quantize_both)
+        # They must match exactly.
         if original_side_data != written_side_data:
+            # Fail with both lists so the difference can be seen.
             raise RuntimeError(f'{prefix} changed its side data list. '
                                f'Expected {original_side_data!r}, found {written_side_data!r}.')
+        # Check every field, including the disposition (default, forced and other flags).
         for field in properties + ('disposition',):
             # A track written with one description for each picture shape shows FFprobe only one of them (#215).
             if field in ('sample_aspect_ratio', 'display_aspect_ratio') and source['index'] in shape_tracks:
+                # Skip: FFprobe can show only one of the aspect ratios of a track that changes picture shape.
                 continue
+            # Matroska PCM often has no channel layout, only a channel count.
             if field == 'channel_layout' and source.get(field) in (None, 'unknown'):
                 # Matroska PCM often records only a channel count. Naming plain mono or stereo changes nothing.
                 if output.get(field) == {1: 'mono', 2: 'stereo'}.get(source.get('channels')):
+                    # Skip: mono or stereo named by the output is not a change.
                     continue
                 # MP4 and MOV must name surround PCM. The standard name keeps every channel in order.
                 if (str(source.get('codec_name', '')).startswith('pcm_')
                         and output.get(field) == {6: '5.1', 8: '7.1'}.get(source.get('channels'))):
+                    # Skip: the standard name of 5.1 or 7.1 is not a change.
                     continue
             # The reverse: Matroska holds only the channel count of PCM, where one channel already means
             # mono and two mean left and right. Any other name would be lost, so it still stops the job.
@@ -1142,13 +1452,16 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
                     and str(source.get('codec_name', '')).startswith('pcm_')
                     and output.get(field) in (None, 'unknown')
                     and source.get(field) == {1: 'mono', 2: 'stereo'}.get(output.get('channels'))):
+                # Skip: only a channel count was kept, which already means this layout.
                 continue
+            # The source's and the output's value for this field.
             expected_value, found_value = source.get(field), output.get(field)
             # An MP4 or MOV records no colour range when none is tagged, which a player reads as limited (tv), the
             # same as Matroska's default. An unspecified range is therefore equal to limited there (#17). Full
             # range (pc) turning unspecified is still a change.
             if (field == 'color_range' and expected_value == 'tv' and found_value in (None, 'unknown', 'unspecified')
                     and 'mov' in after['format'].get('format_name', '').split(',')):
+                # Skip: an unspecified colour range equals limited range in MP4 and MOV.
                 continue
             # A container that states no colour (FFmpeg's libx265 MKV states only the matrix) leaves the value to the video
             # itself, and an MP4 or MOV reads it from there. When the video's own value is the one now stated, nothing
@@ -1157,52 +1470,82 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
                     and expected_value in (None, 'unknown', 'unspecified')
                     and found_value not in (None, 'unknown', 'unspecified')
                     and video_own_colour(before, source, field) == found_value):
+                # Skip: the video states its own value.
                 continue
+            # Disposition flags need the special comparison above.
             if field == 'disposition':
+                # Replace both values with the comparable pair.
                 expected_value, found_value = comparable_disposition(source, output, after['format'])
+            # Any other difference is a failure...
             if expected_value != found_value:
+                # ...reported with the field name in words (underscores become spaces).
                 raise RuntimeError(f'{prefix} changed its {field.replace("_", " ")}.')
+        # The output track's own tags (generated ones are ignored).
         tags = user_tags(output)
+        # Every tag of the source must be found in the output.
         for name, value in user_tags(source).items():
             # MP4 and MOV hold a track's title as its handler name or as the 'name' entry FFmpeg reads back (#175).
             if tags.get(name) == value or (name == 'title' and value in (tags.get('handler_name'), tags.get('name'))):
+                # Skip: the title is kept in another place.
                 continue
+            # A creation time kept as 'source_creation_time' in an MKV...
             if (name == 'creation_time' and tags.get('source_creation_time') == value
                     and 'matroska' in after['format']['format_name'].split(',')):
+                # Skip: the date is kept.
                 continue
+            # An 'und' (undetermined) language that the output simply leaves out is no loss.
             if name == 'language' and value == 'und' and name not in tags:
+                # Skip.
                 continue
             # A blank vendor code records nothing, so FFmpeg stamping its own loses nothing.
             if name == 'vendor_id' and value == '[0][0][0][0]':
+                # Skip: a blank vendor code loses nothing.
                 continue
             # The vendor code belongs to QuickTime. MP4 records none.
             if (name == 'vendor_id' and tags.get(name) in (None, '[0][0][0][0]')
                     and after['format'].get('tags', {}).get('major_brand', '').strip() not in ('', 'qt')):
+                # Skip: MP4 records no vendor code.
                 continue
+            # Anything else missing or changed is a failure.
             raise RuntimeError(f'{prefix} lost or changed its {name} tag.')
+    # The tags of the whole file after the copy.
     output_tags = user_tags(after['format'])
+    # True when the output is a Matroska file.
     matroska = 'matroska' in after.get('format', {}).get('format_name', '').split(',')
+    # Every file-level tag of the source must be found in the output.
     for key, value in user_tags(before['format']).items():
+        # The output's value for the same key.
         written = output_tags.get(key)
         # Matroska tag names hold no spaces, so FFmpeg writes an underscore for each.
         if written is None and matroska:
+            # Look it up under the underscore form of the name.
             written = output_tags.get(key.replace(' ', '_'))
         # MP4 may report the same creation time from both the movie header and mdta. MKV holds it once.
         if key == 'creation_time' and recording_details.dates_kept(
                 value, written, output_tags.get(recording_details.OTHER_DATES)):
+            # Skip: the dates are kept.
             continue
+        # Any other difference is a failure.
         if written != value:
+            # Say which field was lost.
             raise RuntimeError(f'File metadata field {key} did not survive.')
+    # The chapters before and after.
     chapters = before.get('chapters', []), after.get('chapters', [])
+    # The same number of chapters is needed.
     if len(chapters[0]) != len(chapters[1]):
+        # Fail otherwise.
         raise RuntimeError('Chapter count changed.')
+    # Compare chapters in order, numbering from 1.
     for number, (source, output) in enumerate(zip(*chapters), 1):
+        # A chapter fails when its tags differ or its start or end moved by more than 2 milliseconds (0.002 seconds).
         if user_tags(source) != user_tags(output) or any(
                 abs(float(source[k]) - float(output[k])) > 0.002 for k in ('start_time', 'end_time')):
+            # Fail with the expected and found times and tags.
             raise RuntimeError(
                 f'Chapter {number} timing or metadata changed. '
                 f'Expected {source["start_time"]}–{source["end_time"]} s {user_tags(source)!r}, '
                 f'found {output["start_time"]}–{output["end_time"]} s {user_tags(output)!r}.')
+    # Return the output's tracks, for the caller's further checks.
     return new
 
 
@@ -1212,14 +1555,22 @@ def close_chapter_gaps(chapters):
     Changes chapters in place. Starts, names and the last chapter's end stay, and so does an end that runs past
     the next start. Returns (chapter number, name, seconds added) for each change longer than the checks' own 2 ms allowance.
     """
+    # The chapters whose end was moved.
     changed = []
+    # Look at each chapter with the one after it, counting from 1.
     for number, (chapter, following) in enumerate(zip(chapters, chapters[1:]), 1):
+        # Read the three times as exact fractions (so there is no rounding error).
         start, end, next_start = (Fraction(value) for value in
                                   (chapter['start_time'], chapter['end_time'], following['start_time']))
+        # Only a gap (the end is before the next start) is closed; an overlap stays.
         if start < end < next_start:
+            # End the chapter where the next starts.
             chapter['end_time'] = following['start_time']
+            # Record it only when the gap was longer than 2 milliseconds, the checks' own allowance.
             if next_start - end > Fraction(2, 1000):
+                # Remember the chapter number, its title (empty if none) and the seconds added.
                 changed.append((number, user_tags(chapter).get('title', ''), next_start - end))
+    # Return the list of changes.
     return changed
 
 
