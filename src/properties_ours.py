@@ -323,6 +323,229 @@ def top_level_boxes(path, limit=200):
     return names
 
 
+# What each Matroska StereoMode number means (Matroska specification, "StereoMode"). 0 (flat picture) is left out on purpose.
+MKV_STEREO_MODES = {
+    1: 'Side by side, left eye first', 2: 'Top and bottom, right eye first', 3: 'Top and bottom, left eye first',
+    4: 'Checkerboard, right eye first', 5: 'Checkerboard, left eye first', 6: 'Interleaved rows, right eye first',
+    7: 'Interleaved rows, left eye first', 8: 'Interleaved columns, right eye first',
+    9: 'Interleaved columns, left eye first', 10: 'Anaglyph (cyan and red)', 11: 'Side by side, right eye first',
+    12: 'Anaglyph (green and magenta)', 13: 'Both eyes alternate frame by frame, left eye first',
+    14: 'Both eyes alternate frame by frame, right eye first'}
+# What the MP4 'st3d' mode byte means (Google Spatial Media specification). 0 (flat picture) is left out on purpose.
+MP4_STEREO_MODES = {1: 'Top and bottom, left eye on top', 2: 'Side by side, left eye on the left',
+                    3: 'Two views in a custom arrangement'}
+# Apple's key for the timed data that says how far the two views overlap ("parallax coverage").
+PARALLAX_KEY = b'com.apple.quicktime.video.parallax-coverage'
+
+
+# Describes a Dolby Vision profile number in plain words.
+def dolby_vision_text(profile, level):
+    """'Profile 20 (two views, one for each eye), level 8' for the numbers read from a Dolby Vision configuration box.
+
+    Only profile 20 gets a note: it is the Dolby Vision profile for multiview (two-eye) video. Pure function."""
+    # The plain-English note for the profiles worth explaining.
+    note = ' (two views, one for each eye)' if profile == 20 else ''
+    # The sentence shown in the row.
+    return f'Profile {profile}{note}, level {level}'
+
+
+# Reads the numbers out of a Dolby Vision configuration box (dvcC, dvvC or dvwC).
+def dolby_vision_config(data):
+    """(profile, level) from the payload of a Dolby Vision configuration box, or None when it is too short.
+
+    Layout: version major and minor (one byte each), then 7 bits of profile, 6 bits of level, and three flag bits."""
+    # Four bytes hold everything needed.
+    if len(data) < 4:
+        return None
+    # The profile is the top 7 bits of byte 2; the level is the last bit of byte 2 followed by the top 5 bits of byte 3.
+    return data[2] >> 1, ((data[2] & 1) << 5) | (data[3] >> 3)
+
+
+# Reads the stereo-related boxes of one MP4 sample entry (one picture description).
+def mp4_entry_signals(entry):
+    """What one sample entry says about stereo and Dolby Vision: a dict with keys st3d (mode number), vexu (list of box
+    names inside Apple's vexu box), stri (the eye flags byte), layered (True for lhvC), dolby (list of (profile, level)).
+
+    `entry` is the payload of a video sample entry. Raises ValueError (from the box reader) when the boxes are damaged."""
+    # Lazy import: library_metadata is large, so it is only loaded when an MP4 is being read.
+    import library_metadata as boxes
+    # The result, with nothing found yet.
+    found = {'st3d': None, 'vexu': None, 'stri': None, 'layered': False, 'dolby': []}
+    # A video sample entry has 78 bytes of fixed fields before its child boxes.
+    for kind, data in boxes.atoms(entry[78:]):
+        # st3d: 4 bytes of version and flags, then one byte holding the stereo mode.
+        if kind == b'st3d' and len(data) >= 5:
+            found['st3d'] = data[4]
+        # vexu: Apple's box for two-eye video. Its children say which eyes it holds.
+        elif kind == b'vexu':
+            # The names of the boxes inside it (for example must and eyes).
+            found['vexu'] = []
+            for name, inner in boxes.atoms(data):
+                found['vexu'].append(name.decode('latin1'))
+                # eyes holds stri, the stereo view information (4 bytes of version and flags, then one flags byte).
+                if name == b'eyes':
+                    for deep, value in boxes.atoms(inner):
+                        if deep == b'stri' and len(value) >= 5:
+                            found['stri'] = value[4]
+        # lhvC: the extra setup data of a second HEVC layer, which MV-HEVC two-view video has.
+        elif kind == b'lhvC':
+            found['layered'] = True
+        # Dolby Vision configuration boxes.
+        elif kind in (b'dvcC', b'dvvC', b'dvwC'):
+            config = dolby_vision_config(data)
+            if config and config not in found['dolby']:
+                found['dolby'].append(config)
+    return found
+
+
+# Reads every video track of an MP4 or MOV for stereo signals, and finds the parallax-coverage track.
+def mp4_stereo_tracks(path):
+    """{track id: signals} for each video track, from the file's own boxes. Signals is a dict with entries (a list of
+    mp4_entry_signals results, one per picture description) and parallax (True when a timed data track that holds
+    Apple's parallax-coverage key points at the track). Raises ValueError or OSError for an unreadable file."""
+    # Lazy import: see mp4_entry_signals.
+    import library_metadata as boxes
+    # Open the file read-only; only the movie box (the index) is loaded, never the picture data.
+    with Path(path).open('rb') as handle:
+        _, _, movie = boxes.mp4_movie_index(handle)
+    # Result for the video tracks, and the track ids that the parallax track describes (None means: not found).
+    tracks, described = {}, set()
+    # True once a parallax-coverage track is seen.
+    parallax = False
+    for kind, payload in movie:
+        if kind != b'trak':
+            continue
+        children = list(boxes.atoms(payload))
+        track_id, _ = boxes.mp4_track_header(children)
+        track = dict(children)
+        media = dict(boxes.atoms(track[b'mdia'])) if b'mdia' in track else {}
+        # Video tracks: read their sample entries.
+        if media.get(b'hdlr', b'')[8:12] == b'vide':
+            table = dict(boxes.atoms(dict(boxes.atoms(media[b'minf']))[b'stbl']))
+            entries = [entry for _, entry in boxes.atoms(table[b'stsd'][8:]) if len(entry) >= 78]
+            tracks[track_id] = {'entries': [mp4_entry_signals(entry) for entry in entries], 'parallax': False}
+        # Any other track: does it hold the parallax-coverage key? The key name is stored as plain text in its boxes.
+        elif PARALLAX_KEY in payload:
+            parallax = True
+            # cdsc ("content describes") links this track to the tracks it describes: a list of 4-byte track ids.
+            for name, data in boxes.atoms(track.get(b'tref', b'')):
+                if name == b'cdsc':
+                    described.update(struct.unpack_from('>I', data, at)[0] for at in range(0, len(data) - 3, 4))
+    # Mark the described tracks; with no link, the track is taken to describe every video track in the file.
+    if parallax:
+        for track_id, signals in tracks.items():
+            signals['parallax'] = not described or track_id in described
+    return tracks
+
+
+# Turns what was found for one video stream into Properties facts.
+def stereo_describe(stream, mp4=None, mkv_mode=None):
+    """The stereoscopic facts of one video stream: {fact id: text}. Pure function.
+
+    `stream` is the FFprobe stream, `mp4` the entry signals of its MP4 track (from mp4_stereo_tracks) or None, and
+    `mkv_mode` its Matroska StereoMode number or None. Facts: video.spatial (two separate views, as in MV-HEVC or Apple
+    spatial video), video.stereo (both eyes packed into one picture), video.spatial_views, video.stereo_source,
+    video.dolby_vision_profile and video.parallax."""
+    facts, sources = {}, []
+    # The picture descriptions of the MP4 track, if any.
+    entries = (mp4 or {}).get('entries') or []
+    # Anything one of the descriptions says counts: the owner's files have two descriptions that differ only in crop.
+    st3d = next((e['st3d'] for e in entries if e['st3d']), None)
+    layered = any(e['layered'] for e in entries)
+    vexu = next((e['vexu'] for e in entries if e['vexu'] is not None), None)
+    stri = next((e['stri'] for e in entries if e['stri'] is not None), None)
+    # FFprobe's own view list, when this FFprobe version prints one (for example "0,1").
+    views = [v for v in str(stream.get('view_ids_available') or '').split(',') if v.strip()]
+    # Dolby Vision profile numbers from the file's own boxes.
+    dolby = [c for e in entries for c in e['dolby']]
+    if dolby:
+        facts['video.dolby_vision_profile'] = '; '.join(dict.fromkeys(dolby_vision_text(*c) for c in dolby))
+    # (a) Two separate views: MV-HEVC (a second layer) or Apple's two-eye box.
+    if layered or vexu is not None or len(views) > 1 or any(c[0] == 20 for c in dolby):
+        # How many views, in plain words.
+        if len(views) > 1:
+            count = f'{len(views)} views (view numbers {", ".join(v.strip() for v in views)})'
+        elif vexu is not None or any(c[0] == 20 for c in dolby):
+            count = 'Two views, one for each eye'
+        else:
+            count = 'At least two layers (the number of views is not stated)'
+        facts['video.spatial_views'] = count
+        # The headline: the kind of two-view video.
+        facts['video.spatial'] = ('Two views in separate layers (MV-HEVC)' if layered else 'Two views, one for each eye')
+        # Apple's eye flags: bit 0 left eye present, bit 1 right eye present, bit 3 eyes swapped.
+        if stri is not None:
+            eyes = ('the left and right eye' if stri & 3 == 3 else 'the left eye only' if stri & 1 else
+                    'the right eye only' if stri & 2 else None)
+            if eyes:
+                facts['video.spatial_views'] += f'; the file marks {eyes}' + (' and says they are swapped' if stri & 8 else '')
+            else:
+                facts['video.spatial_views'] += '; the file does not say which eye is which'
+        # Where it was seen.
+        if layered:
+            sources.append('lhvC (the second layer\'s setup)')
+        if vexu is not None:
+            sources.append(f'vexu (Apple two-eye box: {", ".join(vexu) or "empty"})')
+        if len(views) > 1:
+            sources.append('FFprobe view list')
+    # (b) Both eyes packed in one picture: Matroska StereoMode, MP4 st3d, or FFprobe's Stereo 3D side data.
+    if mkv_mode in MKV_STEREO_MODES:
+        facts['video.stereo'] = MKV_STEREO_MODES[mkv_mode]
+        sources.append(f'Matroska StereoMode {mkv_mode}')
+    elif st3d in MP4_STEREO_MODES:
+        facts['video.stereo'] = MP4_STEREO_MODES[st3d]
+        sources.append(f'st3d mode {st3d}')
+    else:
+        # FFprobe's side data names the layout in its own words; '2D' means a flat picture.
+        side = next((i for i in stream.get('side_data_list', []) if i.get('side_data_type') == 'Stereo 3D'), None)
+        if side and str(side.get('type', '2D')) not in ('2D', 'unknown'):
+            facts['video.stereo'] = str(side['type']).capitalize() + (', right eye first' if side.get('inverted') else '')
+            sources.append('FFprobe Stereo 3D side data')
+    # The sources line is shown only when something stereoscopic was found.
+    if sources:
+        facts['video.stereo_source'] = '; '.join(sources)
+    # (d) A timed data track of parallax coverage that points at this picture.
+    if (mp4 or {}).get('parallax'):
+        facts['video.parallax'] = 'A timed data track holds Apple\'s parallax-coverage measurements for this picture'
+    return facts
+
+
+# The stereoscopic check: finds 3D and two-view video.
+def stereo_facts(path, movie):
+    """Stereoscopic facts per video stream, from the file's own boxes (MP4/MOV), Matroska elements and FFprobe's output.
+
+    Returns {'streams': {index text: {fact id: text}}}. An unreadable container only loses the container facts: FFprobe's
+    own fields are still used."""
+    # Lazy import: video_preservation is only needed here, and imports a large module itself.
+    import video_preservation as preservation
+    suffix = Path(path).suffix.lower()
+    # The real video streams, in file order (cover art is not video).
+    videos = [s for s in streams_of(movie) if kinds(s) == 'video' and not (s.get('disposition') or {}).get('attached_pic')]
+    # MP4 track signals by track id; Matroska StereoMode numbers by position.
+    mp4, mkv = {}, []
+    try:
+        if suffix in QUICKTIME_SUFFIXES:
+            mp4 = mp4_stereo_tracks(path)
+        elif suffix in MKV_SUFFIXES:
+            mkv = [v.get(0x53b8) for v, _ in preservation.mkv_video_signals(path)]
+    # A damaged container still leaves FFprobe's facts, so this is not an error here.
+    except (OSError, ValueError, KeyError, struct.error):
+        mp4, mkv = {}, []
+    found = {}
+    for position, stream in enumerate(videos):
+        # The MP4 track is found by its id; with no usable id, by position among the video tracks.
+        try:
+            track_id = int(str(stream.get('id')), 0)
+        except ValueError:
+            track_id = None
+        track = mp4.get(track_id) if track_id in mp4 else (list(mp4.values())[position] if len(mp4) == len(videos) and track_id is None else None)
+        # Matroska numbers are matched by position, and only when both lists have the same length.
+        mode = mkv[position] if len(mkv) == len(videos) else None
+        facts = stereo_describe(stream, track, mode)
+        if facts:
+            found[str(stream['index'])] = facts
+    return {'streams': found}
+
+
 # Tells whether an MP4 is laid out for streaming.
 def web_optimised_facts(path):
     """Report whether the `moov` box (the index) comes before `mdat` (the media), so playback can begin while
@@ -433,6 +656,8 @@ def make_checks(worker, run_tool, path, movie, mediainfo=None):
     video = any(kinds(s) == 'video' and not (s.get('disposition') or {}).get('attached_pic') for s in streams_of(movie))
     # Video-only checks.
     if video:
+        # The stereoscopic check reads only the file's index (or Matroska track headers), so 10 seconds.
+        checks.append(('stereoscopic', lambda: stereo_facts(path, movie), 10))
         # HDR sampling reads parts of the file, so it gets 15 seconds.
         checks.append(('HDR', lambda: hdr_facts(worker, path, movie), 15))
         # The caption scan reads packets, so 20 seconds.

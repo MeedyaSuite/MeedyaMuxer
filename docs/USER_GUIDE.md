@@ -480,6 +480,10 @@ In the **MediaInfo**, **FFprobe** and **Measurements** views a line longer than 
 
 **Find** (**Command-F**) searches the view and counts the matches. **Copy Report** copies the report as text at the level shown. **Save Report…** (**Command-S**) writes a text file or a JSON file; choose which in the save window. The JSON format is described in docs/properties-json.md. In a MediaInfo or FFprobe view, Save writes that tool's own output. Right-click a fact to copy its value, or every tool's value for it, and right-click a group or section to copy it. **Expand All** and **Collapse All** are in the **Show** menu.
 
+### 3D and two-view video
+
+When a video has more than one view, the file's section has a **Stereoscopic** group and a badge. **Spatial video** means the file holds a separate picture for each eye (Apple spatial video and other MV-HEVC files). The group says how many views there are, which boxes in the file say so, and whether a timed data track of Apple's parallax-coverage measurements goes with the picture. **3D** means both eyes are packed into one picture (side by side, top and bottom and similar); the group names the layout and which eye comes first. These come from the file's own headers (MP4 and MOV boxes, Matroska track settings and FFprobe's own report), not from decoding the picture, so a frame-packed layout that is marked only inside the video stream is not found. A Dolby Vision profile read from the file is shown too; profile 20 is the one made for two-view video. Only a test file made by hand was checked; no real MV-HEVC clip has been tested in the app yet.
+
 ### Measure whole file
 
 - **Bit rates, timing and Dolby settings**: reads the whole file to report average, lowest and highest bit rates, timing gaps, keyframe spacing and Dolby settings.

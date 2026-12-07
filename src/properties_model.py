@@ -1028,6 +1028,15 @@ VIDEO_FACTS = [
     # Dolby Vision profile string; MediaInfo only.
     ('video.dolby_vision', 'Dolby Vision', 'Colour and HDR', S, 'text', 'hdr', None, 'HDR_Format_Profile'),
     # Closed captions carried inside the picture data (CEA-608/708); only our own check finds them.
+    # Stereoscopic (3D) video, from our own check only. 'spatial' is two separate views (MV-HEVC, Apple spatial video); 'stereo'
+    # is both eyes packed into one picture (side by side, top and bottom ...).
+    ('video.spatial', 'Spatial video (two views)', 'Stereoscopic', K, 'text', 'only', None, None),
+    ('video.stereo', 'Stereoscopic layout (both eyes in one picture)', 'Stereoscopic', K, 'text', 'only', None, None),
+    ('video.spatial_views', 'Views', 'Stereoscopic', S, 'text', 'only', None, None),
+    ('video.parallax', 'Parallax coverage data', 'Stereoscopic', S, 'text', 'only', None, None),
+    ('video.stereo_source', 'Stereoscopic information found in', 'Stereoscopic', E, 'text', 'only', None, None),
+    # The Dolby Vision profile as the file's own configuration box states it (profile 20 is the two-view profile).
+    ('video.dolby_vision_profile', 'Dolby Vision profile (from the file)', 'Colour and HDR', S, 'text', 'only', None, None),
     ('video.captions', 'Captions inside the picture', 'Captions inside the picture', S, 'text', 'only', None, None),
     # Codec ID as the container names it (for example 'hvc1').
     ('video.codec_id', 'Codec ID', 'Coding', S, 'text', 'codec', None, 'CodecID'),
@@ -1175,7 +1184,7 @@ CATALOGUE = {'file': FILE_FACTS, 'video': VIDEO_FACTS, 'audio': AUDIO_FACTS, 'su
 # Singular names of the stream kinds, used for section titles ('Video 1').
 KIND_NAMES = {'video': 'Video', 'audio': 'Audio', 'subtitle': 'Subtitle', 'picture': 'Picture', 'data': 'Data'}
 # The order in which groups are shown; a group not listed sorts by group_facts() rules.
-GROUP_ORDER = ['Overview', 'Spatial and immersive', 'Container details', 'Recording details', 'Structure',
+GROUP_ORDER = ['Overview', 'Spatial and immersive', 'Stereoscopic', 'Container details', 'Recording details', 'Structure',
                'Picture shape', 'Colour and HDR', 'Captions inside the picture', 'Content', 'Coding', 'Dolby settings']
 
 # Keys that are bookkeeping, or spellings of another key, and never "other details".
@@ -1856,8 +1865,8 @@ def badge(text, kind, explain, sources):
 
 
 # The badges for a video stream. Input: the stream's facts. Output: a list of badges: HDR kind (Dolby Vision, HDR10+, HLG,
-# HDR10), 8K or 4K by size, 10-bit or 12-bit depth, and Spatial video. NOTE: the 'Spatial video' badge looks for fact
-# ids video.stereo or video.spatial, which are not in the catalogue, so it cannot appear from catalogue facts.
+# HDR10), 8K or 4K by size, 10-bit or 12-bit depth, and Spatial video (two separate views, fact video.spatial) or 3D
+# (both eyes packed in one picture, fact video.stereo). Our stereoscopic check in properties_ours.py supplies both facts.
 def video_badges(facts):
     # Dict comprehension: fact id to fact, for quick lookups below.
     by_id = {f['id']: f for f in facts}
@@ -1908,10 +1917,14 @@ def video_badges(facts):
     if depth and depth['value'] in ('10-bit', '12-bit'):
         # The badge text is the depth itself ('10-bit' or '12-bit').
         found.append(badge(depth['value'], 'depth', 'Each colour is stored with more than 8 bits.', depth['sources']))
-    # Spatial video: see the NOTE above.
-    if by_id.get('video.stereo') or by_id.get('video.spatial'):
-        # Add the badge, credited to our own check.
-        found.append(badge('Spatial video', 'spatial', 'The picture holds views for spatial or 3D viewing.', ['ours']))
+    # Two separate views (MV-HEVC, Apple spatial video): the 'Spatial video' badge, credited to the fact's sources.
+    if by_id.get('video.spatial'):
+        found.append(badge('Spatial video', 'spatial', 'The file holds a separate picture for each eye, for spatial viewing.',
+                           by_id['video.spatial']['sources']))
+    # Both eyes packed into one picture (side by side, top and bottom ...): the '3D' badge.
+    elif by_id.get('video.stereo'):
+        found.append(badge('3D', 'spatial', 'The picture holds both eyes side by side, one above the other or interleaved, for 3D viewing.',
+                           by_id['video.stereo']['sources']))
     # The list of video badges.
     return found
 
