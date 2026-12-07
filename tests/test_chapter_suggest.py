@@ -98,21 +98,26 @@ class SceneRule(unittest.TestCase):
     def test_a_score_at_the_sensitivity_is_a_suggestion_and_just_below_is_weak(self):
         found = self.run_scene({10: 0.40, 30: 0.39, 50: 0.30})
         self.assertEqual(times(found), [10 * FRAME])
+        # Two weak candidates were hidden and counted.
         self.assertEqual(found['counts']['hiddenWeak'], 2)
         # The same signals with weak rows shown.
         shown = self.run_scene({10: 0.40, 30: 0.39, 50: 0.30}, showWeak=True)
         self.assertEqual(times(shown), [10 * FRAME, 30 * FRAME, 50 * FRAME])
+        # 0.40 is medium; the two weak ones are low.
         self.assertEqual([row['confidence'] for row in shown['rows']], ['medium', 'low', 'low'])
 
     # Scenario: a score of 0.2999 is under three quarters of 0.40, so it is not even a weak candidate. Failure means noise would
     # appear when weak rows are shown.
     def test_a_score_below_three_quarters_of_the_sensitivity_is_not_a_candidate(self):
+        # Even with weak rows shown, 0.2999 is under 0.30 (three quarters of 0.40).
         shown = self.run_scene({10: 0.2999}, showWeak=True)
         self.assertEqual(times(shown), [])
 
     # Scenario: 0.60 is high confidence and 0.59 is medium. Failure means the confidence bands moved.
     def test_confidence_bands_are_set_by_the_score(self):
+        # Two scores either side of the high band edge.
         found = self.run_scene({10: 0.60, 20: 0.59}, showWeak=True)
+        # 0.60 high, 0.59 medium.
         self.assertEqual([row['confidence'] for row in found['rows']], ['high', 'medium'])
 
     # Scenario: a strong score on picture 7 must be suggested at exactly picture 7's time with a reason that names the
@@ -120,6 +125,7 @@ class SceneRule(unittest.TestCase):
     def test_the_time_is_the_exact_time_of_the_picture(self):
         found = self.run_scene({7: 0.9})
         self.assertEqual(times(found), [7 * FRAME])
+        # The reason text names the strength and score.
         self.assertIn('Scene change, strong (0.90)', found['rows'][0]['reasons'])
 
     # Scenario: picture 10 is bright white (grey 250) between grey 100 pictures, a one-picture flash. It must not be
@@ -134,7 +140,9 @@ class SceneRule(unittest.TestCase):
         self.assertEqual(rows(suggest.suggest(signals, base)), [])
         shown = suggest.suggest(signals, dict(base, showWeak=True))
         self.assertEqual([row['confidence'] for row in shown['rows']], ['low'])
+        # The reason says why confidence is low.
         self.assertIn('Possible flash', shown['rows'][0]['reasons'][0])
+        # The flash is counted.
         self.assertEqual(shown['counts']['flashes'], 1)
 
     # Scenario: from picture 10 on every picture is a different grey (200), so the picture three later differs from the one
@@ -166,6 +174,7 @@ class SceneRule(unittest.TestCase):
     # apart so both stay; at 0.41 s the weaker of the two goes. Failure means the gap edge moved or the strongest is not kept.
     def test_the_minimum_gap_keeps_the_strongest_and_two_chapters_exactly_a_gap_apart_both_stay(self):
         # Scores for pictures 10, 20 and 60.
+        # Scores for pictures 10, 20 and 60 (0.4 s, 0.8 s and 2.4 s).
         scene = {10: 0.7, 20: 0.9, 60: 0.8}
         found = suggest.suggest(make(pictures=100, scene=scene),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0.4, 'startRow': False})
@@ -181,6 +190,7 @@ class SceneRule(unittest.TestCase):
     def test_no_pictures_says_why(self):
         found = suggest.suggest(make(levels=loud(5)), {'sources': ['scene', 'black']})
         self.assertEqual(found['rows'][0]['reasons'], ['Start of the file'])
+        # A note explains the missing pictures.
         self.assertTrue(any('no pictures' in note for note in found['notes']))
 
     # Scenario: 39 candidates with increasing strength and maxCandidates 5. Only the five strongest (pictures 35 to 39) remain
@@ -190,7 +200,9 @@ class SceneRule(unittest.TestCase):
         scene = {index: 0.5 + index / 1000 for index in range(1, 40)}
         found = suggest.suggest(make(pictures=60, scene=scene),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False, 'maxCandidates': 5})
+        # Cap of five rows applied.
         self.assertEqual(len(found['rows']), 5)
+        # The five strongest are the highest-numbered pictures 35 to 39.
         self.assertEqual(times(found), sorted(index * FRAME for index in range(35, 40)))
         self.assertTrue(any('only the strongest' in note for note in found['notes']))
 
@@ -201,6 +213,7 @@ class SceneRule(unittest.TestCase):
         scene = {index: 0.5 + index / 1000 for index in range(1, 40)}
         found = suggest.suggest(make(pictures=60, scene=scene),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False, 'maxRows': 3})
+        # Cap of three rows applied.
         self.assertEqual(len(found['rows']), 3)
         self.assertTrue(any('only the strongest' in note for note in found['notes']))
 
@@ -222,21 +235,29 @@ class BlackRule(unittest.TestCase):
     # is medium. Failure means chapters land inside black or the reason text changes.
     def test_the_chapter_goes_on_the_first_picture_after_the_run(self):
         found = self.run_black(self.run_of(20, 39))
+        # The chapter is on the first picture after the run (picture 40).
         self.assertEqual(times(found), [40 * FRAME])
+        # Twenty pictures of 40 ms is 0.8 s.
         self.assertEqual(found['rows'][0]['reasons'], ['Black 0.8 s'])
+        # Black alone is medium confidence.
         self.assertEqual(found['rows'][0]['confidence'], 'medium')
 
     # Scenario: with blackAt='start' the chapter goes on picture 20, the first black picture. Failure means the setting is ignored.
     def test_at_the_start_of_the_black_on_request(self):
+        # Ask for the chapter at the start of the black.
         found = self.run_black(self.run_of(20, 39), blackAt='start')
+        # On the first black picture.
         self.assertEqual(times(found), [20 * FRAME])
 
     # Scenario: the default minimum black length is 0.3 s. Eight black pictures (0.32 s) count, seven (0.28 s) do not, and
     # lowering blackSeconds to 0.28 makes seven count. Failure means the length edge moved.
     def test_the_minimum_length_edge(self):
         # 0.3 s is 7.5 pictures at 40 ms; 8 pictures last 0.32 s, 7 last 0.28 s.
+        # Eight black pictures (0.32 s): suggested at picture 28.
         self.assertEqual(times(self.run_black(self.run_of(20, 27))), [28 * FRAME])
+        # Seven black pictures (0.28 s): too short.
         self.assertEqual(times(self.run_black(self.run_of(20, 26))), [])
+        # Seven pictures with the minimum lowered to 0.28 s: suggested.
         self.assertEqual(times(self.run_black(self.run_of(20, 26), blackSeconds=0.28)), [27 * FRAME])
 
     # Scenario: pictures that are 97 percent black are not black enough by default (98) but are with blackPercent=97. Failure
@@ -244,12 +265,15 @@ class BlackRule(unittest.TestCase):
     def test_the_black_share_edge(self):
         # Pictures 20 to 39 are 97 percent black.
         near = {index: 97 for index in range(20, 40)}
+        # 97 percent is below the default 98.
         self.assertEqual(times(self.run_black(near)), [])
+        # 97 percent passes when the setting is 97.
         self.assertEqual(times(self.run_black(near, blackPercent=97)), [40 * FRAME])
 
     # Scenario: the black run is the last 20 pictures, so there is no picture after it to put a chapter on. Nothing is
     # suggested. Failure means a chapter would be placed past the end of the file.
     def test_black_that_runs_to_the_end_has_nothing_after_it(self):
+        # Black to the last picture: nothing after it.
         self.assertEqual(times(self.run_black(self.run_of(80, 99))), [])
 
     # Scenario: black pictures 20 to 39 (0.8 to 1.6 s) with sound silent from 0.7 s to 1.7 s. Confidence is high and the reason
@@ -258,8 +282,11 @@ class BlackRule(unittest.TestCase):
         # The run is pictures 20 to 39 = 0.8 to 1.6 s; the sound is silent from 0.7 s to 1.7 s.
         # Sound: 0.7 s loud, 1.0 s silent, 2.3 s loud.
         levels = loud(0.7) + quiet(1.0) + loud(2.3)
+        # Black run with the sound levels above.
         found = self.run_black(self.run_of(20, 39), levels=levels)
+        # The start row is high confidence.
         self.assertEqual(found['rows'][0]['confidence'], 'high')
+        # Both facts appear in the reason.
         self.assertEqual(found['rows'][0]['reasons'], ['Black 0.8 s and silence 0.8 s'])
 
     # Scenario: silence covering exactly half the black run counts (high); just under half (0.39 of 0.8 s) does not (medium).
@@ -268,8 +295,11 @@ class BlackRule(unittest.TestCase):
         # Run is 0.8 s long; 0.4 s of it silent is half.
         # 0.4 s silence inside the run (which starts at 0.8 s).
         half = loud(0.8) + quiet(0.4) + loud(2.8)
+        # Silence of 0.39 s: just under half of 0.8 s.
         just_under = loud(0.8) + quiet(0.39) + loud(2.81)
+        # Half is enough: high.
         self.assertEqual(self.run_black(self.run_of(20, 39), levels=half)['rows'][0]['confidence'], 'high')
+        # Just under half is not: medium.
         self.assertEqual(self.run_black(self.run_of(20, 39), levels=just_under)['rows'][0]['confidence'], 'medium')
 
 
@@ -287,7 +317,9 @@ class SilenceRule(unittest.TestCase):
     # reason is 'Silence 3.0 s'. Failure means chapters land after the sound has already started.
     def test_the_chapter_goes_at_the_end_of_the_silence_less_the_lead_in(self):
         found = self.run_silence(loud(5) + quiet(3) + loud(5))
+        # 8.0 s silence end minus the 0.25 s lead-in.
         self.assertEqual(times(found), [round(7.75 * NS)])
+        # The reason states the silence length.
         self.assertEqual(found['rows'][0]['reasons'], ['Silence 3.0 s'])
 
     # Scenario: the default minimum silence is 2.0 s. Exactly 2.0 s counts, 1.99 s does not, and lowering silenceSeconds to
@@ -303,59 +335,80 @@ class SilenceRule(unittest.TestCase):
     # Scenario: a level of exactly -50 dB is not silent (it must be strictly quieter), -50.1 is, and raising silenceDb to -49
     # makes -50 silent. Failure means the level threshold edge moved.
     def test_the_level_edge_is_strictly_quieter(self):
+        # -50.0 is not strictly quieter than -50.
         self.assertEqual(times(self.run_silence(loud(5) + quiet(3, -50.0) + loud(5))), [])
+        # -50.1 is quiet enough.
         self.assertEqual(len(times(self.run_silence(loud(5) + quiet(3, -50.1) + loud(5)))), 1)
+        # With the limit raised to -49 dB, -50 is quiet enough.
         self.assertEqual(len(times(self.run_silence(loud(5) + quiet(3, -50.0) + loud(5), silenceDb=-49))), 1)
 
     # Scenario: a 0.4 s silence with a 10 s lead-in setting gives a chapter 0.2 s before its end (5.2 s), not before its
     # start; a lead-in of 0 puts it exactly at the silence end (8 s). Failure means chapters can be placed before the silence.
     def test_the_lead_in_is_never_more_than_half_the_silence(self):
+        # Silence from 5.0 to 5.4 s with a huge lead-in.
         found = self.run_silence(loud(5) + quiet(0.4) + loud(5), silenceSeconds=0.4, leadInSeconds=10)
+        # Half the 0.4 s silence before its end, not 10 s.
         self.assertEqual(times(found), [round(5.2 * NS)])
+        # A lead-in of zero.
         none = self.run_silence(loud(5) + quiet(3) + loud(5), leadInSeconds=0)
+        # Exactly at the end of the silence.
         self.assertEqual(times(none), [8 * NS])
 
     # Scenario: the file ends in silence, so no chapter follows it. Nothing is suggested.
     def test_a_silence_that_runs_to_the_end_has_nothing_after_it(self):
+        # Ends in silence: nothing after it.
         self.assertEqual(times(self.run_silence(loud(5) + quiet(3))), [])
 
     # Scenario: the file starts with 3 s of silence; the chapter goes where sound begins, 0.25 s early (2.75 s). Failure means
     # intros after a quiet start are missed.
     def test_a_silence_at_the_start_marks_where_sound_begins(self):
+        # Silence first, then sound.
         found = self.run_silence(quiet(3) + loud(5))
+        # 3.0 s minus the 0.25 s lead-in.
         self.assertEqual(times(found), [round(2.75 * NS)])
 
     # Scenario: the same silence in an analysis that starts at 100 s; the time is 107.75 s. Failure means range offsets are lost.
     def test_a_range_that_does_not_start_at_zero_offsets_the_times(self):
+        # Same sound, analysis range starting at 100 s.
         found = self.run_silence(loud(5) + quiet(3) + loud(5), start=100 * NS)
+        # 100 s plus 7.75 s.
         self.assertEqual(times(found), [round(107.75 * NS)])
 
     # Scenario: a 4.0 s silence (twice the 2.0 s minimum) is high; a 3.9 s one is medium. Failure means the confidence edge moved.
     def test_confidence_is_high_when_twice_the_minimum(self):
+        # A 4.0 s and a 3.9 s silence.
         found = self.run_silence(loud(5) + quiet(4.0) + loud(3) + quiet(3.9) + loud(3))
+        # Twice the 2.0 s minimum is high; 3.9 s is medium.
         self.assertEqual([row['confidence'] for row in found['rows']], ['high', 'medium'])
 
     # Scenario: a sound-only file at 44,100 samples a second. The time must be a whole number of samples and within 30 us of
     # 7.75 s. Failure means chapter times in sound files could fall between samples.
     def test_a_sound_only_time_is_a_whole_sample(self):
+        # Sound-only file with a 44,100 samples-a-second rate.
         found = self.run_silence(loud(5) + quiet(3) + loud(5), rate=44100)
+        # The suggested time.
         ns = found['rows'][0]['ns']
         # ns x rate divided by one billion is a whole number of samples when the remainder is zero.
         self.assertEqual((ns * 44100) % NS, 0)
+        # Close to 7.75 s (a sample is 22.7 us).
         self.assertAlmostEqual(ns / NS, 7.75, delta=0.00003)
 
     # Scenario: with pictures, the 7.75 s time is moved to the picture at or before it: picture 193 (7.72 s). Failure means
     # chapters would not be on a picture.
     def test_with_pictures_the_time_is_the_picture_at_or_before_it(self):
+        # 400 pictures (16 s) and the same sound.
         signals = make(pictures=400, levels=loud(5) + quiet(3) + loud(5))
         found = suggest.suggest(signals, {'sources': ['silence'], 'gapSilenceSeconds': 0, 'startRow': False})
         # 7.75 s is exactly picture 193.75: the picture at or before is 193 = 7.72 s.
+        # Picture 193 is at 7.72 s.
         self.assertEqual(times(found), [193 * FRAME])
 
     # Scenario: pictures but no sound, silence requested: a note must say silence cannot be suggested. Failure means an empty
     # answer with no reason.
     def test_no_sound_says_why(self):
+        # Ten pictures and no sound at all.
         found = suggest.suggest(make(pictures=10), {'sources': ['silence']})
+        # A note explains why nothing was suggested.
         self.assertTrue(any('silence cannot be suggested' in note for note in found['notes']))
 
 
@@ -366,20 +419,27 @@ class EveryRule(unittest.TestCase):
     # Failure means interval marks fall between pictures.
     def test_every_n_minutes_on_pictures_snaps_to_pictures(self):
         signals = make(pictures=1500)
+        # A mark every half minute.
         found = suggest.suggest(signals, {'sources': ['every'], 'everyMinutes': 0.5, 'startRow': False})
+        # Marks at 0 s and 30 s.
         self.assertEqual(times(found), [0, 30 * NS])
+        # Every time is a whole number of pictures.
         self.assertTrue(all(ns % FRAME == 0 for ns in times(found)))
 
     # Scenario: three equal parts of 60 s give marks at 0, 20 and 40 s with the reason 'Every part 2' on the second. Failure means
     # the division or the reason text is wrong.
     def test_equal_parts(self):
+        # Three equal parts of a 60 s file.
         found = suggest.suggest(make(pictures=1500), {'sources': ['every'], 'everyParts': 3, 'startRow': False})
+        # Part starts at 0, 20 and 40 s.
         self.assertEqual(times(found), [0, 20 * NS, 40 * NS])
+        # The second part is named as such.
         self.assertEqual(found['rows'][1]['reasons'], ['Every part 2'])
 
     # Scenario: 10,000 equal parts must raise ValueError. Failure means a setting could produce an unusable number of chapters.
     def test_a_step_that_would_make_far_too_many_chapters_is_refused(self):
         with self.assertRaises(ValueError):
+            # Ask for 10,000 parts of a 10-picture file.
             suggest.every_candidates(make(pictures=10), suggest.settings_from({'everyParts': 10_000}), 0, NS)
 
 
@@ -395,9 +455,13 @@ class Merging(unittest.TestCase):
         signals = make(pictures=300, scene={100: 0.5}, levels=loud(1) + quiet(3.0) + loud(8))
         found = suggest.suggest(signals, {'sources': ['scene', 'silence'], 'gapSceneSeconds': 2, 'gapSilenceSeconds': 2,
                                           'startRow': False, 'silenceSeconds': 2.0})
+        # One merged row.
         self.assertEqual(len(found['rows']), 1)
+        # The merged row.
         row = found['rows'][0]
+        # It names both sources.
         self.assertEqual(row['sources'], ['scene', 'silence'])
+        # And keeps both reasons.
         self.assertEqual(len(row['reasons']), 2)
         # Scene 0.5 is Medium, the 3 s silence is Medium (under twice the minimum): two sources raise it to High.
         self.assertEqual(row['confidence'], 'high')
@@ -408,25 +472,32 @@ class Merging(unittest.TestCase):
         signals = make(pictures=600, scene={100: 0.5}, levels=loud(10) + quiet(3.0) + loud(8))
         found = suggest.suggest(signals, {'sources': ['scene', 'silence'], 'gapSceneSeconds': 2, 'gapSilenceSeconds': 2,
                                           'startRow': False})
+        # Two separate rows.
         self.assertEqual(len(found['rows']), 2)
+        # Neither is boosted.
         self.assertEqual([row['confidence'] for row in found['rows']], ['medium', 'medium'])
 
     # Scenario: four candidates, aboutCount=2: the two strongest (pictures 30 and 50 with 0.9 and 0.7) remain. Failure means
     # the target count picks the wrong rows.
     def test_about_n_keeps_the_strongest_that_respect_the_gap(self):
+        # Four candidates of different strength.
         scene = {10: 0.5, 30: 0.9, 50: 0.7, 70: 0.65}
         found = suggest.suggest(make(pictures=100, scene=scene),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False, 'aboutCount': 2})
+        # The two strongest, in time order.
         self.assertEqual(times(found), [30 * FRAME, 50 * FRAME])
 
     # Scenario: an every-30-s mark at picture 750 and a real cut at picture 740 (0.4 s earlier). Only the cut is suggested.
     # Failure means artificial marks sit beside real cuts.
     def test_the_every_marks_give_way_to_a_real_cut_near_them(self):
+        # A strong cut at picture 740 (29.6 s) in a 40 s file.
         signals = make(pictures=1000, scene={740: 0.9})
         found = suggest.suggest(signals, {'sources': ['scene', 'every'], 'everyMinutes': 0.5, 'gapSceneSeconds': 120,
                                           'startRow': False})
         # The 30 s mark (picture 750) is within the 7.5 s every-gap of the cut at picture 740 (29.6 s): one row.
+        # The real cut stays.
         self.assertIn(740 * FRAME, times(found))
+        # The 30 s mark nearby is dropped.
         self.assertNotIn(750 * FRAME, times(found))
 
 
@@ -437,26 +508,34 @@ class StartRowAndExisting(unittest.TestCase):
     # Failure means files would start with no chapter at 0.
     def test_a_first_chapter_at_the_start_is_added(self):
         found = suggest.suggest(make(pictures=100, scene={50: 0.9}), {'sources': ['scene'], 'gapSceneSeconds': 0})
+        # A start row at 0 and the cut.
         self.assertEqual(times(found), [0, 50 * FRAME])
+        # Reason of the start row.
         self.assertEqual(found['rows'][0]['reasons'], ['Start of the file'])
+        # Black plus silence is high.
         self.assertEqual(found['rows'][0]['confidence'], 'high')
 
     # Scenario: an every-30-s suggestion already sits at 0, so no separate start row is added. Failure means a duplicate chapter
     # at 0.
     def test_not_added_when_a_suggestion_is_already_at_the_start(self):
+        # Start row left on (the default).
         found = suggest.suggest(make(pictures=1500), {'sources': ['every'], 'everyMinutes': 0.5})
+        # No separate start row.
         self.assertEqual(rows(found, 'start'), [])
+        # Only the interval marks.
         self.assertEqual(times(found), [0, 30 * NS])
 
     # Scenario: an analysis range starting at 10 s is not the start of the file, so no start row. Failure means a chapter at 0
     # would be suggested outside the analysed range.
     def test_not_added_for_a_range_that_does_not_start_the_file(self):
+        # A range starting at 10 s.
         found = suggest.suggest(make(pictures=100, scene={50: 0.9}, start=10 * NS),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0})
         self.assertEqual(rows(found, 'start'), [])
 
     # Scenario: startRow=False removes the start row. Failure means the setting is ignored.
     def test_the_start_row_can_be_switched_off(self):
+        # Start row switched off.
         found = suggest.suggest(make(pictures=100, scene={50: 0.9}), {'sources': ['scene'], 'startRow': False})
         self.assertEqual(rows(found, 'start'), [])
 
@@ -468,8 +547,11 @@ class StartRowAndExisting(unittest.TestCase):
         scene = {50: 0.9, 80: 0.9}
         found = suggest.suggest(make(pictures=100, scene=scene),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False},
+                                # Existing chapters: one inside the tolerance of the first row and one just outside the second.
                                 existing=[50 * FRAME + FRAME, 80 * FRAME + FRAME + 1])
+        # First row marked and not ticked; second not marked and ticked.
         self.assertEqual([(row['alreadyChapter'], row['ticked']) for row in found['rows']], [(True, False), (False, True)])
+        # One row is counted as already a chapter.
         self.assertEqual(found['counts']['alreadyChapters'], 1)
 
     # Scenario: with no pictures, an existing chapter exactly 10 ms away counts as the same place; 10 ms and 1 ns does not.
@@ -477,9 +559,13 @@ class StartRowAndExisting(unittest.TestCase):
     def test_without_pictures_ten_milliseconds_is_the_tolerance(self):
         signals = make(levels=loud(5) + quiet(3) + loud(5))
         base = {'sources': ['silence'], 'gapSilenceSeconds': 0, 'startRow': False}
+        # Existing chapter exactly 10 ms away.
         near = suggest.suggest(signals, base, existing=[round(7.75 * NS) + 10_000_000])
+        # Existing chapter 10 ms and 1 ns away.
         far = suggest.suggest(signals, base, existing=[round(7.75 * NS) + 10_000_001])
+        # Counts as the same place.
         self.assertTrue(near['rows'][0]['alreadyChapter'])
+        # Does not.
         self.assertFalse(far['rows'][0]['alreadyChapter'])
 
     # Scenario: scores 0.40 (medium) and 0.35 (low, shown with showWeak). Only the medium row is ticked. Failure means weak
@@ -487,6 +573,7 @@ class StartRowAndExisting(unittest.TestCase):
     def test_only_high_and_medium_rows_are_ticked(self):
         found = suggest.suggest(make(pictures=100, scene={10: 0.40, 20: 0.35}),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False, 'showWeak': True})
+        # Medium ticked, low not.
         self.assertEqual([row['ticked'] for row in found['rows']], [True, False])
 
 
@@ -499,6 +586,7 @@ class RangeAndPartial(unittest.TestCase):
         found = suggest.suggest(make(pictures=100, scene={10: 0.9, 50: 0.9, 90: 0.9}),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False,
                                  'rangeStartNs': 20 * FRAME, 'rangeEndNs': 60 * FRAME})
+        # Only the cut inside the range.
         self.assertEqual(times(found), [50 * FRAME])
 
     # Scenario: a partial analysis that reached 41 minutes must produce a note containing 'first 41 min'. Failure means users
@@ -506,6 +594,7 @@ class RangeAndPartial(unittest.TestCase):
     def test_a_partial_result_is_named_in_the_notes(self):
         found = suggest.suggest(make(pictures=100, scene={10: 0.9}, partial=True, until=41 * 60 * NS),
                                 {'sources': ['scene'], 'startRow': False})
+        # The note says how far the analysis got.
         self.assertTrue(any('first 41 min' in note for note in found['notes']), found['notes'])
 
 
@@ -517,6 +606,7 @@ class Naming(unittest.TestCase):
         found = suggest.suggest(make(pictures=100, scene={10: 0.9, 20: 0.9}),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False,
                                  'pattern': 'Part {nn} of {nnn} ({n})'})
+        # {nn} is two digits, {nnn} three, {n} plain.
         self.assertEqual([row['name'] for row in found['rows']], ['Part 01 of 001 (1)', 'Part 02 of 002 (2)'])
 
     # Scenario: rows given out of order are numbered by time (1, 3, 5 become C1, C2, C3). Failure means numbers follow the list
@@ -524,7 +614,9 @@ class Naming(unittest.TestCase):
     def test_numbers_follow_time_order_of_the_shown_rows(self):
         # Three rows in the wrong order.
         rows_ = [{'ns': 5}, {'ns': 1}, {'ns': 3}]
+        # Name them with the pattern C{n}.
         suggest.name_rows(rows_, 'C{n}')
+        # Numbers follow time, not list order.
         self.assertEqual({row['ns']: row['name'] for row in rows_}, {1: 'C1', 3: 'C2', 5: 'C3'})
 
 
@@ -534,6 +626,7 @@ class Settings(unittest.TestCase):
     # Scenario: empty settings give sensitivity 0.40, scene gap 120 s, silence gap 30 s, -50 dB, 2.0 s, black 0.3 s, lead-in
     # 0.25 s and showWeak off. Failure means a default changed (that is a product decision, not a refactor).
     def test_defaults_are_the_planned_ones(self):
+        # Settings from an empty dictionary.
         s = suggest.settings_from({})
         self.assertEqual((s['sensitivity'], s['gapSceneSeconds'], s['gapSilenceSeconds'], s['silenceDb'],
                           s['silenceSeconds'], s['blackSeconds'], s['leadInSeconds'], s['showWeak']),
@@ -553,14 +646,18 @@ class Settings(unittest.TestCase):
 
     # Scenario: unknown keys and None settings fall back to defaults. Failure means an app that sends extra keys breaks.
     def test_unknown_names_and_a_missing_dict_are_ignored(self):
+        # An unknown key is ignored.
         self.assertEqual(suggest.settings_from({'nonsense': 1})['sensitivity'], 0.40)
+        # None means all defaults.
         self.assertEqual(suggest.settings_from(None)['sensitivity'], 0.40)
 
 
 # Helper: a chapter set with one chapter 'Old' at 0 (uid 11) in a default set with uid 5; `more` overrides set fields such as
 # ordered or readOnly.
 def edition(**more):
+    # A set with one chapter, 'Old', uid 11, default flag on, set uid 5.
     one = chapters.new_edition([chapters.new_chapter(0, [{'name': 'Old', 'language': 'en'}], 11)], True, 5)
+    # Apply overrides such as ordered=True.
     one.update(more)
     return one
 
@@ -570,6 +667,7 @@ def edition(**more):
 class AddingRows(unittest.TestCase):
     # Helper: a document holding one set (see edition()).
     def document(self, **more):
+        # A document holding that one set.
         return {'editions': [edition(**more)]}
 
     # Two rows, deliberately out of time order.
@@ -580,23 +678,32 @@ class AddingRows(unittest.TestCase):
     # Failure means chapters are mis-ordered, overlap or clash in uid.
     def test_keep_adds_in_time_order_with_ends_and_fresh_uids(self):
         document = self.document()
+        # Add to set 0, keeping old chapters, language en, file end 60 s.
         replaced = suggest.add_to_document(document, 0, self.ROWS, 'keep', 'en', end_ns=60 * NS)
         # Keep removes nothing.
         self.assertEqual(replaced, 0)
+        # The top-level chapters after the add.
         top = document['editions'][0]['chapters']
+        # Old chapter first, then One and Two sorted by time.
         self.assertEqual([(c['start'], c['names'][0]['name']) for c in top], [(0, 'Old'), (10 * NS, 'One'), (20 * NS, 'Two')])
         # The old chapter was not touched.
         self.assertIsNone(top[0]['end'], 'a chapter that was there keeps its own end')
+        # Each new chapter ends where the next begins; the last at the file end.
         self.assertEqual([c['end'] for c in top[1:]], [20 * NS, 60 * NS])
+        # Every chapter's unique id.
         uids = [c['uid'] for c in top]
+        # No duplicates.
         self.assertEqual(len(set(uids)), 3)
+        # The old chapter kept its id.
         self.assertEqual(uids[0], 11)
+        # All ids are positive integers.
         self.assertTrue(all(isinstance(uid, int) and uid > 0 for uid in uids))
 
     # Scenario: 'replace' deletes the old chapter, adds the new ones and reports 1 removed. Failure means Replace keeps old
     # chapters or miscounts.
     def test_replace_removes_the_old_ones_and_counts_them(self):
         document = self.document()
+        # Replace reports one old chapter removed.
         self.assertEqual(suggest.add_to_document(document, 0, self.ROWS, 'replace', 'en', end_ns=60 * NS), 1)
         self.assertEqual([c['names'][0]['name'] for c in document['editions'][0]['chapters']], ['One', 'Two'])
 
@@ -604,23 +711,31 @@ class AddingRows(unittest.TestCase):
     # Failure means sub-chapters are placed at the top or outlive the parent.
     def test_inside_a_chapter_as_sub_chapters(self):
         document = self.document()
+        # Give the parent chapter an end of 40 s.
         document['editions'][0]['chapters'][0]['end'] = 40 * NS
+        # Add the rows inside the first chapter.
         suggest.add_to_document(document, 0, self.ROWS, 'keep', 'en', parent_path=[0])
+        # The new sub-chapters.
         children = document['editions'][0]['chapters'][0]['children']
+        # First child ends at the second's start; the last at the parent's end.
         self.assertEqual([(c['start'], c['end']) for c in children], [(10 * NS, 20 * NS), (20 * NS, 40 * NS)])
 
     # Scenario: an ordered set cannot take new chapters; ValueError names Generate Edition from Chapter Filter. Failure means
     # ordered sets are edited or the message loses its advice.
     def test_an_ordered_set_is_refused_with_the_reason(self):
         with self.assertRaises(ValueError) as error:
+            # An ordered set.
             suggest.add_to_document(self.document(ordered=True), 0, self.ROWS)
+        # The message gives the way forward.
         self.assertIn('Generate Edition from Chapter Filter', str(error.exception))
 
     # Scenario: a read-only (linked) set is refused with exactly the shared read-only reason text. Failure means linked sets
     # are edited or the wording drifts from the editor's.
     def test_a_linked_set_is_refused_with_the_read_only_reason(self):
         with self.assertRaises(ValueError) as error:
+            # A linked (read-only) set.
             suggest.add_to_document(self.document(readOnly=True), 0, self.ROWS)
+        # The exact shared wording.
         self.assertEqual(str(error.exception), chapters.READ_ONLY_REASON)
 
     # Scenario: seven bad requests (bad set number, unknown action, bad parent path, boolean time, negative time, non-text name,
@@ -630,6 +745,7 @@ class AddingRows(unittest.TestCase):
         document = self.document()
         # Independent copy to compare with afterwards.
         before = copy.deepcopy(document)
+        # Each lambda is one bad call, run later in the loop.
         for call in (lambda: suggest.add_to_document(document, 5, self.ROWS),
                      lambda: suggest.add_to_document(document, 0, self.ROWS, 'merge'),
                      lambda: suggest.add_to_document(document, 0, self.ROWS, parent_path=[9]),
@@ -639,6 +755,7 @@ class AddingRows(unittest.TestCase):
                      lambda: suggest.add_to_document(document, True, self.ROWS)):
             with self.assertRaises(ValueError):
                 call()
+        # The document is unchanged.
         self.assertEqual(document, before)
 
     # Scenario: suggest on 500 pictures, add the rows, then run the normal chapter check for MKV with real picture times: no
@@ -646,12 +763,17 @@ class AddingRows(unittest.TestCase):
     def test_the_result_passes_the_ordinary_check(self):
         # An empty document with one empty set.
         document = {'editions': [chapters.new_edition([], True, 5)]}
+        # Two cuts in a 20 s file.
         found = suggest.suggest(make(pictures=500, scene={100: 0.9, 300: 0.9}),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0})
+        # Add them, with the file end at the last picture.
         suggest.add_to_document(document, 0, found['rows'], 'keep', 'en', end_ns=500 * FRAME)
+        # Run the editor's own check for an MKV output with real picture times.
         problems = chapters.check(document, 'mkv', duration=500 * FRAME, frame_ns=FRAME,
                                   frame_times=[index * FRAME for index in range(500)])
+        # No blocking errors.
         self.assertEqual([p for p in problems if p['level'] == 'error'], [])
+        # Every chapter lies on a picture.
         self.assertNotIn('not-on-a-frame', [p['code'] for p in problems])
 
 
@@ -660,6 +782,7 @@ class JobAndLimits(unittest.TestCase):
     # Scenario: jobs that are a list, text, empty, or have a key with a slash or the wrong type each raise ValueError. Failure
     # means a bad job reaches the file system (a slash in the key could escape the cache).
     def test_a_job_that_is_not_an_object_or_has_no_key_is_refused(self):
+        # Six bad jobs.
         for job in ([], 'x', {}, {'cache': '/x', 'key': 'a/b'}, {'cache': '/x', 'key': 5}, {'cache': 5, 'key': 'ab'}):
             with self.assertRaises(ValueError):
                 suggest.suggest_job(job)
@@ -667,6 +790,7 @@ class JobAndLimits(unittest.TestCase):
     # Scenario: 'existing' must be a list of whole numbers (not text, booleans, words or floats). Failure means bad times from
     # the app are accepted.
     def test_bad_existing_times_are_refused(self):
+        # Four bad forms of the existing-times list.
         for existing in ('x', [True], ['a'], [1.5]):
             with self.assertRaises(ValueError):
                 suggest.suggest_job({'cache': '/nowhere', 'key': 'abc', 'existing': existing})
@@ -675,7 +799,9 @@ class JobAndLimits(unittest.TestCase):
     # error.
     def test_a_missing_store_gets_a_plain_sentence(self):
         with self.assertRaises(ValueError) as error:
+            # No stored analysis exists for this key.
             suggest.suggest_job({'cache': '/nowhere', 'key': 'abc'})
+        # The message tells the user what to do.
         self.assertIn('Analyse the file again', str(error.exception))
 
     # Scenario: 180,000 pictures (2 hours at 25 per second) and 7200 s of sound, all three rules. It must finish in under 5 s
@@ -683,13 +809,19 @@ class JobAndLimits(unittest.TestCase):
     def test_a_two_hour_film_is_fast(self):
         # time is imported here, inside the test.
         import time
+        # Two hours at 25 pictures a second.
         pictures = 180_000
         # A medium scene change every 1500 pictures (one minute).
         scene = {index: 0.5 for index in range(1000, pictures, 1500)}
+        # Pictures plus two hours of sound.
         signals = make(pictures=pictures, scene=scene, levels=loud(7200))
+        # Clock start.
         started = time.monotonic()
+        # Run all three rules.
         found = suggest.suggest(signals, {'sources': ['scene', 'black', 'silence'], 'gapSceneSeconds': 5})
+        # Under five seconds.
         self.assertLess(time.monotonic() - started, 5)
+        # And it still produced a real list.
         self.assertGreater(len(found['rows']), 50)
 
     # Scenario: parse both Suggest Chapters modules as Python 3.9 syntax, the oldest Python the app's system interpreter may
@@ -697,7 +829,9 @@ class JobAndLimits(unittest.TestCase):
     def test_the_module_is_python_3_9_syntax(self):
         # ast is imported here, inside the test.
         import ast
+        # Both modules.
         for name in ('chapter_signals.py', 'chapter_suggest.py'):
+            # Parsing with feature_version (3, 9) rejects newer syntax.
             ast.parse((ROOT / 'src' / name).read_text(encoding='utf-8'), feature_version=(3, 9))
 
 
