@@ -3,142 +3,271 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # Reference: https://ffmpeg.org/ffmpeg-codecs.html
 
+# This file is the Python worker behind the MeedyaMuxer app. The Swift app (src/MacRemuxHelperApp.swift and the other
+# .swift files) starts it as a separate process, passes work on the command line and settings as JSON on standard
+# input, and reads its progress lines and results back from standard output and standard error.
+# dispatch() near the end of the file reads the command line (for example --job, --join, --properties, --inspect,
+# --metadata-edit or --save-chapters) and calls the matching function; main() is the older interactive entry point.
+# It does the media work by running FFmpeg, FFprobe, MKVToolNix and MediaInfo as child processes, and by reading and
+# writing MP4 and Matroska structures itself, always checking the output against the source before it replaces
+# anything. The smaller modules imported below (chapters, inventory, matroska_keep, mp4_edits and so on) each hold one
+# job; this file joins them into the remux, join, trim, chapter, metadata and Properties workflows. It runs under the
+# macOS system Python 3.9 (/usr/bin/python3), so it uses no newer syntax. Decision records are in docs/decisions/.
+# Python references: https://docs.python.org/3/library/subprocess.html and
+# https://docs.python.org/3/library/pathlib.html
 """Local macOS GUI for verified remuxing and audio companions."""
+# Counter: a dict subclass that counts how often each value appears.
 from collections import Counter
+# ExitStack closes a variable number of context managers together; contextmanager turns a generator into a with-block.
 from contextlib import ExitStack, contextmanager
+# deepcopy makes a fully independent copy of a nested structure, so edits to the copy never reach the original.
 from copy import deepcopy
+# timezone supplies fixed time zones; UTC is used when writing timestamps as text.
 from datetime import timezone
+# Fraction does exact rational arithmetic, used for frame rates and time bases so no rounding error creeps in.
 from fractions import Fraction
+# lru_cache remembers a function's answers by argument, so an expensive question is asked once.
 from functools import lru_cache
+# ctypes calls functions in a system C library directly; here it is used to call Apple's ICU text library.
 import ctypes
+# faulthandler writes a Python traceback to a file if the interpreter itself crashes.
 import faulthandler
+# filecmp compares files byte for byte, used to prove a copy matches its source.
 import filecmp
+# escape turns <, > and & in text into XML/HTML entities, so file text cannot break a generated document.
 from html import escape
+# hashlib gives SHA-256 and other checksums, used to prove that stored data is unchanged.
 import hashlib
+# zip_longest pairs up two sequences item by item and pads the shorter one, so a missing item is noticed, not dropped.
 from itertools import zip_longest
+# json reads and writes JSON: FFprobe's output, the app's settings and job descriptions all travel as JSON.
 import json
+# mmap maps a file into memory so a large file can be searched in place without reading all of it into RAM.
 import mmap
+# logging writes the Run Log of each job (see start_run_log below).
 import logging
+# math supplies numeric helpers; here it is used for ceil (round up) when converting times to whole frames or milliseconds.
 import math
+# os gives environment variables, file-permission checks and low-level file descriptors.
 import os
+# re is the regular-expression module, used to pick values out of tool output.
 import re
+# shlex splits and joins command lines the way a shell does (reading pkg-config output and writing a terminal command).
 import shlex
+# secrets makes unpredictable random values, used in the names of temporary files so another program cannot guess them.
 import secrets
+# shutil copies, moves and deletes whole files and folders.
 import shutil
+# signal names the Unix signals (SIGTERM, SIGKILL) so a tool that was killed can be reported by name.
 import signal
+# struct packs and unpacks binary numbers, the way MP4 boxes store their sizes and fields.
 import struct
+# Path is the object-style file path used throughout this file instead of plain strings.
 from pathlib import Path
+# stat holds the names of file-permission bits, used when copying a file's permissions to its replacement.
 import stat
+# subprocess starts FFmpeg, mkvmerge and the other tools as child processes.
 import subprocess
+# sys gives the command-line arguments and the standard input, output and error streams.
 import sys
+# tempfile makes private temporary files and folders for staging work.
 import tempfile
+# time gives the clock and sleep, used for time limits and progress timing.
 import time
+# traceback formats an error's stack trace so it can be written to the Run Log.
 import traceback
+# unicodedata names the Unicode category of a character, so control characters in file text can be spotted (see defang).
 import unicodedata
+# HTTPError and URLError are what the web library raises when a web request fails; the catalog lookups catch them.
 from urllib.error import HTTPError, URLError
+# ElementTree parses and builds XML (chapter files, MP4 metadata documents).
 from xml.etree import ElementTree
 
+# audio_export: saves the audio of a file as M4A, MP3 or OGG without re-encoding.
 import audio_export
+# auro_detect: looks for Auro-3D data hidden inside a lossless sound track.
 import auro_detect
+# caption_tracks: makes and edits standalone caption tracks.
 import caption_tracks
+# chapter_files: reads the chapters of a file and saves changed chapters.
 import chapter_files
+# chapter_mp4: writes the chapters of an MP4, M4A, M4V or MOV file by rewriting only its movie index.
 import chapter_mp4
+# chapter_save: saves changed chapters into a staged copy, checks it, and hands it over to replace the original.
 import chapter_save
+# catalog_lookup: the rules for looking a film or episode up in the online catalogs.
 import catalog_lookup
+# chapters: the chapter model (editions, nested chapters, names in several languages, and what an output cannot hold).
 import chapters
+# embedded_captions: encodes and verifies in-band captions inside copied AVC and HEVC pictures.
 import embedded_captions
+# flac_removal: coordinates the verified removal of FLAC tracks from an MP4.
 import flac_removal
+# inventory: compares what a file held before and after a copy, so a quiet loss is named (D-032, D-044).
 import inventory
+# job_progress: one percentage that never goes back, plus the current step in words.
 import job_progress
+# leftovers: finds and clears working folders left behind by a job that could not clean up.
 import leftovers
+# join_space: works out the drive space a join needs and releases staging files once their checks pass.
 import join_space
+# exact_sections: assembles an MKV section that starts with re-compressed pictures and checks it.
 import exact_sections
+# exact_starts: decides how a trimmed section can start on exactly the chosen picture.
 import exact_starts
+# lead_in_checks: checks what players show where a joined MP4 or MOV hides lead-in pictures.
 import lead_in_checks
+# loss_items: the list of details a copy or join will not keep, written so a person can read them (#217, #218, D-113).
 import loss_items
+# flac_streaminfo: makes a cut FLAC track state its own length and checksum (#324, D-155).
 import flac_streaminfo
+# pgs_sets: cuts a PGS (Blu-ray picture subtitle) track at a section's start and end (D-154).
 import pgs_sets
+# trim_attachments: keeps the attached files of an MKV (fonts, cover pictures) through a trim (D-154).
 import trim_attachments
+# mp4_audio_boxes: reads the sound-description boxes of an MP4 or MOV that FFmpeg regenerates or drops (#323, D-155).
 import mp4_audio_boxes
+# audio_flags: reads the matrix and surround flags that Dolby and DTS sound carries inside its own frames (D-155,
+# D-156).
 import audio_flags
+# remux_trim: the rules of an optional trim in the Remux workflow (D-154 to D-157).
 import remux_trim
+# lossless: re-compresses the few pictures before a keyframe without loss, and proves it.
 import lossless
+# hdr_metadata: inspects HDR and edits HEVC HDR metadata without re-encoding the picture.
 import hdr_metadata
+# job_control: stops a running job on request without leaving part-written or half-published files.
 import job_control
+# library_metadata, imported under the short name `library`: reads and writes native library tags and publishes verified
+# packages.
 import library_metadata as library
+# matroska_details: reads every element of a Matroska file so a copy can be compared with its source.
 import matroska_details
+# matroska_keep: puts back what a Matroska copy loses, and names whatever could not be kept (D-058, D-046, D-032).
 import matroska_keep
+# mp4_edits: lines up the sections of a joined MP4 or MOV with its pictures and sound.
 import mp4_edits
+# output_names: the rules for the name of an output file, the same as the app's OutputName.swift (D-143).
 import output_names
+# picture_shapes: finds recordings that change picture shape and keeps or declares the shapes (D-049, D-087).
 import picture_shapes
+# plain_copy: copies other kinds of media file into MKV, MP4, MOV or WebM without re-encoding.
 import plain_copy
+# properties_ours: our own checks for the Properties tab that FFprobe and MediaInfo cannot make (D-190, D-192).
 import properties_ours
+# properties_read: reads one file for the Properties tab with parallel tools, time limits and a cache (D-192).
 import properties_read
+# web_optimised: puts the movie index of a new MP4, M4A or MOV in front of its media data when that setting is on
+# (D-116).
 import web_optimised
+# safe_xml: reads XML from a media file without letting the file define its own entities.
 import safe_xml
+# ts_segments: finds places where one transport stream file holds two recordings and cuts it there.
 import ts_segments
+# recording_details: keeps a recording's device, place, camera and date details when its tracks are copied.
 import recording_details
+# ffmpeg_choice: which FFmpeg is in use, the versions tested, and the notice for a newer one (D-200).
 import ffmpeg_choice
+# trickplay: makes SDR JPEG contact sheets and reports their layout for the library manifest.
 import trickplay
+# video_preservation, imported under the short name `stereo_video`: compares and restores stereo and track relationship
+# signals.
 import video_preservation as stereo_video
 
+# The shared logger for this program; each job attaches a file handler to it in start_run_log and removes it again.
 LOG = logging.getLogger('MacRemuxHelper')
 
 
 # Open a log for one job and direct crash traces to the same file.
 def start_run_log():
+    # The Run Logs live under ~/Library/Logs/MacRemuxHelper, one file per job.
     folder = Path.home() / 'Library' / 'Logs' / 'MacRemuxHelper'
     try:
+        # Create the folder (private to the user, mode 0o700) if it is not there yet; exist_ok avoids an error when it
+        # is.
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # mkstemp creates a uniquely named empty file and returns an open descriptor, so two jobs can never share a log.
         descriptor, name = tempfile.mkstemp(prefix='remux-', suffix='.log', dir=folder)
     except OSError:
+        # If the log folder cannot be used (read-only disk, no permission) fall back to the system temporary folder, so
+        # a job still gets a log.
         descriptor, name = tempfile.mkstemp(prefix='MacRemuxHelper-', suffix='.log')
+    # Wrap the open descriptor as a UTF-8 text file in append mode and give it to a logging handler that writes to it.
     handler = logging.StreamHandler(os.fdopen(descriptor, 'a', encoding='utf-8'))
+    # Each log line gets the time, the level (INFO, ERROR) and the message.
     handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
+    # INFO level means ordinary progress lines are recorded, not only problems.
     LOG.setLevel(logging.INFO)
+    # Attach the handler to the shared logger so every LOG call goes to this job's file.
     LOG.addHandler(handler)
+    # Send a crash traceback (a fatal error inside the interpreter) to the same file as the rest of the log.
     faulthandler.enable(file=handler.stream)
+    # The app can pass its own version in the environment; the walrus operator := tests and names it in one step.
     if version := os.getenv('MEEDYA_APP_VERSION'):
+        # Record the app version at the top of the log so a bug report shows which build ran.
         LOG.info('App version: %s', version)
+    # Return the log's path (so it can be shown to the person) and the handler (so close_run_log can detach it).
     return Path(name), handler
 
 
 # Detach and close the job handler so later jobs get independent logs.
 def close_run_log(handler):
+    # Stop the crash-traceback writer first, because it holds the log file open.
     faulthandler.disable()
+    # Detach this job's handler so the next job's log does not receive its lines.
     LOG.removeHandler(handler)
+    # Close the underlying file stream the handler was writing to.
     handler.stream.close()
+    # Close the handler itself, releasing its resources.
     handler.close()
 
 
 # Keep the traceback in the run log and expose the failing stage to the caller.
 def report_failure(stage, error):
+    # UnagreedLosses is raised when a copy would lose details the person has not approved; it carries the names of those
+    # details.
     if isinstance(error, UnagreedLosses):
         # The app reads this line and offers the details to the user, who can then run the job again (D-113).
         items = loss_items.items_from_phrases(error.names, detail_approval.get('movie'),
                                               detail_approval.get('container') or '')
         # A loss of the video's own messages or setup data can never be agreed to; the app must not offer to (#220 S1).
         for item in items:
+            # Mark each item as one the person may approve, unless its kind is on the never-approved list.
             item['approvable'] = item['kind'] not in loss_items.NEVER_APPROVED
+        # Print one protocol line the app parses: the marker, the run token (if any) and the items as JSON; flush so the
+        # app sees it at once.
         print('MEEDYA_UNAGREED_LOSSES=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(items), flush=True)
+    # Write the full traceback to the Run Log; exc_info takes the (type, value, traceback) triple so it is logged as an
+    # error with its stack.
     LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
     # The message and the traceback can carry text from a file, so they are cleaned like any progress line.
     print(defang(f'{stage} failed: {type(error).__name__}: {error}'), file=sys.stderr, flush=True)
+    # Print the whole formatted traceback to standard error (defang keeps file text from posing as a protocol line),
+    # minus the final newline.
     print(defang(''.join(traceback.format_exception(type(error), error, error.__traceback__)).rstrip('\n')),
           file=sys.stderr, flush=True)
 
 
 # Format a tool exit status and its stderr without treating a signal as a normal exit.
 def command_failure(executable, status, stderr):
+    # subprocess reports a death by signal as a negative return code, for example -9 for SIGKILL.
     if status < 0:
         try:
+            # Look up the signal's name, such as SIGKILL, from its number.
             name = signal.Signals(-status).name
+        # A number that is not a known signal raises ValueError.
         except ValueError:
+            # Fall back to the plain number as text.
             name = str(-status)
+        # Say 'terminated by signal NAME (N)', or just the number when no name is known.
         result = f'terminated by signal {name} ({-status})' if name != str(-status) else f'terminated by signal {-status}'
     else:
+        # A zero or positive code is an ordinary exit status.
         result = f'exited with status {status}'
+    # Keep the tool's own error text (stderr), which usually says what went wrong.
     detail = stderr.strip()
+    # Return the error object (the caller raises it) with the program's file name, the result and the tool's message on
+    # a new line when there is one.
     return RuntimeError(f'{Path(executable).name} {result}.' + (f'\n{detail}' if detail else ''))
 
 
@@ -151,28 +280,40 @@ RUN_TOKEN = None
 # controls are dropped, and a line that starts with the worker's protocol prefix is stopped from doing so. U+2028 and
 # U+2029 (and U+0085) also end a line for the app's line splitting, so they are written as escapes too.
 def defang(message):
+    # Build the cleaned text one character at a time: drop direction controls, write control characters (other than
+    # newline and tab) and U+2028/U+2029 as visible escapes such as \x1b, and keep everything else unchanged.
     text = ''.join('' if character in loss_items.BIDI_CONTROLS else
                    (character.encode('unicode_escape').decode('ascii')
                     if (unicodedata.category(character) == 'Cc' and character not in '\n\t')
                     or character in '\u2028\u2029' else character)
                    for character in str(message))
+    # Any line that begins with MEEDYA_ (ignoring leading spaces and case) gets '| ' in front, so file text cannot
+    # imitate one of the worker's protocol lines.
     return '\n'.join(('| ' + line if line.lstrip().upper().startswith('MEEDYA_') else line)
                       for line in text.split('\n'))
 
 
 # Send a user-facing status line to both the job log and the app transcript.
 def progress(message):
+    # Clean the message first so file text cannot forge a protocol line.
     message = defang(message)
+    # Record the cleaned line in the Run Log.
     LOG.info('%s', message)
+    # Print it to standard output for the app; flush so it appears immediately and not when a buffer fills.
     print(message, flush=True)
 
 
 # Find an executable in the ordered trusted directories, or return no match.
 def find_tool(name, directories):
+    # Look through each folder in order; the first match wins, so the order is the order of trust.
     for directory in directories:
+        # Join the folder and the program name into a path.
         path = Path(directory, name)
+        # Accept it only if it is a regular file the user is allowed to run (X_OK is the execute permission).
         if path.is_file() and os.access(path, os.X_OK):
+            # Return the path as text.
             return str(path)
+    # Nothing found in any folder.
     return None
 
 
@@ -185,6 +326,8 @@ MKV_INSTALLED_DIRECTORIES = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin',
 
 # The folder holding the bundled MKVToolNix programs (beside the worker's own folder: Contents/MacOS/mkvtoolnix).
 def bundled_mkv_directory():
+    # The app bundle holds the worker in Contents/Resources and the programs in Contents/MacOS, so go up one level from
+    # this file's folder.
     return Path(__file__).resolve().parent.parent / 'MacOS' / 'mkvtoolnix'
 
 
@@ -192,11 +335,18 @@ def bundled_mkv_directory():
 @lru_cache(maxsize=None)
 def mkv_tool_version(path):
     try:
+        # Run the program with --version, capturing its text; the 30 second limit stops a hung program from blocking the
+        # worker, and stdin=DEVNULL stops it waiting for input.
         result = subprocess.run((path, '--version'), capture_output=True, text=True, timeout=30,
                                 stdin=subprocess.DEVNULL)
+    # A program that cannot start or that times out gives no version.
     except (OSError, subprocess.SubprocessError):
+        # Return None, meaning the version is unknown.
         return None
+    # Find 'v' followed by dotted digits (such as v103.0) in the output, only if the program exited cleanly.
     found = re.search(r'\bv(\d+(?:\.\d+)*)', result.stdout) if result.returncode == 0 else None
+    # Turn '103.0' into the tuple (103, 0), which compares correctly as numbers (so 103 is newer than 99); None if
+    # nothing was found.
     return tuple(int(part) for part in found.group(1).split('.')) if found else None
 
 
@@ -204,166 +354,281 @@ def mkv_tool_version(path):
 # version. The user's own copy is only ever read and run, never changed. Returns (path, 'bundled' or 'installed',
 # version) or None when neither exists.
 def choose_mkv_tool(name):
+    # The bundled copy, if the app contains one.
     bundled = find_tool(name, (str(bundled_mkv_directory()),))
     # Every folder that has the program is asked, and the newest copy wins; on a tie the earlier folder does (#183).
     found = [path for directory in MKV_INSTALLED_DIRECTORIES if (path := find_tool(name, (directory,)))]
+    # Pick the copy with the highest version; ties keep the first folder. When only one copy exists it is taken as it
+    # is, and an empty list gives None.
     installed = max(found, key=lambda path: mkv_tool_version(path) or (), default=None) if len(found) > 1 else (
         found[0] if found else None)
+    # Both a bundled and an installed copy exist.
     if bundled and installed:
         # The same file reached twice is not a newer copy.
         if Path(bundled).resolve() == Path(installed).resolve():
+            # Same file reached by two routes (a link), so there is only one real copy: drop the installed one.
             installed = None
+    # After that check, are there still two copies?
     if bundled and installed:
+        # Ask each for its version.
         have, other = mkv_tool_version(bundled), mkv_tool_version(installed)
+        # Use the installed copy only when both versions are known and it is strictly newer.
         if have is not None and other is not None and other > have:
+            # Return the installed path, the word 'installed', and its version.
             return installed, 'installed', other
+        # Otherwise keep the bundled copy, and its version.
         return bundled, 'bundled', have
+    # Only a bundled copy exists.
     if bundled:
+        # Return the bundled path, the word 'bundled' and its version (possibly None).
         return bundled, 'bundled', mkv_tool_version(bundled)
+    # Only an installed copy exists.
     if installed:
+        # Return the installed path, the word 'installed' and its version.
         return installed, 'installed', mkv_tool_version(installed)
+    # Neither exists: the caller decides whether that is an error.
     return None
 
 
 # The path of a MKVToolNix program, or None when there is none. Use this where the program is optional.
 def mkv_tool_path(name):
+    # Decide which copy to use.
     chosen = choose_mkv_tool(name)
+    # Log only for mkvmerge (the main program) and only once per distinct choice.
     if chosen and name == 'mkvmerge' and chosen not in MKV_LOGGED:
         # The Run Log says which copy is in use, once for each choice.
         MKV_LOGGED.append(chosen)
+        # Log the version as dotted text (or 'unknown version'), which copy it is, and where it is.
         LOG.info('MKVToolNix %s (%s copy) at %s', '.'.join(map(str, chosen[2] or ())) or 'unknown version',
                  chosen[1], chosen[0])
+    # Return the path, or None when no copy exists.
     return chosen[0] if chosen else None
 
 
+# The choices already written to the Run Log (see mkv_tool_path).
 MKV_LOGGED = []
 
 
 # Resolve a required tool and fail early when it is missing. Prefer bundled MediaInfo.
 def tool(name):
+    # The four MKVToolNix programs go through the bundled-or-installed choice.
     if name in MKV_TOOLS:
+        # Look the program up.
         path = mkv_tool_path(name)
+        # It is required here, so a missing program is an error.
         if path is None:
+            # Say which program is missing.
             raise RuntimeError(f'{name} was not found.')
+        # Return the chosen path.
         return path
+    # The default search order for other programs: Homebrew on Apple silicon, then Homebrew on Intel, then the system
+    # folder.
     directories = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
+    # For the FFmpeg family, an override folder (the MEEDYA_FFMPEG_DIR setting) is tried before the default folders; the
+    # walrus operator names the folder while testing it.
     if name in ffmpeg_choice.PROGRAMS and (chosen := ffmpeg_choice.override_directory()):
         # A folder named by MEEDYA_FFMPEG_DIR (D-200) is looked at first; the installed copy is the fallback.
         if found := find_tool(name, (chosen,)):
+            # Look for the program in that folder only.
             return found
+    # If found there, use it.
     if name == 'mediainfo':
+        # MediaInfo is bundled inside the app, beside the other programs in Contents/MacOS.
         bundled = Path(__file__).resolve().parent.parent / 'MacOS' / name
+        # Use the bundled MediaInfo if it is a runnable file.
         if bundled.is_file() and os.access(bundled, os.X_OK):
+            # Return its path.
             return str(bundled)
+    # For FFmpeg, FFprobe and qt-faststart, prefer the Homebrew 'ffmpeg-full' build, and try the plain 'ffmpeg' build
+    # last.
     if name in {'ffmpeg', 'ffprobe', 'qt-faststart'}:
+        # The ffmpeg-full folders come first, then the default folders (the * unpacks that tuple), then the plain ffmpeg ones.
         directories = ('/opt/homebrew/opt/ffmpeg-full/bin', '/usr/local/opt/ffmpeg-full/bin',
                        *directories, '/opt/homebrew/opt/ffmpeg/bin', '/usr/local/opt/ffmpeg/bin')
+    # Search the folders in that order.
     path = find_tool(name, directories)
+    # Nothing was found.
     if path is None:
+        # A required program is missing, so fail now with its name instead of failing later in the middle of a job.
         raise RuntimeError(f'{name} was not found.')
+    # Return the path found.
     return path
 
 
+# Tell the recording_details module how to find FFprobe, because it cannot import this file (that would be a circular
+# import); it is given a function that calls tool().
 recording_details.find_ffprobe_with(lambda: tool('ffprobe'))
 
 
 # Find the FDK-enabled FFmpeg independently of the general remux binary.
 def fdk_ffmpeg():
+    # The full path of this script file.
     script = Path(__file__).resolve()
+    # A copy of the FDK-enabled FFmpeg may be bundled in the app's Contents/MacOS.
     bundled = script.parent.parent / 'MacOS' / 'ffmpeg-fdk'
+    # Use it when present.
     if bundled.is_file():
+        # Return its path.
         return str(bundled)
+    # Otherwise look in a local build folder, for each of the two app names this project has used.
     for app in ('MeedyaMuxer.app', 'Meedya Remux Helper.app'):
+        # Where the build script puts the program for that app name.
         local_build = script.parent.parent / 'build' / app / 'Contents' / 'MacOS' / 'ffmpeg-fdk'
+        # Is there a file at that place?
         if local_build.is_file():
+            # Use it.
             return str(local_build)
+    # No special copy found: fall back to the ordinary FFmpeg.
     return tool('ffmpeg')
 
 
 # Clamp saved FDK VBR settings to the range the encoder accepts.
 def fdk_vbr_mode():
+    # Read the saved FDK setting (1 to 5 are the encoder's VBR quality levels); '3' is the default when the setting is
+    # absent.
     mode = os.environ.get('MEEDYA_FDK_VBR', '3')
+    # Accept only 1 to 5, otherwise use 3, so a bad saved value cannot reach the encoder.
     return mode if mode in ('1', '2', '3', '4', '5') else '3'
 
 
 # Capture tool output and turn a failed exit into an exception containing its diagnostics.
 def run(*args):
+    # Run the program with all its output captured as text; the arguments are a sequence, so no shell is involved and no
+    # quoting problems arise.
     result = subprocess.run(args, capture_output=True, text=True)
+    # A non-zero return code means the program failed.
     if result.returncode:
+        # Raise an error that names the program and carries its error text.
         raise command_failure(args[0], result.returncode, result.stderr)
+    # Return what the program wrote to standard output.
     return result.stdout
 
 
 # The same, with the output as bytes.
 def run_bytes(*args):
+    # Same, but bytes instead of text (for binary output such as pictures).
     result = subprocess.run(args, capture_output=True)
+    # A non-zero exit status is a failure.
     if result.returncode:
+        # Decode the error text leniently (errors='replace') because it is bytes and may not be valid UTF-8.
         raise command_failure(args[0], result.returncode, result.stderr.decode(errors='replace'))
+    # Return the raw bytes.
     return result.stdout
 
 
 # Read FFprobe JSON and restore QuickTime characteristics that it does not expose directly.
 def probe(path, timeout=None):
+    # FFprobe is asked for streams, stream groups, chapters and format as JSON, plus a SHA-256 hash of each stream's
+    # data; '-v error' keeps its own chatter out of the JSON.
     command = (tool('ffprobe'), '-v', 'error', '-show_streams', '-show_stream_groups', '-show_chapters', '-show_format',
                '-show_data_hash', 'sha256', '-of', 'json', str(path))
     try:
+        # Parse the JSON text FFprobe printed, running it with a time limit only when one was asked for.
         media = json.loads(run(*command) if timeout is None else run_with_timeout(*command, timeout=timeout))
+    # The time limit passed.
     except subprocess.TimeoutExpired:
+        # Turn the timeout into a plain message the person can read; 'from None' hides the technical cause.
         raise RuntimeError(f'The file could not be listed within {timeout} seconds.') from None
+    # Add the things FFprobe cannot report itself.
     return finish_probe(path, media)
 
 
 # What `probe` adds to FFprobe's own JSON: QuickTime characteristics, hidden chapter picture tracks taken out. Also used by
 # the Properties command, which runs FFprobe itself under a time limit and then finishes the output here.
 def finish_probe(path, media):
+    # Only MP4-family files (FFprobe lists 'mp4' among the format names, such as 'mov,mp4,m4a,3gp') carry these
+    # QuickTime markers.
     if 'mp4' in media.get('format', {}).get('format_name', '').split(','):
+        # Read the QuickTime 'characteristic' markers of each track straight from the file (they name things such as
+        # audio description and forced subtitles).
         tags = library.mp4_characteristic_ids(
             path, prefixes=(b'public.', library.LEGACY_ORIGINAL_TRACK_TAG, library.TRACK_METADATA_TAG_PREFIX))
+        # Marker values per track id.
         characteristics = {}
+        # For each marker value and the track ids that carry it...
         for value, ids in tags.items():
+            # ...keep the standard 'public.' markers and the older original-track marker.
             if value.startswith(b'public.') or value == library.LEGACY_ORIGINAL_TRACK_TAG:
+                # ...for every track that has it...
                 for track_id in ids:
+                    # ...add the value to that track's set (setdefault creates the empty set the first time).
                     characteristics.setdefault(track_id, set()).add(value)
+        # Our own per-track metadata, kept as markers with a special prefix.
         track_metadata = {}
+        # Look at each marker value again.
         for value, ids in tags.items():
+            # Only those starting with the metadata prefix.
             if value.startswith(library.TRACK_METADATA_TAG_PREFIX):
+                # Drop the prefix; the rest is 'key:text', decoded from UTF-8 bytes.
                 entry = value[len(library.TRACK_METADATA_TAG_PREFIX):].decode('utf-8')
+                # Split at the first colon into the key and the text.
                 key, _, text = entry.partition(':')
+                # Only keys the program knows are accepted.
                 if key in library.TRACK_METADATA_KEYS:
+                    # Every track carrying the marker...
                     for track_id in ids:
+                        # ...gets that key and text stored in its metadata.
                         track_metadata.setdefault(track_id, {})[key] = text
+        # Now apply what was found to FFprobe's list of streams.
         for track in media['streams']:
+            # A stream without an id cannot be matched to a marker.
             if not track.get('id'):
+                # Skip it.
                 continue
+            # Ids are text such as '0x1' or '1'; base 0 lets int() read both forms.
             track_id = int(track['id'], 0)
+            # The stream's disposition flags (default, forced and so on), which this code edits in place.
             flags = track['disposition']
+            # The markers of this track, or an empty set.
             values = characteristics.get(track_id, set())
+            # An audio track marked as audio description...
             if track['codec_type'] == 'audio' and library.AUDIO_DESCRIPTION_TAG in values:
+                # ...gets visual_impaired set (the Matroska/FFmpeg name) and its 'descriptions' flag cleared.
                 flags.update(visual_impaired=1, descriptions=0)
+            # A track marked as the original-language track (old or new marker)...
             if values & {library.ORIGINAL_TRACK_TAG, library.LEGACY_ORIGINAL_TRACK_TAG}:
+                # ...gets the 'original' flag.
                 flags['original'] = 1
+            # An audio track marked as dubbed...
             if track['codec_type'] == 'audio' and library.DUBBED_TAG in values:
+                # ...gets the 'dub' flag.
                 flags['dub'] = 1
+            # Subtitle tracks have two possible markers.
             if track['codec_type'] == 'subtitle':
+                # Marked as forced subtitles...
                 if library.FORCED_SUBTITLES_TAG in values:
+                    # ...gets the 'forced' flag.
                     flags['forced'] = 1
+                # Both 'transcribes dialog' and 'describes sound' present means captions for the deaf and hard of
+                # hearing...
                 if {library.TRANSCRIBES_DIALOG_TAG, library.DESCRIBES_SOUND_TAG} <= values:
+                    # ...so set 'hearing_impaired'.
                     flags['hearing_impaired'] = 1
+            # Our own metadata for this track...
             if track_id in track_metadata:
+                # ...is merged into the track's tags (setdefault creates the tags dict if missing).
                 track.setdefault('tags', {}).update(track_metadata[track_id])
+        # Also restore the cover picture details FFprobe misses.
         restore_cover_details(path, media)
     # The hidden picture track of chapter pictures (FFmpeg lists it as a picture stream marked timed_thumbnails) is not a
     # cover picture or a video: it is carried by the chapter writer (D-125). It is found by the `chap` reference that
     # names it, wherever it sits among the tracks, and taken out of the list; every other stream keeps its own index,
     # which the remux uses to find it. Where the reference cannot be read, a marked picture stream at the end goes.
     streams = media.get('streams', [])
+    # Ids of hidden chapter-picture tracks (only MP4-family files have them); an empty set otherwise.
     hidden = hidden_picture_track_ids(path) if 'mp4' in media.get('format', {}).get('format_name', '').split(',') else set()
+    # Only act when some were found.
     if hidden:
+        # Rebuild the list in place (streams[:] = keeps the same list object that media holds), dropping every stream
+        # that is marked as a timed thumbnail and whose id is in the hidden set.
         streams[:] = [stream for stream in streams
                       if not (stream.get('disposition', {}).get('timed_thumbnails') and stream.get('id')
                               and int(stream['id'], 0) in hidden)]
+    # Also drop trailing picture streams marked timed_thumbnails, for files where the reference could not be read.
     while streams and streams[-1].get('disposition', {}).get('timed_thumbnails'):
+        # Remove the last stream.
         streams.pop()
+    # Return the cleaned FFprobe data.
     return media
 
 
@@ -372,15 +637,22 @@ PROPERTIES_PROBE_OPTIONS = ('-v', 'error', '-show_streams', '-show_stream_groups
                             '-show_data_hash', 'sha256', '-of', 'json')
 
 
+# The first line of a program's output, used for version lines.
 def first_line(*command):
+    # Run the program with a 5 second limit and 64 KiB output cap, so a misbehaving program cannot hang or flood the
+    # Properties read.
     result = properties_read.run_tool(command, 5, 65536, None, 'The program')
+    # Split the output into lines, but only if the program finished normally.
     lines = result.out.decode('utf-8', 'replace').strip().splitlines() if result.state == 'done' else []
+    # For '--Version' take the last line, otherwise the first; an empty string when there is nothing.
     return lines[-1].strip() if command[-1] == '--Version' and lines else (lines[0].strip() if lines else '')
 
 
 def read_chapter_document(path):
     """The chapters of a file for the Properties read, whose programs have a time limit and an output cap."""
+    # Apply the time limit and output cap to the chapter tools run inside the block.
     with chapter_files.bounded():
+        # Read the chapters document using the chapter tools.
         return chapter_files.read_document(path, chapter_tools())
 
 
