@@ -5,18 +5,32 @@
 """Pure Python: no dialogs, no network and no file access. The worker gives it adapters that do the searching.
 
 A candidate is a plain dict, the same for every catalog:
-    provider  'apple', 'tvdb', 'tmdb' or 'imdb'
+    provider  'apple', 'tvdb', 'tmdb', 'imdb' or (music) 'musicbrainz'
     id        the catalog's own identifier (distinct entries have distinct ids)
     names     every name the entry's show or film goes by (name, original name, aliases)
     year      the show's first-air year or the film's release year, '' when the catalog does not say
     season, episode, title   for an episode: its numbers and its own title
     raw       what the adapter needs to apply the entry later (never looked at here)
+
+Music (#391, D-242) adds two kinds. A 'track' candidate is one recording; an 'album' candidate is one release group
+(the album as a work) with its editions. Both are built by `track_candidate` and `album_candidates` from the parsed
+answers of src/music_catalog.py, and carry:
+    id        the recording's or the release group's MusicBrainz ID
+    names     [the title]
+    artists   [the whole artist credit as printed, the first artist's name]
+    year      the first release year, '' when unknown
+    length_ms (track) the recording's length, None when MusicBrainz has none
+    releases  (track) the releases the recording is on
+    editions  (album) the releases of the album; a full lookup lists their tracks
+What a file says about itself ('wanted') is: title, artist, album, year, seconds (its length), track_total, barcode,
+catalog_number, and for an album also chapters (a list of each chapter's length in seconds).
 """
 import re
 
 SURE, POSSIBLE, NO = 'sure', 'possible', 'no'
-PROVIDERS = ('apple', 'tvdb', 'tmdb', 'imdb')   # the fixed order of precedence: Apple's values win
-PROVIDER_LABELS = {'apple': 'Apple TV', 'tvdb': 'TheTVDB', 'tmdb': 'TMDB', 'imdb': 'IMDb'}
+PROVIDERS = ('apple', 'tvdb', 'tmdb', 'imdb', 'musicbrainz')   # the fixed order of precedence: Apple's values win; music is last
+PROVIDER_LABELS = {'apple': 'Apple TV', 'tvdb': 'TheTVDB', 'tmdb': 'TMDB', 'imdb': 'IMDb', 'musicbrainz': 'MusicBrainz'}
+MUSIC_KINDS = ('track', 'album')   # what resolve() is asked to find for music: one song, or a whole album or concert
 UNCERTAIN_CHOICES = ('ask', 'hold', 'skip')
 DASHES = re.compile(r'\s[-–—]\s')
 TRAILING = re.compile(r'\s*\((?:\d{4}|[A-Za-z]{2,3})\)\s*$')
@@ -31,6 +45,17 @@ SCORE_YEAR_EQUAL = 25      # the year the file gave equals the entry's
 SCORE_TITLE_EQUAL = 15     # the episode title the file gave equals the entry's
 SCORE_FIRST_RESULT = 15    # the catalog listed it first (catalogs list their best match first); alone this is below MARGIN
 MARGIN = 20                # the lead needed over the next distinct sure entry to apply the best one silently
+
+# MUSIC (#391, D-242), beside the numbers above so every threshold is in one place. A length is "within tolerance"
+# when it differs from the file's by no more than the larger of a fixed number of seconds and a percentage of the
+# file's length (the boundary itself passes). The track rule is MeedyaConverter's; the album and chapter rules are new.
+TRACK_LENGTH_TOLERANCE_SECONDS, TRACK_LENGTH_TOLERANCE_PERCENT = 5, 3        # one song: max(5 s, 3 %)
+ALBUM_LENGTH_TOLERANCE_SECONDS, ALBUM_LENGTH_TOLERANCE_PERCENT = 10, 1       # a whole album or concert: max(10 s, 1 %)
+CHAPTER_LENGTH_TOLERANCE_SECONDS, CHAPTER_LENGTH_TOLERANCE_PERCENT = 2, 2    # each chapter against its track: max(2 s, 2 %)
+SCORE_ALBUM_EQUAL = 25     # a song: the file's album title equals the title of a release the recording is on
+SCORE_ARTIST_EQUAL = 15    # a song: the artist matched the whole credit rather than only the first artist
+SCORE_LENGTH_CLOSE = 15    # a song: its length is within TRACK_LENGTH_CLOSE_SECONDS of the file's
+TRACK_LENGTH_CLOSE_SECONDS = 1
 
 
 def identity(value):
@@ -154,7 +179,9 @@ def rank_candidates(kind, wanted, candidates):
     levels = []
     for candidate in candidates:
         names = candidate.get('names') or []
-        if kind == 'episode':
+        if kind in MUSIC_KINDS:
+            level = music_level(kind, wanted, candidate)
+        elif kind == 'episode':
             numbers = (candidate.get('season') == wanted.get('season') and candidate.get('episode') == wanted.get('episode'))
             same_name = name_matches(wanted.get('show'), names)
             title_ok = not wanted.get('title') or identity(wanted['title']) == identity(candidate.get('title'))
@@ -198,6 +225,8 @@ def rank_candidates(kind, wanted, candidates):
 
 def score(kind, wanted, candidate):
     """Points for one candidate (see the constants above); only compared between candidates that are sure."""
+    if kind in MUSIC_KINDS:
+        return music_score(kind, wanted, candidate)
     names = candidate.get('names') or ['']
     wanted_name = wanted.get('show') if kind == 'episode' else wanted.get('title')
     points = SCORE_NAME_PRIMARY if identity(names[0]) == identity(wanted_name) else SCORE_NAME_ALIAS
@@ -231,6 +260,175 @@ def decide(kind, wanted, candidates):
     return ('ask', None, options) if options else ('none', None, [])
 
 
+# ---------------------------------------------------------------- music: sure and possible (#391, D-242)
+
+def length_within(wanted_seconds, theirs_seconds, floor, percent):
+    """True when the two lengths (seconds) differ by no more than max(floor, percent % of the file's length). The
+    boundary passes. An unknown length (None) on either side is not "within": the caller decides what unknown means."""
+    if wanted_seconds is None or theirs_seconds is None:
+        return False
+    return abs(wanted_seconds - theirs_seconds) <= max(floor, wanted_seconds * percent / 100)
+
+
+def _seconds(milliseconds):
+    return None if milliseconds is None else milliseconds / 1000
+
+
+def _year_of(date):
+    """The four-digit year at the start of a MusicBrainz date ('1979-11-30', '1979'), or ''."""
+    return str(date)[:4] if re.match(r'\d{4}', str(date or '')) else ''
+
+
+def track_candidate(recording):
+    """Reshape one parsed recording (music_catalog.parse_recording) into a 'track' candidate."""
+    artists = [recording.get('artist_credit') or '']
+    if recording.get('artists'):
+        artists.append(recording['artists'][0].get('name') or '')
+    years = sorted(_year_of(r.get('date')) for r in recording.get('releases') or [] if _year_of(r.get('date')))
+    return {'provider': 'musicbrainz', 'id': recording.get('id'), 'names': [recording.get('title') or ''],
+            'artists': [a for a in artists if a], 'year': years[0] if years else '',
+            'length_ms': recording.get('length_ms'), 'releases': recording.get('releases') or [], 'raw': recording}
+
+
+def album_candidates(releases):
+    """Reshape parsed releases (music_catalog.parse_release) into 'album' candidates, one per release group, in the
+    order MusicBrainz listed them. The editions of one album are the releases that share its release group; a release
+    with no group stands alone."""
+    grouped = {}
+    for release in releases:
+        key = (release.get('group') or {}).get('id') or release.get('id')
+        grouped.setdefault(key, []).append(release)
+    found = []
+    for key, editions in grouped.items():
+        first = editions[0]
+        artists = [first.get('artist_credit') or '']
+        if first.get('artists'):
+            artists.append(first['artists'][0].get('name') or '')
+        group = first.get('group') or {}
+        found.append({'provider': 'musicbrainz', 'id': key, 'names': [first.get('title') or ''],
+                      'artists': [a for a in artists if a],
+                      'year': _year_of(group.get('first_release_date')) or _year_of(first.get('date')),
+                      'editions': editions, 'raw': first})
+    return found
+
+
+def _artist_equal(wanted, candidate):
+    """The file's artist equals the whole credit or the first artist (no artist in the file never equals)."""
+    return name_matches(wanted.get('artist'), candidate.get('artists') or [])
+
+
+def music_level(kind, wanted, candidate):
+    """SURE, POSSIBLE or NO for one music candidate (D-214 applied to music; thresholds at the top of this file).
+
+    Track, sure: the title equals, the artist equals the whole credit or the first artist, and the length is within
+      TRACK_LENGTH_TOLERANCE; several recordings that pass are then separated by score and MARGIN like any other.
+    Track, possible: the artist equals and the title is only a loose match, or a length is missing on either side.
+    Track, no: another artist, no artist in the file (a title alone is too common), or a length outside tolerance.
+    Album, sure: title and artist equal and, with chapters, one edition has a medium (or the whole release) with as many
+      tracks as the file has chapters, a total within ALBUM_LENGTH_TOLERANCE and every chapter within
+      CHAPTER_LENGTH_TOLERANCE of its track. Without chapters a matching length alone is only possible: the person is asked.
+    Album, possible: title and artist equal but the chapters or lengths do not fit, or a loose title with the same artist."""
+    names = candidate.get('names') or []
+    if not _artist_equal(wanted, candidate):
+        return NO
+    exact = name_matches(wanted.get('title'), names)
+    if not exact and not name_matches(wanted.get('title'), names, loose=True):
+        return NO
+    if kind == 'track':
+        theirs = _seconds(candidate.get('length_ms'))
+        if wanted.get('seconds') is not None and theirs is not None:
+            if not length_within(wanted['seconds'], theirs, TRACK_LENGTH_TOLERANCE_SECONDS, TRACK_LENGTH_TOLERANCE_PERCENT):
+                return NO
+            return SURE if exact else POSSIBLE
+        return POSSIBLE
+    if exact and wanted.get('chapters') and any(edition_fits(wanted, e) for e in candidate.get('editions') or []):
+        return SURE
+    return POSSIBLE
+
+
+def edition_fits(wanted, edition):
+    """True when the file's chapters and length fit one medium of the edition, or the whole release (see music_level).
+    An edition whose tracks are not listed (a search result, not a full lookup) cannot be shown to fit."""
+    chapters = wanted.get('chapters') or []
+    seconds = wanted.get('seconds')
+    media = [m.get('tracks') or [] for m in edition.get('media') or []]
+    groups = media + ([[t for tracks in media for t in tracks]] if len(media) > 1 else [])
+    for tracks in groups:
+        if not tracks or any(t.get('length_ms') is None for t in tracks):
+            continue
+        if chapters and len(chapters) != len(tracks):
+            continue
+        if not chapters and wanted.get('track_total') and wanted['track_total'] != len(tracks):
+            continue
+        total = sum(t['length_ms'] for t in tracks) / 1000
+        if not length_within(seconds, total, ALBUM_LENGTH_TOLERANCE_SECONDS, ALBUM_LENGTH_TOLERANCE_PERCENT):
+            continue
+        if all(length_within(chapter, track['length_ms'] / 1000, CHAPTER_LENGTH_TOLERANCE_SECONDS,
+                             CHAPTER_LENGTH_TOLERANCE_PERCENT) for chapter, track in zip(chapters, tracks)):
+            return True
+    return False
+
+
+def music_score(kind, wanted, candidate):
+    """Points for one sure music candidate, compared only with other sure ones (so that two recordings that both pass
+    are told apart by the album the file names, the artist credit and a length that is nearly exact)."""
+    names = candidate.get('names') or ['']
+    points = SCORE_NAME_PRIMARY if identity(names[0]) == identity(wanted.get('title')) else SCORE_NAME_ALIAS
+    if wanted.get('year') and str(candidate.get('year') or '') == str(wanted['year']):
+        points += SCORE_YEAR_EQUAL
+    artists = candidate.get('artists') or ['']
+    if identity(artists[0]) == identity(wanted.get('artist')):
+        points += SCORE_ARTIST_EQUAL
+    if kind == 'track':
+        if wanted.get('album') and any(identity(r.get('title')) == identity(wanted['album'])
+                                       for r in candidate.get('releases') or []):
+            points += SCORE_ALBUM_EQUAL
+        theirs = _seconds(candidate.get('length_ms'))
+        if wanted.get('seconds') is not None and theirs is not None and abs(wanted['seconds'] - theirs) <= TRACK_LENGTH_CLOSE_SECONDS:
+            points += SCORE_LENGTH_CLOSE
+    return points
+
+
+def select_edition(kind, wanted, candidate):
+    """Which edition (release) of a sure song or album the facts about an edition may come from (D-242, rule 9).
+
+    Returns (edition or None, note). Album-level facts (title, artist, original date, group ID, genres) need only the
+    sure match. Edition facts (label, catalogue number, barcode, release ID, country, cover) are written only when
+    exactly ONE edition fits: for an album, the editions that pass `edition_fits`; for a song, the releases whose title
+    equals the file's album (or every release when the file names no album), narrowed by the file's track total and,
+    when still several, by its barcode or catalogue number. Otherwise None and a note for the Run Log."""
+    if kind == 'album':
+        pool = [e for e in candidate.get('editions') or [] if edition_fits(wanted, e)]
+    else:
+        pool = list(candidate.get('releases') or [])
+        if wanted.get('album'):
+            pool = [r for r in pool if identity(r.get('title')) == identity(wanted['album'])]
+    if len(pool) > 1 and wanted.get('track_total'):
+        sized = [e for e in pool if (e.get('track_total') or e.get('track_count')) == wanted['track_total']]
+        pool = sized or pool
+    if len(pool) > 1 and (wanted.get('barcode') or wanted.get('catalog_number')):
+        pool = [e for e in pool if (wanted.get('barcode') and e.get('barcode') == str(wanted['barcode']))
+                or (wanted.get('catalog_number') and identity(wanted['catalog_number']) in
+                    {identity(label.get('catalog_number')) for label in e.get('labels') or []})] or pool
+    if len(pool) == 1:
+        return pool[0], ''
+    return None, (f'edition not certain: {len(pool)} releases of this album fit' if pool
+                  else 'edition not certain: no release of this album fits')
+
+
+def music_label(kind, candidate):
+    """One line for a list: Title · Artist · Album (year, country, format) · MusicBrainz."""
+    names = candidate.get('names') or ['']
+    artists = candidate.get('artists') or ['']
+    first = (candidate.get('editions') or candidate.get('releases') or [{}])[0]
+    album = first.get('title') or ''
+    medium = (first.get('media') or [{}])[0]
+    detail = ', '.join(part for part in (_year_of(first.get('date')) or candidate.get('year') or '',
+                                         first.get('country') or '', medium.get('format') or '') if part)
+    shown = f'{album} ({detail})' if album and detail else album or (f'({detail})' if detail else '')
+    return ' · '.join(part for part in (names[0], artists[0], shown, PROVIDER_LABELS['musicbrainz']) if part)
+
+
 # ---------------------------------------------------------------- putting the catalogs together (D-215)
 
 def _series(candidate):
@@ -252,6 +450,8 @@ class Provider:
 def label(kind, candidate):
     """One line for a list: what it is called, its year and where it came from."""
     names = candidate.get('names') or ['']
+    if kind in MUSIC_KINDS:
+        return music_label(kind, candidate)
     if kind == 'episode':
         year = f' ({candidate["year"]})' if candidate.get('year') else ''
         return (f'{names[0]}{year} · S{candidate.get("season") or 0:02}E{candidate.get("episode") or 0:02}'

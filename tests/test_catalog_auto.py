@@ -184,6 +184,15 @@ class RulesTests(unittest.TestCase):
         with patch.object(rules, 'SCORE_FIRST_RESULT', 20 - 10 - 1):
             self.assertEqual(rules.decide('episode', wanted, [primary, alias])[0], 'ask')
 
+    def test_music_uses_the_same_levels_and_the_same_ask_path(self):
+        # Music (#391) shares sure / possible / no, the margin and decide(); the detailed cases are in test_music_matching.
+        song = {'provider': 'musicbrainz', 'id': 'r1', 'names': ['Money'], 'artists': ['Pink Floyd'], 'year': '1973',
+                'length_ms': 382000, 'releases': []}
+        wanted = {'title': 'Money', 'artist': 'Pink Floyd', 'seconds': 382.0}
+        self.assertEqual(rules.decide('track', wanted, [song])[0], 'sure')
+        self.assertEqual(rules.decide('track', wanted, [dict(song, id='r2', length_ms=383000), song])[0], 'ask')
+        self.assertEqual(rules.decide('track', dict(wanted, artist=''), [song])[0], 'none')
+
     def test_settings(self):
         self.assertEqual(rules.parse_settings(None), {'mode': 'automatic', 'uncertain': 'ask', 'episode': None, 'movie': None})
         parsed = rules.parse_settings({'mode': 'ask', 'uncertain': 'hold', 'episode': ['tmdb', 'apple', 'bogus'],
