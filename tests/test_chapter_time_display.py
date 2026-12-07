@@ -44,8 +44,8 @@ class TimeDisplay(unittest.TestCase):
         # The list columns, the fields and the spoken row come from `timeText`; lengths and positions from `lengthText`.
         # The central text function returns the nine-place text.
         self.assertIn('return ChapterClock.shown(value)', EDITOR)
-        # Any call of label() is allowed only with the named arguments listed in the negative lookahead (these are
-        # the exact-value paths); anything else would bypass shown().
+        # A label() call is allowed only when its first argument starts with nanoseconds, $0 or clock (the negative lookahead);
+        # anything else would bypass shown().
         self.assertNotRegex(EDITOR, r'ChapterClock\.label\((?!nanoseconds|\$0|clock)')
         # The columns are wide enough for nine places, in the header and in every row.
         # The old narrow fixed width must be gone.
