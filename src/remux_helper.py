@@ -2098,6 +2098,8 @@ def delayed_aac_start(source, stream):
 
 # Dolby audio in MKV can open with lead-in samples that players skip, which makes the track
 # start a few milliseconds in. Return what MP4 and MOV need to keep that skip.
+# NOTE: delayed_aac_start and delayed_dolby_start repeat the same FFprobe query and parsing; they differ only in the
+# checks that follow. Candidate for one shared helper.
 def delayed_dolby_start(source, stream):
     # The track's start in seconds (zero when FFprobe gives none).
     start = Fraction(stream.get('start_time') or '0')
@@ -2452,6 +2454,8 @@ def read_mux_progress(lines, duration, hdr_share, update_progress, report_statis
             fields = {}
 
 
+# NOTE: the first line of the comment below (about the audio description flag) describes mark_described_audio, further
+# down, not write_back_m4a_details; it looks left over from an earlier edit. Not changed in this comments-only sweep.
 # FFmpeg writes the audio description flag to MP4 but not to MOV or M4A, which get it as a track characteristic.
 # Write into an M4A the details FFmpeg left out of a copy from another kind of file (F14, #88): tags it did not
 # carry, as iTunes-style tags (the date also as the release date), and the "original" mark of an audio track. They
@@ -3076,6 +3080,8 @@ def verify_hidden_pictures(source, output, track_ids):
         raise RuntimeError(f'The copied edit lists could not be verified: {error}. Nothing was saved.') from error
 
 
+# NOTE: this function and verify_hidden_pictures call mp4_edits._tracks and mp4_edits._track_number, which are private
+# (underscore) names of another module; a public accessor in mp4_edits would be safer if those names ever change.
 def track_ids_of(path, sources):
     """{track ID in the file: source track} for a map from track numbers to source tracks."""
     # The tracks of the file, in order.
