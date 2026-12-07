@@ -79,8 +79,14 @@ func foregroundColor(_ image: CGImage, in bounds: CGRect) -> String? {
     }
 }
 
-// Command line: args[0] is the program; args[1] must be the image folder. NOTE: there is no check, so a missing argument crashes with an index error.
+// Command line: args[0] is the program; args[1] must be the image folder.
 let args = CommandLine.arguments
+// Without the folder, say how to use the program and stop with a failure code (2) instead of crashing on a missing argument.
+guard args.count == 2 else {
+    // Standard error, so nothing reaches the JSON lines on standard output.
+    FileHandle.standardError.write(Data("usage: pgs_ocr <folder of PNG images>\n".utf8))
+    exit(2)
+}
 // The folder as a URL.
 let directory = URL(fileURLWithPath: args[1], isDirectory: true)
 // All .png files in the folder, sorted by name so output order is stable (the names are zero-padded frame numbers). `try` without a catch at top level ends the program on error.
