@@ -55,6 +55,7 @@ class CeaPlanRules(unittest.TestCase):
                                              stream(2, 'subtitle', 'eia_608', 'eng', 'c608')))
         # 608 is covered, so nothing is made and the reason says why.
         self.assertEqual(self.sources(plan, 608)['from'], [])
+        # The skip reason is stored under the stream index "1" in the skipped map.
         self.assertIn('CEA-608 already present, not added.', self.sources(plan, 608)['skipped']['1'])
         # 708 is not covered, so it is still made from the English subtitle.
         self.assertEqual(self.sources(plan, 708)['from'], [1])
@@ -66,6 +67,7 @@ class CeaPlanRules(unittest.TestCase):
                                              stream(2, 'subtitle', 'eia_708', 'eng', 'c708')))
         # 608 is offered, 708 is covered.
         self.assertEqual(self.sources(plan, 608)['from'], [1])
+        # 708 is covered, so nothing is made for it.
         self.assertEqual(self.sources(plan, 708)['from'], [])
 
     # The language match: French captions do not cover an English subtitle.
@@ -123,9 +125,11 @@ class CeaPlanRules(unittest.TestCase):
             stream(4, 'subtitle', 'subrip', 'eng')))
         # The plain PGS and the text one are sources; the SDH bitmaps are not.
         self.assertEqual(self.sources(plan, 608)['from'], [1, 4])
+        # The two SDH bitmap tracks (indexes 2 and 3) are the skipped ones.
         self.assertEqual(sorted(self.sources(plan, 608)['skipped']), ['2', '3'])
         # The kinds are recorded.
         self.assertEqual(self.sources(plan, 608)['kinds']['1'], 'bitmap')
+        # The English SubRip track is classed as text.
         self.assertEqual(self.sources(plan, 608)['kinds']['4'], 'text')
 
     # An SDH TEXT subtitle is still a source (only bitmap SDH stays a sidecar).
@@ -142,6 +146,7 @@ class CeaPlanRules(unittest.TestCase):
         plan = caption_tracks.cea_plan(movie(VIDEO, stream(1, 'subtitle', 'subrip', 'eng', disposition={'forced': 1})))
         # Source for both kinds.
         self.assertEqual(self.sources(plan, 608)['from'], [1])
+        # The SDH text subtitle is offered for 708.
         self.assertEqual(self.sources(plan, 708)['from'], [1])
 
     # Audio-only files and files with only cover art make nothing.
@@ -150,13 +155,16 @@ class CeaPlanRules(unittest.TestCase):
         plan = caption_tracks.cea_plan(movie(stream(0, 'audio', 'aac'), stream(1, 'subtitle', 'subrip', 'eng')))
         # No video, nothing made, with a reason.
         self.assertFalse(plan['motionVideo'])
+        # No video, so nothing is made for 608.
         self.assertEqual(self.sources(plan, 608)['from'], [])
+        # The skip reason says there is no video.
         self.assertIn('no video', self.sources(plan, 608)['skipped']['1'])
         # Cover art only is not moving video.
         plan = caption_tracks.cea_plan(movie(stream(0, 'video', 'mjpeg', disposition={'attached_pic': 1}),
                                              stream(1, 'audio', 'aac'), stream(2, 'subtitle', 'subrip', 'eng')))
         # Still no moving video.
         self.assertFalse(plan['motionVideo'])
+        # Cover art is not video, so nothing is made for 708 either.
         self.assertEqual(self.sources(plan, 708)['from'], [])
 
     # No subtitles at all: nothing to make, and no source listed.
@@ -172,6 +180,7 @@ class CeaPlanRules(unittest.TestCase):
         plan = caption_tracks.cea_plan(movie(VIDEO, stream(1, 'subtitle', 'subrip', 'eng')), 'present')
         # The option stays available, and the plan carries the fact for the app's note.
         self.assertEqual(self.sources(plan, 608)['from'], [1])
+        # The plan carries the embedded-captions fact unchanged.
         self.assertEqual(plan['embedded'], 'present')
 
     # MKV: separate caption tracks are not part of the MKV rule, so the plan only reports them; the MKV decision
@@ -200,10 +209,13 @@ class CeaPlanRules(unittest.TestCase):
             stream(5, 'subtitle', 'eia_608', 'eng', 'c608')), name_of={'en': 'English'}.get)
         # 608: English skipped and named, the rest offered; the bitmap and the no-language track are unsure.
         self.assertEqual(self.sources(plan, 608)['from'], [2, 3, 4])
+        # Only the bitmap (2) and the no-language track (3) are guesses.
         self.assertEqual(self.sources(plan, 608)['unsure'], [2, 3])
+        # The covered list holds the readable language name.
         self.assertEqual(self.sources(plan, 608)['covered'], ['English'])
         # 708: nothing covered.
         self.assertEqual(self.sources(plan, 708)['covered'], [])
+        # All four non-caption subtitles are offered for 708.
         self.assertEqual(self.sources(plan, 708)['from'], [1, 2, 3, 4])
 
     # The plan is JSON-ready (the inspection sends it to the app).
@@ -219,6 +231,7 @@ class CeaPlanRules(unittest.TestCase):
         text = (Path(worker.__file__)).read_text(encoding='utf-8')
         # The run builds the plan and asks the same coverage function the plan uses.
         self.assertIn('caption_tracks.cea_covered(cea_existing', text)
+        # The run also builds the plan through the same function.
         self.assertIn('caption_tracks.cea_plan(', text)
         # The inspection sends the plan.
         self.assertIn("'ceaPlans': cea_plans", text)
@@ -268,11 +281,14 @@ class CeaPlanOnRealFiles(unittest.TestCase):
         info = worker.queue_inspection(worker.probe(self.captioned), str(self.captioned))
         # The plan is there, and the capability for a moving video.
         plan = info['ceaPlans']
+        # The file has a moving video, so the capability is offered.
         self.assertIn('motion-video', info['capabilities'])
         # 608 covered with the readable name, 708 still offered.
         self.assertEqual(plan['608']['from'], [])
+        # The skip reason is the owner-approved wording.
         self.assertEqual(list(plan['608']['skipped'].values()),
                          ['English CEA-608 already present, not added.'])
+        # 708 is still offered from the subtitle at index 1.
         self.assertEqual(plan['708']['from'], [1])
         # The scan found no captions inside the video.
         self.assertEqual(plan['embedded'], 'absent')
@@ -283,6 +299,7 @@ class CeaPlanOnRealFiles(unittest.TestCase):
         plan = worker.queue_inspection(worker.probe(self.french), str(self.french))['ceaPlans']
         # Nothing is covered.
         self.assertEqual(plan['608']['from'], [1])
+        # With French captions, 708 is offered as well.
         self.assertEqual(plan['708']['from'], [1])
 
     # The run skips the covered kind, says so in the log and writes no second English CEA-608 track.
@@ -304,6 +321,7 @@ class CeaPlanOnRealFiles(unittest.TestCase):
         tags = [item.get('codec_tag_string') for item in tracks]
         # Exactly one CEA-608 (the one already there) and one new CEA-708.
         self.assertEqual(tags.count('c608'), 1)
+        # And exactly one new CEA-708 track.
         self.assertEqual(tags.count('c708'), 1)
 
 
