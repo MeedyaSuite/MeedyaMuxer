@@ -24170,6 +24170,7 @@ def verify_every_picture_decodes(output):
 # describes a different function and looks left over; this one only builds a notice.
 def hidden_join_notice(count):
     """What to tell the user about a joined file that hides lead-in pictures (D-065, D-067)."""
+    # The text is one parenthesised f-string joined to plain strings; the {"" if count == 1 else "s"} part makes 'picture' singular for exactly one hidden picture.
     return (f'This file hides {count} lead-in picture{"" if count == 1 else "s"} so that sections start on the frames '
             'you chose. In tests, Apple\'s video reader and FFmpeg, which players such as IINA are built on, skipped '
             'them; VLC may show one at a join. This app cannot yet use this file in another join or remux it to MKV, '
@@ -24231,6 +24232,10 @@ def tag_joined_file(output, first_clip, destination, scratch, extension):
         return output
 
 
+# Run one join: stage the clips, check they can be joined, build the output file and check it, then publish it.
+# Inputs: job (dict with 'sources', 'destination' and the optional choices read below), nested (True when this join is a step inside another job), staged (True when the file is only an intermediate step).
+# Returns what a caller that goes on to use the file needs (see the docstring). Errors: ValueError with a plain message for anything the user can fix.
+# Side effects: writes a run log (unless nested), staging folders beside the destination, the output file, and changes the shared detail_approval state.
 def run_join_job(job, nested=False, staged=False):
     """Join the clips named in the job. Returns what a caller that goes on to use the file needs (D-154): the real
     start and end of each cut section on its source's own timeline, the start methods used, and the notes made.
@@ -24242,112 +24247,187 @@ def run_join_job(job, nested=False, staged=False):
     outer = dict(detail_approval, accepted=set(detail_approval['accepted'])) if nested else None
     # It also names the outer job's file as the one to watch, and puts it back when it ends (#195).
     outer_watch = job_control.watched() if nested else None
+    # A nested join shares the outer job's log, so it makes none of its own.
     if nested:
+        # No log file and no log handler: the outer job owns them.
         log_path, handler = None, None
     else:
+        # A standalone join starts its own run log and keeps the handler so it can be closed at the end.
         log_path, handler = start_run_log()
+        # Tell the user where the log is.
         progress(f'Run log: {log_path}')
+        # Say which FFmpeg build was chosen, so a support report shows it.
         report_ffmpeg_choice()
+    # The step name a failure report would give if something stops before the first at() call.
     stage_name = 'Checking join inputs'
+    # ExitStack collects clean-up actions (such as staged television clips) so they all run when the job ends, even after an error.
     television = ExitStack()
 
     # The part of the job now running, which a failure report names.
     def at(name):
+        # nonlocal lets this inner function rebind the outer function's stage_name variable instead of making a new local one.
         nonlocal stage_name
+        # Remember the name so a failure message can say which part of the join was running.
         stage_name = name
 
     try:
+        # Resolve each source to an absolute path; strict=True raises if a file is missing, so a bad path fails here with a clear error.
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
+        # The destination does not exist yet, so only make it absolute (resolve(strict=True) would fail).
         destination = Path(job['destination']).absolute()
+        # Refuse an empty clip list or any file type a join cannot read.
         if not sources or any(path.suffix.lower() not in JOIN_FILES for path in sources):
             raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MOD, TOD).')
+        # Output container chosen by the destination's extension, lower-case.
         extension = destination.suffix.lower()
+        # Refuse an unknown container, or a path that already exists (lexists also catches broken symlinks), so nothing is overwritten.
         if extension not in MEDIA_MUXERS or os.path.lexists(destination):
             raise ValueError('Choose an unused MKV, MP4 or MOV output path.')
+        # Only a top-level job checks the output name; a nested join's name is made by the outer job.
         if not nested:
+            # Check the output name against the app's output-name rules (module output_names).
             output_names.check_output(destination)
+        # Name the file this job will publish; job_control uses it to decide whether the job can still be stopped.
         job_control.watch(destination)
+        # Only a top-level job tidies; a nested join must not touch the outer job's folder.
         if not nested:
+            # Before writing into the destination folder, sweep up leftover working files from earlier runs (module leftovers).
             leftovers.tidy(destination.parent, progress)
+        # Refuse the same clip used twice in a row.
         check_clip_order(sources)
+        # Keep the original paths, because the staged list below may replace them with temporary MKV copies.
         originals = sources
+        # Capture each original clip's identity and times (device, inode, size, modification and change times, link count), so a clip replaced during the join is caught by the check before publishing.
         revisions = [file_revision(source) for source in originals]
+        # Television and DVD recordings (TS, M2TS, VOB and so on) are first remuxed to temporary MKV files that the rest of the join can read.
         sources = stage_television_clips(originals, television, destination.parent, progress, extension)
+        # Work out which recording details this output container would drop: the notices to show, and the names the user must agree to give up.
         details, given_up = join_detail_losses(job, sources)
         # An app that sends the ids it showed (acceptedLosses) approves exactly those ids and nothing else. An older
         # app sends only acceptDetailLoss, and the join then forecasts the first clip's losses itself (D-102).
+        # Ids the app showed the user; None when an older app did not send any.
         shown = job.get('acceptedLosses') if isinstance(job.get('acceptedLosses'), list) else None
+        # Newer-app path: use exactly the ids the app showed.
         if shown is not None:
+            # Approved ids, as a set for fast comparison.
             agreed = set(shown)
+            # given_up holds what the join would drop; any name not approved is missing. The walrus operator := stores the sorted list and tests it in one step.
             if missing := sorted({predicted_name(name) for name in given_up} - agreed):
                 raise ValueError('Some recording details would not be kept, and they were not among the details '
                                  f'you agreed to leave out: {", ".join(missing)}. Choose MKV, which can hold them. '
                                  + ' '.join(details))
+            # With explicit ids there is no forecast to compare against.
             forecast = None
         else:
+            # Older-app path: any loss needs the single acceptDetailLoss yes.
             if details and not job.get('acceptDetailLoss'):
                 raise ValueError('Some recording details would not be kept. Approve that or choose MKV. '
                                  + ' '.join(details))
             # The approval covers the losses shown when it was given and the ones the first clip is predicted to lose
             # in this format; any other loss named at the end stops the job (#195, D-102).
+            # Start with no forecast; it is only made when the user approved losses.
             forecast = None
+            # Only forecast when losses were approved.
             if job.get('acceptDetailLoss'):
                 try:
+                    # Ask what the first clip is expected to lose in this output format, as a one-entry mapping (format name to None).
                     predicted = predicted_inventory_loss(sources[0], {extension[1:].upper(): None},
                                                          for_join=True).get(extension[1:].upper(), [])
+                # Prediction is a convenience, so any of these errors only means no forecast.
                 except (OSError, KeyError, IndexError, ValueError, RuntimeError, subprocess.CalledProcessError):
+                    # Log it with the traceback and carry on.
                     LOG.warning('Losses could not be predicted for the join.', exc_info=True)
+                    # An empty forecast: nothing is predicted.
                     predicted = []
+                # Turn the predicted losses into the same names used for approvals.
                 forecast = {predicted_name(name) for name in predicted}
+        # Store this job's approval state for later steps: the approved ids (the shown ones, else all given-up ones when the old yes flag was sent, else none).
         detail_approval.update(accepted=agreed if shown is not None else given_up if job.get('acceptDetailLoss') else set(),
                                confirm=None, predicted=forecast, shown=shown is not None, named=False,
                                container=extension[1:].upper(), join=True, last_line=None)
+        # Convert the job's per-clip start and end values (raises ValueError if bad).
         trims = join_job_trims(job, len(sources))
+        # If the first clip is trimmed and has recording details, there may be a note to log.
         if note := trimmed_detail_note(sources[0], trims[0][0]):
+            # Write the note to the log only, not to the user.
             LOG.info(note)
+        # Probe every clip and run the basic join refusals.
         movies = read_join_inputs(sources)
+        # Keep the first clip's description for the approval checks that run later.
         detail_approval['movie'] = movies[0]
+        # Show the approved loss items for the first clip, one line each; with no shown ids there is nothing to list.
         for line in loss_items.block(agreed_items(detail_approval['accepted'], job.get('acceptedLossItems'), movies[0],
                                                   extension[1:].upper(), sources[0].name) if shown is not None else ()):
+            # Show each line of the approved-loss block to the user.
             progress(line)
+        # Stop early if the output is MP4 and the sound is MP2, which MP4 cannot store faithfully (see the function's own comment).
         refuse_sound_mp4_cannot_hold(sources, movies, extension, job)
+        # Refuse clips whose HDR settings disagree, before anything is built.
         check_join_hdr(sources, movies)
+        # True when the clips differ only in picture shape.
         if shape_only_differences(movies):
             # The clips differ only in picture shape: MP4 and MOV keep each shape as its own description (D-087,
             # D-101), and the join is the ordinary one in every other way.
             refuse_shape_join_for(extension)
+            # Refuse the shape join for output types that cannot hold it, and for clips that differ only in container-level shape.
             refuse_container_only_shapes(sources, movies)
+            # Turn on the shape-join mode that the later steps read as a global.
             set_shape_join(True)
+            # Tell the user a shape join is being made.
             progress(SHAPE_JOIN_INFORMATION)
+        # Only MP4 and MOV (QuickTime) outputs need the clip times noted.
         if extension in QUICKTIME_EXTENSIONS:
+            # Pair each source with its probe result.
             for source, movie in zip(sources, movies):
+                # Remember each clip's own times before they are copied into MKV (see note_source_times).
                 note_source_times(source, movie)
         # The joined file keeps the first clip's date, and gains none when that clip has none.
         recorded = recorded_date(movies[0])
+        # Read each MKV clip's chapter tree and refuse clips whose chapters cannot be joined.
         trees = check_joinable_chapters(sources, movies)
+        # True when any clip has several chapter sets or nested chapters.
         layered = any(map(has_chapter_structure, trees))
+        # Only then does MP4/MOV output lose anything.
         if layered:
+            # The notices about what would be left out.
             noticed = join_chapter_notices(job, sources, trees)
+            # The names the user must approve for the chapter losses (set comprehension).
             wanted = {f'chapters of {source.name}' for source, tree in zip(sources, trees)
                       if left_out_of_plain_list(tree)}
+            # Refuse unless approved: the older yes flag, or, with explicit ids, every wanted name is among them.
             if noticed and not (job.get('allowPlainChapters') if shown is None else wanted <= set(shown)):
+                # Refuse, with the choice the user has (approve it or use MKV).
                 raise ValueError('MP4 and MOV would leave out chapter information. Approve that or choose MKV.')
+            # Check each clip against its chapter tree.
             for source, movie, tree in zip(sources, movies, trees):
+                # A tree of None with chapters present means the chapters could not be read as a tree.
                 if tree is None and movie.get('chapters'):
+                    # Refuse, since they cannot be merged with chapter sets in other clips.
                     raise ValueError(f'{source.name} has chapters that cannot be combined with chapter sets.')
+        # The speaker-layout choice, 'keep' when the job names none.
         speakers = job.get('speakers') or 'keep'
+        # Mark the Auro-3D tracks the user chose.
         mark_auro_clips(job, sources, movies)
+        # Mark Auro-3D tracks that were found earlier.
         mark_found_auro(job, movies)
+        # Only when audio is being converted.
         if job.get('convertAudioTo') is not None:
+            # Look for Auro-3D tracks by examining the sound.
             detect_join_auro(sources, movies)
         # A join that has to be made again starts from these untouched descriptions: later steps replace the entries
         # of movies and change their tracks in place.
         original_movies = deepcopy(movies)
+        # A staging folder next to the destination with this name prefix; job_control removes it when the with-block ends.
         with job_control.staging('.meedya-join-', destination.parent) as folder:
+            # The staging folder as a Path, so the / operator can build file names inside it.
             scratch = Path(folder)
+            # The audio the user asked to convert everything to, or None.
             reference = job.get('convertAudioTo')
+            # Track pairing layout chosen by the user, or None.
             layout = job.get('layout')
+            # Clips with different tracks need an approved pairing first.
             if layout is None and needs_pairing(movies):
+                # Stop before building anything: pairing tracks wrongly would silently drop or mismatch sound and subtitles.
                 raise ValueError('These clips have different tracks. Approve how they are paired first.')
             # How each section starts. A start between keyframes that no method can make moves back to one.
             choices = join_start_choices(sources, original_movies, trims, extension,
@@ -24355,143 +24435,242 @@ def run_join_job(job, nested=False, staged=False):
                                          reference is not None, reference == LOSSLESS_AUDIO,
                                          {number: start_preference(job, number, extension)
                                           for number in range(len(sources))})
+            # The start method chosen for each section, or keyframe when no choice was made.
             methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
+            # Only a shape join has the extra check below.
             if SHAPE_JOIN:
+                # Names the checks for starting a clip with re-compressed HEVC across different picture shapes; each reported problem line is shown as progress.
                 for line in no_recompressed_hevc_start_across_shapes(sources, original_movies, methods, choices):
+                    # Show the line to the user.
                     progress(line)
+            # Sound-hole checking only matters for MP4 and MOV output with several clips or a start that lead-in or re-compress changes (reason inferred from the condition).
             if extension in QUICKTIME_EXTENSIONS and (len(sources) > 1 or exact_starts.LEAD_IN in methods
                                                       or exact_starts.RECOMPRESS in methods):
+                # Name the step so a failure report says which one was running.
                 at('Checking each clip\'s sound for holes')
+                # Look at each clip together with its probe result (zip pairs them).
                 for source, movie in zip(sources, original_movies):
+                    # Go through each stream of that clip.
                     for stream in movie['streams']:
+                        # Refuse when audio has a gap the join would not hide (the function ignores non-audio streams).
                         require_unbroken_join_sound(source, movie, stream)
+            # Record the step name for a failure report.
             at('Checking the free space')
+            # Estimate the free space needed: total bytes, the busiest single stage, the finished file size and the total if every start were on a keyframe.
             needed, busiest, finished_size, keyframes = join_space_estimate(
                 sources, original_movies, trims, methods, choices, extension, layout, reference,
                 forecast_reordered(original_movies, sources, layout))
+            # Free bytes on the volume holding the scratch folder.
             free = shutil.disk_usage(scratch).free
+            # Text that reports the estimate against the free space.
             said = join_space.report(needed, busiest, finished_size, free, destination.parent, keyframes)
+            # Not enough room for the whole job.
             if free < needed:
+                # Stop before building anything, with the report as the message.
                 raise RuntimeError(said)
+            # Otherwise show the report.
             progress(said)
+            # The clips (by 0-based position) whose keyframe start the user approved in advance.
             approved = {number for number, value in enumerate(job.get('trims') or []) if value.get('approvedKeyframe')}
+            # Look at each clip with its start choice, numbering clips from 1 as the user sees them.
             for number, (source, choice) in enumerate(zip(sources, choices), 1):
+                # Only clips that start on a keyframe need telling.
                 if choice and choice['method'] == exact_starts.KEYFRAME:
+                    # Approved by the user and the wanted start differs from the keyframe.
                     if number - 1 in approved and choice.get('wanted') is not None:
                         # The person was asked before the join and chose this: it is not tried the other way first, and
                         # it is not reported as a failure.
                         progress(f'Clip {number} ({source.name}): started at the keyframe, '
                                  f'{choice["wanted"] - choice["first_key"]} frame(s) early, as you approved.')
                     else:
+                        # Not pre-approved: report the choice's own message.
                         progress(f'Clip {number} ({source.name}): {choice["message"]}')
+            # A nested join leaves progress to the outer job.
             if not nested:
+                # Tell the progress meter the steps of this join.
                 job_progress.begin(join_steps(sources, original_movies, trims, extension))
+            # Everything the build and finish steps need, in one dict (the at function lets them name the step running).
             plan = {'extension': extension, 'layout': layout, 'reference': reference, 'speakers': speakers,
                     'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
+            # Notes that build_join adds to, for the final report.
             early = []
+            # Holds the first staged file and its description from the latest attempt, for later use.
             joined_parts = []
+            # A copy of the starting methods, so a retry can tell what was changed.
             asked = list(methods)
 
             # Make the whole join once, in a new folder, up to the file that is ready to publish.
             def attempt(number):
+                # A fresh folder for this attempt, so a retry never mixes with earlier files.
                 folder = scratch / f'attempt-{number}'
+                # Build the join, working on a copy of the clip descriptions so a retry starts from untouched ones.
                 made = build_join(sources, deepcopy(original_movies), trims, methods, folder, plan, early)
+                # Keep the first staged part and its description; slice assignment changes the existing list in place, which the enclosing function sees.
                 joined_parts[:] = [made['staged'][0], made['movies'][0]]
+                # Convert certain failures into a retry signal if a re-compressed start was used (see falling_back).
                 with falling_back(methods):
+                    # Check, tag and export the built file; its result is the attempt's result.
                     return finish(made, folder)
 
+            # Everything after the build: chapters, languages, sound check, HDR, export to MP4 or MOV, tidy up.
             def finish(made, folder):
+                # Unpack the build's results by name (a generator of dict lookups assigned to ten variables at once).
                 output, verified, staged, movies, templates, baseline, source_ids, facts, lined_up, sound_led = (
                     made[key] for key in ('output', 'verified', 'staged', 'movies', 'templates', 'baseline',
                                           'source_ids', 'facts', 'lined_up', 'sound_led'))
+                # With chapter sets, 'verified' is a pair of chapter shifts and bounds, so there is no plain chapter list; otherwise it is the plain chapter list.
                 chapters = [] if layered else verified
+                # Chapter sets or nested chapters need their own document.
                 if layered:
+                    # Record the step name for a failure report.
                     at('Combining chapter sets')
+                    # Report the step to the user and the run log.
                     progress('Combining chapter sets and nested chapters on the joined timeline…')
+                    # Unpack the pair of per-clip time shifts and bounds.
                     shifts, bounds = verified
+                    # Each clip's kept window on its own timeline, from the clip's trim (a zero start and no end when untrimmed).
                     windows = [movie.get('trim_window', (Fraction(0), None)) for movie in movies]
+                    # Chapter tools (MKVToolNix), looked up again here.
                     tools = matroska_chapter_tools()
+                    # Build one chapter document combining the clips' chapter sets on the joined timeline.
                     document = joined_edition_document(trees, windows, shifts, bounds)
+                    # MP4 and MOV hold only one plain chapter list.
                     if extension in QUICKTIME_EXTENSIONS:
+                        # Flatten the document to a plain list.
                         document = plain_chapter_document(document)
+                    # Write the document into the output file.
                     write_edition_document(output, document, tools, folder)
+                    # Check the output again after the chapters were written, without the chapter comparison.
                     verify_join_output(staged, output, movies, baseline, folder, check_chapters=False,
                                        lined_up=lined_up)
+                # For MKV with a plain chapter list, rewrite the chapters to keep each source's languages and identifiers.
                 if extension == '.mkv' and chapters:
+                    # MKVToolNix present: use it to write the chapters back with their languages, identifiers and flags.
                     if tools := matroska_chapter_tools():
+                        # Send a progress line (shown in the app and written to the run log).
                         progress('Keeping each source’s chapter languages, identifiers and flags…')
+                        # Read the chapters FFmpeg wrote, so the original details can be matched to them.
                         written = join_probe(output)['chapters']
+                        # Rewrite the chapter document with the source clips' details merged in.
                         write_matroska_chapters(output, joined_chapter_document(
                             chapters, written, sources, source_ids, movies, tools[0]), tools, folder)
+                        # Check the output again, because writing chapters changed the file.
                         verify_join_output(staged, output, movies, baseline, folder)
                     else:
+                        # No MKVToolNix: the join keeps names and times only; say so.
                         progress('MKVToolNix is not installed, so chapter languages and identifiers are not kept. '
                                  'Chapter names and times are.')
+                # Matroska output only: put back regional language codes (such as en-GB) that FFmpeg drops.
                 if extension == '.mkv' and (tools := matroska_chapter_tools()):
+                    # Record the step name, so a failure message can say where the join stopped.
                     at('Keeping language codes')
+                    # Each output track takes its template's code (see restore_regional_languages).
                     restore_regional_languages(output, sources, templates, baseline, tools)
+                # When the sound decides where each section starts (sound_led), its joins must be checked.
                 if sound_led:
+                    # Record the step name, so a failure message can say where the join stopped.
                     at('Lining up the sound at each join point')
+                    # Check the sound at every join point against each section's measured facts.
                     check_join_sound(output, [facts[number] for number in range(len(sources))], sources)
+                # Record the step name, so a failure message can say where the join stopped.
                 at('Reading the HDR10 details')
+                # Work out the HDR10 details to write and whether none may be written.
                 hdr_writes, hdr_skip = join_hdr(staged, movies, progress)
+                # Only MKV output with details to write.
                 if extension == '.mkv' and hdr_writes:
+                    # Write the HDR10 details into the MKV.
                     write_join_mkv_hdr(output, hdr_writes, movies, progress)
+                # MP4 and MOV output is made from the verified MKV by a second remux.
                 if extension in QUICKTIME_EXTENSIONS:
+                    # Record the step name, so a failure message can say where the join stopped.
                     at(f'Exporting the verified join to {extension[1:].upper()}')
+                    # Where the exported file goes inside the attempt folder.
                     exported = folder / destination.name
+                    # Stop with a clear message if the drive cannot hold the export; twice the MKV size is the allowance.
                     require_room(folder, 2 * file_bytes(output), f'writing the {extension[1:].upper()} file')
+                    # Tell the progress meter a step of three times the MKV size is starting and which folder to watch.
                     job_progress.step('export', size=3 * file_bytes(output), watch=folder)
+                    # Send a progress line (shown in the app and written to the run log).
                     progress(f'Writing and verifying {extension[1:].upper()}…')
                     try:
                         # Setup data that only Joining added comes out again, so the file holds the clips' own
                         # video packets. Where any clip carried its own, all of it stays.
                         added = [movie.get('setup_added', False) for movie in movies]
+                        # The setup data (parameter sets) was added by this app to every clip when True for all clips; it is then removed again in the export.
                         remove_setup = bool(added) and all(added)
                         # The copied SEI messages come out too, unless a clip's packets carry some of their own.
                         own_sei = any(movie.get('own_sei', False) for movie in movies)
+                        # When removing the setup data while the video has its own SEI messages, the two cannot be told apart.
                         if remove_setup and own_sei:
+                            # Say what was kept, and that the pictures are unchanged.
                             progress('The keyframes keep a copy of the messages (SEI) from the video\'s setup data, '
                                      'because this video also carries messages of its own and the two cannot be told '
                                      'apart. Pictures are unchanged.')
+                        # Write the MP4 or MOV, with Apple-compatible HEVC and the options worked out above.
                         remux(output, exported, progress, apple_hevc=True, remove_added_setup=remove_setup,
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
                               stream_hdr=False if hdr_skip else None,
                               update_progress=lambda fraction: job_progress.inner(fraction) or print(
                                   f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
+                    # An export failure: the intermediate MKV had passed its checks.
                     except (RuntimeError, ValueError):
+                        # Say so, and suggest MKV as the output.
                         progress('The intermediate MKV passed Joining verification. Choose MKV as the output '
                                  'to keep that timeline and its tracks.')
+                        # Re-raise the same error so the job still fails.
                         raise
                     # The export has been checked against the joined MKV, which nothing reads again.
                     join_space.release_staged(output, folder, sources)
+                    # From here on the exported file is the output.
                     output = exported
+                # Only when the first clip has recording details (camera, place and so on) and the output format can hold them exactly.
                 if recording_details.applies(sources[0]) and extension in recording_details.EXACT_OUTPUTS:
+                    # Record the step name, so a failure message can say where the join stopped.
                     at('Keeping recording details')
+                    # Write the camera, place and date details of the first clip into the output, never dropping one without agreement (see keep_recording_details).
                     keep_recording_details(sources[0], output, progress)
+                # MP4 and MOV need the sound and pictures placed against each other.
                 if extension in QUICKTIME_EXTENSIONS:
+                    # Record the step name, so a failure message can say where the join stopped.
                     at('Lining up the sound at each join point')
+                    # Send a progress line (shown in the app and written to the run log).
                     progress('Lining up the sound at each join point and checking it…')
+                    # The measured facts for each section, in clip order.
                     sections = [facts[number] for number in range(len(sources))]
+                    # Remember the file before arranging, to tell later if a new file was made.
                     unlaid = output
+                    # Stop if there is no room for a second copy.
                     require_room(folder, file_bytes(output), 'lining up the sound')
+                    # Tell the progress meter a layout step is starting.
                     job_progress.step('layout', size=file_bytes(output), watch=folder)
+                    # Several sections or hidden lead-ins: place pictures where their sound plays. A single section uses the simpler lining up.
                     output = (lay_out_join(output, sections, sources, staged, [movie.get('run') for movie in movies])
                               if sound_led
                               else line_up_single_section(output, sections, sources))
+                    # Only when a new file was made.
                     if output != unlaid:
                         # The laid-out file has been checked against the plain export.
+                        # Delete the old staged file to free space.
                         join_space.release_staged(unlaid, folder, sources)
+                # Shape join: every clip keeps its own picture shape description.
                 if SHAPE_JOIN:
+                    # Record the step name, so a failure message can say where the join stopped.
                     at('Keeping each clip\'s picture shape')
+                    # Send a progress line (shown in the app and written to the run log).
                     progress('Giving each clip its own picture shape in the joined file and checking it…')
+                    # Give each section its own shape description in the output; the pictures are not touched.
                     output = keep_section_shapes(output, staged, movies, folder, extension)
+                # The finished file of this attempt.
                 return output
 
+            # The attempt counter, used for the folder name.
             number = 1
+            # Loop until an attempt works or a failure is not retryable.
             while True:
                 try:
+                    # Build and finish the join once; any error is handled by the retry logic below.
                     output = attempt(number)
+                    # Success: leave the loop.
                     break
                 except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
                     # A re-compressed start is given up when the joined file cannot be made or checked; a hidden
@@ -24500,95 +24679,156 @@ def run_join_job(job, nested=False, staged=False):
                     # there is one, then every lead-in to its keyframe start.
                     if isinstance(error, CannotJoin) or exact_starts.LEAD_IN not in methods and not (
                             isinstance(error, ExactJoinFailed) and exact_starts.RECOMPRESS in methods):
+                        # Not retryable: re-raise to the outer handler.
                         raise
+                    # Log the failure with its traceback.
                     LOG.warning('The join with exact starts could not be made.', exc_info=True)
                     # The space is needed again, and nothing from this attempt is reused.
                     shutil.rmtree(scratch / f'attempt-{number}', ignore_errors=True)
+                    # The underlying cause when the failure wraps one.
                     cause = error.__cause__ if isinstance(error, ExactJoinFailed) and error.__cause__ else error
+                    # If any section used a re-compressed start, only those give way.
                     giving = exact_starts.RECOMPRESS if exact_starts.RECOMPRESS in methods else None
+                    # Go through each section by position; list() copies the methods because give_way changes them.
                     for i, method in enumerate(list(methods)):
+                        # Sections to downgrade: the re-compressed ones, or when none, any exact start.
                         if method == giving or giving is None and method in EXACT_METHODS:
+                            # What was tried for that section.
                             tried = choices[i]
+                            # Step down to the next method; this changes methods and choices in place.
                             now = give_way(methods, choices, i)
+                            # Make the notice that says the section was joined again, and why.
                             early.append(joined_again_notice(i, sources[i], tried, getattr(cause, 'reason', cause),
                                                              now))
+                            # Report it as a progress line, which the app and the run log both show.
                             progress(early[-1])
+                    # Next attempt number, which also names the next scratch folder.
                     number += 1
+                    # Recompute the space need, now with the lower methods.
                     again = join_space_estimate(
                         sources, original_movies, trims, methods, choices, extension, layout, reference,
                         forecast_reordered(original_movies, sources, layout))[0]
+                    # Stop if the drive cannot hold another attempt (the padding is added back by the estimate).
                     require_room(scratch, again - join_space.PAD, 'making the join again')
+                    # Tell the user what comes next.
                     progress('Joining again with ' + (
                         'those sections starting with a hidden lead-in or at their keyframes…'
                         if exact_starts.LEAD_IN in methods else 'those sections starting at their keyframes…'))
+            # Compare each original clip with how it was at the start (see file_revision); a difference means it was changed or replaced.
             if any(file_revision(source) != revision for source, revision in zip(originals, revisions)):
+                # Stop before publishing anything.
                 raise ValueError('An input changed during the join. No output was published.')
+            # Count hidden lead-in pictures in the output; only MP4 and MOV can have them.
             hidden = (sum(track['hidden'] for track in picture_edits(output) or ())
                       if extension in QUICKTIME_EXTENSIONS else 0)
+            # Record the step name, so a failure message can say where the join stopped.
             at('Checking what the joined file holds')
+            # Tell the progress meter an inventory step is starting.
             job_progress.step('inventory', size=file_bytes(output))
+            # Check what the output holds against what the first clip held, and stop unless the user agreed to any loss.
             agree_to_losses(join_inventory_check(sources[0], original_movies[0], output, *joined_parts),
                             progress, JOIN_INVENTORY_ADVICE if extension != '.mkv' else JOIN_INVENTORY_ADVICE_FOR_MKV,
                             inventory=True)
             # A FLAC track cut out of a longer one states the whole recording's length and checksum: it now states its
             # own (#324, D-155). The sound packets are not touched.
+            # Only when a clip has FLAC sound.
             if any(track.get('codec_name') == 'flac' for movie in original_movies for track in movie['streams']):
+                # Record the step name, so a failure message can say where the join stopped.
                 at('Correcting the stated length of FLAC sound')
+                # Correct the length stated in the FLAC stream information.
                 for line in flac_streaminfo.correct(tool('ffmpeg'), tool('ffprobe'), output):
+                    # Show each line it reports.
                     progress(line)
+            # Only MP4 and MOV need the room and web layout.
             if extension in QUICKTIME_EXTENSIONS:
+                # Stop if there is no room.
                 require_room(scratch, file_bytes(output), 'arranging the file for web use')
+                # Tell the progress meter.
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
+            # A file that is only a step in a larger job is not made fast start (see the docstring).
             if not staged:
+                # Make the file start-playable (index at the front for MP4 and MOV).
                 optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
             # What a caller needs from the cut: where each section really began and ended.
             cut_facts = {'sections': [{'seen': joined_parts[1].get('cut_seen'), 'until': joined_parts[1].get('cut_until')}],
                          'methods': list(methods), 'notes': list(early), 'destination': destination}
+            # Only a top-level job with lookup requested.
             if job.get('lookup') is True and not nested:
+                # Record the step name, so a failure message can say where the join stopped.
                 at('Looking up catalog metadata')
+                # Look up catalog tags and write them; the result is the file to publish.
                 output = tag_joined_file(output, originals[0], destination, scratch, extension)
             # A request to stop waits while the file is put under its name.
             with job_control.unstoppable():
+                # Publish the file at the destination; this can no longer be stopped.
                 library.publish_file(output, destination)
+        # A staged file is only a step in a larger job, which reports its own progress; any other join reports done.
         if not staged:
+            # Tell the app the join is at 100 percent.
             print('MEEDYA_PROGRESS=1.000', flush=True)
+        # Send a progress line (shown in the app and written to the run log).
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
+        # Show each notice made during the build.
         for line in early:
+            # Report it as a progress line, which the app and the run log both show.
             progress(line)
+        # Summarise any exact start that failed.
         if summary := failed_starts_summary(asked, methods, plan['choices']):
+            # Report it as a progress line, which the app and the run log both show.
             progress(summary)
+            # Tell the app too, as a machine-readable warning line.
             print(f'MEEDYA_JOIN_WARNING={summary}', flush=True)
+        # Lead-in pictures were hidden in the output.
         if hidden:
+            # Warn the user that lead-in pictures are hidden in the joined file and what that means for other players.
             progress(hidden_join_notice(hidden))
+        # Return what the caller needs about the cut sections.
         return cut_facts
+    # Any error from the join ends up here so one failure report is written.
     except Exception as error:
+        # Log it and report which step was running.
         report_failure(stage_name, error)
+        # A non-zero exit tells the app the job failed; the message was already written.
         raise SystemExit(1)
     finally:
+        # Only a top-level job owns the progress meter.
         if not nested:
+            # Close the progress meter so the app stops showing this job's steps.
             job_progress.end()
+        # Switch the shape mode off.
         set_shape_join(False)
+        # Run the clean-up actions (such as removing staged television clips).
         television.close()
+        # A nested join gives the outer job back its approval state.
         if nested:
+            # Empty the shared approval dict.
             detail_approval.clear()
+            # Fill it from the saved copy.
             detail_approval.update(outer)
+            # Put the outer file back as the one being watched.
             job_control.watch(outer_watch)
         else:
+            # A top-level job resets the shared approval fields to idle.
             detail_approval.update(predicted=None, movie=None, container=None, shown=False, named=False, join=False,
                                    last_line=None)
+            # Flush and close the log file and its handler.
             close_run_log(handler)
 
 
+# The fields the metadata editor shows for every file: the record key on the left, the label shown to the user on the right.
 METADATA_FIELDS = {
     'title': 'File title', 'date': 'Release date', 'plot': 'Description', 'genres': 'Genres',
     'director': 'Director', 'studio': 'Studio', 'cast': 'Cast', 'screenwriters': 'Writers',
     'producers': 'Producers', 'certification': 'Library rating label',
     'artist': 'Artist', 'composer': 'Composer', 'copyright': 'Copyright', 'comment': 'Comment',
 }
+# Extra fields that apply to an episode of a series.
 EPISODE_METADATA_FIELDS = {'show': 'Show title', 'season': 'Season', 'episode': 'Episode', 'network': 'Network'}
+# Fields that hold a list of values.
 METADATA_LIST_FIELDS = {'genres', 'cast', 'screenwriters', 'producers'}
 
 
+# Labels the track editor shows for each editable track property, keyed by the property's id.
 TRACK_PROPERTY_LABELS = {
     'language': 'Language code', 'enabled': 'Enabled', 'default': 'Default track', 'forced': 'Forced display',
     'hearing_impaired': 'Hearing impaired', 'visual_impaired': 'Visual impaired',
@@ -24605,65 +24845,115 @@ TRACK_PROPERTY_LABELS = {
 
 # Read native editable track fields and preserve the relationship between UI rows and container IDs.
 def track_editor_state(path, movie, tracks):
+    # Only tracks the editor can change are listed (cover art, chapter data and television streams are not).
     tracks = [track for track in tracks if track['editable']]
+    # Matroska (MKV) and MP4/MOV store track properties differently, so the two cases are told apart by extension.
     matroska = path.suffix.lower() == '.mkv'
+    # Index the probe's streams by their index as text, because the editor passes track ids as strings.
     streams = {str(stream['index']): stream for stream in movie['streams']}
+    # For MP4 and MOV, read language tags FFprobe may omit; MKV gets them from MKVToolNix below.
     extended = {} if matroska else source_title_languages(path, movie)
+    # Matroska path: MKVToolNix reads the native track flags and tags.
     if matroska:
+        # mkvmerge is the tool that identifies tracks (its JSON output lists each track's properties).
         identify = tool('mkvmerge')
+        # Read each track's native properties from mkvmerge.
         native = library.mkv_track_properties(path, identify)
+        # mkvextract is the tool that reads tags out of the file.
         extract = tool('mkvextract')
+        # Read the track-level text tags (description, comment, source) as a mapping.
         mkv_text = library.matroska_track_text(library.matroska_tags(path, extract))
+        # The streams mkvmerge lists: attachments and attached pictures are not tracks, so they are left out to keep the two lists the same length.
         media = [stream for stream in movie['streams']
                  if stream['codec_type'] != 'attachment' and not stream.get('disposition', {}).get('attached_pic')]
+        # mkvmerge's track type names mapped to FFprobe's codec_type names.
         types = {'video': 'video', 'audio': 'audio', 'subtitles': 'subtitle', 'buttons': 'data'}
+        # The two lists must line up one for one by type; if they do not, track positions cannot be trusted.
         if [types.get(item['type']) for item in native] != [stream['codec_type'] for stream in media]:
+            # Refuse rather than edit the wrong track.
             raise ValueError('Could not match Matroska tracks for editing.')
+        # Map each stream index to its position in mkvmerge's track list.
         keys = {str(stream['index']): index for index, stream in enumerate(media)}
     else:
+        # MP4 and MOV have no MKVToolNix tools, tags or Matroska flags.
         identify, extract, mkv_text = None, None, {}
+        # Read the native MP4 track header values (flags, language, volume, tags, references).
         native = library.mp4_track_properties(path)
+        # Map each stream index to its MP4 track id (the 'id' string may be hex, so int(..., 0) accepts both).
         keys = {key: int(streams[key]['id'], 0) for key in (track['id'] for track in tracks)}
+    # The reverse mapping, to turn a referenced track id back into a stream index.
     track_ids = {native_id: key for key, native_id in keys.items()}
+    # Build the editable options for each track.
     for track in tracks:
+        # The track's stream index as text.
         key = track['id']
+        # The stream's probe description, from which the track's title and codec are read.
         stream = streams[key]
+        # Video, audio or subtitle, as chosen by the document builder.
         kind = track['mediaKind']
+        # Language: the extended tag if there is one, else the stream's tag, else 'und' (undetermined).
         language = extended.get(stream['index']) or user_tags(stream).get('language') or 'und'
+        # Start the property list with the language.
         props = {'language': language}
+        # Matroska track: flags and tags come from mkvmerge and mkvextract.
         if matroska:
+            # That track's native property mapping from mkvmerge.
             values = native[keys[key]]['properties']
+            # The IETF (BCP 47) language is preferred over the older three-letter code.
             props['language'] = values.get('language_ietf') or values.get('language') or language
+            # Flags the editor can change; 'forced' and 'descriptions' only apply to subtitles. Each flag defaults to on for default/enabled and off otherwise when the file does not state it.
             props.update({flag: bool(values.get(name, flag in {'default', 'enabled'}))
                           for flag, name in library.MKV_EDITABLE_FLAGS.items()
                           if flag not in {'forced', 'descriptions'} or kind == 'subtitle'})
+            # The text tags the editor can change.
             for field, name in library.MKV_TRACK_TEXT_TAGS.items():
+                # Tags that belong to this track, found by its unique id.
                 candidates = mkv_text.get((values['uid'], name), [])
+                # If there are several, the value is ambiguous and the property is left out of the editor.
                 if len(candidates) <= 1:
+                    # Take the tag's text, or an empty string when there is none.
                     props[field] = candidates[0][1].findtext('String', '') if candidates else ''
         else:
+            # MP4 or MOV track: the native header values.
             values = native[keys[key]]
+            # Enabled flag and alternate group (tracks in one group are alternatives, so only one plays).
             props.update(enabled=values['enabled'], group=str(values['group']))
+            # Characteristic tags any track can carry.
             allowed = ['main', 'auxiliary', 'original']
+            # The rest of this branch applies to audio tracks only.
             if kind == 'audio':
+                # Add the audio-only characteristics.
                 allowed += ['describes_video', 'dialogue', 'dubbed', 'voice_over', 'translated']
+                # Convert the track header's 8.8 fixed-point volume (256 means 1.0) to a plain gain.
                 gain = values['volume'] / 256
+                # Show the gain in dB (20 times log10 of gain), trimmed of trailing zeros; zero gain is minus infinity (mute).
                 props['volume'] = f'{20 * math.log10(gain):.4f}'.rstrip('0').rstrip('.') if gain > 0 else '-inf'
+                # Track references (fallback and follow-on subtitles) by label and 4-byte atom name.
                 for label, atom in library.MP4_EDITABLE_REFERENCES.items():
+                    # All reference payloads of this kind.
                     refs = [data for name, data in values['references'] if name == atom]
+                    # Show the reference only when it is absent or exactly one 4-byte track id that this file knows; otherwise it cannot be shown safely.
                     if not refs or len(refs) == 1 and len(refs[0]) == 4 and int.from_bytes(refs[0], 'big') in track_ids:
+                        # Name the target by its stream index, or leave it empty when none.
                         props[label] = track_ids[int.from_bytes(refs[0], 'big')] if refs else ''
+            # Subtitle tracks have their own characteristics.
             if kind == 'subtitle':
+                # Add the subtitle-only characteristics.
                 allowed += ['transcribes', 'describes_sound', 'forced_only']
+            # Each characteristic is a tag that is either present or not.
             for label in allowed:
+                # The tag bytes for the label.
                 tag = library.MP4_EDITABLE_CHARACTERISTICS[label]
+                # True when the tag is present; 'original' also counts the older tag this app used earlier.
                 props[label] = tag in values['tags'] or (label == 'original'
                                and library.LEGACY_ORIGINAL_TRACK_TAG in values['tags'])
+        # Give the track its options as a list for the app: flags are on/off, references pick another track, everything else is text.
         track['options'] = [{'id': key, 'label': TRACK_PROPERTY_LABELS[key],
                              'kind': 'flag' if isinstance(value, bool) else
                              'reference' if key in library.MP4_EDITABLE_REFERENCES else 'text',
                              'value': ('1' if value else '0') if isinstance(value, bool) else value}
                             for key, value in props.items()]
+    # Return the lookup tables the save step needs again.
     return keys, native, identify, extract
 
 
@@ -24674,91 +24964,165 @@ ISO_639_TERMINOLOGIC = dict(recording_details.SAME_LANGUAGE)
 # Validate a language tag and derive the ISO code needed for native headers. A track and a chapter accept exactly the
 # same tags (D-123 point 5): a BCP 47 tag whose parts are all in the IANA registry, or a plain ISO 639-2 code such as fre.
 def editor_language(value):
+    # Imported here, not at the top, so the module is only needed when a language is edited.
     import language_tags
+    # Strip spaces from text; other values pass on so the checks below can refuse them.
     value = value.strip() if isinstance(value, str) else value
+    # A plain three-letter code that is a real ISO 639-2 code is accepted as it is.
     if isinstance(value, str) and re.fullmatch(r'[A-Za-z]{3}', value) and language_tags.is_iso_639_2(value):
+        # Return the code and its terminologic form (the T code, as stored in MP4 and legacy Matroska fields).
         return value, language_tags.to_terminologic(value)
     try:
+        # Otherwise it must be a valid BCP 47 tag; canonical() returns it in the standard spelling.
         tag = language_tags.canonical(value)
+    # A bad tag raises ValueError.
     except ValueError as error:
+        # Re-raise with examples; 'from None' hides the library's own traceback.
         raise ValueError(f'{error} Examples: eng, en-US, zh-Hant-TW or und.') from None
+    # Return the tag and its terminologic legacy code.
     return tag, language_tags.legacy_code(tag, 'terminologic')
 
 
 # Validate typed changes, then create a readback check for the staged file.
 def prepare_track_property_edits(document, requested, state):
+    # The tracks the editor lists, by id.
     by_id = {track['id']: track for track in document['tracks'] if track.get('editable', True)}
+    # Unpack the lookup tables made by track_editor_state.
     keys, native, identify, extract = state
+    # The current value of each option, per track.
     current = {key: {option['id']: option['value'] for option in track['options']} for key, track in by_id.items()}
+    # A copy that will hold what each option would be after the edits, used for the cross-track checks.
     final = deepcopy(current)
+    # Parsed changes by stream index, to be written.
     changes = {}
+    # Go through each requested track.
     for track_id, values in requested.items():
+        # Refuse an unknown track or a bad value.
         if track_id not in current or not isinstance(values, dict):
+            # One error message for the whole check, because the editor shows a single reason.
             raise ValueError('Select a track shown in the editor.')
+        # Changes for this one track.
         change = {}
+        # Go through each requested option.
         for key, value in values.items():
+            # Only options shown in the editor, and only text values, may be changed.
             if key not in current[track_id] or not isinstance(value, str):
+                # Stop: the editor can only change the properties it displayed.
                 raise ValueError('Only track properties shown in the editor may be changed.')
+            # Remove stray spaces and line ends before comparing.
             value = value.strip()
+            # Skip options that did not change.
             if value == current[track_id][key]:
+                # No change for this option, so nothing is validated or written.
                 continue
+            # Look up whether the option is a flag, a reference or text.
             kind = next(option['kind'] for option in by_id[track_id]['options'] if option['id'] == key)
+            # Flag options are on/off switches.
             if kind == 'flag':
+                # A flag is '0' or '1' only.
                 if value not in {'0', '1'}:
+                    # Stop: a flag must be exactly off or on.
                     raise ValueError('Track flags must be on or off.')
+                # True means the flag is switched on.
                 parsed = value == '1'
+            # Language option: validated and converted to the form each container stores.
             elif key == 'language':
+                # Check it and get the code pair.
                 parsed = editor_language(value)
+            # Text tags exist only in Matroska; they hold the description, comment or source of a track.
             elif key in library.MKV_TRACK_TEXT_TAGS:
+                # Control characters other than line breaks and tabs are refused.
                 if any(ord(char) < 32 and char not in '\r\n\t' for char in value):
+                    # Stop: control characters would corrupt the tag text.
                     raise ValueError('Track tags cannot include control characters.')
+                # Keep the track's unique id with the value, because the tag is written against that id.
                 parsed = native[keys[track_id]]['properties']['uid'], value
+            # Alternate group: tracks sharing a non-zero group number are alternatives of each other.
             elif key == 'group':
+                # Digits only, at most five of them, and at most 32767 (the header field is a 16-bit number; limit taken from the code, reason not otherwise recorded).
                 if not re.fullmatch(r'[0-9]{1,5}', value) or int(value) > 32767:
+                    # Stop: the group number must be a whole number between 0 and 32767.
                     raise ValueError('Enter an alternate group between 0 and 32767.')
+                # The group as a number, to be written to the track header.
                 parsed = int(value)
+                # Store the normalised text, so '007' reads as '7'.
                 value = str(parsed)
+            # Volume option, entered in decibels.
             elif key == 'volume':
+                # The text '-inf' means mute, which is a stored gain of zero.
                 if value == '-inf':
+                    # A gain of zero is silence.
                     parsed = 0
                 else:
+                    # Read the number (raises ValueError on bad text).
                     db = float(value)
+                    # Refuse NaN, infinity and values outside minus 48 to plus 6.02 dB (6.02 dB is a gain of about 2.0); the reason for these exact limits is not recorded.
                     if not math.isfinite(db) or not -48 <= db <= 6.02:
+                        # Stop: the volume must be a finite number inside the range the app allows.
                         raise ValueError('Enter a volume from −48 to +6.02 dB, or -inf to mute.')
+                    # Convert dB back to the 8.8 fixed-point gain: 256 times 10 to the power of dB over 20.
                     parsed = round(256 * 10 ** (db / 20))
             else:
+                # The remaining options are references: a fallback must point at an audio track, follow-on subtitles at a subtitle track.
                 target_kind = 'audio' if key == 'fallback' else 'subtitle'
+                # Refuse a reference to itself or a track of the wrong type.
                 if value and (value == track_id or by_id.get(value, {}).get('mediaKind') != target_kind):
+                    # Stop: a reference must point at a different track of the right kind.
                     raise ValueError('Choose a different track of the appropriate type.')
+                # Convert the target's stream index to the file's track position, or None for no reference.
                 parsed = keys[value] if value else None
+            # Remember the new value for the cross-track checks.
             final[track_id][key] = value
+            # Remember the parsed change.
             change[key] = parsed
+        # Only record tracks with something to change.
         if change:
+            # Key by stream index as a number.
             changes[int(track_id)] = change
 
+    # For video and audio: at least one track of that kind must stay enabled.
     for kind in ('video', 'audio'):
+        # The tracks of the kind being checked.
         candidates = [key for key, track in by_id.items() if track['mediaKind'] == kind]
+        # It was playable before the edit.
         if (any(current[key].get('enabled') == '1' for key in candidates)
                 and not any(final[key].get('enabled') == '1' for key in candidates)):
+            # Refuse an edit that turns every track of that kind off.
             raise ValueError(f'Keep at least one {kind} track enabled.')
+    # Check each track's references and groups after the edits.
     for key, values in final.items():
+        # The fallback target, if any.
         target = values.get('fallback')
+        # The edits made to this track.
         edits = changes.get(int(key), {})
+        # A group change must not mix media types (all audio, say) in one alternate group.
         if 'group' in edits and edits['group'] and any(
                 item.get('group') == values['group'] and by_id[other]['mediaKind'] != by_id[key]['mediaKind']
                 for other, item in final.items()):
+            # Stop: the alternate group would mix media types.
             raise ValueError('An alternate group must contain tracks of the same media type.')
+        # Check a fallback link only when it, or its target, changed in a way that affects it.
         if target and ({'fallback', 'language', 'group', 'enabled'} & edits.keys()
                        or {'language', 'group', 'enabled'} & changes.get(int(target), {}).keys()):
+            # The track the fallback points at, after the edits.
             other = final[target]
+            # Both must be in one non-zero alternate group.
             if values.get('group', '0') == '0' or values['group'] != other['group']:
+                # Stop: both tracks of a fallback must share a non-zero alternate group.
                 raise ValueError('Audio fallback tracks must share a nonzero alternate group.')
+            # The legacy three-letter language code of each track (the second item editor_language returns), so en-GB and en-US count as the same language.
             source_lang, target_lang = (editor_language(item['language'])[1] for item in (values, other))
+            # A fallback must be the same language but a different codec (it is the compatibility version).
             if source_lang != target_lang or by_id[key]['codec'] == by_id[target]['codec']:
+                # Stop: a fallback must be in the same language and a different codec.
                 raise ValueError('Choose a fallback with the same language and a different codec.')
+        # Only changed fallbacks need the loop check.
         if 'fallback' not in edits:
+            # Nothing more for this track.
             continue
+        # Tracks already followed.
         seen = {key}
+        # Walk the fallback chain.
         while target:
             if target in seen:
                 raise ValueError('Audio fallback links cannot form a loop.')
