@@ -2903,6 +2903,12 @@ def _track_number(track):
     return struct.unpack_from('>I', header, 20 if header[0] == 1 else 12)[0]
 
 
+# Public names for other modules (remux_helper) that need the track list and track IDs of a movie box, so they do not
+# have to reach for the underscore names. They are the same functions: behaviour is unchanged (#440 C31).
+movie_tracks = _tracks
+track_number = _track_number
+
+
 # Numbers of the tracks that other tracks use as chapter pictures or names ('chap' references inside 'tref'), which are
 # not video anybody watches. Input: the list from _tracks. Output: a set of track numbers.
 def _chapter_pictures(tracks):

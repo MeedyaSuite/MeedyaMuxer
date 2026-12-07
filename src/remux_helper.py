@@ -2138,26 +2138,43 @@ def alac_final_packet_duration(source, stream):
     raise ValueError('Could not determine the copied ALAC track’s final sample duration.')
 
 
-# Find the edit needed to preserve both encoder priming and a positive audio start offset.
-def delayed_aac_start(source, stream):
-    # Only a track that starts after zero can need the edit; a zero start returns None.
-    if Fraction(stream.get('start_time') or '0') <= 0:
-        # The start is not after zero, so there is no delay to keep.
-        return None
-    # Read the first packet's time and its 'skip samples' side data (the encoder delay a player discards), as JSON.
+# Read the first packet of one stream: its time and its 'skip samples' side data (the encoder delay a player discards).
+# Inputs: source (file path) and stream (an FFprobe stream dict with 'index'). Output: None when the stream has no
+# packets, else (pts_time as a Fraction in seconds, 0 when FFprobe gives none; skipped sample count, or None when the
+# first packet has no non-zero skip_samples). Runs FFprobe once. Shared by delayed_aac_start and delayed_dolby_start (#440 C31).
+def first_packet_skip(source, stream):
+    # Ask FFprobe for the first packet only ('%+#1'), as JSON.
     data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                           '-read_intervals', '%+#1', '-show_packets',
                           '-show_entries', 'packet=pts_time:packet_side_data=skip_samples',
                           '-of', 'json', str(source)))
     # The list of packets, which may be empty.
     packets = data.get('packets', [])
-    # Only when there is a first packet that starts before zero (the priming samples show as negative time).
-    if not packets or Fraction(packets[0].get('pts_time') or '0') >= 0:
-        # Otherwise no special edit is needed.
+    # No packets, nothing to report.
+    if not packets:
+        # Tell the caller there is no first packet.
         return None
     # Take the first non-zero skip_samples value from the first packet's side data, or None.
     skipped = next((item['skip_samples'] for item in packets[0].get('side_data_list', ())
                     if item.get('skip_samples')), None)
+    # The packet's time (zero when absent) and the skipped sample count.
+    return Fraction(packets[0].get('pts_time') or '0'), skipped
+
+
+# Find the edit needed to preserve both encoder priming and a positive audio start offset.
+def delayed_aac_start(source, stream):
+    # Only a track that starts after zero can need the edit; a zero start returns None.
+    if Fraction(stream.get('start_time') or '0') <= 0:
+        # The start is not after zero, so there is no delay to keep.
+        return None
+    # Read the first packet's time and its skipped samples (see first_packet_skip).
+    first = first_packet_skip(source, stream)
+    # Only when there is a first packet that starts before zero (the priming samples show as negative time).
+    if first is None or first[0] >= 0:
+        # Otherwise no special edit is needed.
+        return None
+    # The skipped sample count.
+    skipped = first[1]
     # Only if samples are skipped...
     if skipped:
         # ...return the stream's start and the skipped length in seconds (samples divided by the sample rate), as exact
@@ -2169,8 +2186,6 @@ def delayed_aac_start(source, stream):
 
 # Dolby audio in MKV can open with lead-in samples that players skip, which makes the track
 # start a few milliseconds in. Return what MP4 and MOV need to keep that skip.
-# NOTE: delayed_aac_start and delayed_dolby_start repeat the same FFprobe query and parsing; they differ only in the
-# checks that follow. Candidate for one shared helper.
 def delayed_dolby_start(source, stream):
     # The track's start in seconds (zero when FFprobe gives none).
     start = Fraction(stream.get('start_time') or '0')
@@ -2178,20 +2193,14 @@ def delayed_dolby_start(source, stream):
     if start <= 0:
         # The start is not after zero, so there is no lead-in delay to keep.
         return None
-    # Read the first packet's time and skip_samples side data.
-    data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
-                          '-read_intervals', '%+#1', '-show_packets',
-                          '-show_entries', 'packet=pts_time:packet_side_data=skip_samples',
-                          '-of', 'json', str(source)))
-    # The packets FFprobe returned, which may be an empty list.
-    packets = data.get('packets', [])
+    # Read the first packet's time and skip_samples side data (see first_packet_skip).
+    first = first_packet_skip(source, stream)
     # No packets, nothing to measure.
-    if not packets:
+    if first is None:
         # There are no packets to examine, so no edit is returned.
         return None
-    # The first non-zero skip_samples value.
-    skipped = next((item['skip_samples'] for item in packets[0].get('side_data_list', ())
-                    if item.get('skip_samples')), None)
+    # The first packet's time and the first non-zero skip_samples value.
+    first_time, skipped = first
     # Nothing is skipped, so the start is some other kind of delay.
     if not skipped:
         # Nothing is skipped, so the delay is not encoder priming; verification will report any real difference.
@@ -2201,7 +2210,7 @@ def delayed_dolby_start(source, stream):
     # The skip must account for the whole offset. Any other delay is left for verification to report.
     # The skipped length together with the first packet's time must equal the track's start (within 2 ms); otherwise
     # part of the delay is something else.
-    if abs(Fraction(packets[0].get('pts_time') or '0') + priming - start) > Fraction(2, 1000):
+    if abs(first_time + priming - start) > Fraction(2, 1000):
         # Return None so verification reports it.
         return None
     # Return the start and the lead-in length that MP4 and MOV need to keep.
@@ -2525,9 +2534,6 @@ def read_mux_progress(lines, duration, hdr_share, update_progress, report_statis
             fields = {}
 
 
-# NOTE: the first line of the comment below (about the audio description flag) describes mark_described_audio, further
-# down, not write_back_m4a_details; it looks left over from an earlier edit. Not changed in this comments-only sweep.
-# FFmpeg writes the audio description flag to MP4 but not to MOV or M4A, which get it as a track characteristic.
 # Write into an M4A the details FFmpeg left out of a copy from another kind of file (F14, #88): tags it did not
 # carry, as iTunes-style tags (the date also as the release date), and the "original" mark of an audio track. They
 # are read back, and anything still missing is left for the user to agree to lose.
@@ -3136,10 +3142,9 @@ def verify_hidden_pictures(source, output, track_ids):
     """Raise unless every carried track, found by its ID in the finished file, holds the source's samples and edits."""
     # Read the finished file's movie index.
     movie = mp4_edits.read_movie(output)
-    # Map each track's ID (from its 'tkhd' box) to its position among the tracks; the underscore functions are
-    # mp4_edits' own helpers.
-    numbers = {mp4_edits._track_number(boxes): number
-               for number, (_, _, boxes) in enumerate(mp4_edits._tracks(movie))}
+    # Map each track's ID (from its 'tkhd' box) to its position among the tracks, using mp4_edits' public accessors.
+    numbers = {mp4_edits.track_number(boxes): number
+               for number, (_, _, boxes) in enumerate(mp4_edits.movie_tracks(movie))}
     try:
         # Check that every carried track holds the source's samples and plays the same stretches, using FFprobe and
         # FFmpeg to compare.
@@ -3151,14 +3156,12 @@ def verify_hidden_pictures(source, output, track_ids):
         raise RuntimeError(f'The copied edit lists could not be verified: {error}. Nothing was saved.') from error
 
 
-# NOTE: this function and verify_hidden_pictures call mp4_edits._tracks and mp4_edits._track_number, which are private
-# (underscore) names of another module; a public accessor in mp4_edits would be safer if those names ever change.
 def track_ids_of(path, sources):
     """{track ID in the file: source track} for a map from track numbers to source tracks."""
     # The tracks of the file, in order.
-    tracks = mp4_edits._tracks(mp4_edits.read_movie(path))
+    tracks = mp4_edits.movie_tracks(mp4_edits.read_movie(path))
     # Map each track's ID in the file to the source track it was made from.
-    return {mp4_edits._track_number(tracks[number][2]): origin for number, origin in sources.items()}
+    return {mp4_edits.track_number(tracks[number][2]): origin for number, origin in sources.items()}
 
 
 def last_end_padding(path, index):
@@ -5966,14 +5969,11 @@ def tag_audio_output(partial, source, destination, extension, report, written):
         report(f'MusicBrainz tags could not be written ({type(error).__name__}: {error}). The file was saved without them.')
 
 
-# Plan, stage and verify a same- or cross-container export before publishing it.
 # MOV can only say "colour range not stated" for a picture (its colour box has no range), and a reader takes motion JPEG
 # with no range to be full range. A limited-range motion JPEG track in MKV would so be shown with wrong levels, which
 # FFmpeg cannot prevent, so it is refused with the reason (#195, #175).
 # Inputs: name (for messages), movie (probe result), extension. Raises ValueError (plain English) when motion JPEG
 # stated as limited range would go into MOV.
-# NOTE: the comment block above this function ('Plan, stage and verify a same- or cross-container export...') describes
-# a different function; it looks left behind by an earlier edit.
 def refuse_limited_range_mjpeg_for_mov(name, movie, extension):
     # Only MOV is affected.
     if extension != '.mov':
@@ -9273,10 +9273,8 @@ def write_cropped_pgs(folder, entry, crop, size):
     entry.update(crop_adjusted=target.name, crop_margins=list(crop))
 
 
-# Format integer milliseconds in the SRT timestamp syntax.
 # Format a 90 kHz tick count (the PGS clock) as an SRT timestamp 'HH:MM:SS,mmm'.
 # Input: ticks (int, 90 kHz). Output: the timestamp text.
-# NOTE: the comment two lines up says "milliseconds", but the argument is a 90 kHz tick count (the code divides by 90).
 def srt_timestamp(ticks):
     # Divide by 90 to get milliseconds (rounded exactly through Fraction), then split into seconds and milliseconds.
     seconds, millis = divmod(round(Fraction(ticks, 90)), 1000)
@@ -14605,10 +14603,7 @@ def ask_uncertain(file_name, kind, options, why, tried, job=None):
     return {'action': 'skip'}
 
 
-# Each catalog as the lookup rules see it (catalog_lookup.Provider). Every search goes through search_with_variants,
-# so the ': ' retry happens for all of them, and a catalog added later should do the same (D-213).
 # Passes a lookup note to the run log as a progress line. Input: text. Returns None.
-# NOTE: the comment above this function ('Each catalog as the lookup rules see it...') describes episode_providers and film_providers below, not this function; it looks misplaced.
 def catalog_note(text):
     # Prefix it so the owner can tell it is about the catalog.
     progress(f'Catalog lookup: {text}')
@@ -14639,6 +14634,8 @@ def _nearest(name, rows, names):
     return (exact + [r for r in rows if r not in exact])[:6]
 
 
+# Each catalog as the lookup rules see it (catalog_lookup.Provider). Every search goes through search_with_variants,
+# so the ': ' retry happens for all of them, and a catalog added later should do the same (D-213).
 # Builds the list of catalog providers for an episode lookup: Apple TV, TheTVDB, TMDB and IMDb. Each is a
 # catalog_lookup.Provider holding a search function, a function that applies a choice to a record, and optionally a
 # function that resolves a typed id or link. Inputs: show, season, number. Returns a list. Side effects: none until
@@ -16845,8 +16842,6 @@ def stream_packet_digest(path, index):
                '-of', 'compact=p=0', str(path)]
     # Running hash that will absorb each packet hash.
     digest = hashlib.sha256()
-    # Counts packets hashed (not used afterwards).
-    count = 0
     # A temporary file collects ffprobe's error output without risking a full pipe.
     with tempfile.TemporaryFile(mode='w+t') as errors:
         # Popen lets us read the output line by line as it streams, instead of waiting for it all.
@@ -16859,8 +16854,6 @@ def stream_packet_digest(path, index):
                 if 'data_hash' in fields:
                     # The hash looks like "SHA256:abcd..."; take the part after the colon, turn the hex into bytes and feed it to the running hash.
                     digest.update(bytes.fromhex(fields['data_hash'].split(':', 1)[1]))
-                    # NOTE: count is never read after this loop, so this line has no effect on the result.
-                    count += 1
             # Wait for ffprobe to finish (walrus operator keeps the status); a non-zero status is a failure.
             if status := process.wait():
                 # Rewind the error file to read it.
@@ -25264,24 +25257,23 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
             status = process.wait()
         # Cut Opus sections differ in the start skip written in their setup data, which MKVToolNix warns about and
         # handles (D-094). That warning alone, for a join that holds Opus, is not a failure.
-        opus_only = (status == 1 and warnings and any(
+        warnings_excused = (status == 1 and warnings and any(
             track.get('codec_name') == 'opus' for movie in movies for track in movie['streams'])
             and all("codec's private data does not match" in line for line in warnings))
         # Clips of different picture shapes carry different setup data. Each clip's own is inside its packets, so that
         # warning, for a video track and nothing else, is not a failure (D-101).
         # For different picture shapes (shape-join mode) a private-data warning for a video track is expected, so it is tested.
-        if status == 1 and warnings and SHAPE_JOIN and not opus_only:
+        if status == 1 and warnings and SHAPE_JOIN and not warnings_excused:
             # Track numbers of every video track in the sources, as MKVToolNix numbers them.
             video_ids = {track['id'] for source in sources
                          for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks'] if track['type'] == 'video'}
-            # NOTE: the variable name opus_only is reused here for a video-warning decision, although it no longer means only Opus.
             # True when every warning is a private-data warning that names a video track, and every warning names a track.
-            opus_only = all("codec's private data does not match" in line
+            warnings_excused = all("codec's private data does not match" in line
                             and int(re.search(r'track number (\d+) from the file', line)[1]) in video_ids
                             for line in warnings if re.search(r'track number (\d+) from the file', line)) and all(
                 re.search(r'track number (\d+) from the file', line) for line in warnings)
         # Any non-zero status that was not excused above is a failure.
-        if status and not opus_only:
+        if status and not warnings_excused:
             # Refuse with the exit status.
             raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
         # Done: the MKVToolNix path ends here.
@@ -28859,10 +28851,8 @@ def verify_every_picture_decodes(output):
                  len(lines), decoded)
 
 
-# Dispatch a standalone verified join from the native app.
 # Inputs: the number of hidden lead-in pictures. Output: the text the app shows for a joined file that hides them. No
-# side effects. NOTE: the comment above this function ('Dispatch a standalone verified join from the native app')
-# describes a different function and looks left over; this one only builds a notice.
+# side effects.
 def hidden_join_notice(count):
     """What to tell the user about a joined file that hides lead-in pictures (D-065, D-067)."""
     # The text is one parenthesised f-string joined to plain strings; the {"" if count == 1 else "s"} part makes 'picture' singular for exactly one hidden picture.
