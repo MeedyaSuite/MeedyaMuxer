@@ -1461,12 +1461,8 @@ private struct QueueRunProgress {
     let includesWaitingJobs: Bool
     var completed = 0
     var currentFraction = 0.0
-
-    /// Compute the aggregate progress with equal weight per job.
-    func fraction(unfinished: Int) -> Double {
-        let total = completed + unfinished
-        return total == 0 ? 0 : (Double(completed) + currentFraction) / Double(total)
-    }
+    /// The input sizes of the jobs that finished in this run, so the overall bar can weight them (#404).
+    var finishedSizes: [Double] = []
 }
 
 /// Carries a read-only metadata snapshot and the source revision to validate edits against.
@@ -1862,6 +1858,10 @@ final class Workflow: ObservableObject {
     @Published private(set) fileprivate var jobStartedAt: ContinuousClock.Instant?
     @Published private(set) fileprivate var jobFraction = 0.0
     @Published private(set) fileprivate var queueResult = ""
+    /// Jobs that have left the queue with their result; kept until the person presses Clear Finished (#404).
+    @Published private(set) fileprivate var finishedJobs: [FinishedJob] = []
+    /// Input sizes already looked up, so every progress update does not ask the disk again.
+    private var sourceSizes: [URL: Double] = [:]
     private var queueProgress: QueueRunProgress?
     // Reservations prevent two prepared jobs from claiming the same output path.
     private var reservedDestinations: Set<String> = []
@@ -1933,14 +1933,27 @@ final class Workflow: ObservableObject {
             }
         }
     }
+    /// The size in bytes of an input file (0 when unknown), read once and remembered.
+    private func sourceSize(_ url: URL) -> Double {
+        if let known = sourceSizes[url] { return known }
+        let size = Double((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        sourceSizes[url] = size
+        return size
+    }
     /// The sizes of the running job's source and of those waiting, for the whole queue's time left.
     fileprivate var queueBytes: (current: Double, waiting: Double)? {
         guard let activeJob, !pendingJobs.isEmpty, queueProgress?.includesWaitingJobs == true else { return nil }
-        func size(_ url: URL) -> Double {
-            Double((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-        }
-        return (size(activeJob.source), pendingJobs.reduce(0) { $0 + size($1.source) })
+        return (sourceSize(activeJob.source), pendingJobs.reduce(0) { $0 + sourceSize($1.source) })
     }
+
+    /// "3 of 7 · file" for the job running in a queue run, or nil when no queue run is going.
+    fileprivate var queuePosition: String? {
+        guard let progress = queueProgress, progress.includesWaitingJobs, let job = activeJob else { return nil }
+        return QueueProgressMath.position(finished: progress.completed, waiting: pendingJobs.count) + " · " + job.name
+    }
+
+    /// Forget the finished jobs listed in the Queue tab.
+    func clearFinished() { finishedJobs = [] }
 
     fileprivate func noteLeftovers(_ line: String) {
         guard let found = try? JSONDecoder().decode([Leftover].self,
@@ -3454,7 +3467,11 @@ final class Workflow: ObservableObject {
     private func updateQueueProgress() {
         guard let progress = queueProgress else { return }
         let waiting = progress.includesWaitingJobs ? pendingJobs.count : 0
-        progressValue = progress.fraction(unfinished: waiting + (activeJob == nil ? 0 : 1))
+        // One rule for the bar in both tabs: finished jobs fully, the running job by its own progress (#404).
+        progressValue = QueueProgressMath.fraction(
+            finished: progress.finishedSizes, running: activeJob.map { sourceSize($0.source) },
+            runningFraction: progress.currentFraction,
+            waiting: progress.includesWaitingJobs ? pendingJobs.map { sourceSize($0.source) } : [])
         NSApplication.shared.dockTile.badgeLabel = progressValue.formatted(.percent.precision(.fractionLength(0)))
         if let job = activeJob, !stopping {
             status = progress.includesWaitingJobs
@@ -4130,20 +4147,29 @@ final class Workflow: ObservableObject {
                 }
                 if success {
                     if !lastOutputFolders.contains(job.folder) { lastOutputFolders.append(job.folder) }
+                    finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + job.outputName))
                 } else if lastRunStopped {
                     stopped = true
+                    finishedJobs.append(FinishedJob(name: job.name, state: .stopped,
+                                                    note: "Stopped. Nothing was saved. The job is waiting again."))
                     if includesWaiting { pendingJobs.insert(job, at: 0) } else { restore(job) }
                 } else if !unagreedItems.isEmpty {
                     // Not a failure of the app or the file: the person is asked, and the queue goes on to the next job.
                     reviews += 1
                     stoppedReviews.append(StoppedReview(job: job, items: unagreedItems))
+                    finishedJobs.append(FinishedJob(name: job.name, state: .stopped,
+                                                    note: "Stopped for details to review. Nothing was saved."))
                 } else {
                     failures += 1
+                    finishedJobs.append(FinishedJob(name: job.name, state: .failed, note: "Failed. See the Run Log."))
                 }
                 activeJob = nil
                 jobStartedAt = nil
                 jobStatistics = nil
-                if !stopped { queueProgress?.completed += 1 }
+                if !stopped {
+                    queueProgress?.completed += 1
+                    queueProgress?.finishedSizes.append(sourceSize(job.source))
+                }
                 queueProgress?.currentFraction = 0
                 updateQueueProgress()
                 if stopRequested { break }
@@ -5674,12 +5700,7 @@ struct MacRemuxHelperApp: App {
                 }
             }
             if workflow.activeJob != nil || workflow.progressValue > 0 {
-                ProgressView(value: workflow.progressValue) {
-                    Text(workflow.progressLabel)
-                } currentValueLabel: {
-                    Text(workflow.progressValue, format: .percent.precision(.fractionLength(0)))
-                        .monospacedDigit()
-                }
+                QueueOverallProgressView(label: workflow.progressLabel, fraction: workflow.progressValue)
             }
             if let job = workflow.activeJob {
                 JobProgressView(title: "Progress of \(job.name)", fraction: workflow.jobFraction,
@@ -5689,6 +5710,31 @@ struct MacRemuxHelperApp: App {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
+    }
+
+    /// The jobs that have finished, each with its result, kept until Clear Finished is pressed (#404).
+    private var finishedJobsList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Finished Jobs · \(workflow.finishedJobs.count)").font(.headline)
+                Spacer()
+                Button("Clear Finished", action: workflow.clearFinished)
+                    .accessibilityLabel("Clear the finished jobs list")
+            }
+            ForEach(workflow.finishedJobs) { finished in
+                HStack(alignment: .top) {
+                    JobStateBadge(state: finished.state).frame(width: 90, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(finished.name).lineLimit(1).truncationMode(.middle)
+                        Text(finished.note).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
     }
 
     /// Jobs that stopped after their copy for a detail that was not on the agreed list. The row offers Review….
@@ -5777,6 +5823,7 @@ struct MacRemuxHelperApp: App {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(workflow.pendingJobs) { job in
                         HStack {
+                            JobStateBadge(state: .waiting).frame(width: 90, alignment: .leading)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(job.name) → \(job.outputName)").lineLimit(1).truncationMode(.middle)
                                     .accessibilityLabel("\(job.name), saved as \(job.outputName)")
@@ -6303,11 +6350,18 @@ struct MacRemuxHelperApp: App {
                             .padding(.horizontal, 16)
                     }
                 }
+                // The same overall bar as the Remuxing tab, with which job of how many is running (#404).
+                if workflow.activeJob != nil || workflow.progressValue > 0 {
+                    QueueOverallProgressView(label: workflow.progressLabel, fraction: workflow.progressValue,
+                                             position: workflow.queuePosition)
+                        .padding(.horizontal, 16)
+                }
                 if !workflow.pendingJobs.isEmpty {
                     pendingQueue(expanded: true)
                 } else {
                     Text("No jobs waiting.").foregroundStyle(.secondary).padding(.horizontal, 16)
                 }
+                if !workflow.finishedJobs.isEmpty { finishedJobsList }
                 if !workflow.stoppedReviews.isEmpty { stoppedJobs }
                 if !workflow.heldLookups.isEmpty { heldLookups }
                 Spacer(minLength: 0)
@@ -6318,7 +6372,10 @@ struct MacRemuxHelperApp: App {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Current Job").font(.headline)
                     if let job = workflow.activeJob, let started = workflow.jobStartedAt {
-                        Text(job.name).fontWeight(.medium).textSelection(.enabled)
+                        HStack {
+                            JobStateBadge(state: .running)
+                            Text(job.name).fontWeight(.medium).textSelection(.enabled)
+                        }
                         Text(workflow.jobStatistics?.phase ?? "Starting worker…")
                             .foregroundStyle(.secondary)
                         JobProgressView(title: "Current job progress", fraction: workflow.jobFraction,

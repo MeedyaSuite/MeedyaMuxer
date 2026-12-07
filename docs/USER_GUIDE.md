@@ -423,6 +423,10 @@ The preview shows HDR video without converting its colours, so it can look dull.
 
 **Current Job** shows the stage, progress, time taken and speed.
 
+**Queue Progress** shows how far the whole run has got, with which job is running out of how many (for example **3 of 7 · file name**). It is the same bar as in Remuxing. Finished jobs count in full and the running job counts by its own progress; when the size of every input file is known, bigger files count for more, otherwise every job counts the same. The time left for the whole queue stays under the current job.
+
+Every job is marked **Waiting**, **Running**, **Done**, **Failed** or **Stopped**. Jobs that have finished stay in **Finished Jobs** with their result, and remain there after the run ends, until you press **Clear Finished**. A job you stop goes back to waiting and also appears there as Stopped.
+
 ### Progress and time left
 
 Every job with a progress bar, in Joining, Queue and Metadata, shows the percentage beside it, the step it is in (for example **Cutting section 2 of 3** or **Checking the joined file**), the time taken so far, and the time left with the time of day it should finish. For a queue it also shows the time left for the whole queue.
