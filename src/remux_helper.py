@@ -2047,59 +2047,97 @@ def alac_final_packet_duration(source, stream):
     # sample's true duration or its edit list may hide that sample.
     frames = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                  '-show_frames', '-show_entries', 'frame=pts,nb_samples', '-of', 'compact=p=0', str(source))
+    # Walk the frame lines from the last one backwards, because the final frame is the one whose length matters.
     for line in reversed(frames.splitlines()):
+        # Pick out the frame's time stamp (pts) and its sample count; a count of 0 is skipped by [1-9] so only real
+        # frames match.
         match = re.search(r'\bpts=(-?\d+)\|nb_samples=([1-9]\d*)', line)
+        # A frame with a sample count was found.
         if match:
+            # Read both numbers as integers.
             pts, samples = map(int, match.groups())
+            # The frame's true length in time-base ticks: samples divided by the sample rate gives seconds, and dividing
+            # by the time base (seconds per tick) turns seconds into ticks.
             duration = Fraction(samples, int(stream['sample_rate'])) / Fraction(stream['time_base'])
+            # Return an FFmpeg setts filter that sets the duration of the packet at that time stamp to this value, but
+            # only when the muxer gave it no duration (DURATION <= 0); the backslash before each comma stops FFmpeg's
+            # filter parser ending the expression there.
             return f'setts=duration=if(eq(PTS\\,{pts})*lte(DURATION\\,0)\\,{round(duration)}\\,DURATION)'
+    # No frame had samples, so the duration cannot be worked out and the job must not guess.
     raise ValueError('Could not determine the copied ALAC track’s final sample duration.')
 
 
 # Find the edit needed to preserve both encoder priming and a positive audio start offset.
 def delayed_aac_start(source, stream):
+    # Only a track that starts after zero can need the edit; a zero start returns None.
     if Fraction(stream.get('start_time') or '0') <= 0:
+        # Nothing to preserve.
         return None
+    # Read the first packet's time and its 'skip samples' side data (the encoder delay a player discards), as JSON.
     data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                           '-read_intervals', '%+#1', '-show_packets',
                           '-show_entries', 'packet=pts_time:packet_side_data=skip_samples',
                           '-of', 'json', str(source)))
+    # The list of packets, which may be empty.
     packets = data.get('packets', [])
+    # Only when there is a first packet that starts before zero (the priming samples show as negative time).
     if not packets or Fraction(packets[0].get('pts_time') or '0') >= 0:
+        # Otherwise no special edit is needed.
         return None
+    # Take the first non-zero skip_samples value from the first packet's side data, or None.
     skipped = next((item['skip_samples'] for item in packets[0].get('side_data_list', ())
                     if item.get('skip_samples')), None)
+    # Only if samples are skipped...
     if skipped:
+        # ...return the stream's start and the skipped length in seconds (samples divided by the sample rate), as exact
+        # fractions.
         return Fraction(stream['start_time']), Fraction(skipped, int(stream['sample_rate']))
+    # Otherwise no edit.
     return None
 
 
 # Dolby audio in MKV can open with lead-in samples that players skip, which makes the track
 # start a few milliseconds in. Return what MP4 and MOV need to keep that skip.
 def delayed_dolby_start(source, stream):
+    # The track's start in seconds (zero when FFprobe gives none).
     start = Fraction(stream.get('start_time') or '0')
+    # A start of zero or less needs no lead-in handling.
     if start <= 0:
+        # Return None.
         return None
+    # Read the first packet's time and skip_samples side data.
     data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                           '-read_intervals', '%+#1', '-show_packets',
                           '-show_entries', 'packet=pts_time:packet_side_data=skip_samples',
                           '-of', 'json', str(source)))
+    # The packets read.
     packets = data.get('packets', [])
+    # No packets, nothing to measure.
     if not packets:
+        # Return None.
         return None
+    # The first non-zero skip_samples value.
     skipped = next((item['skip_samples'] for item in packets[0].get('side_data_list', ())
                     if item.get('skip_samples')), None)
+    # Nothing is skipped, so the start is some other kind of delay.
     if not skipped:
+        # Return None.
         return None
+    # The skipped length in seconds.
     priming = Fraction(skipped, int(stream['sample_rate']))
     # The skip must account for the whole offset. Any other delay is left for verification to report.
+    # The skipped length together with the first packet's time must equal the track's start (within 2 ms); otherwise
+    # part of the delay is something else.
     if abs(Fraction(packets[0].get('pts_time') or '0') + priming - start) > Fraction(2, 1000):
+        # Return None so verification reports it.
         return None
+    # Return the start and the lead-in length that MP4 and MOV need to keep.
     return start, priming
 
 
 # Verify timing and boundaries of re-encoded audio before accepting a companion.
 def verify_contiguous_audio(path, stream):
+    # Ask FFprobe for the time and sample count of every frame of this audio track.
     command = (tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                '-show_frames', '-show_entries', 'frame=best_effort_timestamp_time,nb_samples',
                '-of', 'compact=p=0', str(path))
@@ -2107,44 +2145,73 @@ def verify_contiguous_audio(path, stream):
     # rounded time: MKVToolNix packs several FLAC frames in one block, and FFmpeg then times them in whole-millisecond
     # steps with a jump of up to 1.67 ms at the next block (R9). A real hole (tens of milliseconds) is still refused.
     tolerance = 3 * Fraction(stream['time_base']) + Fraction(1, 1000000)
+    # The sample rate, in samples per second.
     rate = int(stream['sample_rate'])
+    # Where the track's first frame starts, and the samples counted so far.
     origin, counted = None, 0
+    # Keep FFprobe's error text in a temporary file; any text there later counts as a failure.
     with tempfile.TemporaryFile() as errors:
+        # Start FFprobe with its output on a pipe.
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            # Where the next frame should start, once known.
             expected = None
             try:
+                # Read the frame lines as they arrive.
                 for line in process.stdout:
+                    # Make a dict from the 'key=value' pieces.
                     fields = dict(item.split('=', 1) for item in line.strip().split('|') if '=' in item)
+                    # Skip lines that are not frames.
                     if 'nb_samples' not in fields:
+                        # Go on.
                         continue
+                    # The frame's time.
                     timestamp = fields.get('best_effort_timestamp_time')
+                    # Without a time the timeline cannot be checked.
                     if timestamp in (None, 'N/A'):
+                        # Refuse.
                         raise ValueError('Apple ALAC staging requires an audio timeline with timestamps.')
+                    # The frame's start as an exact fraction.
                     start = Fraction(timestamp)
+                    # The first frame sets the origin.
                     if origin is None:
+                        # Remember it.
                         origin = start
+                    # Later frames must start where the samples so far say they should, within the tolerance.
                     elif abs(start - expected) > tolerance:
+                        # A hole or overlap is refused.
                         raise ValueError('Apple ALAC staging would change an audio gap or discontinuity.')
+                    # Add this frame's samples to the running count.
                     counted += int(fields['nb_samples'])
+                    # Where the next frame should start: origin plus the samples counted divided by the sample rate.
                     expected = origin + Fraction(counted, rate)
+                # A failed run, any error text, or no frames at all means the timeline could not be checked.
                 if process.wait() or errors.tell() or expected is None:
+                    # Say so.
                     raise ValueError('The audio timeline could not be verified for Apple ALAC staging.')
+                # Return where the audio ends (origin plus its length).
                 return expected
             finally:
+                # Whatever happened, make sure FFprobe is not left running: poll() is None while it is still running.
                 if process.poll() is None:
+                    # Ask it to stop.
                     process.terminate()
 
 
 # MP4 and MOV store PCM as one unbroken run of samples, so a gap or overlap would move later audio.
 def require_continuous_pcm(path, stream):
     try:
+        # Check the continuity.
         return verify_contiguous_audio(path, stream)
+    # A hole or overlap, or an unreadable timeline.
     except ValueError as error:
+        # If the track plays several separate stretches (an edit list; kind 'sound' for the track number), repeating the
+        # advice to choose MKV would send the person in a circle.
         if any(track['track'] == stream['index'] and track['kind'] == 'sound' for track in uneven_edits(path)):
             # Neither MKV nor MP4 and MOV can take it: say that, rather than send the user in a circle (#167).
             raise ValueError(f'Track {stream["index"] + 1} plays its PCM sound in several separate stretches (an '
                              'edit list), which this app cannot yet copy into MP4, MOV or MKV. Nothing was saved.'
                              ) from error
+        # Otherwise the advice is to choose MKV.
         raise ValueError(f'Track {stream["index"] + 1} PCM audio has a gap or overlap that MP4 and MOV '
                          'cannot keep. Choose MKV output.') from error
 
@@ -2161,93 +2228,151 @@ SOUND_SHORT_AT_END = Fraction(1, 50)
 # found from the packets' own times: a gap of more than one sound frame, plus this much, between two packets. The
 # first packets are left out because AAC's start-up (priming) makes them look uneven in ordinary files.
 SOUND_HOLE_TOLERANCE = Fraction(3, 1000)
+# Hole detection ignores gaps up to this much beyond one frame.
 SOUND_PACKETS_SKIPPED = 2
 
 
 def packet_sound_hole(path, stream):
     """(where, how long) of the first hole of more than a sound frame between packets of a clip's track, else None."""
+    # Ask FFprobe for each packet's time and duration.
     text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                '-show_entries', 'packet=pts_time,duration_time', '-of', 'compact=p=0', str(path))
+    # (time, duration) of each packet.
     packets = []
+    # Read the lines.
     for line in text.splitlines():
+        # Split into fields.
         fields = packet_fields(line)
+        # Use only packets that have a time.
         if fields.get('pts_time') not in (None, 'N/A', ''):
+            # Its duration, if stated.
             length = fields.get('duration_time')
+            # Store the time and the duration (None when not stated) as exact fractions.
             packets.append((Fraction(fields['pts_time']),
                             Fraction(length) if length not in (None, 'N/A', '') else None))
+    # Sort by time, because the file order may differ.
     packets.sort(key=lambda packet: packet[0])
+    # The gaps between neighbouring packets, sorted.
     steps = sorted(later[0] - earlier[0] for earlier, later in zip(packets, packets[1:]))
+    # Fewer than two packets: no gaps to measure.
     if not steps:
+        # Return None.
         return None
+    # The middle gap is the usual frame length.
     usual = steps[len(steps) // 2]
+    # Compare pairs of neighbours after skipping the first packets (AAC start-up looks uneven).
     for earlier, later in zip(packets[SOUND_PACKETS_SKIPPED:], packets[SOUND_PACKETS_SKIPPED + 1:]):
+        # A frame is its stated duration or the usual one, whichever is larger.
         frame = max(earlier[1] or 0, usual)
+        # A hole is a gap larger than two frames plus the tolerance.
         if later[0] - earlier[0] - frame > frame + SOUND_HOLE_TOLERANCE:
+            # Return where the hole ends and how long it is beyond one frame.
             return later[0], later[0] - earlier[0] - frame
+    # No hole found.
     return None
 
 
+# Refuse sound that would drift out of step when copied into MP4 or MOV in a join; returns nothing, or raises ValueError
+# with a plain message naming the file and track.
 def require_unbroken_join_sound(path, movie, stream):
+    # Only audio can have this problem.
     if stream.get('codec_type') != 'audio':
+        # Nothing to check.
         return
+    # The codec's name, or empty text.
     codec = str(stream.get('codec_name', ''))
+    # Compressed formats with fixed-size frames are checked from packet times.
     if codec in FIXED_FRAME_SOUND:
+        # Look for a hole; the walrus operator := names the answer.
         if hole := packet_sound_hole(path, stream):
+            # Say where and how long, in seconds to three decimals.
             raise ValueError(f'{path.name}: track {stream["index"] + 1} {sound_name(stream)} sound has a hole of '
                              f'{float(hole[1]):.3f} s at {float(hole[0]):.3f} s, which MP4 and MOV cannot keep in '
                              'step. Choose MKV output.')
+        # Done with this kind.
         return
+    # Only PCM (uncompressed sound) remains to check.
     if not codec.startswith('pcm_'):
+        # Anything else needs no check.
         return
     try:
+        # Check PCM for gaps; this returns where the sound ends.
         end = require_continuous_pcm(path, stream)
+    # Add the file's name to the message.
     except ValueError as error:
+        # Raise the new message, keeping the first as the cause.
         raise ValueError(f'{path.name}: {error}') from error
+    # The clip's end: its start time plus its length.
     clip_end = Fraction(movie['format'].get('start_time') or 0) + Fraction(movie['format'].get('duration') or 0)
+    # The sound may stop up to 20 ms early; more is refused.
     if clip_end and end + SOUND_SHORT_AT_END < clip_end:
+        # Say how many seconds early.
         raise ValueError(f'{path.name}: track {stream["index"] + 1} PCM audio stops {float(clip_end - end):.3f} s '
                          'before the clip ends, which MP4 and MOV cannot keep in step. Choose MKV output.')
 
 
 # Write Apple-encoded ALAC into a temporary file for separate PCM verification.
 def stage_apple_alac(source, stream, target, stage):
+    # Check first that the source sound is continuous.
     verify_contiguous_audio(source, stream)
+    # A temporary CAF file (Apple's uncompressed audio container) for the decoded sound.
     pcm = stage / f'pcm-{stream["index"]}.caf'
+    # Where the Apple-encoded ALAC (in M4A) will be written.
     encoded = stage / f'alac-{stream["index"]}.m4a'
+    # An optional audio filter from the target.
     filters = ('-af', target['filter']) if target['filter'] else ()
+    # Decode the track to 32-bit PCM in the CAF file.
     run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-i', str(source),
         '-map', f'0:{stream["index"]}', *filters, '-c:a', 'pcm_s32le', str(pcm))
+    # Apple's ALAC encoder flag by bit depth: 20-bit gives 2, 32-bit gives 4.
     flag = {20: 2, 32: 4}[target['depth']]
+    # Run Apple's own encoder helper to make the ALAC M4A.
     run(target['apple_encoder'], '-f', 'm4af', '-d', f'alac/{flag}', str(pcm), str(encoded))
+    # Delete the large temporary PCM file.
     pcm.unlink()
+    # Return the encoded file.
     return encoded
 
 
 # Check the actual container reported by FFprobe rather than relying on the extension.
 def verify_container(movie, extension, label='Output'):
+    # The container FFprobe sees must match the extension asked for.
     if not same_container(movie, extension):
+        # What FFprobe reported.
         reported = movie['format']['format_name']
+        # Raise a clear error naming both.
         raise RuntimeError(f'{label} container does not match {extension}. FFprobe reported {reported}.')
 
 
+# Display names of the track types whose titles can be renamed.
 TRACK_TITLE_TYPES = {'video': 'Video', 'audio': 'Audio', 'subtitle': 'Subtitles and Captions'}
 
 
 # Read both legacy all-or-none presets and individual track categories.
 def title_types(value):
+    # A True/False value means all types or none (an older form of the setting).
     if isinstance(value, bool):
+        # All types for True, none for False.
         return set(TRACK_TITLE_TYPES) if value else set()
+    # Otherwise keep only the known kinds from the list.
     return {kind for kind in value if kind in TRACK_TITLE_TYPES}
 
 
 # Offer only track types in the input, with application defaults preselected.
 def choose_title_types(movie):
+    # Track types present in this file: motion video, audio and subtitles.
     available = {track['codec_type'] for track in movie['streams'] if
                  is_motion_video(track) or track['codec_type'] in {'audio', 'subtitle'}}
+    # Offer only types that exist, with their display names.
     labels = {kind: label for kind, label in TRACK_TITLE_TYPES.items() if kind in available}
+    # Nothing to offer.
     if not labels:
+        # Return an empty choice.
         return set()
+    # Defaults from the saved setting, a comma separated list.
     defaults = title_types(os.getenv('MEEDYA_TITLE_DEFAULTS', '').split(','))
+    # Show the macOS list dialog (see dialog); the AppleScript turns the values passed in into a list, so no file text
+    # is pasted into the script. Cancel gives 'CANCEL'.
     answer = dialog(
         'set AppleScript\'s text item delimiters to ","\n'
         'set choices to text items of (item 1 of argv)\n'
@@ -2259,18 +2384,25 @@ def choose_title_types(movie):
         'if picked is false then return "CANCEL"\n'
         'return picked as text',
         ','.join(labels.values()), ','.join(label for kind, label in labels.items() if kind in defaults))
+    # Cancel, or no answer.
     if answer is None or answer == 'CANCEL':
+        # Return None, which means 'cancelled' and differs from an empty choice.
         return None
+    # Map the chosen display names back to track types.
     return {kind for kind, label in labels.items() if label in answer.split(',')}
 
 
 # Offer separate caption formats and distinguish cancellation from choosing neither.
 def choose_cea_formats(embedded):
+    # Display names by CEA standard number.
     labels = {'608': 'CEA-608', '708': 'CEA-708'}
+    # Defaults from the saved setting.
     defaults = set(os.getenv('MEEDYA_CEA_DEFAULTS', '').split(','))
+    # Wording depends on whether captions are already embedded or would be created.
     prompt = ('Embed CEA in compatible video? Existing embedded CEA is checked across the full video.'
               if embedded else 'Create separate CEA tracks from timed text? This requires GStreamer. '
               'CEA uses standard placement and does not carry bitmap cue positions or colours.')
+    # Show the macOS list dialog with the prompt.
     answer = dialog(
         'set AppleScript\'s text item delimiters to ","\n'
         'set choices to text items of (item 1 of argv)\n'
@@ -2282,24 +2414,41 @@ def choose_cea_formats(embedded):
         'return picked as text',
         ','.join(labels.values()), ','.join(label for number, label in labels.items() if number in defaults),
         prompt + ' Clear both selections to skip CEA generation.')
+    # Cancel or no answer.
     if answer is None or answer == 'CANCEL':
+        # Return None, meaning cancelled.
         return None
+    # Map the chosen names back to the numbers 608 and 708.
     return [int(number) for number, label in labels.items() if label in answer.split(',')]
 
 
 # Translate FFmpeg progress records into a bounded job fraction and phase-specific statistics.
 def read_mux_progress(lines, duration, hdr_share, update_progress, report_statistics):
+    # Latest values seen in the current progress block.
     fields = {}
+    # FFmpeg's -progress output is lines of key=value.
     for line in lines:
+        # Split at the first '=' into key and value.
         key, _, value = line.strip().partition('=')
+        # Keep only the three values used.
         if key in {'speed', 'total_size', 'out_time_us'}:
+            # Store the value without spaces.
             fields[key] = value.strip()
+        # out_time_us is the output position in microseconds; use it only when the duration is known and the value is a
+        # (possibly negative) number.
         if key == 'out_time_us' and duration > 0 and value.lstrip('-').isdigit():
+            # The fraction of the duration done, never below 0.
             fraction = max(0, int(value) / 1_000_000 / duration)
+            # Report overall progress: the HDR step's share first, then up to 75 per cent as copying completes (the rest
+            # is for later checks).
             update_progress(min(0.75, hdr_share + fraction * (0.75 - hdr_share)))
+        # A 'progress' line ends a block of values.
         if key == 'progress':
+            # If statistics are wanted and values exist...
             if report_statistics and fields:
+                # ...report them.
                 report_statistics('Copying and encoding tracks', fields)
+            # Start a new block.
             fields = {}
 
 
@@ -2308,37 +2457,62 @@ def read_mux_progress(lines, duration, hdr_share, update_progress, report_statis
 # carry, as iTunes-style tags (the date also as the release date), and the "original" mark of an audio track. They
 # are read back, and anything still missing is left for the user to agree to lose.
 def write_back_m4a_details(source, partial, tracks, report):
+    # Names of tags written, and the list of tags to write.
     items, names = [], []
+    # Text tags the source had that the copy lost.
     lost = recording_details.lost_text_tags(source, partial)
+    # Go through each lost tag.
     for key, values in lost.items():
+        # Several values are joined with '; '.
         value = '; '.join(values)
+        # A recording date has the special iTunes date tag, but only if the copy has no date.
         if key == 'date_recorded' and 'date' not in recording_details.text_tags(partial):
+            # Write the date as the iTunes date atom (the atom name starts with the byte 0xA9).
             items.append((b'\xa9day', library.data(value)))
+        # Every tag is also written as a free-form iTunes tag, named in capitals under the Apple iTunes name.
         items.append((b'----', library.freeform(key.upper(), value, b'com.apple.iTunes')))
+        # Remember the name for the report.
         names.append(key)
+    # Write only if there is something.
     if items:
+        # Add the tags to the file's metadata in place.
         library.write_mp4_tags(partial, items)
+    # Track ids of audio tracks whose source was marked original; each new track is matched to its source in order.
     originals = {int(new['id'], 0) for old, new in zip(tracks, plain_copy.media_tracks(probe(partial)))
                  if old['codec_type'] == 'audio' and 'original' in plain_copy.roles(old)}
+    # Only if there are some...
     if originals:
+        # ...write the 'original' characteristic for those tracks.
         library.write_mp4_characteristics(partial, {library.ORIGINAL_TRACK_TAG: originals})
+    # Report only if something was done.
     if names or originals:
+        # Say how many tags and whether the original mark was put back.
         report(f'Putting back {len(names)} tag(s)' + (' and the original mark' if originals else '') + '…')
 
 
+# Mark audio tracks as audio description in an MP4 copy: FFmpeg writes this flag for MP4, but not for MOV or M4A, so it
+# is written as a QuickTime track characteristic.
 def mark_described_audio(partial, tracks):
+    # Ids of the new audio tracks whose source track was marked as audio description (visual impaired).
     ids = {int(new['id'], 0) for old, new in zip(tracks, plain_copy.media_tracks(probe(partial)))
            if old['codec_type'] == 'audio' and 'visual_impaired' in plain_copy.roles(old)}
+    # Only if any.
     if ids:
+        # Write the characteristic.
         library.write_mp4_characteristics(partial, {library.AUDIO_DESCRIPTION_TAG: ids})
 
 
 # Find the bundled helper that copies audio with Apple's frameworks.
 def apple_audio_copy():
+    # The bundled helper sits in Contents/MacOS of the app.
     helper = Path(__file__).resolve().parent.parent / 'MacOS' / 'AppleAudioCopy'
+    # The MEEDYA_APPLE_COPY setting can point to another one (used for tests).
     helper = Path(os.getenv('MEEDYA_APPLE_COPY') or helper)
+    # If it is not a file...
     if not helper.is_file():
+        # ...the app is incomplete, so say so.
         raise RuntimeError('The app bundle is missing its Apple audio copy helper.')
+    # Return the path as text.
     return str(helper)
 
 
