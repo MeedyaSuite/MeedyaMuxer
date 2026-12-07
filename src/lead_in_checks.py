@@ -153,7 +153,7 @@ def check_seams(ffmpeg, parts, after, plan):
 # Where the Apple decode helper is. MEEDYA_APPLE_DECODE (an environment variable, used by tests) overrides the bundled path. Returns the path as text, or None when there is no such file.
 def apple_helper():
     """The bundled program that asks Apple's decoder for pictures, or None where this copy of the app has none."""
-    # The override if set and not empty, otherwise the helper inside the app bundle (this file is in the bundle's Resources, so the sibling MacOS folder holds the program).
+    # The override if set and not empty, otherwise the helper inside the app bundle (the MacOS folder beside this file's own folder, as laid out by BuildApp.command).
     helper = os.getenv('MEEDYA_APPLE_DECODE') or Path(__file__).resolve().parent.parent / 'MacOS' / 'AppleDecodeCheck'
     # Only report a helper that exists.
     return str(helper) if Path(helper).is_file() else None
