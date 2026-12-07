@@ -5073,9 +5073,9 @@ def package(source, output, record, probe, artwork=None, preview=None, faststart
             # copytree copies the whole folder under its own name.
             shutil.copytree(subtitle_sidecars, staging / Path(subtitle_sidecars).name)
         # Reserve the output directory without ever replacing existing files.
-        # A request to stop waits while the finished folder is put in place.
+        # A request to stop waits while the finished folder is put in place. Inside: mkdir() without exist_ok fails when the
+        # folder already exists, so nothing is replaced; then each finished item is moved in with a same-drive rename.
         with job_control.unstoppable():
-            # mkdir() without exist_ok fails when the folder already exists, so nothing is replaced.
             output.mkdir()
             # Move each finished item into the output folder.
             for item in staging.iterdir():
