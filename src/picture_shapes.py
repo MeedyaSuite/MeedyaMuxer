@@ -354,7 +354,7 @@ def sample_table(stbl):
     # Walk the chunks, numbered from 1 as the file numbers them.
     for number, chunk in enumerate(chunks, 1):
         # Find the stsc row that covers this chunk: the last row whose first chunk is at or before this chunk.
-        first, per_chunk, entry = next(item for item in reversed(runs) if item[0] <= number)
+        _, per_chunk, entry = next(item for item in reversed(runs) if item[0] <= number)
         # Where the next sample starts in the file: the chunk's first byte.
         place = chunk
         # Once per sample in this chunk.
@@ -601,12 +601,10 @@ def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stre
         _, _, movie = library.mp4_movie_index(file)
         # Find the moov box: its start offset and its total length (find_boxes yields kind, offset, length, header length).
         _, start, length, _ = next(item for item in library.find_boxes(file, 0, file.seek(0, 2)) if item[0] == b'moov')
-        # File size (seek to the end returns the position).
-        size = file.seek(0, 2)
     # Find the video track and its position among moov's children.
     position, track = _track_of(movie, stream)
-    # Get the track's media box (not used further) and sample table children.
-    mdia, stbl = _tables(track)
+    # Get the track's sample table children (the media box that _tables also returns is not needed here).
+    stbl = _tables(track)[1]
     # Read the samples' places, sizes, descriptions and entries.
     offsets, sizes, described, entries = sample_table(stbl)
     # The file must have exactly one description used by every sample, otherwise it is already changed.
@@ -676,14 +674,14 @@ def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stre
     index = mp4_edits.new_index(movie, start + length, length)
     # The work file (name chosen to be private to this call).
     target = Path(work, '.meedya-shape-work' + extension)
-    # Open the source for reading and the work file for exclusive writing ('xb' refuses an existing file). Note `source` here shadows the parameter of the same name, which is not used again after this point.
-    with open(path, 'rb') as source, open(target, 'xb') as output:
+    # Open the source for reading and the work file for exclusive writing ('xb' refuses an existing file). The handle is called `original` so it does not hide the `source` parameter.
+    with open(path, 'rb') as original, open(target, 'xb') as output:
         # Bytes before the old movie index that are still to be copied.
         remaining = start
         # Copy until none remain.
         while remaining:
             # Read at most 8 MiB at a time (8 << 20 is 8 times 2 to the power 20) to keep memory use small.
-            block = source.read(min(remaining, 8 << 20))
+            block = original.read(min(remaining, 8 << 20))
             # Write the block to the work file.
             output.write(block)
             # Reduce the remaining count by the amount read; a short read ends at end of file.
@@ -691,9 +689,9 @@ def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stre
         # Write the new movie index in place of the old one.
         output.write(index)
         # Skip the old movie index in the source.
-        source.seek(start + length)
+        original.seek(start + length)
         # Copy everything after it (walrus operator assigns and tests in one step).
-        while block := source.read(8 << 20):
+        while block := original.read(8 << 20):
             # Write each block of the rest of the file.
             output.write(block)
     # Read the work file back and check it against the plan before it replaces the original.
@@ -751,7 +749,7 @@ def entry_sets(path, stream):
     # The set of hashes found.
     found = set()
     # Walk the sample entries of the track (index [3] of the sample table).
-    for kind, payload in sample_table(_tables(track)[1])[3]:
+    for _, payload in sample_table(_tables(track)[1])[3]:
         # The child boxes of the entry by type, for example avcC or hvcC.
         children = dict(library.atoms(payload[PAYLOAD_HEAD:]))
         # The parameter-set bytes found and a read position inside the record.
@@ -763,9 +761,9 @@ def entry_sets(path, stream):
             # After 5 bytes of header comes the count of sequence parameter sets.
             at = 5
             # Read two lists in turn: sequence parameter sets, then picture parameter sets; the loop variable also tells which list it is.
-            for _ in range(2):
+            for which in range(2):
                 # The first count is in the low 5 bits; the second is a full byte.
-                count = box[at] & (0x1f if _ == 0 else 0xff)
+                count = box[at] & (0x1f if which == 0 else 0xff)
                 # Step past the count byte.
                 at += 1
                 # Once for each parameter set in the list.

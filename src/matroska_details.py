@@ -227,7 +227,7 @@ def parse(data):
 
 
 # Read the next element of the segment through _header; a last cluster cut short by an incomplete file ends the reading cleanly instead of raising.
-def _next(file, end, path_length):
+def _next(file, end, file_length):
     """The next element inside the segment. A final cluster cut short by an incomplete file ends the reading."""
     # Remember where the element began so the file can be rewound after a failed read.
     start = file.tell()
@@ -240,8 +240,8 @@ def _next(file, end, path_length):
         # Go back to the start of the element to look at its identity bytes.
         file.seek(start)
         # Only when the segment reaches the end of the file (end >= file length) and the bytes are a Cluster identity, treat it as a
-        # recording cut short: file.read(4) is the 4-byte Cluster ID. Note the parameter called path_length holds the FILE length.
-        if end >= path_length and file.read(4) == CLUSTER.to_bytes(4, 'big'):
+        # recording cut short: file.read(4) is the 4-byte Cluster ID. `file_length` is the length of the whole file.
+        if end >= file_length and file.read(4) == CLUSTER.to_bytes(4, 'big'):
             # Stop reading cleanly here: everything before the broken cluster has been seen.
             return None
         # Any other damage is a real error: re-raise the original ValueError.
@@ -744,7 +744,7 @@ def blocks(path):
     """For every track number, what its blocks hold beyond the compressed pictures and sound.
 
     Returns {track: Counter} counting each BlockAdditional (by identifier and content), each discard padding,
-    each codec state, and the blocks that state a duration or reference other blocks.
+    each codec state and each reference priority. BlockDuration and ReferenceBlock are not read.
     """
     # {track number: Counter of extras}, filled in below.
     found = {}
@@ -804,7 +804,6 @@ def blocks(path):
                         held.append(('codec state', hashlib.sha256(file.read(width)).hexdigest()))
                     # ReferencePriority.
                     elif kind == IDS['ReferencePriority']:
-                        # NOTE: the docstring says blocks that state a duration or reference other blocks are counted, but only ReferencePriority is counted here; BlockDuration and ReferenceBlock are not read.
                         held.append(('reference priority', _convert(kind, file.read(width))))
                     # Move to the next child.
                     file.seek(begin + width)

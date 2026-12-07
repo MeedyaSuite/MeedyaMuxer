@@ -622,6 +622,17 @@ def aspect_signals(ffmpeg, path, index, seek=None, frames=None):
     return [tuple(item.get(name, 0) for name in ('aspect_ratio_idc', 'sar_width', 'sar_height')) for item in found]
 
 
+# Two kinds of ValueError, so that `unwritable_setup` can tell the two pixel shape problems apart by type and not by the words of the message.
+# Both are still ValueError, so code that catches ValueError and the tests that match the message keep working.
+class SeveralPixelShapes(ValueError):
+    """The video states more than one pixel shape in the stretch to be re-compressed."""
+
+
+# Raised when one pixel shape statement cannot be written again by the encoder.
+class UnwritablePixelShape(ValueError):
+    """The one pixel shape statement cannot be reproduced by x265."""
+
+
 def x265_aspect(statement):
     """What to tell x265 so that it writes exactly this statement: '' for none, else one -x265-params option.
     Raises where it cannot."""
@@ -644,7 +655,7 @@ def x265_aspect(statement):
         # Return the option.
         return f'sar={first}\\:{height}'
     # Anything else cannot be reproduced.
-    raise ValueError('The pixel shape statement cannot be written again by the encoder.')
+    raise UnwritablePixelShape('The pixel shape statement cannot be written again by the encoder.')
 
 
 def source_aspect(ffmpeg, source, index, first_key, start, frame):
@@ -654,7 +665,7 @@ def source_aspect(ffmpeg, source, index, first_key, start, frame):
     # More than one different statement means a single encode cannot reproduce them.
     if len(found) > 1:
         # Refuse; the section then starts at the keyframe.
-        raise ValueError('The video states more than one pixel shape in the stretch to be re-compressed, so it cannot be written again exactly. The section starts at the keyframe instead, which keeps them as they are.')
+        raise SeveralPixelShapes('The video states more than one pixel shape in the stretch to be re-compressed, so it cannot be written again exactly. The section starts at the keyframe instead, which keeps them as they are.')
     # Nothing could be read.
     if not found:
         # Refuse.
@@ -685,17 +696,16 @@ def unwritable_setup(ffmpeg, source, index, first_key, start, frame, pixels):
         x265_aspect(source_aspect(ffmpeg, source, index, first_key, start, frame))
     # x265_aspect or source_aspect refused.
     except ValueError as error:
-        # NOTE: the problem is told apart by looking for words in the error text, so changing either message in source_aspect or x265_aspect silently changes the result.
-        # The statement text decides which problem it is.
-        if 'more than one' in str(error):
+        # The type of the error says which problem it is (not the words of its message).
+        if isinstance(error, SeveralPixelShapes):
             # Several different statements.
             found.add('more than one pixel shape statement')
         # A statement that cannot be written.
-        elif 'cannot be written' in str(error):
+        elif isinstance(error, UnwritablePixelShape):
             # Name it.
             found.add('a pixel shape statement the encoder cannot write')
         else:
-            # Another error: pass it on.
+            # Another error (such as 'could not be read'): pass it on.
             raise
     # The encoder's supported formats.
     formats = x265_pixel_formats(ffmpeg)

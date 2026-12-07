@@ -342,8 +342,9 @@ def verify_section(host, source, movie, packets, planned, made):
                     # Raised with the 1-based track number, so a user can find it.
                     raise ValueError(f'The sound or text of track {number + 1} moved while the section was put '
                                      'together.')
-                # NOTE: the start-up (skip) value is compared with the plain cut, but the end padding is compared with the source packet. This may be intentional; recorded as an oddity.
-                # The start-up and end settings must match.
+                # The start-up and end settings must match. They are compared with different references on purpose (D8 in the
+                # #440 triage): the start-up (skip) value is set by the cut, so the plain cut is the right comparison, while the
+                # end padding comes from the source packet, which the section keeps.
                 if (after['skip'], after['padding']) != (plain['skip'], before['padding']):
                     # Raised when a start-up or end setting changed.
                     raise ValueError(f'The start-up or end setting of track {number + 1} changed in the section.')

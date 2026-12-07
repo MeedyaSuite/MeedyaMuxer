@@ -659,9 +659,8 @@ def decode_delay_tables(times, parts):
     Only decode times and composition offsets change. Returns {stts: [(count, duration)], offsets: [composition
     offset of each picture], media: [each section's new edit media time], duration, delay}.
     """
-    # shown/found/first: scratch lists and the index of the first picture of the current section in stored order.
-    # NOTE: 'shown' is never read again in this function (a dead variable); left as it is because this sweep changes comments only.
-    shown, found, first = [], [], 0
+    # found: the results so far; first: the index of the first picture of the current section in stored order.
+    found, first = [], 0
     # One loop pass per section; the tuple is (picture count, media time of the first shown picture, edit duration).
     for count, media, duration in parts:
         # The display times of the pictures of this section.
@@ -2217,8 +2216,6 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
     numbers = {position: number for number, (position, _, _) in enumerate(_tracks(old))}
     # Positions of the sound tracks that were re-timed.
     retimed = set(plan['timing'])
-    # Their stream numbers. NOTE: 'sound_streams' is never read after this line (a dead variable); left as it is because this sweep changes comments only.
-    sound_streams = {numbers[position] for position in retimed}
     # Positions of the text tracks that were re-timed.
     texts = set(plan['text'])
     # Their stream numbers.
