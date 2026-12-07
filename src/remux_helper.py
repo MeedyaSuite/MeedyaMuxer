@@ -100,6 +100,8 @@ import chapter_suggest
 # chapter_save: saves changed chapters into a staged copy, checks it, and hands it over to replace the original.
 import chapter_save
 import chapter_sound
+# meedyameta_sidecar: keeps what a saved file cannot hold (MKV chapter pictures) in a .meedyameta file beside it, and reads one safely (#410, D-249, D-256).
+import meedyameta_sidecar
 # catalog_lookup: the rules for looking a film or episode up in the online catalogs.
 import catalog_lookup
 import music_catalog
@@ -720,6 +722,51 @@ def properties_plan(path):
         'after_ffprobe': lambda media: finish_probe(path, media),
         'make_checks': lambda movie, info: properties_ours.make_checks(sys.modules[__name__], properties_read.run_tool,
                                                                        path, movie, info)}
+
+
+# `--meedyameta-read <path>`: prints `MEEDYAMETA_SUMMARY=<one line of JSON>` describing a .meedyameta file for the app (#410).
+# The path is a .meedyameta file, or a media file whose manifest (named by spec 4.1) is read and matched to it.
+# Every string from the file is escaped for display (D-216); the JSON has no line break. Exit status 0 even for a refused file
+# (the refusal is in the JSON); 2 only when the path itself is unusable. Side effects: reads files, runs FFprobe on a media file.
+def run_meedyameta_read(path):
+    # Where the manifest is and which media file (if any) it is to be matched to.
+    given = Path(path)
+    # The identity block of the media file, when one was given.
+    identity = None
+    # The names in the media file's folder, for the "entries differ" note.
+    names = []
+    # A media file: find its manifest by the naming rule.
+    if given.suffix.lower() != '.meedyameta':
+        # Only a regular file is described.
+        try:
+            # Safe checks first; errors are plain.
+            properties_read.regular_file(str(given))
+        # Not a plain file.
+        except ValueError as error:
+            # The reason on the protocol line, escaped.
+            print('MEEDYAMETA_SUMMARY=' + json.dumps({'ok': False, 'reason': 'not-a-file', 'message': meedyameta_sidecar.reader.escape_text(error)}), flush=True)
+            # Refused.
+            raise SystemExit(2)
+        # Describe the media file for matching; an FFprobe failure only means the duration is unknown.
+        try:
+            # Probe it.
+            movie = probe(given)
+        # Unknown duration.
+        except (RuntimeError, ValueError, OSError):
+            # No probe.
+            movie = None
+        # Build the block.
+        identity = meedyameta_sidecar.identity_of(given, movie)
+        # The neighbours.
+        names = [entry.name for entry in given.parent.iterdir()]
+        # The manifest beside it.
+        manifest = given.parent / meedyameta_sidecar.reader.manifest_name(given.name)
+    # A manifest named directly.
+    else:
+        # Read that file.
+        manifest = given
+    # Build the summary (never raises for a hostile file) and print it on one line.
+    print('MEEDYAMETA_SUMMARY=' + json.dumps(meedyameta_sidecar.summary(manifest, identity, names)), flush=True)
 
 
 def run_properties(path):
@@ -17559,7 +17606,9 @@ def predicted_detail_loss(path, errors):
 # shows items (`detailLoss`).
 # Returns the loss predictions in the two forms the app uses: plain phrases (detailLoss) and structured items (lossItems).
 # Input: path, errors. Output: dict with keys 'detailLoss' and 'lossItems'. Side effects: probes the file.
-def loss_fields(path, errors):
+def loss_fields(path, errors, sidecar=None):
+    # Whether the .meedyameta file keeps what a container cannot hold, so the items say where (D-256); the worker's default setting says yes.
+    sidecar = meedyameta_sidecar.keeps_chapter_pictures() if sidecar is None else sidecar
     # The plain phrase lists per container.
     phrases = predicted_detail_loss(path, errors)
     # try: probing can fail.
@@ -17573,7 +17622,7 @@ def loss_fields(path, errors):
     # Build the result dict.
     return {'detailLoss': phrases,
             # Structured items for each container that has phrases.
-            'lossItems': {container: loss_items.items_from_phrases(names, movie, container)
+            'lossItems': {container: loss_items.items_from_phrases(names, movie, container, sidecar=sidecar)
                           for container, names in phrases.items() if names}}
 
 
@@ -19009,6 +19058,8 @@ def run_native_job(job, batch=False):
     conversion = ExitStack()
     # Sidecar for data the copy cannot hold (set later).
     pgs_sidecar = None
+    # The plan for a .meedyameta file beside the output (set after the remux; None when none is wanted).
+    sidecar_plan = None
     # try: all job steps; failures are reported below.
     try:
         # Source path made absolute but not resolved (so a symlink is not followed).
@@ -19587,6 +19638,13 @@ def run_native_job(job, batch=False):
                             replace_stereo_hints=job.get('replace_stereo_dolby') is True)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
+            # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
+            # setting wants a .meedyameta file (D-249, D-256). A source that cannot be read gives no plan and no pictures.
+            sidecar_plan = meedyameta_sidecar.prepare(source, extension, edited_chapters, meedyameta_sidecar.mode_from_job(job), chapter_tools())
+            # The plan's private folder is removed when the job ends, whatever happens.
+            if sidecar_plan is not None:
+                # ExitStack.callback runs close() last-in-first-out at conversion.close().
+                conversion.callback(sidecar_plan.close)
             # When a library package is requested.
             if package:
                 # Stage.
@@ -19848,6 +19906,10 @@ def run_native_job(job, batch=False):
             else:
                 # Print the remux's message.
                 progress(message)
+            # The output is in place: write the .meedyameta entry (a failure is reported, never raised: the media file is saved).
+            if sidecar_plan is not None:
+                # One plain sentence about what was kept and where.
+                progress(sidecar_plan.finish(destination, probe, chapter_tools(), meedyameta_generator()))
             # A kept data sidecar is waiting.
             if pgs_sidecar:
                 # try: publishing may fail.
@@ -30101,6 +30163,27 @@ def run_metadata_job(path, mode="--metadata", edits=None):
 
 # The chapter editor's commands (docs/plans/chapter-editor-and-release-items.md, packages C1 to C5): JSON in, one
 # MEEDYA_CHAPTERS= line out. A failure is a plain message on standard error and exit status 1.
+# The generator block of a .meedyameta entry: this app's name and, when the app told the worker, its version and build number.
+# Never a path, user or computer name (spec 5.1, 20). Returns a dict.
+def meedyameta_generator():
+    # The app's name is always given.
+    generator = {'app': 'MeedyaMuxer'}
+    # The version text the app passes in the environment, when it is plain.
+    version = os.getenv('MEEDYA_APP_VERSION', '')
+    # Keep it only when short and printable.
+    if version and len(version) <= 64 and version.isprintable():
+        # Record it.
+        generator['version'] = version
+    # The build number is a whole number (A18).
+    build = os.getenv('MEEDYA_APP_BUILD', '')
+    # Keep it only when it is digits.
+    if build.isdigit() and len(build) <= 15:
+        # Record it.
+        generator['build'] = int(build)
+    # The block.
+    return generator
+
+
 def chapter_tools():
     # The two FFmpeg tools every chapter command needs.
     tools = {'ffprobe': tool('ffprobe'), 'ffmpeg': tool('ffmpeg')}
@@ -30352,6 +30435,10 @@ def dispatch():
             except (OSError, RuntimeError) as error:
                 # Say which tool failed and why, then go on to the next tool.
                 progress(f'{name} setup did not complete: {error}')
+    # --meedyameta-read: a safe summary of the .meedyameta file beside a media file (or of a .meedyameta file itself) (#410, D-257).
+    elif len(sys.argv) == 3 and sys.argv[1] == '--meedyameta-read':
+        # Print one JSON line; nothing is written and nothing is followed.
+        run_meedyameta_read(sys.argv[2])
     # --properties: read and report a file's properties.
     elif len(sys.argv) == 3 and sys.argv[1] == '--properties':
         # Show the properties of one file (the Properties tab).

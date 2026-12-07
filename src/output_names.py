@@ -24,6 +24,9 @@ DERIVED = {
     'subtitles': {'file': ('.subtitles',), 'stem': ()},
     'data': {'file': (), 'stem': (' - data.m2ts',)},
     'package': {'file': ('.subtitles', '.vsmeta'), 'stem': ('.manifest.json', '-fanart.jpg', '-poster.jpg')},
+    # The .meedyameta file beside a saved file: the name without the ending plus .meedyameta (D-248, spec 4.1, #408). Not part of 'package',
+    # because the app's own table (OutputName.swift) is checked against the same cases and that file is not changed here.
+    'meedyameta': {'file': (), 'stem': ('.meedyameta',)},
 }
 
 

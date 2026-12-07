@@ -272,8 +272,15 @@ def _value(kind, rest, stream):
     return ''
 
 
-def make_item(phrase, movie=None, container='', file='', value=None, kind=None):
-    """One loss item for a phrase. `movie` (a probe) supplies the track heading and the value when it has them."""
+# Kinds whose detail the .meedyameta file beside the saved file keeps when the sidecar is on (D-256, #410).
+SIDECAR_KEPT = {'chapter-pictures': ' Kept in a .meedyameta file beside the saved file, not inside it.'}
+
+
+def make_item(phrase, movie=None, container='', file='', value=None, kind=None, sidecar=False):
+    """One loss item for a phrase. `movie` (a probe) supplies the track heading and the value when it has them.
+
+    With `sidecar=True` the text of a detail that the .meedyameta file keeps says where (D-256): the loss is still listed,
+    approved and counted exactly as before, because what the output file itself holds has not changed."""
     found, track_type, number, rest = classify(phrase)
     kind = kind or found
     detail, severity, effect = KINDS[kind]
@@ -295,7 +302,7 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None):
     scope = 'track' if number is not None else 'file'
     label = (track_label(stream, number, track_type if track_type != 'time code' else 'time code')
              if number is not None else 'Whole file')
-    effect = effect.format(c=container or 'this format')
+    effect = effect.format(c=container or 'this format') + (SIDECAR_KEPT.get(kind, '') if sidecar else '')
     item = {'id': predicted_name(phrase), 'file': file, 'scope': scope, 'track': number, 'trackLabel': label,
             'kind': kind, 'detail': detail, 'value': shown, 'effect': effect, 'severity': severity}
     item['text'] = text_of(item)
@@ -338,11 +345,11 @@ def sort_items(items):
                                            item.get('id') or ''))
 
 
-def items_from_phrases(phrases, movie=None, container='', file=''):
-    """Items for phrases, one per distinct id, in the order of the severity table."""
+def items_from_phrases(phrases, movie=None, container='', file='', sidecar=False):
+    """Items for phrases, one per distinct id, in the order of the severity table. `sidecar` adds where a kept detail is kept (see make_item)."""
     seen, items = set(), []
     for phrase in phrases:
-        item = make_item(phrase, movie, container, file)
+        item = make_item(phrase, movie, container, file, sidecar=sidecar)
         if item['id'] in seen:
             continue
         seen.add(item['id'])
