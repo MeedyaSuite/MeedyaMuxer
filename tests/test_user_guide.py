@@ -50,7 +50,9 @@ class UserGuideTests(unittest.TestCase):
             # The app shows each topic's non-empty lines, and finds a topic by any word of its title or text.
             self.assertTrue(any(line.strip() for line in body.splitlines()), f'{title} is empty')
         # The Settings topic names every Settings tab, and the new tabs have words of their own.
-        tabs = re.findall(r'\.tabItem \{ Label\("([^"]+)"', APP)
+        layout = (ROOT / 'src' / 'SettingsLayout.swift').read_text(encoding='utf-8')
+        tabs = re.findall(r'return "([^"]+)"', layout[layout.index('var title'):layout.index('var symbol')])
+        self.assertEqual(len(tabs), 11, tabs)
         settings = GUIDE.split('\n## Settings\n', 1)[1].split('\n## ', 1)[0]
         for tab in tabs:
             self.assertIn(f'**{tab}**', settings, tab)

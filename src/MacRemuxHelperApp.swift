@@ -41,17 +41,13 @@ private struct SubtitleSettings: View {
     @AppStorage(SubtitleDefaults.cea708) private var cea708 = false
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.subtitles.title) {
             Toggle("Keep subtitles and captions in new batches", isOn: $keep)
             Toggle("Create CEA-608 when supported", isOn: $cea608)
             Toggle("Create CEA-708 when supported", isOn: $cea708)
-            Text("CEA choices apply to new batches and preselect eligible formats in Advanced. MP4 and MOV use separate tracks. MKV embeds captions in compatible video. Saved presets and per-file choices take precedence.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "These choices apply to new batches. Saved presets and per-file choices take precedence.",
+                        detail: "CEA choices apply to new batches and preselect eligible formats in Advanced. MP4 and MOV use separate tracks. MKV embeds captions in compatible video. Saved presets and per-file choices take precedence.")
         }
-        .padding(20)
-        .frame(width: 420)
     }
 }
 
@@ -71,45 +67,35 @@ private struct AudioSettings: View {
     }
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.audio.title) {
             Picker("Preferred AAC encoder", selection: $encoder) {
                 Text("Fraunhofer FDK AAC (Default)").tag("libfdk_aac")
                 Text("Apple AudioToolbox AAC").tag("aac_at")
             }
-            Text("The app uses the other encoder if your preferred encoder is unavailable.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "The app uses the other encoder if your preferred encoder is unavailable.")
             Picker("FDK AAC VBR mode", selection: $vbrMode) {
                 ForEach(1...5, id: \.self) { mode in
                     Text(mode == 3 ? "3 (Default)" : "\(mode)").tag(mode)
                 }
             }
-            Text("Applies when FDK AAC is used. Higher modes generally use more data.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "Applies when FDK AAC is used. Higher modes generally use more data.")
             Picker("When ALAC cannot hold the speakers", selection: Binding(
                 get: { SpeakerFallback.all.contains(speakerFallback) ? speakerFallback : SpeakerFallback.standard },
                 set: { speakerFallback = $0 })) {
                 ForEach(SpeakerFallback.all, id: \.self) { Text(SpeakerFallback.title($0)).tag($0) }
             }
-            Text("ALAC holds only some speaker layouts. An ordinary 7.1 mix does not fit, so by default the app adds a "
-                 + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
-                 + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
-                 + "is mixed down unless you choose that. Each file can override this in Edit Options.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "An ordinary 7.1 mix does not fit ALAC. Each file can override this in Edit Options.",
+                        detail: "ALAC holds only some speaker layouts. An ordinary 7.1 mix does not fit, so by default the app adds a "
+                        + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
+                        + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
+                        + "is mixed down unless you choose that. Each file can override this in Edit Options.")
             Toggle("Protect tracks that can't be checked", isOn: $protectUnchecked)
-            Text("Auro-3D is extra height sound hidden inside some lossless tracks. When on, a lossless track that "
-                 + "could not be checked for it is only copied untouched or turned into 24-bit uncompressed sound. "
-                 + "When off, it is converted as usual, and any such sound in it can be lost. Applies to work "
-                 + "started after you change it, including jobs already in the queue.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Keeps a lossless track that could not be checked for Auro-3D height sound from being converted.",
+                        detail: "Auro-3D is extra height sound hidden inside some lossless tracks. When on, a lossless track that "
+                        + "could not be checked for it is only copied untouched or turned into 24-bit uncompressed sound. "
+                        + "When off, it is converted as usual, and any such sound in it can be lost. Applies to work "
+                        + "started after you change it, including jobs already in the queue.")
         }
-        .padding(20)
-        .frame(width: 420)
     }
 }
 
@@ -137,14 +123,15 @@ private struct GeneralSettings: View {
     }
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.general.title) {
             Toggle("Keep the Mac awake while processing", isOn: $keepAwake)
                 .onChange(of: keepAwake) { _ in AwakeKeeper.shared.settingChanged() }
                 .help("While a job runs the Mac does not go to sleep. The screen may still turn off. On by default.")
-            explain("While a join, remux, export, save or other job is running, the Mac does not go to sleep, so the work "
-                    + "finishes. The screen may still turn off and lock. An app cannot stop a shut down, restart or logout "
-                    + "you ask for (MeedyaMuxer then stops the job and removes its working files first), a forced shut down, "
-                    + "closing the lid of a Mac on battery, or a power cut. Keeping a Mac awake uses battery.")
+            SettingNote(summary: "While a job runs, the Mac does not go to sleep. The screen may still turn off.",
+                        detail: "While a join, remux, export, save or other job is running, the Mac does not go to sleep, so the work "
+                        + "finishes. The screen may still turn off and lock. An app cannot stop a shut down, restart or logout "
+                        + "you ask for (MeedyaMuxer then stops the job and removes its working files first), a forced shut down, "
+                        + "closing the lid of a Mac on battery, or a power cut. Keeping a Mac awake uses battery.")
             Picker("When all queued jobs finish", selection: $whenFinished) {
                 ForEach(CompletionChoice.allCases) { choice in
                     Text(CompletionAvailability.label(choice, automation.status)).tag(choice.rawValue)
@@ -156,49 +143,44 @@ private struct GeneralSettings: View {
             if automation.status == .denied { automationNotice }
             Toggle("Also if some jobs failed", isOn: $alsoIfFailed).disabled(whenFinished == CompletionChoice.nothing.rawValue)
                 .help("Off: the Mac is only put to sleep, restarted or shut down when every job succeeded. Never after Stop.")
-            explain("Off unless you choose it. After the whole queue has run, and only if every job succeeded (or the box "
-                    + "above is ticked), you get a countdown of \(CompletionRules.seconds) seconds with a Cancel button, "
-                    + "and then macOS is asked to sleep, restart or shut down; other apps are asked to save first and can "
-                    + "cancel it. Never after a stopped queue, and never while a chapter or metadata change is unsaved. It "
-                    + "also happens on battery. The first time, macOS asks whether MeedyaMuxer may control System Events "
-                    + "(Privacy & Security, Automation); if you say no, nothing happens and the Run Log says why.")
-            Divider()
+            SettingNote(summary: "Off unless you choose it. You get a \(CompletionRules.seconds) second countdown with a Cancel button first.",
+                        detail: "Off unless you choose it. After the whole queue has run, and only if every job succeeded (or the box "
+                        + "above is ticked), you get a countdown of \(CompletionRules.seconds) seconds with a Cancel button, "
+                        + "and then macOS is asked to sleep, restart or shut down; other apps are asked to save first and can "
+                        + "cancel it. Never after a stopped queue, and never while a chapter or metadata change is unsaved. It "
+                        + "also happens on battery. The first time, macOS asks whether MeedyaMuxer may control System Events "
+                        + "(Privacy & Security, Automation); if you say no, nothing happens and the Run Log says why.")
             switch place {
             case .applications:
                 Button("Move into Applications/MeedyaSuite…") {
                     InstallAlerts.offerMove(asked: true)
                     check()
                 }
-                explain("Moves MeedyaMuxer into the MeedyaSuite folder in Applications, where the other MeedyaSuite apps "
-                        + "go, and opens it again from there. It works the same either way.")
+                SettingNote(summary: "Moves MeedyaMuxer into the MeedyaSuite folder in Applications and opens it again from there.",
+                            detail: "Moves MeedyaMuxer into the MeedyaSuite folder in Applications, where the other MeedyaSuite apps "
+                            + "go, and opens it again from there. It works the same either way.")
             case .copyFrom, .moveFrom:
                 Button("Install into Applications/MeedyaSuite…") {
                     InstallAlerts.offerMove(asked: true)
                     check()
                 }
-                explain("Puts MeedyaMuxer in the MeedyaSuite folder in Applications and opens it from there.")
+                SettingNote(summary: "Puts MeedyaMuxer in the MeedyaSuite folder in Applications and opens it from there.")
             case .suite:
-                explain("MeedyaMuxer is in the MeedyaSuite folder in Applications.")
+                SettingNote(summary: "MeedyaMuxer is in the MeedyaSuite folder in Applications.")
                 Button("Look for Other Copies…") {
                     InstallFlow.askAboutOtherCopies(here: Bundle.main.bundleURL, applications: InstallPlace.applications,
                                                     ignoringKept: true, store: UserDefaults.standard, system: .live,
                                                     questions: InstallAlerts())
                 }
             case .development:
-                explain("This copy is a development build, or is not a signed and notarised release, so it is not "
-                        + "offered an install into Applications.")
+                SettingNote(summary: "This copy is a development build, or is not a signed and notarised release, so it is not "
+                            + "offered an install into Applications.")
             }
         }
-        .padding(20)
-        .frame(width: 420)
         .onAppear {
             check()
             automation.refresh()
         }
-    }
-
-    private func explain(_ words: String) -> some View {
-        Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func check() {
@@ -222,56 +204,44 @@ private struct RemuxSettings: View {
     @AppStorage(LossNotice.choiceKey) private var cosmeticChoice = LossNotice.askEveryTime
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.remuxing.title) {
             Picker("When only cosmetic details would be lost", selection: Binding(
                 get: { cosmeticChoice == LossNotice.continueAndList ? LossNotice.continueAndList : LossNotice.askEveryTime },
                 set: { cosmeticChoice = $0 })) {
                 Text("Ask every time (default)").tag(LossNotice.askEveryTime)
                 Text("Continue and list them in the Run Log").tag(LossNotice.continueAndList)
             }
-            Text("Cosmetic means only a name, label or tag changes. The picture, sound and subtitles stay exactly the "
-                 + "same. This never applies to details that affect playback or cannot be recovered, nor to a job "
-                 + "that moves or replaces the original. The file still shows the warning, and the Run Log lists "
-                 + "what was not kept.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Cosmetic means only a name, label or tag changes. The warning is still shown.",
+                        detail: "Cosmetic means only a name, label or tag changes. The picture, sound and subtitles stay exactly the "
+                        + "same. This never applies to details that affect playback or cannot be recovered, nor to a job "
+                        + "that moves or replaces the original. The file still shows the warning, and the Run Log lists "
+                        + "what was not kept.")
             Toggle("Move Source to Trash After Export", isOn: $trashSource)
-            Text("Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Applies to new batches. The source goes to the Trash after a verified export.",
+                        detail: "Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
             Toggle("Make MP4 and MOV files web-optimised", isOn: $webOptimised)
-            Text("Puts the index of every new MP4, M4A and MOV file at the front, so a player reading it over a network "
-                 + "can start at once. It takes one extra pass over the file and needs about the file's size in free "
-                 + "space; without room, the file is saved as it is and the Run Log says why. Saving an edit of an "
-                 + "existing file (chapters, Metadata, track titles) follows this setting too, even if that means "
-                 + "rewriting the file once; with it off, edits keep the layout. MKV files need no such step.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Puts the file's index at the front so a player reading it over a network can start at once.",
+                        detail: "Puts the index of every new MP4, M4A and MOV file at the front, so a player reading it over a network "
+                        + "can start at once. It takes one extra pass over the file and needs about the file's size in free "
+                        + "space; without room, the file is saved as it is and the Run Log says why. Saving an edit of an "
+                        + "existing file (chapters, Metadata, track titles) follows this setting too, even if that means "
+                        + "rewriting the file once; with it off, edits keep the layout. MKV files need no such step.")
             Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
-            Text("Teletext, ad markers and other data tracks of a TV recording cannot go into MKV, MP4 or MOV. They "
-                 + "are saved as the recording's own packets, copied unchanged, in a transport stream file named after the "
-                 + "copy, ending in \"- data\". The programme guide is not kept this way; its details become tags. "
-                 + "Switch this off to leave them out; the Run Log says so.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Teletext, ad markers and other data tracks are saved in a separate file ending in \"- data\".",
+                        detail: "Teletext, ad markers and other data tracks of a TV recording cannot go into MKV, MP4 or MOV. They "
+                        + "are saved as the recording's own packets, copied unchanged, in a transport stream file named after the "
+                        + "copy, ending in \"- data\". The programme guide is not kept this way; its details become tags. "
+                        + "Switch this off to leave them out; the Run Log says so.")
             Picker("When a recording changes picture shape (MKV)", selection: Binding(
                 get: { PictureShapeChoice.setting(stored: pictureShape) },
                 set: { pictureShape = $0 })) {
                 ForEach(PictureShapeChoice.all, id: \.self) { Text(PictureShapeChoice.title($0)).tag($0) }
             }
-            Text("A television recording can switch between 4:3 and 16:9. MP4 and MOV keep every shape. MKV can "
-                 + "state only one: the part shown longest, the first part, or the one you pick for each file. "
-                 + "The Run Log says where the other shape is shown.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "MP4 and MOV keep every shape. MKV can state only one.",
+                        detail: "A television recording can switch between 4:3 and 16:9. MP4 and MOV keep every shape. MKV can "
+                        + "state only one: the part shown longest, the first part, or the one you pick for each file. "
+                        + "The Run Log says where the other shape is shown.")
         }
-        .padding(20)
-        .frame(width: 420)
     }
 }
 
@@ -281,35 +251,29 @@ private struct JoiningSettings: View {
     @AppStorage(StartChoice.mkvKey) private var mkv = "automatic"
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.joining.title) {
             Picker("Exact starts in MP4 and MOV", selection: $mp4) {
                 Text("Automatic (Recommended)").tag("automatic")
                 Text("Prefer hidden lead-in").tag("lead-in")
                 Text("Prefer re-compression").tag("recompress")
                 Text("Always start at a keyframe").tag("keyframe")
             }
-            Text("A join can start a section on the exact frame you chose, even between keyframes. Automatic "
-                 + "re-compresses the few frames in between without any loss where it can, and otherwise hides a "
-                 + "lead-in. A hidden lead-in changes nothing in the pictures and plays exactly in Apple's players "
-                 + "and FFmpeg-based players, but VLC may show a frame of the hidden part. Re-compression plays "
-                 + "exactly in more players, and is slower and larger. A method that cannot be used for a section "
-                 + "gives way to the next, and the Run Log says so.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "A section can start on the exact frame you chose, even between keyframes.",
+                        detail: "A join can start a section on the exact frame you chose, even between keyframes. Automatic "
+                        + "re-compresses the few frames in between without any loss where it can, and otherwise hides a "
+                        + "lead-in. A hidden lead-in changes nothing in the pictures and plays exactly in Apple's players "
+                        + "and FFmpeg-based players, but VLC may show a frame of the hidden part. Re-compression plays "
+                        + "exactly in more players, and is slower and larger. A method that cannot be used for a section "
+                        + "gives way to the next, and the Run Log says so.")
             Picker("Exact starts in MKV", selection: $mkv) {
                 Text("Automatic (Recommended)").tag("automatic")
                 Text("Always start at a keyframe").tag("keyframe")
             }
-            Text("In MKV a section between keyframes can be started exactly by re-compressing the frames in "
-                 + "between, for HEVC video. Applies to joins started after you change it. You can also choose a "
-                 + "method for one section in the player.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Applies to joins and trims started after you change it.",
+                        detail: "In MKV a section between keyframes can be started exactly by re-compressing the frames in "
+                        + "between, for HEVC video. Applies to joins started after you change it. You can also choose a "
+                        + "method for one section in the player.")
         }
-        .padding(20)
-        .frame(width: 420)
     }
 }
 
@@ -320,19 +284,15 @@ private struct TrackTitleSettings: View {
     @AppStorage(TrackTitleDefaults.subtitle) private var subtitle = false
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.trackTitles.title) {
             Toggle("Rename video tracks", isOn: $video)
                 .help("Use resolution and detected HDR formats for video titles.")
             Toggle("Rename audio tracks", isOn: $audio)
                 .help("Name main audio tracks by language, codec and channel layout. Keep contextual secondary titles.")
             Toggle("Rename subtitle and caption tracks", isOn: $subtitle)
                 .help("Name subtitles and captions by language and role, including SDH.")
-            Text("These defaults apply to new queues and custom advanced remuxes. Saved presets use their own choices.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "These defaults apply to new queues and custom advanced remuxes. Saved presets use their own choices.")
         }
-        .padding(20)
-        .frame(width: 420)
     }
 }
 
@@ -342,16 +302,13 @@ private struct ChapterSettings: View {
     @AppStorage(ChapterPictureSettings.showKey) private var show = true
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.chapters.title) {
             Toggle("Give chapters without a picture the first frame of the chapter", isOn: $automatic)
                 .help("When you save an MP4, MOV or M4V, each chapter with no picture gets the frame at its start. Off by default: it adds data to the file and needs a pass through the video.")
             Toggle("Show chapter pictures in the chapter list", isOn: $show)
-            Text("Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files. MKV, WebM, FLAC and Ogg cannot hold them, and the app lists each picture it leaves out before saving.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files.",
+                        detail: "Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files. MKV, WebM, FLAC and Ogg cannot hold them, and the app lists each picture it leaves out before saving.")
         }
-        .padding(20)
-        .frame(width: 460)
     }
 }
 
@@ -364,35 +321,27 @@ private struct PictureLimitSettings: View {
     @AppStorage(PictureSettings.locationKey) private var location = false
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.pictures.title) {
             Stepper(value: $cover, in: PictureSettings.coverFloor...PictureSettings.coverCeiling, step: 100) {
                 Text("Largest cover picture: \(cover) pixels")
             }
             Stepper(value: $chapter, in: PictureSettings.chapterFloor...PictureSettings.chapterCeiling, step: 80) {
                 Text("Largest chapter picture: \(chapter) pixels")
             }
-            Text("The longest side of a picture the app makes is at most this many pixels, and its shape is kept. The numbers "
-                 + "start at their largest, \(PictureSettings.coverCeiling) for cover art and \(PictureSettings.chapterCeiling) for "
-                 + "chapter pictures, and can only be made smaller: they keep reading a picture from running the Mac short of "
-                 + "memory. Pictures that are already inside a file are copied as they are.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "The longest side of a picture the app makes is at most this many pixels. The numbers can only be made smaller.",
+                        detail: "The longest side of a picture the app makes is at most this many pixels, and its shape is kept. The numbers "
+                        + "start at their largest, \(PictureSettings.coverCeiling) for cover art and \(PictureSettings.chapterCeiling) for "
+                        + "chapter pictures, and can only be made smaller: they keep reading a picture from running the Mac short of "
+                        + "memory. Pictures that are already inside a file are copied as they are.")
             Toggle("Offer to remove black bars from chapter pictures", isOn: $bars)
-            Text("Adds Remove Black Bars… to a chapter's menu. It shows the picture before and after, and nothing is cropped "
-                 + "unless you choose Remove Bars.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Adds Remove Black Bars… to a chapter's menu. Nothing is cropped unless you choose Remove Bars.",
+                        detail: "Adds Remove Black Bars… to a chapter's menu. It shows the picture before and after, and nothing is cropped "
+                        + "unless you choose Remove Bars.")
             Toggle("Keep the place a picture was taken", isOn: $location)
-            Text("Off by default. A picture you choose normally loses its location (GPS) and the camera's serial number, and "
-                 + "nothing else in it changes. A picture that has to be converted never keeps them.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            SettingNote(summary: "Off by default. A picture normally loses its location (GPS) and the camera's serial number.",
+                        detail: "Off by default. A picture you choose normally loses its location (GPS) and the camera's serial number, and "
+                        + "nothing else in it changes. A picture that has to be converted never keeps them.")
         }
-        .padding(20)
-        .frame(width: 460)
     }
 }
 
@@ -6259,20 +6208,24 @@ struct MacRemuxHelperApp: App {
         Window("MeedyaMuxer Guide", id: GuideSelection.window) { GuideView() }
             .defaultSize(width: 820, height: 600)
         Settings {
-            TabView {
-                GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
-                RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
-                OutputNameSettings().tabItem { Label("Output Names", systemImage: "character.cursor.ibeam") }
-                JoiningSettings().tabItem { Label("Trimming and Joining", systemImage: "rectangle.stack") }
-                TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
-                ChapterSettings().tabItem { Label("Chapters", systemImage: "list.bullet.indent") }
-                PictureLimitSettings().tabItem { Label("Pictures", systemImage: "photo") }
-                SubtitleSettings().tabItem { Label("Subtitles", systemImage: "captions.bubble") }
-                AudioSettings().tabItem { Label("Audio", systemImage: "waveform") }
-                CatalogSettings().tabItem { Label("Catalogs", systemImage: "tv") }
-                CatalogCredits().tabItem { Label("Credits", systemImage: "info.circle") }
-            }
-            .overlay(alignment: .bottomTrailing) { GuideButton(topic: "Settings").padding(8) }
+            // One fixed frame for every section, so changing section never resizes the window (D-180).
+            SettingsShell(page: { section in
+                switch section {
+                case .general: GeneralSettings()
+                case .remuxing: RemuxSettings()
+                case .outputNames: OutputNameSettings()
+                case .joining: JoiningSettings()
+                case .trackTitles: TrackTitleSettings()
+                case .chapters: ChapterSettings()
+                case .pictures: PictureLimitSettings()
+                case .subtitles: SubtitleSettings()
+                case .audio: AudioSettings()
+                case .catalogs: CatalogSettings()
+                case .credits: CatalogCredits()
+                }
+            }, footer: { GuideButton(topic: "Settings") })
         }
+        // The window takes its size from the shell's frame, not from the section shown, and the user can resize it.
+        .windowResizability(.contentMinSize)
     }
 }

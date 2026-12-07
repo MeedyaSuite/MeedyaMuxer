@@ -165,12 +165,10 @@ struct CatalogSettings: View {
     @AppStorage("imdbDatasetDirectory") private var imdbDirectory = ""
 
     var body: some View {
-        Form {
+        SettingsPage(title: SettingsSection.catalogs.title) {
             SecureField("TheTVDB API Key", text: $model.credentials.key)
             SecureField("Subscriber PIN (Optional)", text: $model.credentials.pin)
-            Text("Enter your key to enable TheTVDB lookups. Save with an empty key to disable them.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "Enter your key to enable TheTVDB lookups. Save with an empty key to disable them.")
             Button("Save TheTVDB Settings", action: model.save).disabled(!model.loaded)
             if !model.status.isEmpty {
                 Text(model.status).font(.callout)
@@ -192,13 +190,9 @@ struct CatalogSettings: View {
                     }
                 }
             }
-            Text("IMDb uses local title.basics and title.episode TSV or TSV.GZ datasets.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            SettingNote(summary: "IMDb uses local title.basics and title.episode TSV or TSV.GZ datasets.")
             Link("Download IMDb datasets", destination: URL(string: "https://developer.imdb.com/non-commercial-datasets/")!)
         }
-        .padding(20)
-        .frame(width: 420)
         .onAppear {
             model.load()
             model.loadTMDB()
@@ -209,7 +203,7 @@ struct CatalogSettings: View {
 /// Displays catalog attribution, including the complete required TMDB notice.
 struct CatalogCredits: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        SettingsPage(title: SettingsSection.credits.title) {
             Link("Metadata provided by TheTVDB", destination: URL(string: "https://thetvdb.com/")!)
             Link(destination: URL(string: "https://www.themoviedb.org/")!) {
                 if let path = Bundle.main.url(forResource: "TMDB-Approved", withExtension: "png"),
@@ -231,7 +225,5 @@ struct CatalogCredits: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(20)
-        .frame(width: 420, alignment: .leading)
     }
 }
