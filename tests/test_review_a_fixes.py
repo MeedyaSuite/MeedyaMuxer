@@ -95,7 +95,9 @@ class StopDuringReplacement(unittest.TestCase):
         body = text[text.index('def trash_original_and_publish'):text.index('def _trash_original_and_publish')]
         self.assertIn('job_control.unstoppable()', body)
         self.assertIn('job_control.commit()', body)
-        join = text[text.index('with job_control.unstoppable():\n                library.publish_file(output, destination)'):]
+        # Comment lines may sit between the guard and the publish call (the comment sweep adds them).
+        import re
+        join = re.search(r'with job_control\.unstoppable\(\):\n(?:\s*#[^\n]*\n)*\s*library\.publish_file\(output, destination\)', text)
         self.assertTrue(join)
         library = (Path(worker.__file__).parent / 'library_metadata.py').read_text(encoding='utf-8')
         self.assertIn('with job_control.unstoppable():\n            output.mkdir()', library)
