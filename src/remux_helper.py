@@ -19677,72 +19677,115 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
 
 # Match tracks across clips even if their container order is different.
 def align_join_tracks(source, movie, baseline, quiet=False):
+    # The probed tracks of this clip, in file order.
     tracks = movie['streams']
+    # Each track's comparable signature (see join_track_signature).
     signatures = [join_track_signature(track) for track in tracks]
+    # The clip already has the same tracks in the same order as the first clip.
     if signatures == baseline:
+        # Nothing to rearrange: use the clip as it is.
         return movie
+    # A different number of tracks can never be matched one to one.
     if len(signatures) != len(baseline):
+        # Say how many tracks each clip has, so the user can see the mismatch.
         raise ValueError(f'{source.name} has {len(tracks)} tracks. The first clip has {len(baseline)}.')
+    # The clip's tracks in the order of the first clip, filled in below.
     aligned = []
+    # Go through the first clip's tracks, counting slots from 1 (the number the user sees).
     for slot, expected in enumerate(baseline, 1):
+        # Tracks of this clip whose signature equals the wanted one.
         matches = [track for track, actual in zip(tracks, signatures) if actual == expected]
         # Paired clips are already in output order, even when two tracks look alike.
         if len(matches) > 1 and signatures[slot - 1] == expected:
+            # Take the track in the same position, which keeps paired tracks in the order they were paired in.
             matches = [tracks[slot - 1]]
+        # No track has the wanted signature: work out the closest one to explain why.
         if not matches:
+            # The signature with the fewest differing fields.
             closest = min(signatures, key=lambda actual: sum(
                 actual[field] != value for field, value in expected.items()))
+            # A readable list of the fields that differ between the wanted and the closest signature.
             differences = ', '.join(
                 'setup data (the codec\'s own settings at the start of the track, which can carry HDR10 or encoder '
                 'messages) differs, though the picture size and shape are the same' if field == 'extradata_hash'
                 else f'{field.replace("_", " ")} ({value} → {closest[field]})'
                 for field, value in expected.items() if closest[field] != value)
+            # Stop the join and say which track of the first clip has no match, and why.
             raise ValueError(f'{source.name} has no match for track {slot} of the first clip: {differences}.')
+        # Several tracks fit equally well, and the order does not settle it.
         if len(matches) != 1:
+            # Ask the user to put the tracks in the same order as the first clip, because guessing could swap two tracks.
             raise ValueError(f'{source.name} has multiple matches for track {slot}. '
                              'Put its tracks in the same order as the first clip before joining.')
+        # Remember the chosen track in the first clip's order.
         aligned.append(matches[0])
+    # If two wanted tracks picked the same track, the stream numbers repeat and the count falls short.
     if len({track['index'] for track in aligned}) != len(tracks):
+        # Refuse: the match is not one to one.
         raise ValueError(f'{source.name} does not have a one-to-one match to the first clip’s tracks.')
+    # Say nothing when the caller asked for quiet (for example when it is checking only).
     if not quiet:
+        # Tell the user that the clip's tracks are being matched to the first clip's order.
         progress(f'{source.name}: matching equivalent tracks to the first clip’s order.')
+    # The clip with its tracks in the first clip's order.
     return dict(movie, streams=aligned)
 
 
 # One line of FFprobe's compact packet list. Newer versions name priming and end padding after the kind
 # of side data, as side_datum/skip_samples:skip_samples. Older ones print the bare names.
 def packet_fields(line):
+    # Turn one line of ffprobe's compact output ('key=value|key=value') into a dictionary, ignoring pieces without an equals sign. split('=', 1) cuts at the first equals only, so values may contain one.
     fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+    # The two padding fields may arrive under a longer name, so look at each wanted name.
     for name in ('skip_samples', 'discard_padding'):
+        # Find each key that ends with ':' and the name (such as side_datum/skip_samples:skip_samples).
         for key in [key for key in fields if key.endswith(':' + name)]:
+            # Rename it to the bare name, so the callers can read it either way.
             fields[name] = fields.pop(key)
+    # Return the dictionary of the line's fields.
     return fields
 
 
 # Read timing, payload hashes and padding used to verify a join. hashed=False leaves the hashes out, which is much
 # faster because every byte of the file is then not read (#188). window=(from, to), in seconds, reads only that stretch.
 def scan_join_packets(path, consume, hashed=True, window=None):
+    # The ffprobe command: print packets; add a SHA-256 hash of each packet's bytes when asked; read only the requested time window (from%to, in seconds); print time, size, flags and the priming and padding side data; compact format without section names.
     command = [tool('ffprobe'), '-v', 'error', '-show_packets', *(('-show_data_hash', 'sha256') if hashed else ()),
                *(('-read_intervals', f'{float(window[0]):.6f}%{float(window[1]):.6f}') if window else ()),
                '-show_entries', 'packet=stream_index,pts,pts_time,duration_time,size,' + ('data_hash,' if hashed else '')
                + 'flags:packet_side_data=skip_samples,discard_padding', '-of', 'compact=p=0', str(path)]
+    # A temporary text file collects ffprobe's error output, so a full error pipe cannot stall it.
     with tempfile.TemporaryFile(mode='w+t') as errors:
+        # Start ffprobe and read its output line by line; the with statement waits for it to finish.
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
             try:
+                # Each line is one packet.
                 for line in process.stdout:
+                    # Split the line into fields.
                     fields = packet_fields(line)
+                    # Lines that are not packets (no stream index) are ignored.
                     if 'stream_index' not in fields:
+                        # Go to the next line.
                         continue
+                    # A packet with no hash (when hashes were asked for) or no usable time cannot be checked, so the scan stops.
                     if (hashed and 'data_hash' not in fields) or fields.get('pts_time') in (None, 'N/A'):
+                        # Say which file has such a packet.
                         raise ValueError(f'{path.name} contains a packet without a hash or presentation time.')
+                    # Give the packet to the caller's function, with its stream number.
                     consume(int(fields['stream_index']), fields)
                     # Reading and checking are most of a join's time; the packets read move its progress (#310).
                     job_progress.read(int(fields.get('size') or 0))
+            # Also catches the caller stopping early by raising an error, not just ffprobe failing.
             except BaseException:
+                # Stop ffprobe so it is not left running.
                 process.terminate()
+                # Pass on the original error.
                 raise
+            # Wait for ffprobe; a non-zero exit status means it failed.
             if status := process.wait():
+                # Go back to the start of the error file so it can be read.
                 errors.seek(0)
+                # Raise an error naming the command, the status and ffprobe's error text.
                 raise command_failure(command[0], status, errors.read())
 
 
@@ -19756,122 +19799,207 @@ def scan_join_packets(path, consume, hashed=True, window=None):
 # the layout places from the sources' own facts: any section of those may also lose its start skip or end
 # padding, though every packet's time and content is still compared.
 def verify_join_packets(sources, output, movies, scratch, primed=None, facts=None, ended=None, lined_up=()):
+    # ExitStack closes a changing number of files in one with block, even if an error is raised.
     from contextlib import ExitStack
 
+    # The first clip's tracks: the join's output shape.
     streams = movies[0]['streams']
+    # The number of output tracks.
     count = len(streams)
+    # Per clip: the time shift between a packet's time in the source and in the joined file, set by its first packet.
     offsets = {}
+    # Per clip: the earliest start and latest end of its video and audio in the joined file.
     bounds = {}
+    # Per clip and track: the same, for one track.
     spans = {}
+    # Number of packets seen so far for each (clip, track); the final value identifies a section's last packet.
     totals = Counter()
+    # Timing may differ by 2 milliseconds, which is rounding in the millisecond time stamps.
     tolerance = Fraction(2, 1000)
 
+    # Detect an AAC last packet that arrived as one whole frame although it was stored shorter.
     def played_to_full_frame(segment, slot, stored, arrived):
         """The samples added when arrived is one full AAC frame and stored was shorter, otherwise None."""
+        # The probed track.
         track = movies[segment]['streams'][slot]
+        # Only AAC marks end padding this way.
         if track.get('codec_name') != 'aac':
+            # Not applicable.
             return None
+        # The number of samples in one AAC frame, and the sample rate.
         frame, rate = sound_frame_length(sources[segment], track), int(track['sample_rate'])
+        # The new packet is longer than the stored one, the stored one was shorter than a whole frame, and the new one is one whole frame within tolerance.
         if arrived > stored and stored < Fraction(frame, rate) and abs(arrived - Fraction(frame, rate)) <= tolerance:
+            # The number of samples added.
             return frame - round(stored * rate)
+        # Not that case.
         return None
 
+    # Say whether the last packet plays the same length in the output as in the source.
     def same_played_length(segment, slot, stored, arrived, padding, kept_padding):
         """True when a section's last sound packet plays the same length as it did in the source (D-201). What plays is
         the stored duration, less the end padding when the packet is stored as one whole frame: FFmpeg 9.1 and Apple's
         encoder store the whole frame and mark the padding, while MKVToolNix may store only the part that plays with the
         same padding mark. Both play the same samples. A packet whose played length really differs is not accepted."""
+        # The probed track.
         track = movies[segment]['streams'][slot]
+        # Only audio with end padding on either side can play the same by a different storage.
         if track.get('codec_type') != 'audio' or not (padding or kept_padding):
+            # Not that case.
             return False
         try:
+            # Frame size and sample rate of the track; may fail for codecs with no fixed frame.
             frame, rate = sound_frame_length(sources[segment], track), int(track['sample_rate'])
         except (ValueError, KeyError, TypeError):
+            # When the frame size cannot be found, do not accept the difference.
             return False
+        # The length of one whole frame in seconds, as an exact fraction.
         whole = Fraction(frame, rate)
 
+        # Playing length: a whole stored frame loses its padding samples, anything shorter is already the played length.
         def played(duration, padded):
+            # Subtract the padding when the packet is one whole frame.
             return duration - Fraction(padded, rate) if abs(duration - whole) <= tolerance else duration
 
+        # Equal within the tolerance means the same samples play.
         return abs(played(stored, padding) - played(arrived, kept_padding)) <= tolerance
 
     with ExitStack() as stack:
+        # One scratch text file per output track, holding one JSON line for each source packet.
         records = [stack.enter_context((scratch / f'packets-{i}').open('w+t')) for i in range(count)]
+        # Go through the clips in order.
         for segment, (source, movie) in enumerate(zip(sources, movies)):
+            # Stream number in this clip to output slot number.
             indices = {track['index']: i for i, track in enumerate(movie['streams'])}
+            # Slots that have had their first packet in this clip.
             started = set()
+            # Packet facts of this clip, per slot, for lining up sound in MP4 and MOV.
             held = {}
 
             # Record copied packet hashes and timings, requiring each joined video segment to start at a keyframe.
             def record(index, packet):
+                # The slot of this packet.
                 slot = indices[index]
+                # A video section must begin at a keyframe ('K' in the flags), otherwise the join would start on a picture that cannot be shown.
                 if slot not in started and streams[slot]['codec_type'] == 'video' and 'K' not in packet.get('flags', ''):
+                    # Stop the join and say which clip and track.
                     raise ValueError(f'{source.name} track {slot + 1} does not begin at a keyframe.')
+                # True for this slot's first packet in this clip.
                 first = slot not in started
+                # Remember that the slot has started.
                 started.add(slot)
+                # Gather facts only for the video and audio when the caller wants them.
                 if facts is not None and streams[slot]['codec_type'] in {'video', 'audio'}:
+                    # Add this packet to the facts.
                     note_section_packet(held.setdefault(slot, {}), streams[slot]['codec_type'], packet)
+                # Count the packet for its clip and slot.
                 totals[segment, slot] += 1
+                # Write one JSON line: clip, presentation time, duration, hash, start skip, end padding, first flag and count. It is read back in the same order when the joined file is scanned.
                 records[slot].write(json.dumps([segment, packet['pts_time'], packet.get('duration_time'),
                                                 packet['data_hash'], int(packet.get('skip_samples', 0)),
                                                 int(packet.get('discard_padding', 0)), first,
                                                 totals[segment, slot]]) + '\n')
 
+            # Scan the source clip and record its packets.
             scan_join_packets(source, record)
+            # A video or audio track with no packets cannot be part of a join.
             if any(track['codec_type'] in {'video', 'audio'} and i not in started for i, track in enumerate(streams)):
+                # Refuse and say which clip.
                 raise ValueError(f'{source.name} has an empty video or audio track.')
+            # Build the facts when the caller asked for them.
             if facts is not None:
+                # Keep the facts of this clip.
                 facts[segment] = section_facts(movie, held)
 
+        # Go back to the start of each scratch file so it can be read.
         for record_file in records:
+            # Rewind it.
             record_file.seek(0)
+        # Stream number in the joined file to slot number.
         indices = {track['index']: i for i, track in enumerate(probe(output)['streams'])}
 
         # Compare each joined packet with the next recorded source packet for that track.
         def compare(index, packet):
+            # The slot of the output packet.
             slot = indices[index]
+            # The next recorded source packet for this slot.
             record_line = records[slot].readline()
+            # No record left means the joined file has more packets than the sources.
             if not record_line:
+                # Refuse.
                 raise ValueError(f'Joining added packets to track {slot + 1}.')
+            # Read the record back from JSON.
             segment, pts, duration, digest, skip, padding, first, ordinal = json.loads(record_line)
+            # The start skip (priming samples) the joined file has on this packet.
             kept_skip = int(packet.get('skip_samples', 0))
+            # Matroska keeps a start skip only once per track, so a later clip's first sound packet, or a lined-up track, may lose its skip.
             dropped = ((segment > 0 or slot in lined_up) and first and streams[slot]['codec_type'] == 'audio'
                        and skip > 0 and kept_skip == 0)
+            # The end padding the joined file has on this packet.
             kept_padding = int(packet.get('discard_padding', 0))
+            # A lined-up MP4 or MOV track may lose its end padding.
             unpadded = slot in lined_up and padding != 0 and kept_padding == 0
+            # Priming or padding changed, other than in the allowed cases above.
             if (padding != kept_padding and not unpadded) or (kept_skip != skip and not dropped):
+                # Refuse.
                 raise ValueError(f'Joining changed audio priming or end padding in track {slot + 1}.')
+            # When the skip was dropped, report it to the caller for that clip and track.
             if dropped and primed is not None:
+                # Note how many samples were dropped.
                 primed[segment, slot] = skip
+            # The packet's bytes must be identical to the source packet, which proves the join copied rather than changed it.
             if packet['data_hash'] != digest:
+                # Raise the special error that carries the clip and the track, so the caller can retry that track.
                 raise PacketsChanged(f'Joining changed packet content or order in {sources[segment].name}, track {slot + 1}.',
                                      segment, slot)
+            # How far the packet moved in time.
             delta = Fraction(packet['pts_time']) - Fraction(pts)
+            # Within one clip every packet must move by the same amount (the first sets it), otherwise the sync changed.
             if abs(delta - offsets.setdefault(segment, delta)) > tolerance:
+                # Refuse.
                 raise ValueError(f'Joining changed timing or sync in {sources[segment].name}, track {slot + 1}.')
+            # The duration the joined file gives the packet.
             written = packet.get('duration_time')
+            # Track the span of the video and audio only.
             if streams[slot]['codec_type'] in {'video', 'audio'}:
+                # Packet start in seconds.
                 start = Fraction(packet['pts_time'])
+                # Packet end: start plus duration, with an unknown duration counted as 0.
                 end = start + (Fraction(written) if written not in (None, 'N/A') else 0)
+                # Update the span of the clip and the span of the track.
                 for table, key in ((bounds, segment), (spans, (segment, slot))):
+                    # The earliest and latest so far, defaulting to this packet.
                     earliest, latest = table.get(key, (start, end))
+                    # Widen the span.
                     table[key] = min(earliest, start), max(latest, end)
+            # Compare durations when both are known.
             if duration not in (None, 'N/A') and written not in (None, 'N/A'):
+                # A different length beyond the tolerance.
                 if abs(Fraction(duration) - Fraction(written)) > tolerance:
                     # Only the section's last packet, which the totals of the finished source scan identify.
+                    # True when this is the clip's final packet in the slot: its number equals the total counted in the source scan.
                     last = ordinal == totals[segment, slot]
+                    # Samples added if the last AAC packet became a full frame, else None.
                     added = (played_to_full_frame(segment, slot, Fraction(duration), Fraction(written))
                              if last else None)
+                    # Not explained by either case.
                     if added is None and not (last and same_played_length(segment, slot, Fraction(duration),
                                                                            Fraction(written), padding, kept_padding)):
+                        # Refuse.
                         raise ValueError(f'Joining changed a packet duration in track {slot + 1}.')
                     # Stored another way but played the same (D-201): nothing was added or lost, so nothing is noted.
+                    # Remember the samples added, for the caller to account for.
                     if added is not None and ended is not None:
+                        # Record them for the clip and track.
                         ended[segment, slot] = added
 
+        # Scan the joined file and compare each packet with the recorded one.
         scan_join_packets(output, compare)
+        # Any record left unread means source packets are missing from the joined file.
         if any(record_file.readline() for record_file in records):
+            # Refuse.
             raise ValueError('Joining lost source packets.')
+    # Check each clip boundary.
     for i in range(1, len(sources)):
         # Compare each track with itself. Encoded audio may begin a few milliseconds early with its lead-in.
         overlapping = any(
@@ -19879,23 +20007,36 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             and spans[i, slot][0] < spans[i - 1, slot][1] - (
                 Fraction(6, 1000) if streams[slot]['codec_type'] == 'audio' else tolerance)
             for slot in range(count))
+        # Overlapping would play two clips at once.
         if overlapping:
+            # Refuse and name both clips.
             raise ValueError(f'Video or audio overlaps at the boundary from {sources[i - 1].name} to {sources[i].name}.')
+        # A hole of more than 0.1 second between clips means a gap in the video or sound.
         if bounds[i][0] > bounds[i - 1][1] + Fraction(1, 10):
+            # Refuse and name both clips.
             raise ValueError(f'The join leaves a gap between {sources[i - 1].name} and {sources[i].name}. '
                              'A subtitle or other track may run past the end of the video.')
+    # Give the callers the time shift and the span of each clip.
     return offsets, bounds
 
 
 # Gather what one part's packets say about its section, one packet at a time.
 def note_section_packet(held, kind, packet):
+    # The packet's presentation time in seconds, as an exact fraction.
     pts = Fraction(packet['pts_time'])
+    # For video only the times are kept.
     if kind == 'video':
+        # Add this time to the list for the video.
         held.setdefault('times', []).append(pts)
+        # Nothing else is needed for video.
         return
+    # Sound: the first packet fixes the start time, start skip and the list of packet sizes.
     if 'first' not in held:
+        # Remember the first time, its skip and an empty list of sizes.
         held.update(first=pts, skip=int(packet.get('skip_samples', 0)), sizes=[])
+    # Always keep the latest end padding, so the last packet's value wins.
     held['padding'] = int(packet.get('discard_padding', 0))
+    # The packet size in bytes.
     size = int(packet.get('size', 0))
     if held['sizes'] and held['sizes'][-1][1] == size:
         held['sizes'][-1][0] += 1
