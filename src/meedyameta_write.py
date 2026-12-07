@@ -348,7 +348,7 @@ def _carry_chapters(old_list, new_list, path):
 
 
 def _strings(value):
-    """Every string inside a JSON-like value, found without recursion (a manifest is at most 64 levels deep, but be safe)."""
+    """Every string inside a JSON-like value, member NAMES as well as values (spec 13.4), found without recursion (a manifest is at most 64 levels deep, but be safe)."""
     # Explicit stack.
     todo = [value]
     # Walk.
@@ -359,9 +359,11 @@ def _strings(value):
         if isinstance(item, str):
             # Yield it.
             yield item
-        # A container: queue its parts (object member names are never asset keys that matter, but values are).
+        # A container: queue its parts. Member names count too, because another program may use an asset key as a name (spec 13.4).
         elif isinstance(item, dict):
-            # Values only.
+            # The names, then the values.
+            todo.extend(item.keys())
+            # The values.
             todo.extend(item.values())
         # An array.
         elif isinstance(item, list):
@@ -733,6 +735,64 @@ def write_entry(folder, media_file_name, identity, content, new_assets=None, *, 
     raise WriteRefused('changed-meanwhile', 'The .meedyameta file was changed by another program while it was being updated, so it was left as it is. Nothing was changed.') from last
 
 
+def preflight(folder, media_file_name, identity, old_identity=None):
+    """Say, before anything irreversible is done, whether write_entry could write now. Returns None when it could, or a plain sentence saying why not.
+
+    It opens the manifest beside the media file the same way write_entry does (an unreadable file, a newer version, two entries
+    for one file, a 65th entry) and checks that the folder can be written to. It writes nothing. The answer can go stale (another
+    program may change the file afterwards), so write_entry still checks again; this only stops a replace that is certain to lose data."""
+    # The manifest's name and place.
+    destination = Path(folder) / reader.manifest_name(media_file_name)
+    # A folder that cannot be written to can never hold a manifest.
+    if not os.path.isdir(folder) or not os.access(folder, os.W_OK | os.X_OK):
+        # Plain words.
+        return 'The folder cannot be written to, so the .meedyameta file cannot be kept there.'
+    # No file yet: a new one can be made.
+    if not os.path.lexists(destination):
+        # Fine.
+        return None
+    # Open it as the writer does.
+    try:
+        # Never follows a link; nothing is written.
+        old = reader.open_manifest(destination)
+    # Not understood: the writer would refuse.
+    except reader.MetaRefused as refused:
+        # Say why in plain words.
+        return f'The existing .meedyameta file cannot be changed. {refused.message}'
+    # A file the person may not read or that vanished.
+    except OSError as error:
+        # A short note.
+        return f'The existing .meedyameta file cannot be opened ({error.__class__.__name__}).'
+    # Always release the file.
+    with old:
+        # A newer version or a section that must be understood.
+        if old.read_only:
+            # The writer would refuse.
+            return reader.REASON_TEXT[old.read_only]
+        # Look for the entry the writer would replace.
+        for candidate in (old_identity, identity):
+            # No identity to try.
+            if candidate is None:
+                # Skip.
+                continue
+            # Match it.
+            match = old.match(candidate)
+            # Two entries claim the file.
+            if match.result == 'conflict':
+                # The writer would refuse.
+                return reader.REASON_TEXT['entries-conflict'] + ' Choose which one to keep first.'
+            # Found one: it will be replaced, so there is room.
+            if match.result == 'use':
+                # Fine.
+                return None
+        # A new entry needs room (at most 64).
+        if len(old.entries) >= 64:
+            # The writer would refuse.
+            return 'The .meedyameta file already holds 64 entries, so another cannot be added.'
+    # Fine.
+    return None
+
+
 class _Changed(Exception):
     """Internal: the old manifest changed after it was read."""
 
@@ -1001,26 +1061,20 @@ def _entry_pieces(old, index, entry):
 
 def _referenced_keys(top, old, index, entry, pieces):
     """The asset keys that some string outside `assets` equals (spec 13.4): the top-level members and every entry's text."""
-    # Candidate keys: old and new.
-    candidates = set(old.assets) if old is not None else set()
-    # New keys come from the entry's own strings.
+    # The parts to search, as parsed JSON: the top-level members, the new entry, and every old entry except the replaced one.
+    parts = [v for v in top.values() if v is not None] + [entry]
+    # The old entries are already parsed, so no raw text search is needed (that missed escaped forms and names).
+    if old is not None:
+        # Every other entry.
+        parts.extend(e for position, e in enumerate(old.entries) if position != index)
+    # The keys found.
     found = set()
-    # Strings in the top-level members and the new entry.
-    for text in _strings([v for v in top.values() if v is not None] + [entry]):
+    # Names and values of every string in those parts.
+    for text in _strings(parts):
         # A key shape.
         if text.startswith('sha256:'):
             # Remember.
             found.add(text)
-    # Strings in the untouched old entries: scan their raw text for old keys (a key is 71 plain ASCII characters).
-    for position, piece in enumerate(pieces):
-        # The new entry is already covered.
-        if old is not None and position < len(old.entry_spans) and position != index:
-            # Only keys of the old pool can matter.
-            for key in candidates:
-                # A key appears as a quoted string.
-                if (b'"' + key.encode('ascii') + b'"') in piece:
-                    # Referenced.
-                    found.add(key)
     # The set.
     return found
 
@@ -1163,18 +1217,12 @@ def _old_pool_cost(old, index):
     """The base64 size of the old assets that something outside entry `index` still refers to (they stay in the file)."""
     # Keys referred to by other entries or unknown members.
     keep = set()
-    # Other entries' raw text.
-    for position, (start, end) in enumerate(old.entry_spans):
+    # Other entries' parsed content: names and values (spec 13.4).
+    for position, entry in enumerate(old.entries):
         # The replaced entry does not count.
-        if position == index:
-            # Skip.
-            continue
-        # Read it.
-        old._file.seek(start)
-        # The text.
-        raw = old._file.read(end - start)
-        # Which old keys appear.
-        keep.update(key for key in old.assets if (b'"' + key.encode('ascii') + b'"') in raw)
+        if position != index:
+            # Which old keys appear.
+            keep.update(text for text in _strings(entry) if text in old.assets)
     # Keys in unknown top-level members.
     for name, value in old.doc.items():
         # Skip the parts that are handled elsewhere.

@@ -172,7 +172,8 @@ none is, but a "same content" entry exists, rule 2 applies; otherwise M has no e
 ### 6.5 Entries that disagree
 
 When the manifest holds entries for other media files that are present in the folder, the reader compares the used
-entry with each of them on: file-level tags with the same `name` and `standard`, the default edition's chapter start
+entry with each of them on: file-level tags with the same `name` (compared by name only, ignoring letter case; `standard` is not compared, because
+the same title is `matroska` in an MKV entry and `mp4-ilst` in an MP4 entry), the default edition's chapter start
 times and first names, and the `cover-front` assets. If any differ, it shows a **visible note** (`entries-differ`),
 for example "Concert.meedyameta also describes Concert.mp4, and its details differ: TITLE, chapters." The note is
 information only. No reader or writer "fixes" another entry; the person may copy details across in an editor.
@@ -346,8 +347,10 @@ itself, unknown sections and other apps' extensions are kept as they were.
 
 ### 13.4 Assets
 
-An asset is removed only when no string anywhere in the document, outside `assets` itself, equals its key. So an
-asset used by another entry, by an unknown section or by an extension is always kept.
+An asset is removed only when no string anywhere in the document, outside `assets` itself, equals its key. Both
+values and member **names** count (another program may use a key as a name), and the check is made on the parsed
+document, so a key written with JSON escapes still counts. So an asset used by another entry, by an unknown section
+or by an extension is always kept.
 
 ## 14. Hashes
 
@@ -384,7 +387,8 @@ conforming app under any setting can be read by every conforming app.
 | any other item (decoded) | 64 MiB (67,108,864) | 64 KiB | 128 MiB (134,217,728) |
 | the whole `.meedyameta` file on disk | 512 MiB (536,870,912) | 16 MiB | 1 GiB (1,073,741,824) |
 
-The size class of an asset comes from its real type (11.1). An item over its ceiling is refused (`item-too-large`);
+The schema sets no maximum of its own on an asset's `bytes`; the ceilings in this table are the limit, and an item over
+its ceiling refuses only that item. The size class of an asset comes from its real type (11.1). An item over its ceiling is refused (`item-too-large`);
 a file over the whole-file ceiling is refused before any byte is parsed (`too-large`).
 
 ### 15.2 Fixed limits (not settings)
@@ -435,7 +439,9 @@ something", or "Only when I ask" (D-249). Whatever the choice, what is written i
 ### 17.3 What a writer may change
 
 Only its own media file's entry (6.4), the top-level `generator`, `written` and `schemaVersion` (never lowered), its
-own extension keys, assets added for its entry, and assets removed under 13.4. Everything else is written back as read.
+own extension keys, assets added for its entry, and assets removed under 13.4. A writer may also **drop `integrity`** when it
+rewrites the file, because the digest no longer matches the new text (it may write a fresh one). Everything else is
+written back as read.
 
 ### 17.4 Atomic write
 

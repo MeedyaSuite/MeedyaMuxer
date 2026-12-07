@@ -290,6 +290,28 @@ class Plan:
             # Remember it is gone.
             self.folder = None
 
+    def preflight(self, staged, destination, probe):
+        """Before the original is moved to the Trash: None when the .meedyameta entry can be written, or a plain sentence saying why not.
+
+        Only chapter pictures that the output cannot hold matter here: they would exist nowhere else once the original is gone, so a
+        replace that cannot keep them must not go ahead. `staged` is the finished, checked file about to be published as `destination`."""
+        # No pictures to keep, nothing to protect.
+        if self.document is None or not chapter_pictures.pictured(self.document) or Path(destination).suffix.lower() not in CANNOT_HOLD:
+            # Nothing to check.
+            return None
+        # Anything unexpected becomes a sentence: the caller keeps the original on any answer but None.
+        try:
+            # The identity the entry will have: the destination's name, the staged file's size and fingerprint.
+            staged = Path(staged)
+            identity = writer.make_identity(Path(destination).name, container_of(staged), staged.stat().st_size,
+                                            duration_ns(probe(staged)), reader.fingerprint_file(staged))
+            # Ask the writer.
+            return writer.preflight(Path(destination).parent, Path(destination).name, identity)
+        # Could not even look.
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            # Keep the original.
+            return f'The .meedyameta file could not be checked ({error.__class__.__name__}).'
+
     def finish(self, destination, probe, tools, generator=None, limits=None):
         """Write the entry for the published `destination`. Returns a plain sentence for the job's log (never raises).
 

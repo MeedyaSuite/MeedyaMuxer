@@ -19779,6 +19779,15 @@ def run_native_job(job, batch=False):
                                            cover=poster, packaged=(record, resolution))
                     # The step is over.
                     check_steps.finish(details)
+                # Replacing: the chapter pictures this file cannot hold go to the .meedyameta file, so check it can be written
+                # BEFORE the original goes to the Trash (a failure keeps the original, and the log says why).
+                if overwrite and sidecar_plan is not None and packaged.is_file():
+                    # A sentence when it cannot be written.
+                    blocked = sidecar_plan.preflight(packaged, destination, probe)
+                    # Stop before anything is moved.
+                    if blocked:
+                        # The job fails with the reason in the Run Log.
+                        raise RuntimeError(f'The original was not replaced, because its chapter pictures could not be kept: {blocked} Nothing was changed.')
                 # When replacing the original, the publish step first moves the original to Trash; otherwise nothing special.
                 publish = (lambda media: trash_original_and_publish(media, source, revision)) if overwrite else None
                 # Stage.
@@ -19866,6 +19875,13 @@ def run_native_job(job, batch=False):
                 stage_name = 'Replacing the original with the verified remux'
                 # Tell the app.
                 statistics(stage_name)
+                # The chapter pictures this file cannot hold go to the .meedyameta file, so check it can be written BEFORE the
+                # original goes to the Trash (a failure keeps the original, and the log says why).
+                blocked = sidecar_plan.preflight(target, destination, probe) if sidecar_plan is not None else None
+                # Stop before anything is moved.
+                if blocked:
+                    # The job fails with the reason in the Run Log.
+                    raise RuntimeError(f'The original was not replaced, because its chapter pictures could not be kept: {blocked} Nothing was changed.')
                 # Block stop requests during replacement.
                 with job_control.unstoppable():
                     # Sidecar folder beside the temporary output.

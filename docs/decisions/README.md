@@ -282,3 +282,4 @@ machine-detectable:
 | [D-274](274-suggesting-chapters-is-not-automatic-in-the-queue-or-in-batch-remuxes-in-this-work.md) | 2026-12-07 | Suggesting chapters is not automatic in the queue or in batch remuxes in this work | in force |
 | [D-275](275-a-silent-checking-step-moves-the-bar-by-a-capped-estimate-that-stops-after-four-times-the-expected-time.md) | 2026-12-07 | A silent checking step moves the bar by a capped estimate that stops after four times the expected time | in force |
 | [D-276](276-replace-stereo-dolby-digital-with-aac-automatically-is-a-setting-off-by-default.md) | 2026-12-07 | Replace stereo Dolby Digital with AAC automatically is a setting, off by default | in force |
+| [D-277](277-meedyameta-compares-tags-by-name-only-sets-no-schema-maximum-on-an-item-s-size-and-lets-a-writer-drop-integrity.md) | 2026-12-07 | .meedyameta compares tags by name only, sets no schema maximum on an item's size, and lets a writer drop integrity | in force |

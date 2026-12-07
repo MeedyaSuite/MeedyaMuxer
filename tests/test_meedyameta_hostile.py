@@ -207,6 +207,24 @@ class GeneratedCases(unittest.TestCase):
         # Remove the big file now.
         os.unlink(path)
 
+    def test_an_escaped_quote_in_asset_data_refuses_the_whole_file_at_once(self):
+        # A valid document, then one asset's data gets a backslash-quote, which another JSON parser would read as an escaped quote.
+        doc = json.loads(json.dumps(V01))
+        # One asset whose data holds a backslash and then a quote (an escaped quote to any other JSON parser).
+        key = 'sha256:' + '0' * 64
+        # The record (the data is not valid base64 either way; the backslash must be refused first, as a whole-file fault).
+        doc['assets'] = {key: {'type': 'image/jpeg', 'bytes': 4, 'encoding': 'base64', 'data': 'AAAA' + chr(92) + '"BBBB'}}
+        # Write as plain JSON text.
+        path = write_document(self.folder / 'backslash.meedyameta', doc)
+        # Refused as not JSON, as a whole.
+        self.assertEqual(refused_reason(path), 'bad-json')
+        # The same with a long run of data first, so the backslash is met after several reads of the file.
+        doc['assets'][key]['data'] = 'A' * 3_000_000 + chr(92) + '"BBBB'
+        # Write it.
+        path = write_document(self.folder / 'backslash-late.meedyameta', doc)
+        # Refused too.
+        self.assertEqual(refused_reason(path), 'bad-json')
+
     def test_g05_sixty_five_entries_is_too_many(self):
         # Copy the entry 65 times with different ids and fingerprints.
         doc = json.loads(json.dumps(V01))

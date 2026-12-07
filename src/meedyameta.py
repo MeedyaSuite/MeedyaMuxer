@@ -33,6 +33,8 @@ limits of D-129 are applied through image_rules.check_header. Python 3.9, standa
 import base64
 # binascii.Error is what base64.b64decode raises for bad base64.
 import binascii
+# errno names the error numbers (ELOOP: a link met where O_NOFOLLOW forbids one).
+import errno
 # codecs gives an incremental UTF-8 decoder, to check a text item chunk by chunk.
 import codecs
 # hashlib gives SHA-256 (https://docs.python.org/3/library/hashlib.html).
@@ -694,10 +696,23 @@ def _read_string(source, limit, skipped, is_data):
         start = source.base + source.pos
         # How many content bytes have been passed.
         length = 0
+        # 1 when the content so far ends in an odd number of backslashes, else 0.
+        odd = 0
         # Keep looking until the closing quote.
         while True:
             # Look for a quote in what is buffered.
             found = source.buf.find(b'"', source.pos)
+            # The piece of content in this buffer, up to the quote or the end of the buffer.
+            piece = bytes(source.buf[source.pos:found if found >= 0 else len(source.buf)])
+            # The backslashes at the end of the piece (bytes.rstrip removes them; the difference is how many there were).
+            run = len(piece) - len(piece.rstrip(b'\\'))
+            # A run that fills the whole piece continues the one from before; otherwise it starts again.
+            odd = (odd + run) % 2 if run == len(piece) else run % 2
+            # A quote after an odd number of backslashes is an escaped quote to any other JSON parser, which would read on and
+            # see a different document from this reader (spec 11.3 allows no escapes before the end of data): refuse the file.
+            if found >= 0 and odd:
+                # Not a valid manifest.
+                raise MetaRefused('bad-json', 'an escaped quote in asset data')
             # Found: the content ends here.
             if found >= 0:
                 # Count the last piece.
@@ -865,10 +880,8 @@ def _evaluate(value, schema, path):
         if 'minimum' in schema and value < schema['minimum']:
             # Violation.
             raise _Violation(path, 'minimum')
-        # Above the maximum. NOTE: the schema caps an asset's `bytes` at 268,435,456, the same as the animated ceiling, so an
-        # item one byte over would refuse the WHOLE file here, while vector g04 says only that item is refused (item-too-large).
-        # The reader follows the vector: the size of an item is judged by its own ceiling in check_asset (reported on #406).
-        if 'maximum' in schema and value > schema['maximum'] and not (path[:1] == ('assets',) and path[-1:] == ('bytes',)):
+        # Above the maximum.
+        if 'maximum' in schema and value > schema['maximum']:
             # Violation.
             raise _Violation(path, 'maximum')
     # Arrays: count and items.
@@ -1823,8 +1836,8 @@ def _same_file(a, b):
     if a['container'] != b['container'] or a['sizeBytes'] != b['sizeBytes']:
         # Different.
         return False
-    # The fingerprint: algorithm and value.
-    if a['fingerprint'] != b['fingerprint']:
+    # The fingerprint: algorithm and value only (a later version may add members, which must not make equal files differ).
+    if a['fingerprint']['algorithm'] != b['fingerprint']['algorithm'] or a['fingerprint']['value'] != b['fingerprint']['value']:
         # Different bytes at the ends of the file.
         return False
     # Durations: both unknown, or within 1,000,000 ns (different probes round differently).
@@ -1927,7 +1940,7 @@ def open_manifest(path, limits=CEILINGS):
     # A symbolic link (ELOOP) or a device that cannot be opened this way (ENXIO): refused as not a regular file.
     except OSError as error:
         # ELOOP is what O_NOFOLLOW reports for a link; EMLINK on some systems.
-        if error.errno in (40, 62, 6, 31):
+        if error.errno in (errno.ELOOP, errno.EMLINK, errno.ENXIO):
             # Not a regular file.
             raise MetaRefused('not-regular-file') from None
         # Anything else (missing, permission) is the caller's to handle.

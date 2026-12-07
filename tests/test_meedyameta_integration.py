@@ -236,6 +236,113 @@ class SavedFiles(unittest.TestCase):
         # Said plainly.
         self.assertIn('The .meedyameta file was not written', printed)
 
+    def replaceable_mkv(self):
+        # An MKV with the three chapters, made from the MP4 with pictures (its own sidecar is removed again).
+        made, printed, status = self.run_job(self.source(), '.mkv')
+        # It worked.
+        self.assertEqual(status, 0, printed)
+        # A fresh folder for the replace job (one per call).
+        folder = self.folder / f'replace{len(list(self.folder.glob("replace*")))}'
+        # Make it.
+        folder.mkdir()
+        # The file to be replaced, under its own name.
+        clip = folder / 'clip.mkv'
+        # Copy it there.
+        clip.write_bytes(made.read_bytes())
+        # The first job's own output and sidecar are removed so the next call can make them again.
+        made.unlink()
+        # And its sidecar.
+        (self.folder / 'out.meedyameta').unlink()
+        # The chapter document with the three pictures, as the app would send it after the person edited the chapters.
+        document, _ = chapter_files.read_mp4(self.source(), str(folder / 'pictures'))
+        # The folder the pictures are in.
+        document['pictureFolder'] = str(folder / 'pictures')
+        # The pieces.
+        return folder, clip, document
+
+    def replace_job(self, clip, document):
+        # A replace-in-place job for the MKV with the edited chapters.
+        job = {'source': str(clip), 'destination': str(clip), 'overwrite': True, 'subtitles': True, 'aac': False,
+               'audio_changes': False, 'titles': [], 'chapters': document}
+        # What the worker prints.
+        printed = io.StringIO()
+        # The originals sent to the Trash (the test machine has no Trash helper, so a stand-in moves them aside).
+        self.trashed = []
+        # The stand-in.
+        def fake_trash(source, revision):
+            # Checked as the real one does.
+            assert worker.file_revision(source) == revision
+            # Move it aside and remember it.
+            target = source.parent / f'trashed-{len(self.trashed)}-{source.name}'
+            # Move.
+            os.replace(source, target)
+            # Remember.
+            self.trashed.append(target)
+            # Where it went.
+            return target
+        # Run it as the app does.
+        with patch('sys.stdout', printed), patch('sys.stderr', printed), patch.object(worker, 'check_dependencies', return_value=True), \
+                patch.object(worker, 'trash_original', side_effect=fake_trash):
+            # Ends normally or with an exit status.
+            try:
+                # Run.
+                worker.run_native_job(job, batch=True)
+            # A failure.
+            except SystemExit as stopped:
+                # Keep it.
+                status = stopped.code
+            # Normal end.
+            else:
+                # Success.
+                status = 0
+        # The status and what was printed.
+        return status, printed.getvalue()
+
+    def test_replacing_with_no_manifest_in_the_way_keeps_the_pictures_beside_the_new_file(self):
+        # The file and its chapters.
+        folder, clip, document = self.replaceable_mkv()
+        # Replace it.
+        status, printed = self.replace_job(clip, document)
+        # Worked, with the original sent to the Trash and the pictures kept beside the new file.
+        self.assertEqual((status, len(self.trashed)), (0, 1), printed)
+        # The manifest holds the three pictures.
+        with reader.open_manifest(folder / 'clip.meedyameta') as manifest:
+            self.assertEqual(len(manifest.entries[0]['pictures']), 3)
+
+    def test_a_manifest_that_cannot_be_written_stops_a_replace_before_the_original_is_trashed(self):
+        # Four kinds of manifest beside the file: unreadable, newer version, 64 other entries.
+        def many(folder):
+            # Sixty-four entries for other files.
+            for number in range(64):
+                # One each.
+                sidecar.writer.write_entry(folder, 'clip.mkv', sidecar.writer.make_identity('Other%d.mkv' % number, 'matroska', number + 1, None, '%064x' % (number + 1)), {})
+        # The cases: name and how to put the manifest in place.
+        cases = [('unreadable', lambda folder: (folder / 'clip.meedyameta').write_bytes(b'\xef\xbb\xbfnot a manifest')),
+                 ('newer-version', lambda folder: (folder / 'clip.meedyameta').write_bytes((VECTORS / 'valid' / 'v06-newer-major.meedyameta').read_bytes())),
+                 ('sixty-four', many)]
+        # Each in its own folder.
+        for name, put in cases:
+            # A fresh file for each case.
+            with self.subTest(name):
+                # The file and its chapters.
+                folder, clip, document = self.replaceable_mkv()
+                # Put the manifest in place.
+                put(folder)
+                # Remember both files exactly.
+                original, manifest_before = clip.read_bytes(), (folder / 'clip.meedyameta').read_bytes()
+                # Replace.
+                status, printed = self.replace_job(clip, document)
+                # The job stopped, with the reason in the log.
+                self.assertNotEqual(status, 0, printed)
+                # Plain words.
+                self.assertIn('The original was not replaced', printed)
+                # The original never went to the Trash.
+                self.assertEqual(self.trashed, [])
+                # Nothing was moved or changed: the original is where it was, byte for byte, and so is the manifest.
+                self.assertEqual((clip.read_bytes(), (folder / 'clip.meedyameta').read_bytes()), (original, manifest_before))
+                # The pictures are still in the folder the app made them in.
+                self.assertTrue(any((folder / 'pictures').iterdir()))
+
 
 class SummaryCommand(unittest.TestCase):
     """`--meedyameta-read`: a safe, one-line summary."""

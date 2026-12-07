@@ -202,6 +202,81 @@ class WriterTests(unittest.TestCase):
             # And it is stored once and still correct.
             self.assertEqual(manifest.item_report(), [])
 
+    def kept_picture_manifest(self):
+        # One picture used by the MKV entry only.
+        asset = writer.NewAsset.from_bytes(JPEG, 'image/jpeg', width=16, height=16, frames=1)
+        # The entry that holds it.
+        writer.write_entry(self.folder, 'Clip.mkv', identity(), {'pictures': [{'role': 'chapter', 'chapter': {'uid': '5'}, 'asset': asset.key, 'origin': 'kept', 'inMedia': False}]}, {asset.key: asset})
+        # The key and the manifest's path.
+        return asset.key, self.folder / 'Clip.meedyameta'
+
+    def rewrite_without_pictures(self):
+        # The person removed the pictures: the same file, an entry with none.
+        writer.write_entry(self.folder, 'Clip.mkv', identity(), {'tags': [{'scope': {'kind': 'file'}, 'name': 'TITLE', 'values': [{'text': 'x'}]}]}, {})
+
+    def test_an_asset_named_only_as_a_member_name_in_a_top_level_extension_is_kept(self):
+        # A manifest with one picture.
+        key, path = self.kept_picture_manifest()
+        # Another program stores something under the key as a NAME, outside every entry.
+        doc = json.loads(path.read_text())
+        doc['extensions'] = {'com.other.app': {'version': 1, 'thumbs': {key: {'note': 'x'}}}}
+        path.write_text(json.dumps(doc, indent=2))
+        # Our entry stops using the picture.
+        self.rewrite_without_pictures()
+        # The picture stays, because the other program's data names it.
+        with reader.open_manifest(path) as manifest:
+            self.assertEqual(list(manifest.assets), [key])
+
+    def test_an_asset_named_only_as_a_member_name_inside_the_replaced_entry_is_kept(self):
+        # A manifest with one picture.
+        key, path = self.kept_picture_manifest()
+        # Another program stores something under the key as a name inside this entry's own extensions.
+        doc = json.loads(path.read_text())
+        doc['entries'][0]['extensions'] = {'com.other.app': {'version': 1, 'byDigest': {key: 1}}}
+        path.write_text(json.dumps(doc, indent=2))
+        # Our entry stops using the picture; the other program's members are carried over.
+        self.rewrite_without_pictures()
+        # The picture stays.
+        with reader.open_manifest(path) as manifest:
+            self.assertEqual(list(manifest.assets), [key])
+
+    def test_an_asset_named_only_as_a_member_name_in_another_entry_is_kept(self):
+        # A manifest with one picture.
+        key, path = self.kept_picture_manifest()
+        # A second entry whose extensions name the key.
+        writer.write_entry(self.folder, 'Clip.mp4', identity('Clip.mp4', 20, 'b' * 64, 'mp4'), {})
+        doc = json.loads(path.read_text())
+        doc['entries'][1]['extensions'] = {'com.other.app': {'version': 1, 'byDigest': {key: 1}}}
+        path.write_text(json.dumps(doc, indent=2))
+        # The first entry stops using the picture.
+        self.rewrite_without_pictures()
+        # The picture stays.
+        with reader.open_manifest(path) as manifest:
+            self.assertEqual(list(manifest.assets), [key])
+
+    def test_an_asset_another_entry_refers_to_with_json_escapes_is_kept(self):
+        # A manifest with one picture, shared by a second entry.
+        key, path = self.kept_picture_manifest()
+        # The second entry uses the picture too.
+        asset = writer.NewAsset.from_bytes(JPEG, 'image/jpeg', width=16, height=16, frames=1)
+        writer.write_entry(self.folder, 'Clip.mp4', identity('Clip.mp4', 20, 'b' * 64, 'mp4'), {'pictures': [{'role': 'cover-front', 'asset': key}]}, {key: asset})
+        # Another program wrote the second reference with an escaped letter ("\u0073" is "s"): same string to any JSON parser.
+        text = path.read_text()
+        # The second reference to the key (the first is in the MKV entry).
+        first = text.index('"asset": "sha256:')
+        second = text.index('"asset": "sha256:', first + 1)
+        # Escape it.
+        text = text[:second] + '"asset": "\\u0073ha256:' + text[second + len('"asset": "sha256:'):]
+        path.write_text(text)
+        # The reader sees the same key.
+        with reader.open_manifest(path) as manifest:
+            self.assertEqual(manifest.entries[1]['pictures'][0]['asset'], key)
+        # The first entry stops using the picture.
+        self.rewrite_without_pictures()
+        # The picture stays and the file reads without problems.
+        with reader.open_manifest(path) as manifest:
+            self.assertEqual((list(manifest.assets), manifest.item_report()), ([key], []))
+
     def test_an_item_over_the_writers_limit_is_listed_in_omitted(self):
         # A 2 MiB "picture" of zeros behind a JPEG signature, with a 1 MiB limit.
         big = writer.NewAsset.from_bytes(b'\xff\xd8\xff\xe0' + bytes(2 * 1024 * 1024), 'image/jpeg')
@@ -310,6 +385,40 @@ class WriterTests(unittest.TestCase):
             writer.write_entry(self.folder, 'Concert.mkv', {k: media[k] for k in ('fileName', 'container', 'sizeBytes', 'durationNs', 'fingerprint')}, {})
         # For the conflict.
         self.assertEqual(caught.exception.reason, 'entries-conflict')
+
+    def test_preflight_says_why_a_write_would_be_refused_and_writes_nothing(self):
+        # No file yet: fine.
+        self.assertIsNone(writer.preflight(self.folder, 'Clip.mkv', identity()))
+        # Two entries for one file.
+        document = json.loads((VECTORS / 'valid' / 'v03-two-entries.meedyameta').read_text(encoding='utf-8'))
+        # The twin.
+        twin = copy.deepcopy(document['entries'][0])
+        # New id.
+        twin['entryId'] = 'e' * 32
+        # Add.
+        document['entries'].append(twin)
+        # Save.
+        target = self.folder / 'Concert.meedyameta'
+        # Write.
+        target.write_text(json.dumps(document), encoding='utf-8')
+        # The identity of the MKV entry.
+        media = {k: document['entries'][0]['media'][k] for k in ('fileName', 'container', 'sizeBytes', 'durationNs', 'fingerprint')}
+        # Remember the bytes.
+        before = target.read_bytes()
+        # A sentence, not an exception.
+        self.assertIn('Choose which one to keep', writer.preflight(self.folder, 'Concert.mkv', media))
+        # Not understood.
+        target.write_bytes(b'not json')
+        # A sentence again.
+        self.assertIn('cannot be changed', writer.preflight(self.folder, 'Concert.mkv', media))
+        # Nothing was written by either check.
+        self.assertEqual(self.names(), ['Concert.meedyameta'])
+        # And the first file was not touched.
+        target.write_bytes(before)
+        # Still the same.
+        writer.preflight(self.folder, 'Concert.mkv', media)
+        # Bytes unchanged.
+        self.assertEqual(target.read_bytes(), before)
 
     def test_a_link_at_the_manifest_name_is_never_written_through(self):
         # A link to some file.
