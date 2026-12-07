@@ -17621,61 +17621,103 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             opus_rolled[index] = origin + shown_from - packets[index][kept[index][0]]['pts']
     # Only the packets that are copied are compared afterwards, so only they are hashed (#188).
     hash_kept(source, packets, kept)
+    # The time on the source's own clock at which the section's first copied packet lies.
     zero = origin + from_time
+    # Map each source track number to its position in the output (the output holds the same tracks in the same order).
     positions = {track['index']: number for number, track in enumerate(tracks)}
     # The first picture a viewer sees, which is later than zero where pictures are hidden before it.
     seen = origin + shown_from
+    # Create the folder for the staged section (the caller owns removing it); it must not exist yet, so a clash is an error.
     folder.mkdir()
+    # Name of the section file: the source's name with an .mkv extension.
     output = folder / f'{source.stem}.mkv'
+    # Chapters that fall inside the section (shifted to the section's time) and their original ids.
     chapters, kept_ids = [], []
+    # Look at each chapter of the source (an empty list when it has none).
     for chapter in movie.get('chapters', []):
+        # A chapter starts no earlier than the first picture the viewer sees; Fraction keeps the seconds exact.
         first = max(Fraction(chapter['start_time']), seen)
+        # It ends no later than the end of the section.
         last = min(Fraction(chapter['end_time']), zero + until - from_time)
+        # Keep it only if more than 2 ms of it is inside the section; shorter slivers are rounding noise.
         if last - first > Fraction(2, 1000):
             # A chapter under way at the first picture seen also covers the hidden pictures, so that the section's
             # chapters have no gap at its start. The layout moves its start to that picture.
             if hidden and first - seen <= Fraction(2, 1000):
+                # Start the chapter at the section's very beginning so there is no gap before it.
                 first = zero
+            # Add a copy of the chapter with its start and end counted from the start of the section (dict(chapter, ...) copies and overrides those two keys).
             chapters.append(dict(chapter, start_time=str(first - zero), end_time=str(last - zero)))
+            # Remember the chapter's id (0 when it has none) so later steps can tell which chapters were kept.
             kept_ids.append(chapter.get('id', 0))
+    # The module itself, passed to helpers in other files that call functions defined here.
     host = sys.modules[__name__]
+    # Subtitle files made for MP4 text tracks, by track number.
     wanted_text = {}
+    # Re-compress method: the pictures before the next keyframe are re-encoded by a separate helper.
     if recompress:
+        # Find mkvmerge, which that helper needs.
         mkvmerge = mkv_tool_path('mkvmerge')
+        # It is not installed.
         if not mkvmerge:
+            # Refuse; the message names the missing tool.
             raise ValueError('MKVToolNix is not installed')
+        # Build the section in pieces (re-encoded start, copied middle) and join them; returns facts about the parts.
         made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder, chapters)
     else:
+        # The FFmpeg -map options and the per-track options for text tracks.
         mapping, text_options = [], []
+        # Extra inputs for the text files made below.
         text_inputs = []
+        # Go through every track with its position.
         for number, track in enumerate(tracks):
+            # MP4 text subtitles take a different route.
             if track.get('codec_name') == 'mov_text':
                 # FFmpeg's own conversion moves cues when sound is kept from before the cut, so the cues of the
                 # section are written to a SubRip file at their final times and added as this track (P16).
+                # The cues of this track that belong to the section, moved to the section's time.
                 cues = cues_in_section(source, track['index'], zero, [packets[track['index']][i]['pts']
                                                                        for i in kept[track['index']]])
                 # FFmpeg refuses an empty SubRip file but reads a WebVTT file with no cues (#173 point 4).
+                # A SubRip file name when there are cues, a WebVTT name when there are none.
                 listing = folder / f'text-{track["index"]}.{"srt" if cues else "vtt"}'
+                # When there are cues...
                 if cues:
+                    # ...write them as a SubRip file.
                     write_srt(listing, cues)
                 else:
+                    # Write an empty WebVTT file (header only).
                     listing.write_text('WEBVTT\n\n', encoding='utf-8')
+                # Remember the file and its cues, for the proof afterwards.
                 wanted_text[track['index']] = (listing, cues)
+                # The input number of this file in the FFmpeg command: input 0 is the source, so the text files count from 1.
                 text_input = len(wanted_text)
+                # Add it as an input.
                 text_inputs.extend(('-i', str(listing)))
+                # Map the first stream of that input into the output.
                 mapping.extend(('-map', f'{text_input}:0'))
+                # The flags that are on for this track (default, forced and so on), joined with "+" in the form FFmpeg's -disposition option expects.
                 flags = '+'.join(key for key, on in track.get('disposition', {}).items() if on)
+                # Convert the track to SRT in the output and carry its flags (or "0" for none).
                 text_options.extend((f'-c:{number}', 'srt', f'-disposition:{number}', flags or '0'))
+                # Carry the language and title tags.
                 for key in ('language', 'title'):
+                    # Set each tag, taking it from the original track (empty when absent).
                     text_options.extend((f'-metadata:s:{number}', f'{key}={user_tags(track).get(key, "")}'))
+                # Done with this track.
                 continue
+            # Every other track is copied from the source by its stream number.
             mapping.extend(('-map', f'0:{track["index"]}'))
+        # The stretch of the source to read for the quick cut, or None when the quick cut cannot be trusted.
         window = seek_window(packets, kept, {track['index'] for track in tracks if track.get('codec_name') == 'mov_text'})
 
+        # Cuts the section once; fast reads only the stretch of the file needed (the window).
         def write_section(fast):
             """Cut the section. fast reads only the stretch of the source it needs and drops packets by their own
             times; otherwise the whole file is read and packets are dropped by number, as before (#188)."""
+            # Remove any earlier try, because FFmpeg is told not to overwrite (-n).
             output.unlink(missing_ok=True)
+            # Start of the FFmpeg command: quiet, no questions, never overwrite, keep the original timestamps (-copyts).
             command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-copyts',
                        # -seek_timestamp 1 makes -ss an absolute time, as the packet table's are; without it FFmpeg adds the file's
                        # own first time, which is not zero for television recordings and many camera files (#205).
@@ -17684,113 +17726,192 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                        '-i', str(source), *text_inputs]
             # Chapters are written in the same pass, unless Opus pre-roll rewrites the section afterwards; then
             # they are added after that, in a second copy.
+            # Defaults for the chapter input: none listed, and "-1" means no chapters copied from an input.
             listed, from_input = (), '-1'
+            # Chapters are written in this same pass unless Opus preparation rewrites the file afterwards.
             if chapters and not opus_skips:
+                # A text file for FFmpeg's chapter metadata.
                 metadata = folder / 'section-chapters.ffmeta'
+                # Write the chapters into it, all starting at offset 0.
                 write_chapter_metadata(metadata, [(chapter, Fraction(0)) for chapter in chapters])
+                # Add it as an input after the text files and say that chapters come from it.
                 listed, from_input = ('-f', 'ffmetadata', '-i', str(metadata)), str(1 + len(wanted_text))
+            # Per-stream bitstream filters (-bsf), which drop packets and shift times without re-encoding.
             filters = []
+            # Each track with its position.
             for number, track in enumerate(tracks):
+                # MP4 text becomes SRT from the separate file, so it needs no filter.
                 if track.get('codec_name') == 'mov_text':
+                    # A "null" filter changes nothing.
                     filters.extend((f'-bsf:{number}', 'null'))
+                    # Next track.
                     continue
+                # How to pick packets to drop: by the packet's own time stamp in the quick cut, by number in the whole-file cut.
                 drop = (time_drop_expression(packets[track['index']], kept[track['index']]) if fast
                         else packet_drop_expression(kept[track['index']]))
+                # The "noise" filter drops the packets the expression names; "setts" moves every time back by the section's start so the section begins at zero.
                 filters.extend((f'-bsf:{number}', f'noise=drop={drop},'
                                 f'setts=pts=PTS-({float(zero)})/TB:dts=DTS-({float(zero)})/TB'))
+            # Run FFmpeg: copy all streams (-c copy, nothing re-encoded), set the options, no negative-time correction, write the section.
             run(*command, *listed, *mapping, '-c', 'copy', *text_options, '-map_chapters', from_input,
                 '-avoid_negative_ts', 'disabled', *filters, *stale_statistic_options(tracks), str(output))
+            # Opus tracks need their start skip written.
             if opus_skips:
+                # Set the start skip and pass the file through MKVToolNix.
                 prepare_opus_section(output, source, tracks, positions, opus_skips, video_index, packets, kept)
+            # With Opus pre-roll the chapters are added in a second pass.
             if chapters and opus_skips:
                 # Times count from the first picture, which is at 0. Sound kept from before the cut is before it,
                 # so the rewrite must not move the timeline to start at that sound.
+                # Write the chapters now, keeping their times.
                 restore_join_chapters(output, [(chapter, Fraction(0)) for chapter in chapters], keep_times=True)
+    # Re-compress method: compare the finished section with the source.
     if recompress:
         # Every picture, packet and time of the finished section is compared with the source's (4.3.7).
+        # Check every picture, packet and time of the section.
         written = exact_sections.verify_section(host, source, movie, packets, planned, made)
+        # Remove the folder of working parts.
         shutil.rmtree(made['parts'])
+        # Tell the user.
         progress(f'{source.name}: the re-compressed pictures match the original pictures exactly.')
     else:
+        # Text tracks that were converted, which are checked on their own.
         converted = {track['index'] for track in tracks if track.get('codec_name') == 'mov_text'}
 
+        # Cuts are checked straight after writing: this reads the packets and compares them with the plan.
         def written_and_checked():
+            # Read the packets of the section.
             table = read_clip_packets(output)
+            # Compare the kept packets (all tracks except converted text) with what was written; Opus tracks get a looser time check.
             verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()
                                    if index not in converted}, output, positions, table,
                                   rounded={track['index'] for track in tracks if track.get('codec_name') == 'opus'})
+            # Hand back the table of written packets.
             return table
 
         # The quick cut is proved by the same hash comparison as the whole-file cut; if it fails for any reason the
         # section is cut again the whole-file way, and only a second failure stops the join (#188).
+        # Use the quick cut when a window was found.
         quick = window is not None
         try:
+            # Cut the section.
             write_section(quick)
+            # Check it.
             written = written_and_checked()
+        # Either step failed.
         except (ValueError, RuntimeError, subprocess.CalledProcessError):
+            # A second failure (already the whole-file way) stops the join.
             if not quick:
+                # Raise the same error again.
                 raise
+            # Record the failure in the log.
             LOG.warning('The quick cut of a section did not verify; cutting it again from the whole file.', exc_info=True)
+            # Cut again the slow way.
             write_section(False)
+            # Check again; a second failure is raised.
             written = written_and_checked()
+        # For each converted text track...
         for index, (_, cues) in wanted_text.items():
+            # ...prove the cues of the section match those that were wanted.
             verify_converted_text(source.name, cues, output, positions[index])
+    # Go through the tracks once more.
     for track in tracks:
+        # Its number.
         index = track['index']
+        # For Opus tracks that got pre-roll...
         if index in opus_skips:
             # The pre-roll is discarded by the start skip written into the section, so sound starts at the cut.
+            # The written start skip must be exactly what was asked.
             if written[positions[index]][0]['skip'] != opus_skips[index]:
+                # Refuse.
                 raise ValueError(f'{source.name}: the chosen section lost the start skip of Opus track {index + 1}.')
+            # Next track.
             continue
         # Only a section that starts after the track's first packet is affected.
+        # Skip tracks with no skip, no kept packets, or a section starting at the track's first packet (nothing was cut away).
         if not skips.get(index) or not kept[index] or packets[index][kept[index][0]] is packets[index][0]:
+            # Next track.
             continue
+        # AAC tracks...
         if codecs[index] == 'aac':
+            # ...must keep their declared start-up skip in the section.
             if written[positions[index]][0]['skip'] != skips[index]:
+                # Refuse.
                 raise ValueError(f'{source.name}: the chosen section lost the start-up setting of track {index + 1}.')
+        # Other sound that is not lined up by the join...
         elif not (several and index in led):
             # Sound starts where its first kept packet is, plus the start skip the decoder throws away.
+            # How late the sound starts after the first picture: the packet's time minus the first picture, plus the skip in seconds, in milliseconds.
             late = ((packets[index][kept[index][0]]['pts'] - seen) + Fraction(skips[index], int(track['sample_rate']))
                     ) * 1000
+            # Tell the user.
             progress(f'{source.name}: track {index + 1}: sound starts {float(late):.0f} ms after the first picture '
                      f'at this cut ({codecs[index]}).')
+    # Probe the finished section.
     result = join_probe(output)
+    # Its tracks must have the same parameters as the source's tracks.
     if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
+        # Refuse.
         raise ValueError(f'{source.name}: the chosen section has different track parameters.')
+    # Pair each source track with its written track.
     for old, new in zip(tracks, result['streams']):
+        # Copy the Auro-3D facts across, because FFprobe cannot see them in the new file.
         new.update({key: old[key] for key in AURO_FACTS if key in old})
+    # Tell later steps which source chapters were kept.
     result['kept_chapter_ids'] = kept_ids
+    # Opus pre-roll was used.
     if opus_rolled:
         # Joins into FFmpeg's own append cannot carry this pre-roll cleanly (see build_join).
+        # Record the pre-roll length in seconds for each track.
         result['opus_pre_roll'] = {index: float(length) for index, length in opus_rolled.items()}
+    # Record where the section lies on the source's timeline.
     result['trim_window'] = (zero, until - from_time)
     # Where the section really begins and ends on the source's own timeline (seconds), for a job that cuts one section
     # and then goes on to remux it (D-154): the first picture a viewer sees, and the end.
     result['cut_seen'] = seen
+    # The end of the section on the source's timeline.
     result['cut_until'] = origin + until
     # Re-compressed pictures come before the copied ones.
+    # Show times of all pictures in the section, including re-compressed ones.
     shown = sorted([*(planned['recompress'] if recompress else ()),
                     *(packets[video_index][i]['pts'] for i in kept[video_index])])
+    # Count the gaps between neighbouring pictures (Counter tallies equal values).
     steps = Counter(later - earlier for earlier, later in zip(shown, shown[1:]) if later > earlier)
+    # The usual picture length: the most common gap, or the first picture's duration when there is only one.
     picture = steps.most_common(1)[0][0] if steps else packets[video_index][kept[video_index][0]]['duration']
     # The section's length and its sound's place count from the first picture seen.
+    # For lead-in...
     if lead:
+        # ...record how many pictures are hidden.
         result['lead_in'] = hidden
+    # For re-compress...
     if recompress:
         # What the checks of an MP4 or MOV join need to find the run again in the exported file (4.11).
+        # Record the run so later checks can find it.
         result['run'] = {'source': str(source), 'times': list(planned['recompress']), 'key': planned['key_pts'],
                          'first_key': shown_key_time(packets[video_index], choice)}
+    # The first picture the viewer sees.
     first_seen = shown[hidden if lead else 0]
+    # The section's length from the first picture seen to the end of the last picture.
     result['source_length'] = shown[-1] - first_seen + picture
+    # Go through the tracks again.
     for track in tracks:
+        # Its number.
         index = track['index']
+        # Only sound tracks.
         if track['codec_type'] != 'audio':
+            # Next track.
             continue
+        # The first kept packet.
         first = kept[index][0]
+        # That track as written in the section.
         written_track = result['streams'][positions[index]]
+        # How far the first sound packet lies from the first picture.
         written_track['source_lead'] = packets[index][first]['pts'] - first_seen
         # The part's first packet then follows sound that was cut away.
+        # True when earlier sound was cut away.
         written_track['source_cut'] = first > 0
+    # Hand back the section file and the facts about it.
     return output, result
 
 
@@ -17807,7 +17928,9 @@ JOIN_DOLBY_BIT_RATES = {'ac3': 640_000, 'eac3': 768_000}
 
 # Object audio cannot survive decoding, so it is never converted.
 def has_object_audio(track):
+    # Lowercase profile text, empty when none.
     profile = str(track.get('profile', '')).lower()
+    # Atmos and DTS:X are object audio.
     return 'atmos' in profile or 'dts:x' in profile
 
 
@@ -17815,16 +17938,20 @@ def has_object_audio(track):
 AURO_SETTING = "Protect tracks that can't be checked"
 # A name that says Auro-3D, and what is written into a new name to keep it saying so.
 AURO_NAME = re.compile(r'auro[ _-]?(?:3d|\d)|\bauro\b', re.I)
+# The text put into a name to keep it saying Auro-3D.
 AURO_LABEL = 'Auro-3D'
 # What is known about a track's Auro-3D that must follow it through each staged copy.
 AURO_FACTS = ('auro', 'auro_number', 'auro_label_added')
 
 
 def named_auro(track):
+    # The user's tags of the track (a dict).
     tags = user_tags(track)
     # A title that pairing extended to keep another clip's marker says nothing about this clip's sound.
     if track.get('auro_label_added'):
+        # Ignore the title in that case.
         tags.pop('title', None)
+    # True when the profile or any tag value says Auro-3D (regular expression search over the joined text).
     return bool(AURO_NAME.search(' '.join([str(track.get('profile', '')), *map(str, tags.values())])))
 
 
@@ -17832,39 +17959,53 @@ def named_auro(track):
 # or by examining its sound (auro_detect); the last two set the track's own mark. The mark is True, or 'unchecked'
 # for a track whose sound could not be examined.
 def is_auro_audio(track):
+    # Marked as Auro-3D by detection or the user, or named so.
     return track.get('auro') is True or named_auro(track)
 
 
 # Whether tracks that cannot be checked are protected (D-069). On unless the app says it was switched off.
 def protects_unchecked_auro():
+    # Set to "0" means switched off; anything else (or absent) means on.
     return os.environ.get('MEEDYA_PROTECT_UNCHECKED_AURO') != '0'
 
 
 # Why a track is protected: 'auro', 'unchecked' or None.
 def auro_protection(track):
+    # A recognised Auro-3D track.
     if is_auro_audio(track):
+        # Protected as Auro-3D.
         return 'auro'
+    # A track that could not be checked, when protection of those is on.
     if track.get('auro') == 'unchecked' and protects_unchecked_auro():
+        # Protected as unchecked.
         return 'unchecked'
+    # Not protected.
     return None
 
 
 # The words for why, following "Track 2".
 def auro_reason(track):
+    # Unchecked tracks have their own wording.
     if auro_protection(track) == 'unchecked':
+        # Message for the user.
         return 'could not be checked for Auro-3D, so it is protected'
+    # Otherwise the track has Auro-3D audio.
     return 'has Auro-3D audio'
 
 
 # The second way out of a refusal for a track that is protected only because it could not be checked.
 def auro_setting_way(track):
+    # Only unchecked tracks have the setting as a way out.
     if auro_protection(track) != 'unchecked':
+        # Nothing to add.
         return ''
+    # Message for the user with the setting name.
     return (f' Or, to treat it as ordinary sound, turn off "{AURO_SETTING}" in Settings, under Audio; any Auro-3D '
             'height sound in it can then be lost.')
 
 
 def auro_replacement_refusal(track):
+    # Message for the user: why it is protected, what replacing would do and what to choose instead, plus the extra way out.
     return (f'Track {track["index"] + 1} {auro_reason(track)}. Replacing it would remove its original sound from the '
             'new file, so it cannot be replaced. Choose not to replace this track.' + auro_setting_way(track))
 
@@ -17872,6 +18013,7 @@ def auro_replacement_refusal(track):
 # Whether a new name for sound taken from this track must go on saying Auro-3D: the track itself, or an exact
 # lossless copy of it, which still holds that sound.
 def keeps_auro_name(source, encoded_codec):
+    # Only for audio tracks that are named Auro-3D, and either a plain copy or a lossless re-encode (ALAC or FLAC) that can still carry Auro-3D.
     return (source.get('codec_type') == 'audio' and named_auro(source)
             and (not encoded_codec or encoded_codec in {'alac', 'flac'} and may_carry_auro(source)))
 
