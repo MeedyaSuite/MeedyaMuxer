@@ -2715,8 +2715,8 @@ private struct ChapterMenuContent: View {
             .disabled(!isChapter || !editable)
         // The black-bar tool is a setting the person turns on in Settings. Choosing the item finds black bars in the
         // chapter's picture in a background task; the conditions for enabling it follow the button.
+        // The "..." in the title below (a single ellipsis character) follows the macOS convention for an item that opens a sheet or asks for more input.
         if PictureSettings.offerBars {
-            // The "..." in the title (a single ellipsis character) follows the macOS convention for an item that opens a sheet or asks for more input.
             Button("Remove Black Bars…") { if let path { Task { await session.findBlackBars(at: path) } } }
                 // Needs a chapter with a picture, no picture work running, and an editable row.
                 .disabled(!isChapter || !editable || session.picturesWorking

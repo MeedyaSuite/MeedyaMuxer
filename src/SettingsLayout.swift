@@ -37,7 +37,8 @@ enum SettingsLayout {
 // Identifiable lets SwiftUI's ForEach and List track each section by its `id`.
 /// The sections of the Settings window in sidebar order; the raw text is also the saved name of the chosen section.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, remuxing, outputNames, joining, trackTitles, chapters, pictures, subtitles, audio, catalogs, credits // the eleven sections in sidebar order
+    // The eleven sections in sidebar order.
+    case general, remuxing, outputNames, joining, trackTitles, chapters, pictures, subtitles, audio, catalogs, credits
 
     var id: String { rawValue }  // The stable identity of each section: its name as text.
 
