@@ -102,7 +102,7 @@ def _side_items(stream, frames):
     for item in stream.get('side_data_list', []):
         # Tag each item 'stream' so the caller knows it came from the stream (the container), not from sampled frames.
         yield 'stream', item
-    # Then every sampled frame.
+    # Then every sampled frame, which can carry its own side data.
     for frame in frames:
         # Each sampled frame can carry its own side data; HDR10+ and Dolby Vision RPU data often appear only at frame
         # level.
@@ -128,7 +128,7 @@ def _bit_depth(stream):
     for bits in (12, 10):
         # Plain substring test on the pixel format name (for example '10' in 'yuv420p10le').
         if str(bits) in pix_fmt:
-            # Return that depth.
+            # Report the depth that was found in the pixel format name.
             return bits
     # A named pixel format without 10 or 12 in it means 8-bit; no pixel format at all means the depth is unknown
     # (None).
@@ -208,15 +208,15 @@ def analyze_stream(stream, frames, scan_complete):
     hdr10 = bool(pq and stream.get('color_primaries') == 'bt2020' and mastering and base_ok)
     # Build the list of formats in a fixed order.
     formats = []
-    # Dolby Vision first.
+    # List 'dolby-vision' first because it is the most specific format.
     if dolby_vision:
         # List 'dolby-vision' first because it is the most specific format.
         formats.append('dolby-vision')
-    # Then HDR10+.
+    # Then HDR10+, which is dynamic metadata on top of an HDR10 base.
     if hdr10plus:
         # Then HDR10+, which is dynamic metadata layered on an HDR10 base.
         formats.append('hdr10plus')
-    # Then HDR10, or plain PQ.
+    # Then HDR10 when mastering metadata and a compatible base were found.
     if hdr10:
         # Plain HDR10 is only reported when its mastering metadata and a compatible base layer were found.
         formats.append('hdr10')
@@ -224,7 +224,7 @@ def analyze_stream(stream, frames, scan_complete):
     elif pq and base_ok:
         # PQ video without mastering metadata is reported as 'pq' so the user still sees it is HDR.
         formats.append('pq')
-    # Then HLG.
+    # Then HLG, which can appear alongside other formats.
     if hlg:
         # HLG can be reported alongside the other formats (for example Dolby Vision 8.4).
         formats.append('hlg')
@@ -261,7 +261,7 @@ def dolby_vision_label(dolby_vision):
         return 'Dolby Vision (profile unknown)'
     # Profile number and base compatibility id.
     profile, compatibility = dolby_vision['profile'], dolby_vision.get('compatibility')
-    # Start with the profile.
+    # Start the label with the profile number, for example 'Dolby Vision 8'.
     label = f'Dolby Vision {profile}'
     # A non-zero compatibility id is appended after a dot.
     if compatibility:
@@ -271,7 +271,7 @@ def dolby_vision_label(dolby_vision):
     if dolby_vision.get('el'):
         # Flag an enhancement layer so the user can see the stream has two layers.
         label += ' (enhancement layer)'
-    # Return the label.
+    # Return the finished text, for example 'Dolby Vision 8.1'.
     return label
 
 
@@ -295,7 +295,7 @@ def summary_text(analysis):
 # ffprobe dictionaries; mkv_signal is (set of EBML element ids found, track relationships) for Matroska files or None.
 def stream_blocker(stream, movie, mkv_signal=None):
     """Return a reason this stream cannot be changed, or None."""
-    # Only HEVC is supported.
+    # The editing code understands HEVC NAL units only; H.264 and others are refused.
     if stream.get('codec_name') != 'hevc':
         # Reason shown to the user in the interface.
         return 'Dolby Vision and HDR10+ changes support HEVC only.'
@@ -314,7 +314,7 @@ def stream_blocker(stream, movie, mkv_signal=None):
         # NOTE: is_multiview() below already treats codec tag dvh1 as multiview, so this check is redundant apart from
         # giving a more specific message.
         return 'Dolby Vision "dvh1" sample entries are treated as multiview and are not supported.'
-    # Other multiview signals.
+    # Other multiview markers (view ids, multiview profile names) also rule the stream out.
     if stereo_video.is_multiview(stream):
         # Refuse: the same message as for stereo, because multiview streams have more than one view.
         return 'Stereoscopic and multiview video is not supported.'
@@ -442,9 +442,9 @@ def normalize_ops(item):
         # Only real true or false values are accepted; text such as 'yes' or the number 1 is rejected so a typo cannot
         # silently enable a change.
         if not isinstance(value, bool):
-            # Reject.
+            # Stop with a message that names the offending key.
             raise ValueError(f'{key} must be true or false.')
-        # Keep the value.
+        # Store the validated switch in the result.
         ops[key] = value
     # Return the checked operations dictionary used by the rest of this module.
     return ops
@@ -479,19 +479,19 @@ def validate_ops(analysis, ops, blocker=None):
         raise ValueError('Generating and removing Dolby Vision cannot be combined.')
     # Generate from HDR10+ needs that action to be allowed.
     if ops['generate'] == 'hdr10plus':
-        # Check it.
+        # require() raises ValueError with the reason when this action is not eligible.
         require('dv-from-hdr10plus')
     # Generate from HDR10 needs its action.
     elif ops['generate'] == 'hdr10':
-        # Check it.
+        # Same check for the HDR10 route.
         require('dv-from-hdr10')
     # Removing Dolby Vision needs strip-dv.
     if ops['strip_dolby_vision']:
-        # Check it.
+        # Same check for removing Dolby Vision.
         require('strip-dv')
     # Removing HDR10+ needs strip-hdr10plus.
     if ops['strip_hdr10plus']:
-        # Check it.
+        # Same check for removing HDR10+.
         require('strip-hdr10plus')
 
 
@@ -524,13 +524,13 @@ def predicted_result(analysis, ops):
                         'el': False, 'bl': True, 'source': 'generated'}
     # Removing Dolby Vision drops it from the list.
     if ops['strip_dolby_vision']:
-        # Remove the name.
+        # Drop 'dolby-vision' from the predicted formats (the list comprehension keeps the rest in order).
         formats = [name for name in formats if name != 'dolby-vision']
         # No Dolby Vision details remain.
         dolby_vision = None
     # Removing HDR10+ drops it from the list.
     if ops['strip_hdr10plus']:
-        # Remove the name.
+        # Drop 'hdr10plus' from the predicted formats.
         formats = [name for name in formats if name != 'hdr10plus']
     # Return the prediction: remux_helper.py uses it for the track title and the job summary.
     return {'formats': formats, 'dolby_vision': dolby_vision, 'generated_from': generated}
@@ -540,27 +540,27 @@ def title_variants(result):
     # Translate the formats of a result into the variant names used by video_track_title in remux_helper.py. Returns a
     # list of names.
     """Variant names in the vocabulary of video_track_title."""
-    # The format list.
+    # Formats the result is predicted to have.
     formats = result['formats']
-    # The names to return.
+    # Collects the names in display order.
     variants = []
-    # Dolby Vision.
+    # Dolby Vision is named first when present.
     if 'dolby-vision' in formats:
-        # Add it.
+        # Add the name Dolby Vision.
         variants.append('Dolby Vision')
     # HDR10+ is named in preference to plain HDR because it already implies an HDR10 base.
     if 'hdr10plus' in formats:
-        # Add it.
+        # Add the name HDR10+.
         variants.append('HDR10+')
     # Plain HDR10 or PQ without extras is shown as just 'HDR'.
     elif 'hdr10' in formats or 'pq' in formats:
-        # Add it.
+        # Add the plain name HDR.
         variants.append('HDR')
-    # HLG.
+    # HLG can be listed together with the others.
     if 'hlg' in formats:
-        # Add it.
+        # Add the name HLG.
         variants.append('HLG')
-    # Return the names.
+    # Return the names for the track title.
     return variants
 
 
@@ -575,21 +575,21 @@ def describe_ops(ops, analysis=None):
         parts.append('Dolby Vision 8.1 from ' + ('HDR10+' if ops['generate'] == 'hdr10plus' else 'HDR10'))
     # Removing Dolby Vision with an analysis gives a more precise sentence that says what stays.
     if ops['strip_dolby_vision'] and analysis is not None:
-        # Removing both.
+        # Both removals requested: only the HDR10 base layer stays.
         if ops['strip_hdr10plus']:
             # Return this sentence at once; it covers both removals.
             return 'Remove Dolby Vision and HDR10+ (Keep HDR10 Base)'
         # What remains after removal: HDR10+ when it is present, otherwise the HDR10 base layer.
         kept = 'HDR10+' if 'hdr10plus' in analysis['formats'] else 'HDR10 Base'
-        # Return the sentence.
+        # Say what is removed and what is kept.
         return f'Remove Dolby Vision (Keep {kept})'
     # Removal without an analysis uses a short phrase.
     if ops['strip_dolby_vision']:
-        # Add it.
+        # Add the removal phrase to the list.
         parts.append('remove Dolby Vision')
-    # Removing HDR10+.
+    # Removing HDR10+ is requested.
     if ops['strip_hdr10plus']:
-        # Add it.
+        # Add the removal phrase to the list.
         parts.append('remove HDR10+')
     # Join the phrases, or say 'no change' when none were added.
     return ' · '.join(parts) or 'no change'
@@ -669,7 +669,7 @@ def record_fields(record):
 # Choose the appropriate sample-entry child box for the Dolby Vision profile.
 # Choose box type. The profile is the top 7 bits of the flag word.
 def dovi_box_type(record):
-    # Read the profile number.
+    # The profile is the top 7 bits of the 16-bit flag word (shift right by 9).
     profile = int.from_bytes(record[2:4], 'big') >> 9
     # Choose by profile: dvcC for profiles up to 7, dvvC for 8 to 10, dvwC above that. Reason for these limits is not
     # recorded here; see Dolby's documentation.
@@ -834,13 +834,13 @@ def remove_hdr10plus(nal):
     """Return (nal or None, removed count) for a prefix SEI NAL unit."""
     # Other NAL types are returned unchanged.
     if nal_type(nal) != PREFIX_SEI:
-        # No change, zero removed.
+        # Not an SEI unit, so there is nothing to remove.
         return nal, 0
     # Read all SEI messages (header length 2 bytes for HEVC).
     messages = list(split_sei(nal, 2))
     # Count the HDR10+ messages.
     removed = sum(1 for kind, payload in messages if _is_hdr10plus(kind, payload))
-    # None found.
+    # Nothing to remove: keep the original unit so its bytes stay identical.
     if not removed:
         # Return the unit unchanged and report zero removed.
         return nal, 0
@@ -871,9 +871,9 @@ def transform_sample(sample, length_size, ops, rpu=None):
     stats = {'rpu_removed': 0, 'el_removed': 0, 'hdr10plus_removed': 0}
     # The NAL units to keep, in their original order.
     result = []
-    # Look at each unit.
+    # Visit each NAL unit of the sample in order.
     for nal in nals:
-        # Its type.
+        # The NAL unit type decides what to do with the unit.
         kind = nal_type(nal)
         # Removing Dolby Vision drops RPU and enhancement layer units.
         if ops.get('strip_dolby_vision') and kind in (RPU_NAL, EL_NAL):
@@ -924,7 +924,7 @@ def core_signature(nals):
         # RPU and enhancement layer units are Dolby Vision data, not picture data, so they are left out of the
         # signature.
         if kind in (RPU_NAL, EL_NAL):
-            # Skip this unit.
+            # Leave this unit out of the signature.
             continue
         # SEI units may hold HDR10+ messages.
         if kind == PREFIX_SEI:
@@ -932,7 +932,7 @@ def core_signature(nals):
             nal, _ = remove_hdr10plus(nal)
             # A unit that held only HDR10+ messages disappears from the signature.
             if nal is None:
-                # Skip this unit.
+                # Leave this unit out of the signature.
                 continue
         # Keep every other unit exactly as it is.
         signature.append(nal)
@@ -956,7 +956,7 @@ def split_annexb(data):
         last = match.end()
     # The last unit runs to the end of the data.
     if last is not None:
-        # Save it.
+        # Save the final unit.
         nals.append(data[last:])
     # Strip trailing zero bytes (the zero_byte of a 4-byte start code) and drop empty units.
     return [nal for nal in (nal.rstrip(b'\x00') for nal in nals) if nal]
@@ -966,7 +966,7 @@ def generated_rpu_nals(data, frame_count):
     # Turn the RPU records written by dovi_tool into HEVC NAL units. Raises ValueError when the count differs from
     # frame_count or a record has the wrong shape.
     """Convert dovi_tool's Annex B RPU records to HEVC NAL units."""
-    # Split the stream.
+    # Split dovi_tool's output into one record per frame.
     records = split_annexb(data)
     # dovi_tool writes exactly one RPU per frame; any other count means the generation went wrong or the video was
     # cut.
@@ -977,7 +977,7 @@ def generated_rpu_nals(data, frame_count):
     header = b'\x7c\x01'
     # Every Dolby Vision RPU payload begins with these three bytes; used to check the data.
     prefix = b'\x19\x08\x09'
-    # The units to return.
+    # Collects the finished NAL units.
     nals = []
     # Number the records from 1 so error messages can name the failing one.
     for index, record in enumerate(records, 1):
@@ -985,7 +985,7 @@ def generated_rpu_nals(data, frame_count):
         payload = record[len(header):] if record.startswith(header) else record
         # A payload without the expected prefix is not a Dolby Vision RPU.
         if not payload.startswith(prefix):
-            # Raise.
+            # Stop with a message that names the failing record.
             raise ValueError(f'Generated Dolby Vision RPU {index} has an invalid payload prefix.')
         # Put the NAL header in front so the result is a complete NAL unit.
         nals.append(header + payload)
@@ -999,7 +999,7 @@ def presentation_ranks(pts_list):
     """Map each decode-order sample to its presentation-order index."""
     # Every sample needs a presentation time, otherwise its place in the display order is unknown.
     if any(pts is None for pts in pts_list):
-        # Raise.
+        # Stop: the order cannot be worked out without times.
         raise ValueError('A video packet has no presentation time.')
     # Sample numbers sorted by presentation time (key=lambda looks up each sample's time).
     order = sorted(range(len(pts_list)), key=lambda i: pts_list[i])
@@ -1010,7 +1010,7 @@ def presentation_ranks(pts_list):
         # Neighbours in the sorted order with equal times share a presentation time, which would make the order
         # ambiguous.
         if rank and pts_list[order[rank - 1]] == pts_list[i]:
-            # Stop with a message.
+            # Stop: two samples with one presentation time cannot be put in order.
             raise ValueError('Two video packets share a presentation time.')
         # Store the rank for that sample (decode order index i).
         ranks[i] = rank
@@ -1060,13 +1060,13 @@ def _stsd_with_record(stsd, record):
     # Return a new sample description (stsd) with the Dolby Vision box in every entry replaced by record, or removed
     # when record is None. Raises ValueError for an entry that is too short.
     """Replace any Dolby Vision configuration box in every sample entry."""
-    # The new entries.
+    # Collects the rebuilt sample entries.
     entries = []
     # stsd has 8 bytes (version/flags and entry count) before the entries.
     for entry_type, entry in atoms(stsd[8:]):
         # A video sample entry has 78 bytes of fixed fields before its child boxes; a shorter entry is damaged.
         if len(entry) < 78:
-            # Stop with a message.
+            # Stop: the entry is too short to be a video sample entry.
             raise ValueError('Invalid video sample entry.')
         # Keep the child boxes that are not Dolby Vision configuration boxes, which also removes old copies.
         children = [(kind, data) for kind, data in atoms(entry[78:]) if kind not in DOVI_BOX_TYPES]
@@ -1093,7 +1093,7 @@ def hdr_boxes(items):
     # Build the mdcv (mastering display colour volume) and clli (content light level) boxes from ffprobe's side data.
     # Returns a list of (box type, payload). Raises KeyError when a needed field is missing.
     """The mastering display (mdcv) and content light level (clli) boxes for ffprobe's side data items."""
-    # The boxes to return.
+    # Collects (type, payload) pairs.
     boxes = []
     # Check each side-data item; only two kinds matter.
     for item in items:
@@ -1152,7 +1152,7 @@ def set_mp4_hdr_boxes(path, items_by_track_id):
         offset, at_end, movie = mp4_movie_index(file)
         # A moov box in the middle of the file cannot grow without moving the media data.
         if not at_end:
-            # Stop with a message.
+            # Stop: the file's movie box is not last, so it cannot be rewritten in place.
             raise ValueError('HDR10 MP4 metadata needs a staged tail index.')
         # Build the new boxes for each requested track id.
         pending = {track_id: hdr_boxes(items) for track_id, items in items_by_track_id.items()}
@@ -1160,13 +1160,13 @@ def set_mp4_hdr_boxes(path, items_by_track_id):
         for i, (kind, payload) in enumerate(movie):
             # Only track boxes are changed.
             if kind != b'trak':
-                # Skip the rest.
+                # Not a track box: leave it unchanged.
                 continue
             # Read the track id from the track header box.
             track_id, _ = mp4_track_header(list(atoms(payload)))
             # Skip tracks nobody asked for.
             if track_id not in pending:
-                # Skip.
+                # No change requested for this track: leave it unchanged.
                 continue
             # Take the boxes for this track and mark the track as done.
             boxes = pending.pop(track_id)
@@ -1176,7 +1176,7 @@ def set_mp4_hdr_boxes(path, items_by_track_id):
                                         lambda data, boxes=boxes: _stsd_with_boxes(data, boxes))
         # Some requested track id did not exist.
         if pending:
-            # Stop with a message.
+            # Stop: a requested track id was not found in the file.
             raise ValueError('Could not match all HDR10 MP4 tracks.')
         # Go back to where the moov box started.
         file.seek(offset)
@@ -1196,15 +1196,15 @@ def read_video_track(path):
     with path.open('rb') as file:
         # Read the moov box children.
         _, _, movie = mp4_movie_index(file)
-        # Go to the start.
+        # Rewind so the top-level boxes can be scanned from the beginning.
         file.seek(0)
         # Default value in case no ftyp box is found.
         ftyp = b''
         # Scan the top-level boxes; each item is (type, offset, size, header size).
         for kind, offset, size, _ in find_boxes(file, 0, path.stat().st_size):
-            # The file type box (ftyp).
+            # Only the file type box is wanted.
             if kind == b'ftyp':
-                # Go there.
+                # Move to the start of the ftyp box.
                 file.seek(offset)
                 # Read the whole box including its header; it is copied to the output unchanged.
                 ftyp = file.read(size)
@@ -1214,7 +1214,7 @@ def read_video_track(path):
     video = [children for children in tracks if _is_video_track(children)]
     # Exactly one video track is supported.
     if len(video) != 1:
-        # Raise.
+        # Stop: the file must have exactly one video track.
         raise ValueError('Expected exactly one video track.')
     # The sample tables of that track (stsd, stsz, stsc, stco or co64).
     table = _sample_table(video[0])
@@ -1222,7 +1222,7 @@ def read_video_track(path):
     entries = list(atoms(table[b'stsd'][8:]))
     # Exactly one HEVC entry (hvc1 or hev1) is supported.
     if len(entries) != 1 or entries[0][0] not in (b'hvc1', b'hev1'):
-        # Raise.
+        # Stop: other sample entry types are not handled.
         raise ValueError('Unsupported sample entry. Only a single hvc1 or hev1 entry is supported.')
     # Take the entry type and its bytes.
     entry_type, entry = entries[0]
@@ -1230,11 +1230,11 @@ def read_video_track(path):
     config = next((data for kind, data in atoms(entry[78:]) if kind == b'hvcC'), None)
     # It must exist and hold at least 22 bytes so byte 21 can be read.
     if config is None or len(config) < 22:
-        # Raise.
+        # Stop: without the hvcC box the NAL length size is unknown.
         raise ValueError('The HEVC sample entry has no decoder configuration.')
     # A compact size table (stz2) is not supported; only stsz is.
     if b'stsz' not in table:
-        # Raise.
+        # Stop: the compact size table is not handled.
         raise ValueError('Unsupported compact sample size table.')
     # The sample size table (stsz).
     size_table = table[b'stsz']
@@ -1248,23 +1248,23 @@ def read_video_track(path):
     runs = [struct.unpack_from('>III', stsc, 8 + 12 * i) for i in range(struct.unpack_from('>I', stsc, 4)[0])]
     # 64-bit chunk offsets (co64) are used when present.
     if b'co64' in table:
-        # Take the table.
+        # The 64-bit chunk offset table.
         raw = table[b'co64']
-        # Entry count at byte 4.
+        # The entry count is a big-endian 32-bit number at byte 4, after the version and flags.
         total = struct.unpack_from('>I', raw, 4)[0]
         # Read that many big-endian 64-bit offsets starting at byte 8.
         offsets = list(struct.unpack_from(f'>{total}Q', raw, 8))
     # Otherwise 32-bit chunk offsets (stco).
     elif b'stco' in table:
-        # Take the table.
+        # The 32-bit chunk offset table.
         raw = table[b'stco']
-        # Entry count at byte 4.
+        # The entry count is a big-endian 32-bit number at byte 4, after the version and flags.
         total = struct.unpack_from('>I', raw, 4)[0]
         # Read that many big-endian 32-bit offsets starting at byte 8.
         offsets = list(struct.unpack_from(f'>{total}I', raw, 8))
-    # Neither table exists.
+    # Neither chunk offset table exists.
     else:
-        # Stop with a message.
+        # Stop: the sample data cannot be located.
         raise ValueError('The video track has no chunk offsets.')
     # Return the layout; the NAL length size is in the low 2 bits of byte 21 of the hvcC record, plus one.
     return {'entry_type': entry_type, 'entry': entry, 'length_size': (config[21] & 3) + 1,
@@ -1279,7 +1279,7 @@ def iter_samples(path, layout):
     sizes, runs, offsets = layout['sizes'], layout['stsc'], layout['chunk_offsets']
     # Position in the size table.
     index = 0
-    # Open the file.
+    # Open the file for reading; the with-statement closes it.
     with Path(path).open('rb') as file:
         # Visit each chunk with its file offset, counting chunks from 1 as the stsc table does.
         for chunk, offset in enumerate(offsets, 1):
@@ -1287,25 +1287,25 @@ def iter_samples(path, layout):
             per_chunk = [count for first, count, _ in runs if first <= chunk][-1]
             # Go to the start of the chunk.
             file.seek(offset)
-            # Read each sample.
+            # Read each sample of this chunk, one after another.
             for _ in range(per_chunk):
                 # More samples in the chunk table than sizes: the tables disagree.
                 if index >= len(sizes):
-                    # Stop with a message.
+                    # Stop: the tables disagree.
                     raise ValueError('The chunk table describes more samples than the size table.')
-                # Read the sample.
+                # Read exactly the number of bytes the size table gives.
                 sample = file.read(sizes[index])
                 # A short read means the file is truncated.
                 if len(sample) != sizes[index]:
-                    # Raise.
+                    # Stop: the file ends before the sample does.
                     raise ValueError('Truncated video sample.')
                 # Give the sample to the caller and pause until the next one is wanted.
                 yield sample
-                # Next sample.
+                # Move to the next entry in the size table.
                 index += 1
     # The chunk table described fewer samples than the size table lists.
     if index != len(sizes):
-        # Raise.
+        # Stop: the tables disagree.
         raise ValueError('The chunk table describes fewer samples than the size table.')
 
 
@@ -1323,11 +1323,11 @@ def rewrite_mp4_samples(source, destination, transform, record, progress=None):
     """
     # Read the layout of the source (raises if it is not a one-video-track MP4).
     layout = read_video_track(source)
-    # Open the source.
+    # Open the source briefly to read the movie box again.
     with Path(source).open('rb') as file:
         # Read the moov box children again for rewriting later.
         _, _, movie = mp4_movie_index(file)
-    # The new sample sizes.
+    # Sizes of the new samples (they change when RPUs or SEI messages are added or removed).
     new_sizes = []
     # A running SHA-256 over the digests of all new samples.
     combined = hashlib.sha256()
@@ -1348,9 +1348,9 @@ def rewrite_mp4_samples(source, destination, transform, record, progress=None):
         for k, sample in enumerate(iter_samples(source, layout)):
             # Ask the caller's function for the replacement sample (for example with an RPU added).
             new = transform(k, sample)
-            # Write it.
+            # Write the new sample to the output media data.
             out.write(new)
-            # Remember its new size.
+            # Remember the new size for the rebuilt sample size table.
             new_sizes.append(len(new))
             # Hash each sample, then add that digest to the combined hash; callers compare it to prove what was
             # written.
@@ -1359,9 +1359,9 @@ def rewrite_mp4_samples(source, destination, transform, record, progress=None):
             if progress and total and k % 64 == 0:
                 # Fraction done, between 0 and 1.
                 progress(k / total)
-        # End of the media data.
+        # File position after the last sample.
         end = out.tell()
-        # Go back to the header.
+        # Return to the mdat header written earlier.
         out.seek(header)
         # Patch the real 64-bit size now that the media data length is known.
         out.write(struct.pack('>I4sQ', 1, b'mdat', end - header))
@@ -1409,13 +1409,13 @@ def rewrite_mp4_samples(source, destination, transform, record, progress=None):
             if kind == b'trak' and _is_video_track(dict(atoms(payload))):
                 # Rewrite the sample table of that track.
                 payload = _edit_path(payload, (b'mdia', b'minf', b'stbl'), rebuild_table)
-            # Keep every child.
+            # Keep every child, changed or not.
             rebuilt.append((kind, payload))
         # Write the new movie box after the media data (a tail moov, which later edits can grow).
         out.write(box(b'moov', encode_boxes(rebuilt)))
     # Tell the caller we are done.
     if progress:
-        # Final progress.
+        # Report 100 percent.
         progress(1.0)
     # Return the number of samples and the combined hash.
     return count, combined.hexdigest()
@@ -1427,25 +1427,25 @@ def set_mp4_dovi_boxes(path, records_by_track_id):
     """Replace Dolby Vision configuration boxes in a final MP4/MOV whose moov is at the end."""
     # Open for reading and writing.
     with Path(path).open('r+b') as file:
-        # Find the moov box.
+        # Find the moov box: its offset, whether it is last in the file, and its children.
         offset, at_end, movie = mp4_movie_index(file)
         # The moov box must be last so it can grow.
         if not at_end:
-            # Raise.
+            # Stop: the moov box is not last, so it cannot grow in place.
             raise ValueError('Dolby Vision MP4 metadata needs a staged tail index.')
         # Copy the requests so the caller's dictionary is not changed.
         pending = dict(records_by_track_id)
         # Loop over the movie children.
         for i, (kind, payload) in enumerate(movie):
-            # Only tracks.
+            # Only track boxes can hold a Dolby Vision box.
             if kind != b'trak':
-                # Skip non-track boxes.
+                # Leave other movie children unchanged.
                 continue
-            # Read the track id.
+            # Read the track id from the track header (tkhd) box.
             track_id, _ = mp4_track_header(list(atoms(payload)))
             # Skip tracks nobody asked for.
             if track_id not in pending:
-                # Skip.
+                # No change requested for this track: leave it unchanged.
                 continue
             # Take the record and mark the track as done.
             record = pending.pop(track_id)
@@ -1455,11 +1455,11 @@ def set_mp4_dovi_boxes(path, records_by_track_id):
                                         lambda data, record=record: _stsd_with_record(data, record))
         # Some requested track id did not exist.
         if pending:
-            # Stop with a message.
+            # Stop: a requested track id was not found in the file.
             raise ValueError('Could not match all Dolby Vision MP4 tracks.')
         # Go back to where the moov box started.
         file.seek(offset)
-        # Write the new moov box.
+        # Write the rebuilt movie box at the old position.
         file.write(box(b'moov', encode_boxes(movie)))
         # Cut off any old bytes left after the new box.
         file.truncate()

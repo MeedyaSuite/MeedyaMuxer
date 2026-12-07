@@ -279,11 +279,10 @@ class Packets:
         self.times, self.shown_times, self.durations = array('d'), array('d'), array('d')
         # packet sizes in bytes, and a 1 or 0 key-frame flag per packet.
         self.sizes, self.keys = array('q'), bytearray()
-# Presentation time (pts) is when the packet is shown; decode time (dts) is when it must be decoded. They differ for
-# video with B-frames.
 
-    # Add one packet. dts is the decode time and pts the presentation time (both may be None when the container does
-    # not store them); size is in bytes; key is 1 for a key frame; duration is in seconds.
+    # Add one packet. dts is the decode time (when it must be decoded) and pts the presentation time (when it is shown);
+    # both may be None when the container does not store them, and they differ for video with B-frames. size is in
+    # bytes; key is 1 for a key frame; duration is in seconds.
     def add(self, dts, pts, size, key, duration):
         # NaN (not a number) marks a time the file does not give.
         missing = math.nan
@@ -433,7 +432,7 @@ def window_rates(timed, length):
         origin, end = min(origin, when), max(end, when + duration)
     # No packet had a time, so there is nothing to measure.
     if origin == math.inf:
-        # Return an empty list.
+        # No packets had a time, so return an empty list; the callers then say the track is too short or skip the lines.
         return []
     # How many whole stretches fit; the +0.001 absorbs floating point error so an exact fit is not lost.
     complete = int((end - origin) / length + 0.001)
@@ -586,7 +585,7 @@ def display_sets(packets):
             start_time, size = when, 0
         # The very first packet opens the first set.
         if start_time is None:
-            # Set the start time.
+            # The first packet opens the first display set, so its time becomes the set's start time.
             start_time = when
         # Remember this time and add the packet's bytes to the current set.
         previous, size = when, size + bytes_used
@@ -654,9 +653,9 @@ def subtitle_lines(codec, packets):
         # An empty text caption is 2 bytes.
         # A caption of 2 bytes or fewer is empty text, not a real caption.
         if size <= 2:
-            # Skip it.
+            # Empty text caption: not counted as an event, so it adds nothing to the caption count or the time on screen.
             continue
-        # Count the caption.
+        # Count this caption as one subtitle event.
         cues += 1
         # Add its duration when the file gives one.
         if duration > 0:
@@ -735,7 +734,7 @@ def structure_lines(stream, packets, total_bytes):
                           'scan.frame_rate_variable', 0 if steady else 1))
         # Times of the key frames, sorted; packets without a time are left out.
         keys = sorted(when for when, key in zip(packets.shown_times, packets.keys) if key and not math.isnan(when))
-        # Number of key frames.
+        # Report how many key frames (frames that can be decoded on their own) there are.
         lines.append(report_line('Keyframes', f'{len(keys):,}', 'scan.keyframes', len(keys)))
         # Spacing needs at least two key frames.
         if len(keys) > 1:
@@ -781,11 +780,12 @@ class Bits:
 # Heavy compression word (compr) in decibels, ATSC A/52 section 7.7.2.
 # The top 4 bits are a signed exponent, the low 4 bits a mantissa.
 def compr_decibels(word):
-    # Convert the 4-bit exponent from unsigned to signed (values above 7 are negative).
+    # The top 4 bits of the word are the exponent.
     shift = word >> 4
-    # Gain = (exponent + 1) * 6.02 dB (each step doubles the level, 20*log10(2) dB) plus the mantissa part
-    # 20*log10((16 + m) / 32).
+    # Convert the 4-bit exponent from unsigned to signed (values above 7 are negative).
     shift -= 16 if shift > 7 else 0
+    # Gain = (exponent + 1) * 6.02 dB (each step doubles the level, 20*log10(2) dB) plus the mantissa part
+    # 20*log10((16 + m) / 32), where m is the low 4 bits.
     return (shift + 1) * 20 * math.log10(2) + 20 * math.log10((16 + (word & 15)) / 32)
 
 
@@ -794,10 +794,11 @@ def compr_decibels(word):
 # Dynamic range word (dynrng) in decibels, ATSC A/52 section 7.7.1.
 # Top 3 bits are the signed exponent.
 def dynrng_decibels(word):
-    # Make it signed (values above 3 are negative).
+    # The top 3 bits of the word are the exponent.
     shift = word >> 5
-    # Gain = (exponent + 1) * 6.02 dB plus the mantissa part 20*log10((32 + m) / 64).
+    # Make it signed (values above 3 are negative).
     shift -= 8 if shift > 3 else 0
+    # Gain = (exponent + 1) * 6.02 dB plus the mantissa part 20*log10((32 + m) / 64), where m is the low 5 bits.
     return (shift + 1) * 20 * math.log10(2) + 20 * math.log10((32 + (word & 31)) / 64)
 
 
@@ -816,11 +817,11 @@ def ac3_frame_size(code_rate, code_size):
     kilobits = AC3_RATES[code_size >> 1]
     # 48 kHz frames are 4 bytes per kb/s of bit rate.
     if code_rate == 0:
-        # Return that length.
+        # Frame length in bytes for 48 kHz.
         return kilobits * 4
     # 32 kHz frames are 6 bytes per kb/s.
     if code_rate == 2:
-        # Return that length.
+        # Frame length in bytes for 32 kHz.
         return kilobits * 6
     # 44.1 kHz frames need a rounded figure: 2 * (320 * kb/s // 147) plus 2 bytes when the size code is odd.
     return 2 * (320 * kilobits // 147 + (code_size & 1))
@@ -834,7 +835,7 @@ def read_dolby_frame(data):
     """Return (settings, frame length), or None when this is not a frame start."""
     # A frame needs at least 8 bytes and starts with the sync word 0x0B77.
     if len(data) < 8 or data[:2] != b'\x0b\x77':
-        # Not a frame start.
+        # Return None so the caller can tell 'not a frame' from a real frame and search on for the next sync word.
         return None
     # The bsid (bit stream id) is the top 5 bits of byte 5 in both formats; above 10 means Digital Plus (E-AC-3),
     # otherwise AC-3.
@@ -843,13 +844,13 @@ def read_dolby_frame(data):
     bits = Bits(data[:HEADER_BYTES])
     # Skip the 16-bit sync word.
     bits.take(16)
-    # E-AC-3 header layout.
+    # bsid above 10 marks Enhanced AC-3 (Dolby Digital Plus); the fields are laid out differently from AC-3.
     if stream_id > 10:
         # Stream type (0 independent, 1 dependent, 2 AC-3 convert, 3 reserved) and the 3-bit substream id.
         kind, substream = bits.take(2), bits.take(3)
         # The frame size field is 11 bits holding 'size in 16-bit words minus one'; (n + 1) * 2 converts to bytes.
         length = (bits.take(11) + 1) * 2
-        # Sample rate code.
+        # fscod: 2-bit sample rate code.
         code_rate = bits.take(2)
         # Code 3 means the real rate is in the next 2 bits (half rates).
         if code_rate == 3:
@@ -888,7 +889,7 @@ def read_dolby_frame(data):
     length = ac3_frame_size(code_rate, code_size)
     # Skip bsid and bsmod (8 bits).
     bits.take(8)
-    # Channel mode.
+    # Audio coding mode (acmod, 3 bits): which front and surround channels exist.
     mode = bits.take(3)
     # When a centre channel exists (and mode is not 1), a 2-bit centre mix level follows.
     if mode & 1 and mode != 1:
@@ -924,9 +925,8 @@ def read_dolby_frame(data):
     # Skip the copyright and original-bitstream flags (2 bits).
     bits.take(2)
     # Two optional time codes, or the same number of mixing bits in the alternate syntax.
-    # Two optional time codes, or the same number of mixing bits in the alternate syntax.
     for _ in range(2):
-        # Present flag.
+        # 1-bit flag: a time code follows.
         if bits.take(1):
             # Skip the 14 bits of the time code.
             bits.take(14)
@@ -950,7 +950,7 @@ def spread(values, frames):
     """Lowest, typical and highest of the values present, and how often they are present."""
     # Keep the values that exist, sorted ascending.
     present = sorted(value for value in values if value is not None)
-    # None at all.
+    # Every frame lacked the value.
     if not present:
         # Say plainly that the value is not carried by this stream.
         return 'not present'
@@ -965,7 +965,7 @@ def spread(values, frames):
 # text lines and records facts.
 def dolby_report(frames, extensions=0, channels=None):
     """frames: (time, settings) for the independent frames, in order."""
-    # Nothing could be read.
+    # No independent frame could be parsed from the stream.
     if not frames:
         # Report that no frame could be read (a plain text line, nothing recorded).
         return ['  Dolby frame settings         : none could be read']
@@ -973,7 +973,7 @@ def dolby_report(frames, extensions=0, channels=None):
     total = len(frames)
     # Put the facts that follow under the 'Dolby settings over time' heading.
     RECORD.group = 'Dolby settings over time'
-    # Frames-read line.
+    # First report line: how many frames were read.
     lines = [report_line('Dolby frames read', f'{total:,}', 'scan.dolby_frames', total)]
     # Digital Plus streams may carry extension frames that add channels.
     if extensions:
@@ -1005,7 +1005,7 @@ def dolby_report(frames, extensions=0, channels=None):
                  found.get('kbps'))
         # A different shape from the previous frame is a format change.
         if shape != previous:
-            # Record where it happens.
+            # Keep the time and the new shape of the format change.
             changes.append((when, shape))
             # Make this the previous shape.
             previous = shape
@@ -1023,9 +1023,9 @@ def dolby_report(frames, extensions=0, channels=None):
     lines.append(report_line('Format changes', f'{len(changes) - 1}', 'scan.format_changes', len(changes) - 1))
     # List up to the first ten changes.
     for when, shape in changes[1:11]:
-        # Time and the new shape.
+        # Show when the change happens and the new format.
         lines.append(f'    from {clock(when)}: {describe(shape)}')
-    # More than ten changes.
+    # Only the first ten changes are listed, so say how many more there were.
     if len(changes) > 11:
         # Say how many were left out.
         lines.append(f'    and {len(changes) - 11} more')
@@ -1051,7 +1051,7 @@ class FrameClock:
         if self.packets is None:
             # Add this frame's duration.
             self.elapsed += duration
-            # Return the time for the frame starting at this byte offset, lasting this many seconds.
+            # The frame started where the running total was before this frame's duration was added.
             return self.elapsed - duration
         # Move forward to the packet that contains this offset, never past the last packet.
         while self.number + 1 < len(self.packets) and offset >= self.before + self.packets.sizes[self.number]:
@@ -1102,13 +1102,13 @@ def read_dolby_track(path, stream, packets=None, report_progress=lambda seconds:
             while len(buffer) - position >= (HEADER_BYTES if block else 8):
                 # Try to read one frame header at this position.
                 try:
-                    # Parse the header.
+                    # read_dolby_frame returns None for non-frames and raises ValueError for short data.
                     read = read_dolby_frame(buffer[position:position + HEADER_BYTES])
                 # A short or damaged header raises ValueError.
                 except ValueError:
-                    # Treat as no frame here.
+                    # Handle both failure kinds the same way: search on for the next sync word.
                     read = None
-                # Not a frame start.
+                # This position is not the start of a valid frame.
                 if read is None:
                     # Search for the next sync word from the next byte.
                     following = buffer.find(b'\x0b\x77', position + 1)
@@ -1134,17 +1134,17 @@ def read_dolby_track(path, stream, packets=None, report_progress=lambda seconds:
                     # Time of this frame (byte offset in the whole stream = consumed + position); each block is 256
                     # samples, so duration = blocks * 256 / sample rate.
                     when = clocked.at(consumed + position, blocks * 256 / found['rate'])
-                    # Keep the frame.
+                    # Store the frame's time and settings for the report (only independent frames are kept).
                     frames.append((when, found))
-                    # Every 20000 frames.
+                    # Report progress only every 20000 frames, so the app is not flooded with status lines.
                     if len(frames) % 20000 == 0:
-                        # Report progress.
+                        # Tell the app how far into the file the Dolby frames have been read.
                         report_progress(when)
-                # Dependent frame.
+                # A dependent frame (type 1 or on another substream): it extends the core frame rather than starting new audio.
                 else:
-                    # Count it.
+                    # Count the extension frame; it is reported but not analysed.
                     extensions += 1
-                # Move past this frame.
+                # Advance by the frame's length so the next loop reads the following frame header.
                 position += length
             # Add the bytes parsed to the consumed total.
             consumed += position
@@ -1152,7 +1152,7 @@ def read_dolby_track(path, stream, packets=None, report_progress=lambda seconds:
             buffer = buffer[position:]
             # An empty block means the end of the stream.
             if not block:
-                # Finish the loop.
+                # Stop reading: the pipe has been fully read.
                 break
         # Wait for ffmpeg and raise if it failed.
         finish(process, errors)
@@ -1179,21 +1179,21 @@ def scan(path, movie, report_progress, status=None):
         kind = stream['codec_type']
         # Skip data streams and attached pictures (cover art).
         if kind not in {'video', 'audio', 'subtitle'} or stream.get('disposition', {}).get('attached_pic'):
-            # Skip it.
+            # Not a track this stage measures (for example data or attachment streams) or cover art: leave it out of the report.
             continue
-        # Count this track.
+        # Number the track within its kind (video track 1, audio track 1, ...).
         numbers[kind] += 1
-        # This stream's packets.
+        # Look up this stream's packet table (None when it had no packets).
         entries = packets.get(stream['index'])
         # Direct the facts to this stream.
         RECORD.target, RECORD.group = stream['index'], 'Measured across the whole file'
-        # Heading for the stream.
+        # Add the heading line that names the track, its codec, language and title.
         lines.append(title(stream, numbers[kind]))
         # No packets were read for this stream.
         if not entries:
             # Say so and go on to the next stream.
             lines.extend(('  No packets.', ''))
-            # Next stream.
+            # Nothing more to measure for a stream without packets.
             continue
         # Bit rates are not measured for subtitles.
         if kind != 'subtitle':
@@ -1201,22 +1201,22 @@ def scan(path, movie, report_progress, status=None):
             timed = timed_packets(entries)
             # Only report when at least one packet has a time.
             if next(iter(timed), None) is not None:
-                # Add the bit rate lines.
+                # Average, minimum and maximum bit rate lines for this track.
                 lines.extend(bit_rate_lines(timed))
-        # Add the structure lines.
+        # Size, start and end, packet counts, frame rate, key frames and timing lines for this track.
         lines.extend(structure_lines(stream, entries, total))
         # Dolby Digital and Digital Plus get the frame header scan.
         if stream.get('codec_name') in {'ac3', 'eac3'}:
-            # Progress label.
+            # Text shown in the app while the Dolby frame headers are read (this can take a while on long files).
             label = f'Reading Dolby settings, audio track {numbers[kind]}…'
             # Use the status callback when given (it announces the label and returns a progress function); otherwise
             # keep the plain progress function.
             update = status(label) if status else report_progress
-            # Read the frame headers.
+            # Copy the stream with ffmpeg and read every Dolby frame header.
             frames, extensions = read_dolby_track(path, stream, entries, update)
-            # Add the Dolby section.
+            # Add dialogue level, compression, format and format-change lines.
             lines.extend(dolby_report(frames, extensions, stream.get('channels')))
-            # Switch the heading back.
+            # dolby_report moved the facts under a Dolby heading; put the heading back for the next stream.
             RECORD.group = 'Measured across the whole file'
         # Blank line between streams in the report.
         lines.append('')
@@ -1235,7 +1235,7 @@ def scan(path, movie, report_progress, status=None):
                max(total - used, 0), f'{max(total - used, 0):,} bytes')
     # Measured duration is the longest stream length.
     if spans:
-        # Record it.
+        # Record the measured duration as a fact, with the exact seconds as text.
         RECORD.add('scan.duration', 'Measured duration', clock(max(spans)), max(spans), f'{max(spans):.3f} s')
     # Join all lines with line breaks into the single text the app shows.
     return '\n'.join(lines)
@@ -1250,7 +1250,7 @@ def run_tool(command):
         process = start(command, stdout=subprocess.DEVNULL, stderr=errors)
         # Wait and raise on failure.
         finish(process, errors)
-        # Rewind.
+        # Go back to the start of the error file so it can be read from the beginning.
         errors.seek(0)
         # Return everything the tool wrote to its error output.
         return errors.read().decode(errors='replace')
@@ -1261,23 +1261,23 @@ def run_tool(command):
 def loudness(path, movie, failures):
     # FFmpeg counts from the file's start; the other figures use the file's own times, so keep the start offset.
     # FFmpeg counts from the file's start. The other figures use the file's own times.
-    # Start time.
+    # Start time of the file (ffprobe 'start_time'), 0 when absent.
     begins = float(movie['format'].get('start_time') or 0)
-    # Heading lines.
+    # Report heading and a blank line; the heading says Dolby range compression is switched off, which is why numbers can differ from a player's.
     lines = ['LOUDNESS AND PEAKS (audio decoded without Dolby range compression)', '']
-    # Audio track counter.
+    # Counts audio tracks so each gets a track number.
     number = 0
-    # Each stream in turn.
+    # Look at every stream in the file.
     for stream in movie['streams']:
-        # Audio only.
+        # Only audio streams have loudness.
         if stream['codec_type'] != 'audio':
             # Skip video, subtitle and other streams; only audio is measured.
             continue
-        # Count the track.
+        # Number this audio track starting from 1.
         number += 1
         # Direct facts to this stream.
         RECORD.target, RECORD.group = stream['index'], 'Loudness and peaks'
-        # Heading.
+        # Add the heading line that names the track.
         lines.append(title(stream, number))
         # For Dolby streams, '-drc_scale 0' turns off Dolby dynamic range compression in the decoder, so loudness is
         # measured at the full original range.
@@ -1290,20 +1290,20 @@ def loudness(path, movie, failures):
             text = run_tool((find('ffmpeg'), '-v', 'info', '-hide_banner', '-nostats', '-nostdin', *decoder, '-i', path,
                              '-map', f'0:{stream["index"]}', '-af',
                              'ebur128=peak=true:framelog=quiet,silencedetect=n=-60dB:d=2', '-f', 'null', '-'))
-        # ffmpeg failed.
+        # ffmpeg exited with an error, for example because the audio could not be decoded.
         except RuntimeError as error:
             # Remember it so the final status shows an incomplete report.
             failures.append(error)
             # Show the problem in the report and carry on with the next audio stream.
             lines.extend((f'  Could not be measured: {error}', ''))
-            # Next stream.
+            # Nothing to report for this stream; go on to the next audio stream.
             continue
         # The ebur128 filter prints a 'Summary:' block at the end; take the text from there.
         summary = text[text.rfind('Summary:'):]
 
         # Nested helper: first captured group of a regular expression in the summary, or None.
         def value(pattern):
-            # Search the summary.
+            # re.search returns the first match or None; group 1 is the figure in brackets.
             found = re.search(pattern, summary)
             # Return the captured text, or None when the pattern was not found.
             return found[1] if found else None
@@ -1316,7 +1316,7 @@ def loudness(path, movie, failures):
             # Loudness line; 'inf' values have no number.
             lines.append(report_line('Integrated loudness', f'{integrated} LUFS', 'loudness.integrated',
                               None if integrated.endswith('inf') else float(integrated)))
-            # Loudness range line.
+            # Loudness range (LRA) in LU, the spread between quiet and loud passages; shown as 'not measured' when absent.
             lines.append(report_line('Loudness range', f'{spread_value} LU' if spread_value is not None else 'not measured',
                                      'loudness.range', float(spread_value) if spread_value is not None else None))
         # Only when a peak was measured.
@@ -1331,22 +1331,22 @@ def loudness(path, movie, failures):
         # Silences: end time and duration from silencedetect lines; start = end minus duration.
         silences = [(float(end) - float(length), float(length)) for end, length in
                     re.findall(r'silence_end: (-?[\d.]+) \| silence_duration: ([\d.]+)', text)]
-        # Any silences.
+        # At least one silence of 2 seconds or more was found.
         if silences:
-            # Longest one.
+            # The silence with the greatest duration (item [1]).
             longest = max(silences, key=lambda item: item[1])
             # Count, longest and where it starts in file time.
             lines.append(report_line('Silences of 2 s or more', f'{len(silences)}, longest {longest[1]:.1f} s '
                               f'at {clock(begins + max(longest[0], 0))}', 'loudness.silences', len(silences)))
-        # No silences.
+        # No silence reached the 2 second limit.
         else:
-            # Say none.
+            # Report 'none' and record zero as the count.
             lines.append(report_line('Silences of 2 s or more', 'none', 'loudness.silences', 0))
         # Blank line between streams.
         lines.append('')
-    # No audio streams.
+    # The loop never found an audio stream.
     if not number:
-        # Say so.
+        # Tell the reader the file has no audio instead of leaving the report empty.
         lines.append('The file has no audio.')
     # Join all lines into the report text.
     return '\n'.join(lines)
@@ -1367,21 +1367,21 @@ def pq_brightness(level):
 # Stage 'picture': decode every video stream to count picture types, scan type and decoding problems, and estimate the
 # brightest point of PQ video. Returns the report text.
 def picture(path, movie, report_progress):
-    # Heading lines.
+    # Report heading and a blank line.
     lines = ['PICTURE CHECK (video decoded)', '']
-    # Video track counter.
+    # Counts video tracks so each gets a track number.
     number = 0
-    # Each stream.
+    # Look at every stream in the file.
     for stream in movie['streams']:
         # Skip other types and cover art.
         if stream['codec_type'] != 'video' or stream.get('disposition', {}).get('attached_pic'):
-            # Skip.
+            # Not a real video track (audio, subtitle, cover art): leave it out.
             continue
-        # Count.
+        # Number this video track starting from 1.
         number += 1
         # Direct facts to this stream.
         RECORD.target, RECORD.group = stream['index'], 'Picture check'
-        # Heading.
+        # Add the heading line that names the track.
         lines.append(title(stream, number))
         # ffprobe -show_frames decodes every frame; -threads 0 uses all processor cores; the entries are picture type,
         # interlacing flags and a timestamp (https://ffmpeg.org/ffprobe.html).
@@ -1411,24 +1411,24 @@ def picture(path, movie, report_progress):
                       'interlaced, bottom field first'] += 1
                 # Every 2000 frames report progress, when a timestamp exists.
                 if count % 2000 == 0 and fields.get('best_effort_timestamp_time', 'N/A') != 'N/A':
-                    # Send it.
+                    # Tell the app how far into the file the decode has reached.
                     report_progress(float(fields['best_effort_timestamp_time']))
             # Wait for ffprobe to end and keep its exit status (not raised here: a decoding failure is reported as
             # 'stopped early' instead).
             status = process.wait()
             # Forget the finished process so stop() does not try to end it.
             children.remove(process)
-            # Rewind the error file.
+            # Go back to the start of the error file so all decoder messages can be read.
             errors.seek(0)
             # Keep the non-blank lines of decoder messages; these are warnings about damaged data.
             problems = [line for line in errors.read().decode(errors='replace').splitlines() if line.strip()]
-        # Total frames.
+        # Total number of decoded frames, summed over all picture types.
         total = sum(types.values())
-        # Frames decoded line.
+        # Total frames decoded, recorded as a fact.
         lines.append(report_line('Frames decoded', f'{total:,}', 'picture.frames', total))
         # One line per picture type.
         for name, count in sorted(types.items()):
-            # Count and share.
+            # Count of this picture type and its share of all frames.
             lines.append(report_line(f'{name} frames', f'{count:,} ({count * 100 / max(total, 1):.1f}%)', f'picture.frames_{name}', count))
         # One line per scan type, most common first.
         for name, count in scans.most_common():
@@ -1437,22 +1437,22 @@ def picture(path, movie, report_progress):
                               count * 100 / max(total, 1)))
         # Decoder stopped early with an error.
         if status:
-            # Report it.
+            # ffprobe exited with an error, so decoding stopped before the end of the video; say the file may be damaged.
             lines.append(report_line('Decoding stopped early', 'the file may be damaged', 'picture.stopped_early', 1))
-        # Message count.
+        # How many warning or error lines the decoder printed ('none' when zero).
         lines.append(report_line('Decoding messages', f'{len(problems) or "none"}', 'picture.messages', len(problems)))
         # Show up to five messages, each cut to 160 characters, indented under the count.
         lines.extend(f'    {line[:160]}' for line in problems[:5])
-        # smpte2084 is PQ HDR.
+        # SMPTE ST 2084 (smpte2084) is the PQ transfer function used by HDR10 and Dolby Vision, so only those videos get a brightness estimate.
         if stream.get('color_transfer') == 'smpte2084':
             # Decode again with signalstats to get the highest luma value per frame.
             text = run_tool((find('ffmpeg'), '-v', 'info', '-hide_banner', '-nostats', '-nostdin', '-i', path,
                              '-map', f'0:{stream["index"]}', '-vf',
                              'format=yuv420p10le,signalstats,metadata=print:key=lavfi.signalstats.YMAX',
                              '-f', 'null', '-'))
-            # All the YMAX values.
+            # The highest luma value (YMAX) of every frame, from the signalstats lines in FFmpeg's output.
             peaks = [float(value) for value in re.findall(r'signalstats\.YMAX=([\d.]+)', text)]
-            # Any found.
+            # Only when at least one frame reported a value.
             if peaks:
                 # Limited range (16-235 style) unless the stream is marked full range (pc).
                 limited = stream.get('color_range') != 'pc'
@@ -1463,11 +1463,11 @@ def picture(path, movie, report_progress):
                 lines.append(report_line('Brightest point (estimate)', f'{pq_brightness(min(level, 1)):,.0f} cd/m², from '
                                   'brightness only. This is not the official MaxCLL figure.', 'picture.brightest',
                                   pq_brightness(min(level, 1))))
-        # Blank line.
+        # Blank line between streams in the report.
         lines.append('')
-    # No video streams.
+    # The loop never found a video stream.
     if not number:
-        # Say so.
+        # Tell the reader the file has no video instead of leaving the report empty.
         lines.append('The file has no video.')
     # Join all lines into the report text.
     return '\n'.join(lines)
@@ -1490,14 +1490,14 @@ def analyse(path, stages, emit=print):
             if duration:
                 # Send a status line with a percentage (clamped between 0 and 1).
                 emit(f'MEEDYA_ANALYSIS_STATUS={label} {min(max((seconds - begins) / duration, 0), 1):.0%}')
-        # Return the callback.
+        # Return the callback so callers can pass it as report_progress.
         return update
 
     # Nested function: announce a new label and return its progress callback.
     def status(label):
-        # Send the label.
+        # Tell the app which step is starting, so it can show the label before any percentage is known.
         emit(f'MEEDYA_ANALYSIS_STATUS={label}')
-        # Return the callback.
+        # Return a progress callback for the same label.
         return progress(label)
 
     # Table of stages: label and the function that runs it.
@@ -1509,26 +1509,26 @@ def analyse(path, stages, emit=print):
     for stage in work:
         # Skip stages not asked for.
         if stage not in stages:
-            # Next stage.
+            # This stage was not asked for.
             continue
-        # Get the label and job.
+        # Unpack the label shown to the user and the function to run.
         label, job = work[stage]
         # Send the label.
         emit(f'MEEDYA_ANALYSIS_STATUS={label}')
         # Run the job, catching expected errors so one stage failing does not stop the others.
         try:
-            # Run it.
+            # Run the stage; it returns the report as text.
             text = job()
         # Errors from files, tools, parsing, lookups, arithmetic and memory.
         except (OSError, RuntimeError, ValueError, LookupError, ArithmeticError, MemoryError) as error:
-            # Remember the failure.
+            # Keep the error so analyse() returns False and main exits with status 3.
             failures.append(error)
             # Report text names the failure.
             text = f'{label.rstrip("…")} failed: {error}'
         # Send the report text as a JSON string.
         emit('MEEDYA_ANALYSIS=' + json.dumps(text))
         # The same figures as the text, as facts the Properties view puts in each track (#349, package P3).
-        # Build the facts document.
+        # Collect the facts recorded during this stage into one JSON-ready document.
         document = RECORD.document(stage)
         # Send facts only when some exist.
         if document['sections']:
@@ -1556,7 +1556,7 @@ def main(arguments):
     threading.Thread(target=stop_when_orphaned, args=(os.getppid(),), daemon=True).start()
     # Run the analysis; a False result means some part failed.
     if not analyse(os.path.abspath(path), stages):
-        # Exit with status 3.
+        # Exit with INCOMPLETE (3) so the app knows the report is partial.
         raise SystemExit(INCOMPLETE)
 
 
