@@ -18,15 +18,25 @@ to stop, and the job finishes normally.
 # pathlib for files and processes, signal for stop requests, stat for file-type tests, subprocess to run helper commands,
 # tempfile for working folders, threading for the kill timer, time for deadlines.
 from contextlib import contextmanager
+# fcntl takes file locks (https://docs.python.org/3/library/fcntl.html).
 import fcntl
+# json reads and writes the marker files (https://docs.python.org/3/library/json.html).
 import json
+# os gives file and process calls (https://docs.python.org/3/library/os.html).
 import os
+# Path builds file paths (https://docs.python.org/3/library/pathlib.html).
 from pathlib import Path
+# signal sends stop signals (https://docs.python.org/3/library/signal.html).
 import signal
+# stat tests file types (https://docs.python.org/3/library/stat.html).
 import stat
+# subprocess runs helper commands (https://docs.python.org/3/library/subprocess.html).
 import subprocess
+# tempfile makes working folders (https://docs.python.org/3/library/tempfile.html).
 import tempfile
+# threading runs the kill timer (https://docs.python.org/3/library/threading.html).
 import threading
+# time gives deadlines (https://docs.python.org/3/library/time.html).
 import time
 
 # Exit status of a worker that stopped because it was asked to.
@@ -52,11 +62,15 @@ KINDS = {
     # The scratch folder for writing MKV/MKA music tags (#391); kept in the job's staging area so a stop or failure cleans it.
     '.meedya-music-': 'Music tag copy',
 }
+# The name of the marker file written inside every working folder.
 MARKER = '.meedya-working.json'
+# The name of the lock file used with the marker.
 LOCK = '.meedya-working.lock'
 # What a folder holds. Only a folder that holds nothing but copies is ever cleared without asking.
 COPIES = 'only copies'
+# A folder holding the original that is being replaced: the only good copy, so it is never cleared without asking.
 ORIGINAL = 'the only good copy while an original was being replaced'
+# A folder holding a finished, checked file that was not yet saved.
 FINISHED = 'a finished, checked file that was not yet saved'
 
 # The folders this worker holds now: {path: lock file descriptor}.
@@ -86,6 +100,7 @@ def enable():
     try:
         # os.setpgrp() puts this process in a new process group named after its own process ID.
         os.setpgrp()
+    # Becoming a group leader failed, which is harmless.
     except OSError:
         # Nothing to do: finish() and _signal_tools check the group again before signalling.
         pass

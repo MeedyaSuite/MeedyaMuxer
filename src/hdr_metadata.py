@@ -79,7 +79,9 @@ def _fraction(value):
         # Malformed or missing data, or a zero denominator, becomes None so callers can tell 'unknown' from a genuine
         # zero.
         return Fraction(value)
+    # The text could not be turned into a fraction.
     except (TypeError, ValueError, ZeroDivisionError):
+        # Return None instead.
         return None
 
 
@@ -90,7 +92,9 @@ def _int(value):
     try:
         # Missing or malformed values become None rather than an exception, because ffprobe fields are often absent.
         return int(value)
+    # The value is missing or not a number.
     except (TypeError, ValueError):
+        # Return None instead.
         return None
 
 
@@ -381,11 +385,15 @@ def eligibility(analysis, blocker=None):
     # unavailable.
     # Record a supported operation or the reason it should be disabled.
     def decide(action, ok, reason):
+        # The action can be done: mark it as eligible.
         if ok:
+            # Record the action as eligible.
             eligible.add(action)
         else:
+            # Record why the action is disabled.
             reasons[action] = reason
 
+    # The reason shown when frame sampling failed.
     scan_reason = 'The frames could not be sampled, so the metadata could not be confirmed.'
     # HDR10+ to Dolby Vision needs HDR10+ metadata, no Dolby Vision yet, HDR10 mastering information and a completed
     # frame scan.
@@ -572,6 +580,7 @@ def describe_ops(ops, analysis=None):
     parts = []
     # Generating Dolby Vision: say which source the metadata is made from; the result is always Dolby Vision 8.1.
     if ops['generate']:
+        # Name the source the metadata is made from.
         parts.append('Dolby Vision 8.1 from ' + ('HDR10+' if ops['generate'] == 'hdr10plus' else 'HDR10'))
     # Removing Dolby Vision with an analysis gives a more precise sentence that says what stays.
     if ops['strip_dolby_vision'] and analysis is not None:
@@ -1080,6 +1089,7 @@ def _stsd_with_record(stsd, record):
     return stsd[:8] + encode_boxes(entries)
 
 
+# The four-letter codes of the mastering display and content light level boxes.
 MASTERING_BOX, LIGHT_BOX = b'mdcv', b'clli'
 
 

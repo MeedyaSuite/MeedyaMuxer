@@ -18,6 +18,7 @@
 # inside boxes.
 """Attach authored QuickTime caption samples without re-encoding the movie."""
 # Fraction keeps frame rates and timescale ratios exact (24000/1001 is not a whole number, and a float would drift).
+# The Fraction type does exact arithmetic.
 from fractions import Fraction
 # escape converts & < > in lyric text so it cannot be mistaken for SubRip markup.
 from html import escape
@@ -132,7 +133,9 @@ def lrc_subrip(source, limit_ms):
 
     # Convert the captured timestamp components into a uniform millisecond clock.
     def milliseconds(match):
+        # The three captured parts: minutes, seconds and the decimal fraction.
         minutes, seconds, fraction = match.groups()
+        # Total milliseconds: whole seconds times 1000 plus the fraction padded to three digits.
         return (int(minutes) * 60 + int(seconds)) * 1000 + int((fraction or '').ljust(3, '0'))
 
     # Read the whole file: utf-8-sig drops a byte-order mark if present; splitlines() accepts any newline style;
@@ -507,6 +510,7 @@ def encode_srt(launcher, source, folder, frame_rate, formats=(708, 608)):
                    # tttocea708 or tttocea608 converts the text to caption data; mode=pop-on shows each cue as a
                    # complete block (rather than rolling text).
                    f'tttocea{kind}', 'mode=pop-on']
+        # Choose the options for 708 or 608.
         if kind == 708:
             # 708 options: use service number 1 and carry 608-compatibility data on channel 1.
             command.extend(('service-number=1', 'cea608-channel=1'))
@@ -591,6 +595,7 @@ def linked_captions(movie):
         if refs:
             # iter_unpack reads the payload as a series of big-endian 32-bit track IDs.
             result[track_id] = [value for value, in struct.iter_unpack('>I', refs)]
+    # Return the track IDs of each reference.
     return result
 
 
@@ -602,6 +607,7 @@ def linked_captions(movie):
 def rescale_edits(payload, ratio):
     # Split into child boxes.
     parts = list(atoms(payload))
+    # Walk the parts with their position.
     for index, (key, data) in enumerate(parts):
         # Only edit list ('elst') boxes need changing.
         if key != b'elst':
@@ -1264,6 +1270,7 @@ def position_timed_text(path, tracks):
                                   if key == b'tkhd' else value) for key, value in track]
                     # Descend: media box, then media information box.
                     media = list(atoms(dict(track)[b'mdia']))
+                    # Read the media information box.
                     info = list(atoms(dict(media)[b'minf']))
                     # Rebuild the sample table; new samples will start after the 8-byte header of the new 'mdat' and the
                     # earlier tracks' bytes.
@@ -1349,6 +1356,7 @@ def cea_language_words(stream, name_of=None):
     key = cea_language_key(stream)
     # No language: say so.
     if key is None:
+        # Return the plain text for no language.
         return 'no language'
     # Use the readable name when the caller gave one.
     return name_of(key) if name_of else key

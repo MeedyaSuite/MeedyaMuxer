@@ -34,13 +34,21 @@ holds there. Otherwise the track is NOT_CHECKED, unless blocks were found.
 # find ffprobe beside ffmpeg, re for FFmpeg log lines, struct for the WAV header, subprocess to run FFmpeg and FFprobe,
 # threading for the watchdog timer and the log reader, time for monotonic deadlines.
 import binascii
+# json parses FFprobe's answers (https://docs.python.org/3/library/json.html).
 import json
+# logging writes diagnostic notes (https://docs.python.org/3/library/logging.html).
 import logging
+# Path finds ffprobe beside ffmpeg (https://docs.python.org/3/library/pathlib.html).
 from pathlib import Path
+# re reads FFmpeg log lines (https://docs.python.org/3/library/re.html).
 import re
+# struct writes the WAV header (https://docs.python.org/3/library/struct.html).
 import struct
+# subprocess runs FFmpeg and FFprobe (https://docs.python.org/3/library/subprocess.html).
 import subprocess
+# threading runs the watchdog timer and the log reader (https://docs.python.org/3/library/threading.html).
 import threading
+# time gives monotonic deadlines (https://docs.python.org/3/library/time.html).
 import time
 
 # Module logger; messages go to the app's normal log, named after this module.
@@ -128,6 +136,7 @@ def block_length(low):
     # Bit 2 of samples 12 to 15 is a setting that upstream accepts only below 12.
     # Gather the four setting bits in the same way.
     setting = 0
+    # Go through samples 12 to 15 of the block.
     for byte in low[12:16]:
         # Add this sample's bit 2 at the bottom of the setting.
         setting = setting << 1 | byte >> 2 & 1
@@ -206,16 +215,19 @@ def channel_has_blocks(channel, deadline=None):
             length = block_length(head)
             # Skip a candidate that is not a block start or would run past the end of the data.
             if length is None or first + length > len(low):
+                # Try the next candidate.
                 continue
             # Count this checksum against the limit.
             checksums += 1
             # Give up when too many checksums have been worked out or the deadline has passed; the result is then incomplete.
             if checksums > CHECKSUMS_PER_CHANNEL or deadline is not None and time.monotonic() > deadline:
+                # Stop with an incomplete result.
                 raise Incomplete('the limit for checking was reached')
             # Cut out the whole block. Sample n starts at byte 3*n, so the slice is bytes 3*first up to 3*(first+length).
             block = bytes(channel[3 * first:3 * (first + length)])
             # A block whose worked-out checksum differs from the one it claims is chance, not Auro-3D; try the next candidate.
             if block_checksum(block) != claimed_checksum(head):
+                # Try the next candidate.
                 continue
             # A repeated stretch of sound repeats a lucky block, so only different blocks count.
             # Blocks of a real stream sit a whole number of lengths apart, so the key is the length and the position within one
@@ -249,6 +261,7 @@ def samples_have_blocks(samples, channels, deadline=None):
     for number in range(channels):
         # Stop early if the deadline has passed.
         if deadline is not None and time.monotonic() > deadline:
+            # Stop with an incomplete result.
             raise Incomplete('the limit for checking was reached')
         # Buffer for this one channel's samples, three bytes each.
         channel = bytearray(frames * 3)
@@ -282,10 +295,12 @@ def part_starts(duration):
     """Where to read, in seconds from the start of the file."""
     # Unknown or nonsensical length: read the beginning and the early part only.
     if not duration or duration <= 0:
+        # Read the beginning and the early part.
         return [0, EARLY_PART_SECONDS]
     # A short track: consecutive parts. -(-x // n) is ceiling division (rounds up) without importing math; max(1, ...)
     # guarantees at least one part.
     if duration <= WHOLE_UP_TO_SECONDS:
+        # Parts of PART_SECONDS each, covering the whole length (the ceiling division -(-x // n) rounds up).
         return list(range(0, max(1, int(-(-duration // PART_SECONDS))) * PART_SECONDS, PART_SECONDS))
     # A long track: start with an empty list of chosen starts.
     starts = []
@@ -475,6 +490,7 @@ def read_part(ffmpeg, path, index, start, deadline):
             # Let FFmpeg finish, so that everything it has to report is heard.
             # Read and drop the rest in 64 KiB chunks (1 << 16); this also stops FFmpeg blocking on a full pipe.
             while process.stdout.read(1 << 16):
+                # Do nothing with the data: it is discarded.
                 pass
         # No usable WAV header: leave samples empty and channels 0, so the problem is set below.
         except EOFError:

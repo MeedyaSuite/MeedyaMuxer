@@ -59,6 +59,7 @@ def size_of(path):
             return sum(size_of(entry.path) for entry in os.scandir(path))
         # A plain file (or link): its own size in bytes.
         return info.st_size
+    # The path cannot be read (missing, unreadable or removed while walking).
     except OSError:
         # Missing, unreadable or removed while walking: nothing counted, and the progress code carries on.
         return 0
@@ -118,6 +119,7 @@ class Tracker:
         # takes its own lock and then this one, so taking them the other way round could deadlock.
         # Swap the old check out and clear the slot in one statement, then close the old one (outside the lock).
         finished, self.check = self.check, None
+        # Close the old check outside the lock, so a slow close cannot hold up other work.
         check_steps.finish(finished)
         # Hold the lock while the step table changes, so the watcher thread never sees a half-changed step.
         with self.lock:
@@ -125,6 +127,7 @@ class Tracker:
             self._finish_step()
             # Look for this key in the plan; next() with a default of None gives the first match or None.
             found = next((item for item in self.plan if item[0] == key), None)
+            # A planned step with this key exists.
             if found:
                 # Remove it from the waiting list so it is not listed again as a "later" step.
                 self.plan.remove(found)
@@ -214,9 +217,11 @@ class Tracker:
         """How far the current step is, 0 to STEP_CEILING, or None when nothing can be told yet."""
         # No step running: no measure.
         if not self.step_now:
+            # No measure yet.
             return None
         # The step's own report beats the byte counts; capped below 1 because the next step finishes it.
         if self.inner_value is not None:
+            # The step's own 0-to-1 position, never reaching 1.
             return min(self.inner_value, STEP_CEILING)
         # Otherwise bytes read plus bytes written, as a share of the step's expected weight.
         moved = self.read_bytes + self.written
@@ -248,6 +253,7 @@ class Tracker:
         now = self.clock()
         # Too soon after the last print and not forced: stay quiet to avoid flooding the app.
         if not always and now - self.printed < EVERY:
+            # Print nothing now.
             return
         # Remember when we printed, for the throttle.
         self.printed = now
@@ -269,6 +275,7 @@ class Tracker:
         that a long silent step (a check, hashing, re-compression) still shows the job has not hung."""
         # Already running: one thread serves the whole job.
         if self.thread:
+            # Do not start a second thread.
             return
 
         # The thread's body, defined here so it can use self.
@@ -283,6 +290,7 @@ class Tracker:
                 beats += 1
                 # Every second tick (two seconds), send a heartbeat line the app uses to know the worker is alive.
                 if beats % 2 == 0:
+                    # Send the heartbeat line.
                     self.say('MEEDYA_BEAT=1')
 
         # daemon=True so a forgotten tracker can never keep the process alive at exit.
@@ -295,11 +303,13 @@ class Tracker:
         # The last step's check ends with the job.
         # Swap the check out, then close it (quiet=True: no Run Log line, the job end says it).
         finished, self.check = self.check, None
+        # Close the check without a Run Log line.
         check_steps.finish(finished, quiet=True)
         # Wake the watcher so it leaves its loop at once.
         self.stop.set()
         # Wait for it, but never hang the job's end on it.
         if self.thread:
+            # Wait for the thread to finish, at most five seconds.
             self.thread.join(timeout=5)
 
 
@@ -314,6 +324,7 @@ def begin(plan=()):
     end()
     # Create the tracker; its output goes to standard output.
     current = Tracker(plan)
+    # Hand the new tracker to the caller.
     return current
 
 
@@ -335,6 +346,7 @@ def checks_done():
     if current:
         # Swap the check out of the tracker and close it (with its Run Log line, unlike close()).
         finished, current.check = current.check, None
+        # Close the check, with its Run Log line.
         check_steps.finish(finished)
 
 
@@ -342,6 +354,7 @@ def step(*args, **named):
     """Begin a step on the running tracker (see Tracker.step); does nothing when no job is tracked."""
     # Pass every argument through unchanged.
     if current:
+        # Forward the call to the tracker.
         current.step(*args, **named)
 
 
@@ -349,6 +362,7 @@ def inner(value):
     """True when a tracker took it."""
     # Report the step's own 0-to-1 position if a job is tracked.
     if current:
+        # Pass the 0-to-1 value to the tracker.
         current.inner(value)
     # The caller can fall back to another way of reporting when this is False.
     return bool(current)
@@ -358,6 +372,7 @@ def read(count):
     """Count bytes read by the running step (see Tracker.read); does nothing when no job is tracked."""
     # Forward to the tracker.
     if current:
+        # Pass the byte count to the tracker.
         current.read(count)
 
 
@@ -366,6 +381,7 @@ def report(value):
     there is one, so that the two never compete, and directly when there is not."""
     # With a tracker, its monotonic rule and throttle apply.
     if current:
+        # Pass the overall value to the tracker.
         current.overall(value)
     else:
         # No tracker: print the line directly (flush so the app sees it now).
@@ -393,11 +409,15 @@ def staged(folder, prefix):
                     marker = job_control.read_marker(entry.path)
                     # Count it only if it belongs to this very process, never to another job's folder.
                     if marker and marker.get('pid') == os.getpid():
+                        # Add the folder's size to the total.
                         total += size_of(entry.path)
+            # The bytes counted so far.
             return total
+        # The folder cannot be read.
         except OSError:
             # The folder is missing or unreadable: nothing counted.
             return 0
+    # Return the measuring function (a closure over the folder and prefix).
     return measure
 
 

@@ -501,6 +501,7 @@ def hdr_key(raw):
 # hdr10+, dolby vision) and at least one is plain 'pq'. Reason: FFprobe sees only the PQ transfer curve, and that
 # agrees with, rather than contradicts, MediaInfo's more specific HDR10 or Dolby Vision. Two specific kinds differ.
 def hdr_close(a, b):
+    # True when the two names are equal, or both are in the PQ family (PQ, HDR10, HDR10+, Dolby Vision) so a general name does not contradict a specific one.
     return a == b or (a in ('pq', 'hdr10', 'hdr10+', 'dolby vision') and b in ('pq', 'hdr10', 'hdr10+', 'dolby vision')
                       and 'pq' in (a, b))
 
@@ -1470,6 +1471,7 @@ def group_facts(facts, group_of, extra_groups=None):
         # The id is the title made lowercase with runs of other characters turned into '-'; the dict also holds title, level and facts.
         groups.append({'id': re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-'), 'title': name, 'level': lowest,
                        'facts': items})
+    # The list of groups.
     return groups
 
 
@@ -1919,10 +1921,12 @@ def video_badges(facts):
         found.append(badge(depth['value'], 'depth', 'Each colour is stored with more than 8 bits.', depth['sources']))
     # Two separate views (MV-HEVC, Apple spatial video): the 'Spatial video' badge, credited to the fact's sources.
     if by_id.get('video.spatial'):
+        # Add the Spatial video badge.
         found.append(badge('Spatial video', 'spatial', 'The file holds a separate picture for each eye, for spatial viewing.',
                            by_id['video.spatial']['sources']))
     # Both eyes packed into one picture (side by side, top and bottom ...): the '3D' badge.
     elif by_id.get('video.stereo'):
+        # Add the 3D badge.
         found.append(badge('3D', 'spatial', 'The picture holds both eyes side by side, one above the other or interleaved, for 3D viewing.',
                            by_id['video.stereo']['sources']))
     # The list of video badges.
@@ -2076,6 +2080,7 @@ def scan_checks(scan, merged_facts):
                     stated = merged_facts.get(target, {}).get('video.frame_rate_mode')
                     # Stated as constant but measured as variable is worth a notice.
                     if stated and stated.lower().startswith('constant'):
+                        # Add the notice about a variable frame rate.
                         found.append((fid, 'The frame rate is stated as constant but the measured frame spacing varies.',
                                       'worth knowing', about))
                 # Measured duration: compare it with the stated duration.
@@ -2084,21 +2089,26 @@ def scan_checks(scan, merged_facts):
                     stated = number(merged_facts.get('file', {}).get('file.duration.number'))
                     # More than one second apart is reported.
                     if stated is not None and abs(stated - value) > 1:
+                        # Add the notice about the duration difference.
                         found.append((fid, f'The stated duration and the measured duration differ by '
                                            f'{abs(stated - value):.1f} s.', 'worth knowing', about))
                 # The scan found timing gaps or overlaps.
                 elif fid == 'scan.timing_gaps' and value and value > 0:
+                    # Add the notice about timing gaps.
                     found.append((fid, f'Timing gaps or overlaps were found ({text}).', 'worth knowing', about))
                 # A gap over 10 s between keyframes makes seeking slow.
                 elif fid == 'scan.keyframe_spacing_max' and value is not None and value > 10:
+                    # Add the notice about slow seeking.
                     found.append((fid, f'The longest gap between keyframes is {value:.1f} s, so seeking can be slow.',
                                   'info', about))
                 # A true peak at or above 0 dBFS can clip when played.
                 elif fid == 'loudness.true_peak' and value is not None and value >= 0:
+                    # Add the notice about clipping.
                     found.append((fid, f'The true peak is {value:.1f} dBFS, at or above 0, so the sound may clip.',
                                   'worth knowing', about))
                 # Peak bit rate above the stated maximum.
                 elif fid == 'scan.peak_bitrate_over_stated' and value == 1:
+                    # Add the notice about the peak bit rate.
                     found.append((fid, 'The measured peak bit rate is above the stated maximum.', 'worth knowing', about))
     # Zero or more checks for the notices.
     return found
@@ -2119,6 +2129,7 @@ def source_records(states, have):
         given = (states or {}).get(source) if isinstance(states, dict) else None
         # A valid state from the caller, else 'done' when data arrived, else 'notRun'.
         given = given if isinstance(given, dict) else {}
+        # The state from the caller when valid, else 'done' when data arrived, else 'notRun'.
         state = given.get('state') if given.get('state') in STATES else ('done' if have.get(source) else 'notRun')
         # Seconds taken, as a non-negative number or None.
         seconds = number(given.get('seconds'), 0)
@@ -2126,6 +2137,7 @@ def source_records(states, have):
         records.append({'id': source, 'name': SOURCE_NAMES[source], 'version': clean(given.get('version') or '', 80),
                         'state': state, 'seconds': round(seconds, 2) if seconds is not None else None,
                         'message': clean(given.get('message') or '', 400)})
+    # The records in order.
     return records
 
 

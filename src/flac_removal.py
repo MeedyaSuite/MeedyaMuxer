@@ -16,6 +16,7 @@
 # and movie atoms https://developer.apple.com/documentation/quicktime-file-format/movie_atoms
 
 # array: compact typed arrays of numbers (https://docs.python.org/3/library/array.html).
+# array('Q', ...) and array('I', ...) hold the chunk offsets in 64 or 32 bits.
 from array import array
 # job_control provides staging(): a scratch folder that is cleaned up when a job stops or fails.
 import job_control
@@ -117,6 +118,7 @@ def _remove(source, dest, removed_id, lib):
         top=list(m.find_boxes(f,0,f.seek(0,2)))
         # Only ftyp then moov first, followed by mdat or free boxes, is supported (fast-start: index before media).
         if [k for k,*_ in top[:2]] != [b'ftyp',b'moov'] or any(k not in (b'mdat',b'free') for k,*_ in top[2:]):
+            # Refuse a layout this tool does not handle.
             raise ValueError('FLAC removal requires a regular fast-start MP4 with local chunk tables.')
         # Details of the moov box: start offset, total size and header size.
         _,moov_start,moov_size,moov_header=top[1]
@@ -151,6 +153,7 @@ def _remove(source, dest, removed_id, lib):
         runs = list(struct.iter_unpack('>III', stbl[b'stsc'][8:]))
         # The first run must start at chunk 1, and there must be chunks, otherwise the table is unusable.
         if not runs or runs[0][0] != 1 or not offsets:
+            # Refuse an unusable table.
             raise ValueError('FLAC sample table is empty or unsupported.')
         # Expanded table: samples in each individual chunk (one entry per chunk).
         chunks = array('I')
@@ -160,6 +163,7 @@ def _remove(source, dest, removed_id, lib):
             next_chunk = runs[i+1][0] if i+1 < len(runs) else len(offsets)+1
             # Runs must increase, stay inside the chunk table and use sample description 1 (the only one supported).
             if not first < next_chunk <= len(offsets)+1 or description != 1:
+                # Refuse a damaged table.
                 raise ValueError('Invalid FLAC sample-to-chunk mapping.')
             # Add `samples` once for every chunk this run covers.
             chunks.extend(array('I', [samples])*(next_chunk-first))
@@ -191,10 +195,13 @@ def _remove(source, dest, removed_id, lib):
             if b'tref' in tr:
                 # Each tref child is an array of 32-bit track IDs; refuse if any equals the removed track.
                 if any(removed_id in struct.unpack(f'>{len(v)//4}I',v) for _,v in m.atoms(tr[b'tref'])):
+                    # Refuse: removing the track would break the reference.
                     raise ValueError('A retained track references the FLAC track. Removal requires manual review.')
             # Descend mdia -> minf -> stbl, keeping each level's raw payload so it can be re-encoded.
             mdia=tr[b'mdia']
+            # The media information box.
             minf=dict(m.atoms(mdia))[b'minf']
+            # The sample table box.
             stbl=dict(m.atoms(minf))[b'stbl']
             # NOTE: this local name `sizes` shadows the outer sample-size array; here it is the stbl box dictionary.
             sizes = dict(m.atoms(stbl))
@@ -208,6 +215,7 @@ def _remove(source, dest, removed_id, lib):
             values=numbers(table,8,code)
             # Widen 32-bit offsets so the C helper (64-bit only) can process them.
             if code=='I':
+                # Convert the offsets to 64-bit unsigned numbers.
                 values=array('Q',values)
             # C subtracts the shrink of the index and the removed bytes before each offset, in place.
             result=lib.shift_offsets(pointer(values),len(values),pointer(offsets),pointer(ends),pointer(removed),len(offsets),reduction)
@@ -215,6 +223,7 @@ def _remove(source, dest, removed_id, lib):
             require(result==0,f'track {track_id(body)} has chunk offsets that cannot be moved (code {result})')
             # Narrow back to 32 bits. array('I', ...) raises OverflowError if a value no longer fits.
             if code=='I':
+                # Convert the offsets back to 32-bit unsigned numbers.
                 values=array('I',values)
             # Back to big-endian for the file.
             values.byteswap()
@@ -230,6 +239,7 @@ def _remove(source, dest, removed_id, lib):
             if k==b'trak':
                 # Drop the FLAC track entirely.
                 if track_id(v)==removed_id:
+                    # Skip the FLAC track.
                     continue
                 # Shift this retained track's chunk offsets.
                 v=adjust(v)
@@ -255,6 +265,7 @@ def _remove(source, dest, removed_id, lib):
             new_size=media_size-removed[-1]
             # A 16-byte header means a 64-bit size: size field 1, type, then the real size as 8 bytes.
             if media_header==16:
+                # Write the 64-bit header with the new size.
                 out.write(struct.pack('>I4sQ',1,b'mdat',new_size))
             else:
                 # Normal 8-byte header: 4-byte size then the type.

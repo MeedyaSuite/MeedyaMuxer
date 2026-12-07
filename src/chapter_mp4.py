@@ -25,16 +25,23 @@ The old chapter samples are overwritten with zeros, so the old names do not ling
 # Standard-library helpers used: os (fsync, replace), pathlib, secrets (random temp name), shutil (disk space), struct
 # (see https://docs.python.org/3/library/struct.html: pack and unpack binary numbers).
 import os
+# Path builds file paths.
 from pathlib import Path
+# secrets makes a random temporary name.
 import secrets
+# shutil checks free disk space.
 import shutil
+# struct packs and unpacks the binary numbers.
 import struct
 
 # Project modules: chapters (time rounding and language codes), library_metadata (box reading and writing),
 # mp4_edits (track and sample-table readers, fast-start rewrite) and damaged_input (turns parse errors into plain words).
 import chapters
+# library_metadata supplies the box helpers (library.box, library.atoms).
 import library_metadata as library
+# mp4_edits holds the track and sample table readers.
 import mp4_edits
+# damaged_input turns parse errors into plain words.
 from damaged_input import plain_damage
 
 # Time units per second of every chapter track's own clock (the 'mdhd' timescale); FFmpeg uses 90,000 as well.
