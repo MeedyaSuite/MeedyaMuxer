@@ -223,13 +223,13 @@ class CollisionTests(unittest.TestCase):
 # NoteAndExportTests protects the places where rounding is reported to the user or applied on export: the list of
 # losses shown before saving, the time parser's error text, and the OGM and plain-text exports.
 class NoteAndExportTests(unittest.TestCase):
-    # Scenario: losses_for(doc, output) returns (warnings, notes); for MP3 it must add exactly one rounding note, for
+    # Scenario: losses_for(doc, output) returns (phrases, notes); for MP3 it must add exactly one rounding note, for
     # MKV nothing, and for MP4 one note that does not count the first chapter (moved to 0 by its own note). Failure means
     # the user is not told about rounding, or is told twice.
     def test_losses_for_adds_one_rounding_line_for_mp3_and_none_for_mkv(self):
         # Three chapters; the second and third are not whole thousandths.
         doc = document(1_000_000, 2_000_500_000, 3_000_400_000)
-        # Second element of the result: the plain notes, filtered below to rounding lines.
+        # Second element of the result (notes: Run Log lines), filtered below to rounding lines.
         notes = chapters.losses_for(doc, 'mp3')[1]
         self.assertEqual([n for n in notes if 'rounded to the nearest' in n],
                          ['2 chapter times are rounded to the nearest thousandth of a second, which is what MP3 files '

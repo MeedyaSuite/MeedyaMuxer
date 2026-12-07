@@ -1,6 +1,8 @@
 # Chapter pictures through remuxes, the formats that cannot hold them, and the automatic first-frame setting (CP4, D-125, D-126).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Generated clips and pictures only; real FFmpeg and MKVToolNix; Apple's reader (read only) where swiftc exists."""
+# hashlib.sha256 fingerprints picture bytes so pictures can be compared; json decodes FFprobe output; subprocess runs
+# FFmpeg; tempfile makes scratch folders.
 import hashlib
 import json
 from pathlib import Path
@@ -9,8 +11,11 @@ import sys
 import tempfile
 import unittest
 
+# src/ holds the product modules under test; tests/ holds the shared fixture helpers.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Product modules: Apple's chapter reader (read only), file jobs, MP4 writer, picture store, document model, saver,
+# library index reader, MP4 edit helpers and the remux worker. fx and media are the clip builders.
 import chapter_apple
 import chapter_files
 import chapter_fixtures as fx
@@ -23,19 +28,30 @@ import media_fixtures as media
 import mp4_edits
 import remux_helper as worker
 
+# Three chapters as (start ms, end ms, title) rows for the flat MP4 builder: Intro, Main and End.
 THREE = [(0, 1000, 'Intro'), (1000, 2000, 'Main'), (2000, 4000, 'End')]
 
 
+# Helper: make a one-frame 320x180 JPEG of a solid colour with FFmpeg's lavfi (generated input) and return its bytes.
+# FFmpeg errors raise (check=True).
 def make_jpeg(folder, filename, colour):
+    # Where FFmpeg writes the picture.
     path = Path(folder) / filename
+    # -frames:v 1 writes one frame; -q:v 3 sets good JPEG quality; -nostdin stops FFmpeg waiting on input.
     subprocess.run([media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'color=c={colour}:s=320x180',
                     '-frames:v', '1', '-q:v', '3', str(path)], check=True)
+    # The raw JPEG bytes, which tests compare with what is read back from files.
     return path.read_bytes()
 
 
 @unittest.skipUnless(media.FFMPEG and fx.HAVE_MKV, 'FFmpeg and MKVToolNix are needed')
+# ThroughRemuxes protects chapter pictures (a small picture per chapter, kept in a picture track in MP4 and MOV) when a
+# file is remuxed: they must be carried to MP4 and MOV, left out of MKV with each loss listed, never mistaken for cover
+# art (D-125), and edited chapters must reach the output. Skipped without FFmpeg and MKVToolNix.
 class ThroughRemuxes(unittest.TestCase):
     @classmethod
+    # Once per class: scratch folder removed at the end, a per-test counter, one 6-second base clip, and three solid-colour
+    # JPEGs (red, green, blue) used as the chapter pictures.
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
@@ -45,30 +61,41 @@ class ThroughRemuxes(unittest.TestCase):
         cls.jpegs = [make_jpeg(cls.root, f'p{i}.jpg', colour) for i, colour in enumerate(('red', 'green', 'blue'))]
 
     def setUp(self):
+        # Per test: a fresh numbered sub-folder and a Saver (the app's save path) working in it.
         ThroughRemuxes.number += 1
         self.folder = self.root / f'case{self.number}'
         self.folder.mkdir()
         self.saver = saving.Saver(self.folder)
 
+    # Helper: build a flat MP4 with the three chapters and, when give is true, attach one JPEG per chapter by saving through
+    # the Saver. Returns the path.
     def source(self, filename='src.mp4', give=True):
+        # The chapter file before pictures are added.
         path = fx.flat_mp4(self.folder, filename, THREE, source=self.base)
         if give:
+            # Change function for the saver: store each chapter's picture in the picture folder and point the chapter at it.
             def change(document):
                 for position, chapter in enumerate(document['editions'][0]['chapters']):
                     chapter['picture'] = pictures.store(self.saver.pictures, self.jpegs[position], 'file')
             self.saver.save(path, change)
         return path
 
+    # Helper: the list of picture bytes stored in the file's chapter picture track, in chapter order ([] if none).
     def held(self, path):
         with open(path, 'rb') as file:
+            # Locate the movie box in the MP4 so the picture reader knows where to look.
             _, _, movie = library.mp4_movie_index(file)
             return chapter_files.mp4_chapter_pictures(file, movie)
 
+    # Helper: remux `source` to out<extension> with the worker, ignoring progress messages (the lambda accepts and drops
+    # any arguments); extra keyword arguments go to worker.remux. Returns the output path. NOTE: no test here uses it.
     def remux(self, source, extension, **keywords):
         out = self.folder / f'out{extension}'
         worker.remux(source, out, lambda *a, **k: None, **keywords)
         return out
 
+    # Scenario: remux a file whose chapters have pictures to MP4 and MOV. The pictures and titles must survive, and where
+    # Apple's reader exists the pictures must match by SHA-256. Failure means chapter pictures are lost or the remux is refused.
     def test_a_remux_of_a_file_with_chapter_pictures_works_and_carries_them_to_mp4_and_mov(self):
         # Before D-125 this stopped with "Track 3 changed its disposition" (issue 6: the picture track was taken for a
         # cover picture); the pictures were never lost silently.
@@ -76,36 +103,53 @@ class ThroughRemuxes(unittest.TestCase):
         self.assertEqual(self.held(source), self.jpegs)
         for extension in ('.mp4', '.mov'):
             with self.subTest(extension=extension):
+                # Output path for this container.
                 out = self.folder / f'carried{extension}'
                 worker.remux(source, out, lambda *a, **k: None)
                 self.assertEqual(self.held(out), self.jpegs)
+                # Titles read back through the app's reader must be unchanged.
                 titles = [c['names'][0]['name'] for c in self.saver.read(out)[0]['editions'][0]['chapters']]
                 self.assertEqual(titles, ['Intro', 'Main', 'End'])
+                # Apple's reader needs swiftc and macOS; skip that extra check where it is missing.
                 if chapter_apple.available():
                     art = chapter_apple.artwork(out)
                     self.assertEqual([digest for _, (digest, _) in art[next(iter(art))]],
                                      [hashlib.sha256(j).hexdigest() for j in self.jpegs])
 
+    # Scenario: remux to MKV. MKV cannot hold chapter pictures, so the output must have only video and sound streams (no
+    # picture track turned into cover art), and the loss prediction must list one phrase per picture, none for MP4. Failure
+    # means pictures are dropped silently, turned into cover art, or the user is not warned.
     def test_a_remux_to_mkv_leaves_the_pictures_out_and_the_prediction_lists_each_one(self):
         source = self.source()
+        # Remux to Matroska.
         out = self.folder / 'out.mkv'
         worker.remux(source, out, lambda *a, **k: None)
+        # Ask FFprobe for the output's streams as JSON.
         probe = json.loads(subprocess.run([fx.TOOLS['ffprobe'], '-v', 'error', '-show_streams', '-of', 'json', str(out)],
                                           capture_output=True, text=True).stdout)
         self.assertEqual([s['codec_type'] for s in probe['streams']], ['video', 'audio'])   # no cover art made of them
+        # The loss phrases the user would be shown, one per picture.
         phrases = worker.chapter_picture_losses(source)
         self.assertEqual(len(phrases), 3)
         self.assertTrue(all(p.startswith('chapter picture: the picture of chapter') for p in phrases))
+        # The prediction used before the remux: its picture lines must equal those phrases.
         predicted = worker.predicted_inventory_loss(source, {'MKV': []})
         self.assertEqual([p for p in predicted.get('MKV', []) if p.startswith('chapter picture:')], phrases)
+        # MP4 holds the pictures, so nothing is predicted lost.
         self.assertEqual(worker.predicted_inventory_loss(source, {'MP4': []}).get('MP4', []), [])
 
+    # Scenario: a file with chapter pictures before a real cover picture (attached_pic). The picture track must be found by
+    # its chapter reference (not by being last), cover art must survive in MP4, MOV and MKV, and chapter pictures must stay in
+    # MP4 and MOV. Failure means cover art and chapter pictures are confused (review problem 5).
     def test_a_file_with_chapter_pictures_and_cover_art_remuxes_to_mp4_mov_and_mkv(self):
         """The picture track is found by its chapter reference, not by being the last stream (review problem 5)."""
+        # A yellow 300x300 image to serve as cover art.
         art = self.folder / 'cover.jpg'
         media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=yellow:s=300x300',
                   '-frames:v', '1', art)
+        # A chaptered file without pictures.
         plain = self.source('plain.mp4', give=False)
+        # Combined file: video, sound, the cover art as an attached picture, and the chapters copied from the plain file.
         source = self.folder / 'covered.mp4'
         media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', plain, '-i', art, '-map', '0:v', '-map', '0:a',
                   '-map', '1', '-c', 'copy', '-disposition:v:1', 'attached_pic', '-map_chapters', '0', source)
@@ -113,18 +157,27 @@ class ThroughRemuxes(unittest.TestCase):
         def change(document):
             for position, chapter in enumerate(document['editions'][0]['chapters']):
                 chapter['picture'] = pictures.store(self.saver.pictures, self.jpegs[position], 'file')
+        # Give the chapters their pictures (the picture track is added after the cover art).
         self.saver.save(source, change)
+        # Stream list straight from FFprobe, including the picture track.
         raw = json.loads(subprocess.run([fx.TOOLS['ffprobe'], '-v', 'error', '-show_streams', '-of', 'json', str(source)],
                                         capture_output=True, text=True).stdout)['streams']
+        # Indexes of streams flagged as chapter picture tracks (timed_thumbnails).
         marked = [s['index'] for s in raw if s['disposition'].get('timed_thumbnails')]
+        # The fixture only proves anything if the picture track is not already the last stream.
         self.assertTrue(marked and marked[0] != len(raw) - 1, 'the fixture must hold the picture track before the cover')
+        # The worker's own stream list, which must hide the picture track.
         listed = worker.probe(source)['streams']
+        # Video, sound, the data stream and the cover art as a second video stream.
         self.assertEqual([s['codec_type'] for s in listed], ['video', 'audio', 'data', 'video'])
+        # The last stream is the cover art, not a chapter picture track.
         self.assertTrue(listed[-1]['disposition'].get('attached_pic') and not listed[-1]['disposition'].get('timed_thumbnails'))
         for extension in ('.mp4', '.mov', '.mkv'):
             with self.subTest(extension=extension):
+                # Output path for this container.
                 out = self.folder / f'covered-out{extension}'
                 worker.remux(source, out, lambda *a, **k: None)
+                # (type, is cover art) of each output stream that is not a chapter picture track.
                 kinds = [(s['codec_type'], bool(s['disposition'].get('attached_pic'))) for s in json.loads(subprocess.run(
                     [fx.TOOLS['ffprobe'], '-v', 'error', '-show_streams', '-of', 'json', str(out)],
                     capture_output=True, text=True).stdout)['streams']
@@ -134,19 +187,29 @@ class ThroughRemuxes(unittest.TestCase):
                     self.assertEqual(self.held(out), self.jpegs)
         self.assertEqual(len(worker.chapter_picture_losses(source)), 3)   # MKV: each picture is listed as a loss
 
+    # Scenario: probe a file with chapter pictures and one without. Both must list video, sound and data only, so a picture
+    # track never appears as a stream the user must choose. Failure means the picture track shows up as an extra stream.
     def test_the_probe_no_longer_lists_the_picture_track_as_a_stream(self):
         source = self.source()
+        # Streams of the file that has chapter pictures.
         streams = worker.probe(source)['streams']
         self.assertEqual([s['codec_type'] for s in streams], ['video', 'audio', 'data'])
+        # A chaptered file without pictures, for comparison.
         plain = self.source('plain.mp4', give=False)
         self.assertEqual([s['codec_type'] for s in worker.probe(plain)['streams']], ['video', 'audio', 'data'])
 
+    # Scenario: read the chapters of a pictured file, rename one, and remux to MP4 with edited_chapters. Pictures and the new
+    # title must be in the output; a check for MKV must list one loss per picture. Failure means edits or pictures are lost
+    # between the editor and the remux.
     def test_edited_chapters_with_pictures_reach_the_remux_output(self):
         source = self.source()
         document, _ = self.saver.read(source)
+        # Tell the remux where the picture files live.
         document['pictureFolder'] = str(self.saver.pictures)
+        # Rename the middle chapter.
         document['editions'][0]['chapters'][1]['names'][0]['name'] = 'Edited'
         out = self.folder / 'edited.mp4'
+        # Remux, handing over the edited chapters.
         worker.remux(source, out, lambda *a, **k: None, edited_chapters=document)
         self.assertEqual(self.held(out), self.jpegs)
         titles = [c['names'][0]['name'] for c in self.saver.read(out)[0]['editions'][0]['chapters']]
@@ -159,8 +222,12 @@ class ThroughRemuxes(unittest.TestCase):
 
 
 @unittest.skipUnless(media.FFMPEG and fx.HAVE_MKV, 'FFmpeg and MKVToolNix are needed')
+# AutomaticPictures protects the automatic first-frame setting (D-126): with it off nothing is added, with it on every
+# chapter without a picture gets the video frame at its start, a mixed list is allowed and explained, and HDR video or
+# sound-only files get none. Skipped without FFmpeg and MKVToolNix.
 class AutomaticPictures(unittest.TestCase):
     @classmethod
+    # Once per class: scratch folder removed at the end, a per-test counter, and one 6-second base clip.
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
@@ -169,80 +236,130 @@ class AutomaticPictures(unittest.TestCase):
         cls.base = fx.clip(cls.root, 'base.mp4', seconds=6)
 
     def setUp(self):
+        # Per test: a fresh numbered sub-folder and a Saver working in it.
         AutomaticPictures.number += 1
         self.folder = self.root / f'case{self.number}'
         self.folder.mkdir()
         self.saver = saving.Saver(self.folder)
 
+    # Helper: picture bytes held in the file's chapter picture track ([] if none), as in the class above.
     def held(self, path):
         with open(path, 'rb') as file:
+            # library_movie is defined at the end of this file and just calls the library index reader.
             _, _, movie = library_movie(file)
             return chapter_files.mp4_chapter_pictures(file, movie)
 
+    # Scenario: save an MP4 with the setting off (no pictures expected), then another with it on. Every chapter must get a
+    # JPEG (bytes start with FF D8 FF) and record origin 'kept'. Failure means the setting is ignored or pictures are not made.
     def test_the_setting_off_adds_nothing_and_on_gives_every_chapter_the_frame_at_its_start(self):
+        # Setting off: rename one chapter to force a real save, and check no pictures appear.
         off = fx.flat_mp4(self.folder, 'off.mp4', THREE, source=self.base)
         self.saver.save(off, lambda d: d['editions'][0]['chapters'][0]['names'].__setitem__(0, {'name': 'A', 'language': 'en'}))
         self.assertEqual(self.held(off), [])
+        # Setting on: save with no edits and automaticPictures=True.
         on = fx.flat_mp4(self.folder, 'on.mp4', THREE, source=self.base)
         self.saver.save(on, lambda d: None, automaticPictures=True)
+        # The pictures the save made.
         pictured = self.held(on)
         self.assertEqual(len(pictured), 3)
+        # Every picture is a real JPEG (starts with the JPEG marker bytes FF D8 FF).
         self.assertTrue(all(data[:3] == b'\xff\xd8\xff' for data in pictured))
+        # NOTE: weak assertion, the comparison is `>= 1` against True so it only fails if there were no pictures at all; it does not prove the pictures differ.
         self.assertEqual(len({hashlib.sha256(data).hexdigest() for data in pictured}) >= 1, True)
         document = self.saver.read(on)[0]
+        # Each stored picture is marked as kept, i.e. now part of the file.
         self.assertEqual([c['picture']['origin'] for c in document['editions'][0]['chapters']], ['kept'] * 3)
 
+    # Scenario: only one of three chapters has a picture. With the setting off the check reports 'mixed-pictures'; with it on
+    # that problem goes away and a note says 2 pictures will be added; saving then gives all three chapters a picture. Failure
+    # means users are blocked or misinformed about a mixed list.
     def test_with_the_setting_on_a_mixed_list_is_not_an_error_and_the_check_says_what_is_added(self):
+        # A three-chapter MP4 with no pictures.
         path = fx.flat_mp4(self.folder, 'mixed.mp4', THREE, source=self.base)
+        # The chapters as the editor would load them (info is not used).
         document, info = self.saver.read(path)
+        # Give only the first chapter a picture.
         document['editions'][0]['chapters'][0]['picture'] = pictures.store(
             self.saver.pictures, make_jpeg(self.folder, 'one.jpg', 'red'), 'file')
+        # Check with automatic pictures off; json.loads(json.dumps(...)) makes an independent deep copy of the document.
         plain = chapter_files.check_job({'source': str(path), 'document': json.loads(json.dumps(document)), 'output': 'mp4',
                                          'pictureFolder': str(self.saver.pictures)}, fx.TOOLS)
+        # The mixed list is reported.
         self.assertIn('mixed-pictures', [p['code'] for p in plain['problems']])
+        # The same check with automatic pictures on.
         automatic = chapter_files.check_job({'source': str(path), 'document': json.loads(json.dumps(document)),
                                              'output': 'mp4', 'pictureFolder': str(self.saver.pictures),
                                              'automaticPictures': True}, fx.TOOLS)
+        # No longer a problem.
         self.assertNotIn('mixed-pictures', [p['code'] for p in automatic['problems']])
+        # The check says what will be added: the two chapters without a picture.
         self.assertTrue(any('2 chapter picture(s) will be added' in note for note in automatic['notes']))
+        # Save with the setting on, re-attaching the first chapter's picture, so the other two are filled in.
         self.saver.save(path, lambda d: d['editions'][0]['chapters'][0].__setitem__(
             'picture', document['editions'][0]['chapters'][0]['picture']), automaticPictures=True)
+        # All three chapters now have pictures.
         self.assertEqual(len(self.held(path)), 3)
 
+    # Scenario: HDR video (BT.2020 / PQ colour tags) with the setting on. Without the zscale filter FFmpeg cannot make correct
+    # SDR pictures, so the check must say none are added, report 'automatic-pictures-hdr' as a non-blocking problem, and the
+    # save must still work without pictures. Skipped where zscale exists. Failure means the check promises pictures the save
+    # cannot make (review problem 7).
     def test_hdr_video_with_the_automatic_setting_on_is_predicted_and_saved_without_the_pictures(self):
         """The check must not promise pictures the save cannot make (review problem 7)."""
+        # NOTE: this variable is never used; the HDR clip is written to h.mp4 below.
         hdr = self.folder / 'hdr.mp4'
+        # Make a grey 6-second H.264 clip and rewrite its colour tags (primaries 9 = BT.2020, transfer 16 = PQ, matrix 9) so it
+        # looks like HDR without needing a real HDR encode.
         media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=320x180:r=25:d=6',
                   '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-bsf:v',
                   'h264_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9', self.folder / 'h.mp4')
+        # Three-chapter MP4 built from that clip.
         path = fx.flat_mp4(self.folder, 'hdr-flat.mp4', THREE, source=self.folder / 'h.mp4')
+        # Starting point: no pictures yet.
         pictured = self.held(path)
         self.assertEqual(pictured, [])
+        # The chapters as the editor would load them.
         document, info = self.saver.read(path)
+        # The check job the editor would send, with the setting on.
         job = {'source': str(path), 'document': json.loads(json.dumps(document)), 'output': 'mp4',
                'pictureFolder': str(self.saver.pictures), 'automaticPictures': True}
+        # This test only means something when zscale (HDR tone mapping) is missing; otherwise skip.
         if pictures.tonemapping_available(fx.TOOLS):
             self.skipTest('this FFmpeg has zscale, so HDR pictures can be made (not tested here)')
+        # Run the check.
         result = chapter_files.check_job(job, fx.TOOLS)
+        # No promise of added pictures.
         self.assertFalse(any('will be added' in note for note in result['notes']))
+        # A note says HDR means none are added.
         self.assertTrue(any('HDR' in note and 'none are added' in note for note in result['notes']))
+        # The problem is listed...
         self.assertIn('automatic-pictures-hdr', [p['code'] for p in result['problems']])
+        # ...but is not an error, so saving is still allowed.
         self.assertFalse(result['hasErrors'])
+        # A change function that renames chapter 2, forcing a real save.
         renamed = lambda d: d['editions'][0]['chapters'][1]['names'].__setitem__(0, {'name': 'Renamed', 'language': 'en'})
+        # Save with the setting on; it must succeed and add nothing.
         self.saver.save(path, renamed, automaticPictures=True)   # saves, without pictures and without failing
         self.assertEqual(self.held(path), [])
+        # The rename was saved.
         titles = [c['names'][0]['name'] for c in self.saver.read(path)[0]['editions'][0]['chapters']]
         self.assertEqual(titles, ['Intro', 'Renamed', 'End'])
 
+    # Scenario: save with the setting on to a file named sound.m4a and expect no pictures, because there is no video frame to
+    # take. NOTE: the file is built from the same base clip as the other tests, so it may still contain video; unverified.
     def test_a_sound_only_file_gets_no_automatic_pictures(self):
+        # Three-chapter file named sound.m4a.
         path = fx.flat_mp4(self.folder, 'sound.m4a', THREE, source=self.base)
+        # Save with no edits and the setting on.
         self.saver.save(path, lambda d: None, automaticPictures=True)
         self.assertEqual(self.held(path), [])
 
 
+# Helper used by AutomaticPictures.held: finds the movie box of an open MP4 (same as library.mp4_movie_index).
 def library_movie(file):
     return library.mp4_movie_index(file)
 
 
+# Lets the file be run directly with python3 as well as through unittest discovery.
 if __name__ == '__main__':
     unittest.main()
