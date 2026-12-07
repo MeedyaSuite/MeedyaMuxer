@@ -180,6 +180,11 @@ def _run(arguments, limit=None, cap=None):
                                  f'{(cap or 0) // (1024 * 1024)} MB.')
             # Wait 20 ms between checks: short enough to react quickly, long enough not to use a whole processor core.
             time.sleep(0.02)
+        # The program may have ended between two checks with more than the cap written; the loop above would not have seen it (#440), so test once more.
+        if cap and os.fstat(out.fileno()).st_size > cap:
+            # Same message as the in-loop case, so the person gets the clear "too large" wording instead of a parse error.
+            raise ValueError(f'{name} did not finish within {int(limit or 0)} s or printed more than '
+                             f'{(cap or 0) // (1024 * 1024)} MB.')
         # Go back to the start of the stdout file to read what the program wrote.
         out.seek(0)
         # Read at most cap+1 bytes (one extra byte is enough to see an oversize output); -1 means read everything when there is no cap.
