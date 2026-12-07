@@ -3954,715 +3954,1346 @@ def embedded_cover(cover):
         raise ValueError(str(refused)) from None
 
 
+# chosen_poster(path): turn a poster file the person picked into (extension, bytes, [plain lines]) ready to be stored.
 # A poster the person chose: JPEG and PNG are kept as they are (a sidecar file is copied, never decoded); the other accepted
 # formats (WebP, AVIF, HEIC, JPEG XL, SVG) are converted once to a JPEG, since the sidecar names are poster.jpg and poster.png.
+# Input: a path (str or Path, "~" allowed). Output: a tuple of the file extension to use, the picture bytes and a list of plain
+# sentences describing anything the preparation changed. Errors: ValueError with a plain sentence when image_rules refuses the file.
+# Side effects: reads the file (and for converted formats image_rules may run a converter); nothing is written.
 def chosen_poster(path):
     """(extension, bytes, [plain lines]) for a poster file, or ValueError with a plain sentence."""
+    # Imported here, only when needed, so loading this module does not load the picture rules.
     import image_rules
+    # Path(...).expanduser() turns a leading "~" into the home folder and accepts str or Path alike.
     path = Path(path).expanduser()
+    # A refusal from image_rules is converted to ValueError below, so the caller sees one error type.
     try:
+        # sniff() looks at the file's first bytes, not its name, to find the real picture format ('jpeg', 'png', 'webp' ...).
         kind = image_rules.sniff(path)
+        # check_file() applies the size and sanity limits for that kind and raises PictureRefused when they are broken.
         image_rules.check_file(path, kind)
+        # JPEG and PNG are already what the sidecar names need, so the original bytes are kept untouched (no re-encoding loss).
         if kind in ('jpeg', 'png'):
+            # Conditional expression picks the extension; the third value, [], means "nothing was changed to say".
             return ('.jpg' if kind == 'jpeg' else '.png'), path.read_bytes(), []
+        # Any other accepted format is converted once; 'cover' is the picture role whose rules (size, format) apply.
         done = image_rules.prepare(path, 'cover')
+    # A refused picture carries a plain sentence meant for the person.
     except image_rules.PictureRefused as refused:
+        # "from None" drops the chained traceback so only the plain sentence is shown.
         raise ValueError(str(refused)) from None
+    # Converted pictures are always JPEG, so the sidecar is poster.jpg; details lists what the conversion did.
     return '.jpg', done['data'], done['details']
 
 
+# catalog_artwork(url): download one catalog picture and return (extension, bytes).
 # Download a supported image with bounds checks before packaging it.
+# Only TMDB (image.tmdb.org) and Apple (*.mzstatic.com) image servers over HTTPS are accepted, with no embedded credentials, and
+# the final address after any redirect must pass the same test. The download is capped at 16 MiB and the content must really be
+# a JPEG or PNG (checked by its first bytes, not by the URL). Errors: ValueError with a plain sentence; urllib errors for network
+# failure (20 second time-out). Side effect: network access. TMDB images: https://developer.themoviedb.org/docs/image-basics
 def catalog_artwork(url):
     # Allow artwork requests only to recognized HTTPS hosts and reject embedded credentials.
+    # allowed(value): True when the address is https on the default port, has no user name or password, and its host is one of the catalog image servers.
     def allowed(value):
+        # urlsplit() cuts the address into scheme, host, port, user name and so on without fetching anything.
         address = urllib.parse.urlsplit(value)
+        # Scheme must be https; the port must be absent or 443 so nothing is sent to an unusual service on a known host.
         return (address.scheme == 'https' and address.port in (None, 443)
+                # A user name or password in the address is refused (a classic way to disguise the real host).
                 and not address.username and not address.password and
+                # The TMDB image host exactly, or any Apple artwork host ending in .mzstatic.com ((x or '') guards a missing host).
                 (address.hostname == 'image.tmdb.org' or
                  (address.hostname or '').endswith('.mzstatic.com')))
+    # Check the address before any network traffic happens.
     if not allowed(url):
+        # Plain sentence for the person; nothing was downloaded.
         raise ValueError('The artwork URL is outside the supported catalog image servers.')
+    # Largest download accepted: 16 MiB (16 * 1024 * 1024 bytes), so a hostile server cannot fill memory.
     limit = 16 * 1024 * 1024
     # The address passed allowed() above: https, port 443, no credentials, a known image host.
     with urllib.request.urlopen(url, timeout=20) as response:  # noqa: S310  # nosec B310
+        # geturl() is the address finally reached; a redirect to another host is refused with the same rule.
         if not allowed(response.geturl()):
+            # Plain sentence: the server tried to send the download somewhere else.
             raise ValueError('The artwork was redirected outside the supported image servers.')
+        # Read one byte more than the limit so "too large" can be told apart from "exactly at the limit".
         image = response.read(limit + 1)
+    # More than the limit means the picture was cut off and is refused.
     if len(image) > limit:
+        # Plain sentence for the person.
         raise ValueError('The catalog artwork is too large.')
+    # A JPEG always starts with the bytes FF D8 FF (start-of-image marker).
     if image.startswith(b'\xff\xd8\xff'):
+        # Extension and bytes for the sidecar poster.jpg.
         return '.jpg', image
+    # A PNG always starts with its 8-byte signature 89 'PNG' CR LF 1A LF.
     if image.startswith(b'\x89PNG\r\n\x1a\n'):
+        # Extension and bytes for the sidecar poster.png.
         return '.png', image
+    # Anything else (HTML error page, WebP ...) is refused even if the URL ended in .jpg.
     raise ValueError('The catalog did not return JPEG or PNG artwork.')
 
 
-# Exchange the configured TheTVDB credential for a session token.
+# tvdb_login(api_key, pin): exchange the configured TheTVDB credential for a session token.
+# api_key is the project key; pin is the subscriber PIN (may be empty). Returns the bearer token string used by tvdb_series and
+# tvdb_episodes. Errors: urllib errors for a failed request, KeyError/TypeError if the reply has no token. Side effect: network access.
+# TheTVDB v4 API: https://thetvdb.github.io/v4-api/
 def tvdb_login(api_key, pin):
+    # The login body always carries the key.
     payload = {'apikey': api_key}
+    # The PIN is only sent when one is configured, since a project key without a subscriber PIN is valid.
     if pin:
+        # Add it to the body.
         payload['pin'] = pin
+    # Passing payload makes catalog_json a POST; the token sits at data.token in the reply.
     return catalog_json(TVDB_API, '/login', payload=payload)['data']['token']
 
 
-# Find series candidates using TheTVDB’s search interface.
+# tvdb_series(token, phrase): find series candidates using TheTVDB's search interface (at most 15).
+# Returns a list of the search result dicts that have a numeric tvdb_id and a name; others are dropped so later steps can trust them.
+# Side effect: network access. Errors: urllib errors for a failed request.
 def tvdb_series(token, phrase):
+    # Search by the typed phrase, restricted to series; the token goes in the Authorization header inside catalog_json.
     results = catalog_json(TVDB_API, '/search', {'query': phrase, 'type': 'series', 'limit': 15},
                            token=token)['data']
+    # List comprehension keeping only complete entries; isdigit() guards against a non-numeric id that would later be put in a URL.
     return [series for series in results if str(series.get('tvdb_id', '')).isdigit() and series.get('name')]
 
 
-# Read the requested season and episode entries from TheTVDB.
+# tvdb_episodes(token, series_id, season, episode): read the requested season and episode entries from TheTVDB.
+# Returns the list of episode dicts whose season and episode numbers match exactly and which have a name and an id (normally one).
+# Errors: ValueError when series_id is not all digits (it is put into the URL, so anything else is refused); urllib errors.
+# Side effect: network access.
 def tvdb_episodes(token, series_id, season, episode):
+    # Only digits may be placed in the URL path, which blocks path tricks such as "../".
     if not str(series_id).isdigit():
+        # Plain sentence for the person.
         raise ValueError('Unexpected TheTVDB series ID.')
+    # Ask for one page of the official (aired) order for this season and episode number.
     params = {'page': 0, 'season': season, 'episodeNumber': episode}
+    # The reply is {'data': {'episodes': [...]}}; the route uses the "official" season ordering.
     results = catalog_json(TVDB_API, f'/series/{series_id}/episodes/official', params, token=token)['data']
+    # Filter again locally because the server may return neighbours; require exact season and episode plus a name and id.
     return [entry for entry in results['episodes'] if entry.get('seasonNumber') == season
             and entry.get('number') == episode and entry.get('name') and entry.get('id')]
 
 
-# Serialize the movie or episode record as a library NFO document.
+# nfo(record): serialize the movie or episode record as a library NFO document (the XML sidecar read by Kodi, Jellyfin and Emby).
+# record is the metadata dict (keys such as type, title, date, plot, ids, genres, cast). Returns UTF-8 bytes with an XML
+# declaration. Pure function; the root element is <episodedetails> for an episode and <movie> otherwise.
 def nfo(record):
+    # Episodes use the episodedetails root; everything else is written as a movie.
     root = ET.Element('episodedetails' if record['type'] == 'episode' else 'movie')
+    # Simple one-value elements, mapped from the record's keys to the NFO element names.
     fields = {'title': record['title'], 'premiered': record.get('date'),
+              # The year is the first four characters of the date text (an empty string when there is no date).
               'year': record.get('date', '')[:4], 'plot': record.get('plot'),
               'director': record.get('director'), 'studio': record.get('studio'),
+              # NFO calls the age certification "mpaa" whatever the rating system.
               'mpaa': record.get('certification'), 'showtitle': record.get('show'),
               'season': record.get('season'), 'episode': record.get('episode')}
+    # Write each field in order.
     for key, value in fields.items():
+        # Empty or missing values are left out entirely rather than written as empty elements.
         if value not in (None, ''):
+            # SubElement appends a child to root; ElementTree escapes the text (&, <) so the XML stays valid.
             ET.SubElement(root, key).text = str(value)
+    # Provider ids, e.g. {'tmdb': '603', 'imdb': 'tt0133093'}; an absent key means none are known.
     ids = record.get('ids', {})
+    # The first known provider in this priority order is marked as the default id (next() with a None fallback when none exist).
     preferred = next((p for p in ('tmdb', 'imdb', 'tvdb') if ids.get(p)), None)
+    # One <uniqueid> element per known provider.
     for provider in ('tmdb', 'imdb', 'tvdb'):
+        # Skip providers with no id.
         if ids.get(provider):
+            # default="true" on exactly one id tells the media server which id to trust first; lower-case because XML wants true/false.
             ET.SubElement(root, 'uniqueid', type=provider, default=str(provider == preferred).lower()).text = str(ids[provider])
+    # One <genre> element per genre.
     for genre in record.get('genres', []):
+        # Plain text child.
         ET.SubElement(root, 'genre').text = genre
+    # Cast members are written as <actor><name>...</name></actor>.
     for name in record.get('cast', []):
+        # Nested SubElement: the inner call creates <actor>, the outer adds <name> inside it.
         ET.SubElement(ET.SubElement(root, 'actor'), 'name').text = name
+    # NFO files list writers under <credits>, one element each.
     for writer in record.get('screenwriters', []):
+        # Plain text child.
         ET.SubElement(root, 'credits').text = writer
+    # ET.indent (Python 3.9+) adds line breaks and indentation so the file is readable by people.
     ET.indent(root)
+    # xml_declaration=True writes the <?xml ...?> line; encoding 'utf-8' makes tostring return bytes.
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 
-# Collect supported artwork files associated with the source media.
+# local_artwork(source): collect supported artwork files that sit next to the source media (poster, fanart, landscape, clearlogo).
+# Returns {sidecar name: bytes} such as {'poster.jpg': b'...', 'fanart.png': b'...'}. Only .jpg and .png are taken, and a
+# symbolic link is never followed. A generic name such as "poster.jpg" is only trusted when the folder holds a single movie file,
+# because with several movies it could belong to any of them. Side effect: reads the files from disk.
 def local_artwork(source):
+    # Everything in the same folder as the media file (a list so it can be scanned more than once).
     siblings = list(source.parent.iterdir())
+    # True when exactly one video file lives in the folder; sum() adds up the True values of the generator.
     only_movie = sum(p.suffix.lower() in ('.mp4', '.mkv', '.m4v', '.mov')
                      for p in siblings if p.is_file()) == 1
+    # Artwork role -> the name endings (after the media file's stem) that Plex, Kodi and Jellyfin recognise.
     groups = {'poster': ('',), 'fanart': ('-fanart', '-backdrop'),
               'landscape': ('-landscape',), 'clearlogo': ('-clearlogo', '-logo')}
+    # Result is keyed by role plus extension, e.g. 'poster.jpg'.
     result = {}
+    # Look for each role in turn.
     for role, suffixes in groups.items():
+        # Names tied to this media file, e.g. "Film-fanart".
         names = [source.stem + suffix for suffix in suffixes]
+        # With a single movie in the folder the plain role name ("poster", "fanart") is safe to use as well.
         if only_movie:
+            # += with a one-item list appends the plain name last, so file-specific names win.
             names += [role]
+        # Try the candidate names in priority order.
         for name in names:
+            # Pair each possible file with its extension, JPEG before PNG.
             candidates = [(source.parent / (name + ext), ext) for ext in ('.jpg', '.png')]
+            # First existing regular file wins; symlinks are refused so a link cannot make the app read an unrelated file.
             match = next(((p, ext) for p, ext in candidates if p.is_file() and not p.is_symlink()), None)
+            # Something was found for this name.
             if match:
+                # Unpack the matching path and its extension.
                 path, ext = match
+                # Keep the original bytes under the role name, e.g. 'poster.jpg'.
                 result[role + ext] = path.read_bytes()
+                # One picture per role is enough, so stop looking at lower-priority names.
                 break
+    # The dictionary of found pictures (empty when there are none).
     return result
 
 
+# artwork_aliases(art): add the extra names common libraries look for, without losing the source artwork roles.
 # Provide names recognized by common libraries without losing source artwork roles.
+# art is {sidecar name: bytes}. Returns a new dict (the input is not changed) in which poster also exists as folder,
+# fanart as backdrop and landscape, and clearlogo as logo, unless the alias is already present. The bytes are shared, not copied.
 def artwork_aliases(art):
+    # Work on a copy so the caller's dictionary is not changed.
     art = dict(art)
+    # Each role with the alias names other software expects for the same picture.
     for role, aliases in [('poster', ('folder',)), ('fanart', ('backdrop', 'landscape')),
                           ('clearlogo', ('logo',))]:
+        # Find the file for this role: rsplit('.', 1)[0] removes the extension so 'poster.jpg' matches 'poster'.
         original = next((name for name in art if name.rsplit('.', 1)[0] == role), None)
+        # Nothing to alias when this role has no picture.
         if original:
+            # Try each alias name.
             for alias in aliases:
+                # Never overwrite a picture the source already supplied under the alias name.
                 if not any(name.rsplit('.', 1)[0] == alias for name in art):
+                    # Same bytes, same extension as the original, new name.
                     art[alias + Path(original).suffix] = art[original]
+    # The enlarged dictionary.
     return art
 
 
-# Write a variable-length integer used by the Video Station sidecar.
+# vsmeta_varint(value): write a variable-length integer used by the Video Station sidecar.
+# Seven bits of the number go in each byte, lowest bits first, and the top bit of a byte (0x80) says "more bytes follow". This is the
+# same variable-length integer scheme Protocol Buffers uses. value must be a non-negative int; returns bytes.
 def vsmeta_varint(value):
+    # Collects the output bytes; bytearray can be appended to.
     encoded = bytearray()
+    # While more than 7 bits remain, emit a byte carrying the low 7 bits plus the "continues" flag.
     while value >= 128:
+        # value & 127 keeps the low 7 bits; | 128 sets the continue bit.
         encoded.append((value & 127) | 128)
+        # Shift right by 7 to move on to the next 7 bits.
         value >>= 7
+    # The last byte has the top bit clear, which ends the number.
     encoded.append(value)
+    # Convert to immutable bytes for the caller.
     return bytes(encoded)
 
 
-# Encode one Video Station record field with its wire type.
+# vsmeta_field(tag, value): encode one Video Station record field with its wire type.
+# tag is the one-byte field key. An int value is written as key + varint; a str (UTF-8 encoded) or bytes value is written as
+# key + length (varint) + the bytes. Returns bytes. The key bytes used by vsmeta() below come from the layout of the public
+# Synology Video Station readers; the meaning of each key is documented where vsmeta() uses it.
 def vsmeta_field(tag, value):
+    # The key is a single byte holding the field number and wire type together.
     key = bytes([tag])
+    # Numbers are stored as a bare varint after the key.
     if isinstance(value, int):
+        # key + the variable-length number.
         return key + vsmeta_varint(value)
+    # Text becomes UTF-8 bytes; bytes pass through unchanged.
     payload = value.encode('utf-8') if isinstance(value, str) else value
+    # Length-prefixed form: key, byte count as a varint, then the bytes themselves.
     return key + vsmeta_varint(len(payload)) + payload
 
 
+# vsmeta(record, artwork): build the bytes of a Synology Video Station .vsmeta sidecar for a movie or an episode.
+# record is the metadata dict; artwork is {sidecar name: bytes} and only 'poster.jpg' is embedded. Returns bytes.
+# Errors: ValueError for an episode with a negative season or an episode number below 1. The field keys follow the layout the
+# public Video Station readers document (reverse-engineered, not an official Synology specification); keys are listed beside use.
 def vsmeta(record, artwork):
     """Encode the Video Station movie and episode layouts documented by the public readers."""
+    # True for a TV episode; selects the episode layout below.
     episode = record['type'] == 'episode'
+    # The movie title or the episode title.
     title = record['title']
+    # For an episode the "show" is the series name; for a movie the show field simply repeats the title.
     show = record['show'] if episode else title
+    # First bytes: 0x08 0x02 marks an episode and 0x08 0x01 a movie (field 1, a varint). Then the show name twice (keys 0x12 and
+    # 0x1a), then the episode title in key 0x22, which is left empty for a movie.
     fields = [b'\x08\x02' if episode else b'\x08\x01',
               vsmeta_field(0x12, show), vsmeta_field(0x1a, show),
               vsmeta_field(0x22, title if episode else '')]
+    # Release date text such as "1999-03-31", or an empty string when unknown.
     release = record.get('date') or ''
+    # A year is written only when the text starts with four digits (optionally followed by "-..."), and is not 0000.
     if re.fullmatch(r'[0-9]{4}(?:-.*)?', release) and int(release[:4]):
+        # Key 0x28 holds the year as a number.
         fields.append(vsmeta_field(0x28, int(release[:4])))
+    # date.fromisoformat checks that the first 10 characters are a real calendar day.
     try:
         full_date = date.fromisoformat(release[:10])
+    # Not a full date (for example only a year): simply omit the full-date field.
     except ValueError:
+        # Nothing to write.
         pass
+    # try/else: this runs only when parsing succeeded.
     else:
+        # Key 0x32 holds the full date as "YYYY-MM-DD" text.
         fields.append(vsmeta_field(0x32, full_date.isoformat()))
+    # The plot (summary) goes in key 0x42 when there is one.
     if record.get('plot'):
+        # Text field.
         fields.append(vsmeta_field(0x42, record['plot']))
+    # Credits are one nested block (key 0x52) made of sub-fields: cast 0x0a, director 0x12, genre 0x1a, writer 0x22.
     credits = b''.join(vsmeta_field(tag, value)
+                       # Each (sub-key, list of values) pair; the director and writer are wrapped in lists so one loop handles all four.
                        for tag, values in ((0x0a, record.get('cast', [])), (0x12, [record.get('director')]),
                                            (0x1a, record.get('genres', [])), (0x22, [record.get('writer')]))
+                       # Only non-empty text values are written, which also skips a missing (None) director or writer.
                        for value in values if isinstance(value, str) and value)
+    # Write the nested credits block only if it has content.
     if credits:
+        # The block is bytes, so it is stored length-prefixed.
         fields.append(vsmeta_field(0x52, credits))
+    # Age certification (for example "PG-13") in key 0x5a.
     if record.get('certification'):
+        # Text field.
         fields.append(vsmeta_field(0x5a, record['certification']))
+    # Key 0x60 is always written with the maximum 64-bit value (2**64 - 1), copying what the documented layout shows; its meaning is not documented here.
     fields.append(vsmeta_field(0x60, (1 << 64) - 1))
+    # Only a JPEG poster is embedded in this sidecar; a PNG poster is not used here.
     poster = artwork.get('poster.jpg')
+    # FF D8 is the JPEG start marker, which confirms the bytes really are a JPEG.
     if poster and poster.startswith(b'\xff\xd8'):
+        # Key 0x8a holds the picture as base64 text (encodebytes adds line breaks, as the format expects); key 0x92 holds its MD5 fingerprint.
+        # usedforsecurity=False says the MD5 is only a checksum label, which keeps it working on systems that restrict MD5.
         fields.extend((b'\x8a' + vsmeta_field(1, base64.encodebytes(poster)),
                        b'\x92' + vsmeta_field(1, hashlib.md5(poster, usedforsecurity=False).hexdigest())))
+    # Episodes carry an extra block with their numbers.
     if episode:
+        # Season and episode numbers as ints (int() also accepts numeric strings).
         season, number = int(record['season']), int(record['episode'])
+        # Season 0 (specials) is allowed, a negative season or an episode below 1 is not.
         if season < 0 or number < 1:
+            # Plain sentence for the person.
             raise ValueError('Unexpected season or episode for Video Station metadata.')
+        # Inner block: season (0x08), episode number (0x10) and a zero in 0x18 that the documented layout always includes.
         details = vsmeta_field(0x08, season) + vsmeta_field(0x10, number) + vsmeta_field(0x18, 0)
+        # Key 0x9a wraps the inner block in an outer field numbered 1.
         fields.append(b'\x9a' + vsmeta_field(1, details))
+    # All fields joined in order make the whole sidecar.
     return b''.join(fields)
 
 
+# plex_hint(record, filename): build the text of a Plex ".plexmatch" file so Plex matches an episode to the right series.
 # Build Plex episode matching hints when the required identity fields are known.
+# Returns None for a movie. For an episode returns "title:, season:, [tvdbid:,] ep:" lines ending in a newline.
+# Errors: ValueError for a show or file name containing a line break (it would inject extra lines), or a season/episode out of range.
+# Plex's plexmatch format has no link in docs/code-reference-links.md.
 def plex_hint(record, filename):
+    # Movies need no hint file.
     if record['type'] != 'episode':
+        # None means "write no .plexmatch".
         return None
+    # The series name.
     show = record['show']
+    # A carriage return or newline would split the hint into extra lines the person never wrote, so refuse it.
     if any(c in show + filename for c in '\r\n'):
+        # Plain sentence for the person.
         raise ValueError('Plex match hints must fit on one line.')
+    # Numbers may arrive as strings, so convert.
     season = int(record['season'])
+    # Episode number.
     number = int(record['episode'])
+    # Season 0 to 999 and episode 1 to 9999 are accepted.
     if not 0 <= season <= 999 or not 1 <= number <= 9999:
+        # Plain sentence for the person.
         raise ValueError('Season or episode number is out of range.')
+    # Plex names specials (season 0) "SPnn"; ordinary episodes are written as the bare number.
     episode = f'SP{number:02d}' if not season else str(number)
+    # The first lines identify the show and season.
     fields = [f'title: {show}', f'season: {season}']
+    # The TheTVDB series id, when known, makes the match exact; str() turns a missing id into ''.
     series_id = str(record.get('ids', {}).get('tvdb_series', ''))
+    # Digits only, so nothing but a number is written after "tvdbid:".
     if re.fullmatch(r'[0-9]+', series_id):
+        # Add the exact-match line.
         fields.append(f'tvdbid: {series_id}')
+    # Tie this specific file name to its episode number.
     fields.append(f'ep: {episode}: {filename}')
+    # One line each, with a final newline.
     return '\n'.join(fields) + '\n'
 
 
+# copy_with_progress(command, source, destination, update=None): run a copy or optimize command, optionally reporting progress.
 # Copy or optimize a file and optionally report the amount written.
+# command is the argument list to run (for example ['/bin/cp', '-c', src, dst]); source and destination are Paths. When update is
+# given it is called with a fraction between 0 and 0.995 while the destination grows, and with 1.0 at the end.
+# Errors: subprocess.CalledProcessError when the command fails. If anything interrupts, the child process is terminated.
+# Side effects: runs a process and writes the destination file.
 def copy_with_progress(command, source, destination, update=None):
+    # With no progress callback, just run the command and let check=True raise on failure.
     if update is None:
+        # check=True turns a non-zero exit status into CalledProcessError.
         subprocess.run(command, check=True)
+        # Nothing more to do.
         return
+    # Expected final size; max(1, ...) avoids dividing by zero for an empty file.
     total = max(1, source.stat().st_size)
+    # Last size reported, so progress never goes backwards or repeats.
     previous = 0
+    # Popen starts the process without waiting; the with-statement waits for it and closes its pipes on exit.
     with subprocess.Popen(command) as process:
+        # Outer try: any exception, including KeyboardInterrupt, must stop the child (see the BaseException handler).
         try:
+            # Poll until the process ends.
             while True:
+                # wait(timeout=0.1) returns the exit status when finished, or raises TimeoutExpired after a tenth of a second.
                 try:
+                    # Finished: keep the status for the check below.
                     status = process.wait(timeout=0.1)
+                    # Leave the polling loop.
                     break
+                # Still running: look at how much has been written.
                 except subprocess.TimeoutExpired:
+                    # The destination may not exist yet at the very start.
                     try:
+                        # Size so far of the growing destination file.
                         written = destination.stat().st_size
+                    # Not created yet: poll again.
                     except FileNotFoundError:
+                        # Back to waiting.
                         continue
+                    # Report only when it grew.
                     if written > previous:
+                        # Remember the new size.
                         previous = written
+                        # min(0.995, ...) keeps the bar just short of full until the command has really finished.
                         update(min(0.995, written / total))
+            # A non-zero exit status means the copy failed.
             if status:
+                # Same error type subprocess.run(check=True) would raise.
                 raise subprocess.CalledProcessError(status, command)
+        # Catches everything, including Ctrl-C and cancellation, so no copy keeps running in the background.
         except BaseException:
+            # poll() is None while the process is still running.
             if process.poll() is None:
+                # Ask it to stop (SIGTERM).
                 process.terminate()
+            # Re-raise the original problem for the caller.
             raise
+    # Success: report the full amount.
     update(1.0)
 
 
 # Stage native metadata edits, verify the media and optionally generate library sidecars.
-# Drives such as exFAT, FAT and some network shares cannot make hard links.
+# NO_HARD_LINKS: the error numbers (errno values) that mean "this drive cannot make hard links". Drives such as exFAT, FAT and
+# some network shares cannot make hard links. ENOTSUP/EOPNOTSUPP: not supported; EPERM: not permitted; ENOSYS: not implemented;
+# EXDEV: different drive; EMLINK: too many links. Used by publish_file, _rename_without_replacing and keep_copy.
+# See https://docs.python.org/3/library/errno.html
 NO_HARD_LINKS = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS, errno.EXDEV, errno.EMLINK}
 
 
-# Give a finished staged file its final name, never replacing a file that is already there.
+# publish_file(staged, destination): give a finished staged file its final name, never replacing a file that is already there.
+# Both are paths on the same machine; the staged file is consumed (it is linked or moved to destination). Errors: FileExistsError
+# when destination already exists; OSError for other failures. Side effect: marks the job as holding the only good copy while it works.
 def publish_file(staged, destination):
     # A kill during the publication must not let the finished file be cleared as a mere copy (D-147).
     with job_control.precious(job_control.FINISHED, containing=staged):
+        # The real work happens inside the protected block.
         _publish_file(staged, destination)
 
 
+# _publish_file(staged, destination): the three-step ladder behind publish_file, from the safest method to the last resort.
+# 1. Hard link (atomic, fails if the name exists). 2. macOS exclusive rename (atomic, fails if the name exists). 3. Claim the name
+# with an empty file then replace it (not atomic). Each later step is used only when the drive cannot do the earlier one.
 def _publish_file(staged, destination):
+    # Step 1: try a hard link, which creates the second name atomically and refuses to replace an existing file.
     try:
+        # os.link(existing, new) adds the new name for the same data.
         os.link(staged, destination)
+        # Linked: the finished file now has its final name, so there is nothing more to do.
         return
+    # Any OS error is examined below.
     except OSError as error:
+        # Only "drive cannot hard-link" errors continue to the fallbacks; real errors (such as the name existing) are re-raised.
         if error.errno not in NO_HARD_LINKS:
+            # Bare raise keeps the original traceback.
             raise
     # No hard links here. Move the file in so that the name is never claimed empty first: macOS can rename without
     # replacing anything (RENAME_EXCL), so a kill leaves either the finished file or nothing at the name (#68).
     if _rename_without_replacing(staged, destination):
+        # Done in one atomic step.
         return
     # Last resort, for a drive that cannot do even that: claim the name, then move the finished file over the claim.
     # A kill in between can leave an empty file at the name, which the drive gives no way to avoid.
+    # O_EXCL with O_CREAT fails if the name exists, so an existing file is never replaced; 0o644 is owner read/write, others read.
     os.close(os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+    # If the move fails the empty claim must not be left behind.
     try:
+        # os.replace moves the finished file over the empty claim (allowed here because we made the claim).
         os.replace(staged, destination)
+    # BaseException so even a cancellation removes the claim.
     except BaseException:
+        # Remove the empty claim file.
         os.unlink(destination)
+        # Report the original failure.
         raise
 
 
+# RENAME_EXCL: flag for macOS renamex_np, bit 0x4 ("exclusive"): fail with EEXIST instead of replacing an existing target.
 RENAME_EXCL = 0x00000004
 
 
-# Rename a file to a name that must not exist yet, in one step. True when done; False when this drive or system
-# cannot do it (then the caller claims the name another way). Raises FileExistsError when the name is taken.
+# _rename_without_replacing(staged, destination): rename a file to a name that must not exist yet, in one step. True when done;
+# False when this drive or system cannot do it (then the caller claims the name another way). Raises FileExistsError when the name is taken.
+# It calls the macOS C function renamex_np through ctypes: https://docs.python.org/3/library/ctypes.html
+# Other errors raise OSError. Side effect: renames the file.
 def _rename_without_replacing(staged, destination):
+    # renamex_np exists on macOS only; elsewhere the lookup fails and the caller uses its next method.
     try:
+        # ctypes is imported here because it is needed only on this path.
         import ctypes
+        # CDLL(None) searches the libraries already loaded into this process; use_errno=True lets ctypes.get_errno() read the C error code.
         function = ctypes.CDLL(None, use_errno=True).renamex_np
+    # Not found (or the C library cannot be opened): this system cannot do an exclusive rename.
     except (OSError, AttributeError):
+        # Tell the caller to try another way.
         return False
+    # Declare the C signature: two C strings (paths as bytes) and an unsigned int of flags.
     function.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    # fsencode turns the paths into the bytes the file system expects; a return of 0 means success.
     if function(os.fsencode(staged), os.fsencode(destination), RENAME_EXCL) == 0:
+        # Renamed atomically.
         return True
+    # The C call failed; read its error code at once, before anything else can change it.
     code = ctypes.get_errno()
+    # EEXIST: the name is already taken, which is the one case this function must report loudly.
     if code == errno.EEXIST:
+        # FileExistsError carries the code, the system's message and the file name.
         raise FileExistsError(code, os.strerror(code), str(destination))
+    # "Not supported" style errors, and EINVAL (the drive does not know the flag), mean fall back to the next method.
     if code in NO_HARD_LINKS | {errno.EINVAL}:
+        # Tell the caller to try another way.
         return False
+    # Anything else is a genuine failure.
     raise OSError(code, os.strerror(code), str(destination))
 
 
 # Keep a second copy of a file that stays where it is, on any kind of drive.
+# COPYFILE_ACL / COPYFILE_STAT / COPYFILE_XATTR: flag bits for the macOS copyfile(3) call (access-control lists, ordinary
+# attributes such as permissions and times, extended attributes such as Finder tags). Combined with | in _copyfile_metadata.
 COPYFILE_ACL, COPYFILE_STAT, COPYFILE_XATTR = 1, 2, 4
 
 
+# _copyfile_metadata(source, target): copy permissions, flags and extended attributes with the macOS C call in one step.
 def _copyfile_metadata(source, target):
     """macOS copyfile(3): permissions, flags and every extended attribute, in one call. False when it is not there."""
+    # Imported here: only needed on this path.
     import ctypes
+    # ctypes.util.find_library locates a system library by its short name.
     import ctypes.util
+    # The name of the C library, or None if it cannot be found.
     name = ctypes.util.find_library('c')
+    # getattr with a default returns None when the C library has no copyfile (not macOS); the conditional guards a missing library.
     function = getattr(ctypes.CDLL(name, use_errno=True), 'copyfile', None) if name else None
+    # No such call on this system: tell the caller to use the Python fallback.
     if function is None:
+        # False means "not done", which is not an error.
         return False
+    # C signature: two paths, an unused state pointer (we pass None) and a 32-bit flag set.
     function.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32]
+    # A non-zero result means the call failed.
     if function(os.fsencode(source), os.fsencode(target), None, COPYFILE_ACL | COPYFILE_STAT | COPYFILE_XATTR) != 0:
+        # Read the C error code straight away.
         error = ctypes.get_errno()
+        # Raise a normal OSError that names the target file.
         raise OSError(error, os.strerror(error), str(target))
+    # Done through the system call.
     return True
 
 
+# copy_file_attributes(source, target): carry a file's attributes over to the file that replaces it.
 def copy_file_attributes(source, target):
     """Give target the permissions, flags, every extended attribute (Finder tags and comments among them) and the
     times of source, for a file that replaces another one. Raises OSError when they cannot be carried over."""
+    # Read the source's details now (permissions, times) for the fallback steps and the final time stamp.
     info = os.stat(source)
+    # Try the one-call macOS way first; False means it is unavailable.
     if not _copyfile_metadata(source, target):
+        # os.listxattr exists only on systems that have extended attributes.
         if hasattr(os, 'listxattr'):
+            # Copy each extended attribute by hand; follow_symlinks=False acts on the files themselves, not on what a link points at.
             for name in os.listxattr(source, follow_symlinks=False):
+                # Read the value from the source and set it on the target.
                 os.setxattr(target, name, os.getxattr(source, name, follow_symlinks=False), follow_symlinks=False)
+        # Copy the permission bits only (S_IMODE strips the file-type bits).
         os.chmod(target, stat.S_IMODE(info.st_mode))
     # A Finder-locked source must not lock the file that replaces it before its times are set (or before cleanup).
+    # os.chflags exists on macOS and BSD only.
     if hasattr(os, 'chflags'):
+        # The flags now on the target (the copy may have brought the source's lock flags with it).
         flags = os.stat(target).st_flags
+        # Remove the user and system immutable and append-only flags (getattr default 0 where the constant does not exist); ~ inverts the bits and & clears them.
         loose = flags & ~(stat.UF_IMMUTABLE | stat.UF_APPEND | getattr(stat, 'SF_IMMUTABLE', 0)
                           | getattr(stat, 'SF_APPEND', 0))
+        # Only call chflags when something actually changes.
         if loose != flags:
+            # Apply the unlocked flags.
             os.chflags(target, loose)
+    # Give the target the source's access and modification times, in nanoseconds so no precision is lost.
     os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
 
 
+# keep_copy(source, backup): keep a second copy of a file that stays where it is, as a hard link when the drive allows.
+# A hard link costs no space and cannot go stale; if the drive cannot link, the file is really copied with its times (shutil.copy2).
+# Errors: OSError for failures other than "cannot link" (for example the backup name already exists). Side effect: creates backup.
 def keep_copy(source, backup):
+    # Try the cheap way first.
     try:
+        # Second name for the same data.
         os.link(source, backup)
+    # Inspect why it failed.
     except OSError as error:
+        # Errors that do not mean "no hard links on this drive" are real problems and are re-raised.
         if error.errno not in NO_HARD_LINKS:
+            # Keep the original traceback.
             raise
+        # copy2 copies the data and the times and permissions.
         shutil.copy2(source, backup)
 
 
-# Describe how a QuickTime or MP4 file's tracks relate: kind, enabled flag, alternate group and links.
+# track_links(path): describe how a QuickTime or MP4 file's tracks relate: kind, enabled flag, alternate group and links.
+# Returns one tuple per track, in file order: (handler type, enabled flag, shares an alternate group with another track,
+# sorted list of (reference type, sorted positions of the tracks it points at)). Track IDs are replaced by positions so a copy that
+# numbers its tracks differently still compares equal. Read-only. Used to prove a rewrite did not change the track structure.
+# Box layout: https://developer.apple.com/documentation/quicktime-file-format/movie_atoms
 def track_links(path):
+    # Open read-only; only the movie index is needed.
     with Path(path).open('rb') as file:
+        # The first two values (box offset, tail flag) are not needed.
         _, _, movie = mp4_movie_index(file)
+    # Raw facts per track, collected first so positions can be worked out after.
     tracks = []
+    # Walk the children of the movie box.
     for key, value in movie:
+        # Only 'trak' boxes are tracks.
         if key != b'trak':
+            # Skip mvhd, udta and the like.
             continue
+        # dict of child box type -> payload for this track (each type is assumed to occur once).
         children = dict(atoms(value))
+        # The track header box (tkhd).
         head = children[b'tkhd']
+        # track_ID sits at byte 12 in a version 0 header and byte 20 in version 1 (head[0] is the version; version 1 has 64-bit times).
         identity = struct.unpack_from('>I', head, 20 if head[0] == 1 else 12)[0]
+        # alternate_group (16-bit) sits at byte 34 in version 0 and 46 in version 1.
         group = struct.unpack_from('>H', head, 46 if head[0] == 1 else 34)[0]
+        # mdia -> hdlr box; bytes 8 to 12 of the hdlr payload are the handler type such as b'soun' or b'vide'.
         handler = dict(atoms(children[b'mdia']))[b'hdlr'][8:12]
+        # Track references (tref): each child is a reference type holding a list of 32-bit track IDs; iter_unpack walks them four bytes at a time.
         links = [(kind, [number for number, in struct.iter_unpack('>I', data)])
+                 # A track with no tref gives b'' and therefore no links.
                  for kind, data in atoms(children.get(b'tref', b''))]
+        # head[3] & 1 is the lowest bit of the header flags, which is "track enabled".
         tracks.append((identity, handler, head[3] & 1, group, links))
     # Compare by position, since a copy may number its tracks differently.
     position = {identity: number for number, (identity, *_) in enumerate(tracks)}
     # A group with a single member decides nothing, and copies may drop it.
+    # Group 0 means "no group"; *_ in the unpacking ignores the other fields.
     shared = {group for *_, group, _ in tracks if group and sum(t[3] == group for t in tracks) > 1}
+    # Rebuild each track's summary using positions; a link to a track that is not in the file becomes -1.
     return [(handler, enabled, group in shared,
              sorted((kind, sorted(position.get(target, -1) for target in targets)) for kind, targets in links))
             for _, handler, enabled, group, links in tracks]
 
 
-# (handler, stored sample count) for every track.
+# sample_counts(path): (handler, stored sample count) for every track.
+# The count is the sample_count field read from the track's sample size box (stsz, or the compact stz2). Raises ValueError when a
+# track has no such table; plain_damage turns low-level parse errors into one plain sentence about the movie index being damaged.
+# Used to check that a rewrite kept every track's samples. Read-only.
 @plain_damage('movie index of the file')
 def sample_counts(path):
+    # Read-only; only the movie index is needed.
     with Path(path).open('rb') as file:
+        # Ignore the box offset and tail flag.
         _, _, movie = mp4_movie_index(file)
+    # One (handler, count) pair per track.
     counts = []
+    # Walk the movie children.
     for key, value in movie:
+        # Only tracks matter.
         if key == b'trak':
+            # trak -> mdia, as a dict of child boxes.
             media = dict(atoms(dict(atoms(value))[b'mdia']))
+            # mdia -> minf -> stbl (the sample table), as a dict of child boxes.
             table = dict(atoms(dict(atoms(media[b'minf']))[b'stbl']))
+            # stsz is the usual sample size box; stz2 the compact form. "or" picks the first one present (an empty payload also counts as absent).
             sizes = table.get(b'stsz') or table.get(b'stz2')
+            # The payload needs at least 12 bytes: version/flags (4), sample_size (4) and sample_count (4).
             if sizes is None or len(sizes) < 12:
+                # Plain sentence for the person.
                 raise ValueError('The movie index of the file is damaged (a track has no table of sample sizes).')
+            # Handler type from hdlr bytes 8 to 12, and the big-endian 32-bit sample_count at byte 8 of the size box.
             counts.append((media[b'hdlr'][8:12], struct.unpack_from('>I', sizes, 8)[0]))
+    # The list in file order.
     return counts
 
 
+# refuse_apac(movie): stop before changing a file that holds Apple Positional Audio Codec (APAC) spatial audio.
 # FFmpeg and MKVToolNix lose the decoder settings of Apple Positional Audio Codec (APAC) tracks.
+# movie is an ffprobe result (dict with 'streams'). Raises RuntimeError naming the track numbers (1-based) when any is APAC; otherwise returns None.
+# Why: a rewrite would leave an unplayable track, so the job refuses and changes nothing.
 def refuse_apac(movie):
+    # 1-based track numbers of every APAC stream, matched by codec name or by the 'apac' sample entry tag.
     tracks = [str(stream['index'] + 1) for stream in movie.get('streams', [])
               if stream.get('codec_name') == 'apple_apac' or stream.get('codec_tag_string') == 'apac']
+    # Any hit stops the job.
     if tracks:
+        # Two string pieces side by side are joined into one sentence by Python; the message says nothing was changed.
         raise RuntimeError(f'Track {", ".join(tracks)} is Apple spatial audio (APAC). This version cannot rewrite it '
                            'without making it unplayable, so nothing was changed.')
 
 
+# _matroska_edit_losses(...): compare a tagged MKV copy with its source and name what the copy lost, excluding what the job changed on purpose.
+# source and target are the two MKV paths; movie is the ffprobe result of the source; track_names, track_properties map a stream
+# index to a new name or property updates; replaced is a set of (level, tag name) the job rewrote; retitled says the segment title
+# was changed. Returns the sorted list of plain-words losses from matroska_keep.differences (empty means all kept).
 def _matroska_edit_losses(source, target, movie, track_names, track_properties, replaced, retitled):
     """Everything a tagged MKV copy does not hold as its source does, apart from what was asked to change."""
+    # Imported here, only when needed (matroska_keep itself imports modules that read MP4 files).
     import matroska_keep
+    # Real tracks only: attachments and attached pictures are not tracks in the Matroska track list.
     streams = [stream for stream in movie['streams'] if stream['codec_type'] != 'attachment'
                and not stream.get('disposition', {}).get('attached_pic')]
+    # tracks is the plan for matroska_keep; texts collects (track UID value, tag name) pairs the job wrote on purpose.
     tracks, texts = [], set()
+    # position is the track's place in the Matroska track list, which matroska_keep uses as the source position.
     for position, stream in enumerate(streams):
+        # The property edits requested for this stream (empty when none).
         updates = track_properties.get(stream['index'], {})
+        # Matroska element names of every flag the job edited, looked up in matroska_keep.FLAGS.
         edited = {matroska_keep.FLAGS[key][0] for key in updates if key in matroska_keep.FLAGS}
+        # The enabled switch is not in FLAGS, so it is handled by hand.
         if 'enabled' in updates:
+            # FlagEnabled is the element that holds it.
             edited.add('FlagEnabled')
+        # Setting a language rewrites both the old three-letter code and the newer BCP 47 code.
         if 'language' in updates:
+            # |= with a set literal adds both names.
             edited |= {'Language', 'LanguageBCP47'}
+        # A new track title is an edit of the Name element.
         if stream['index'] in track_names:
+            # Mark it as intended.
             edited.add('Name')
+        # Remember each text tag written for this track so the tag comparison does not report it as a change.
         texts.update((value[0], MKV_TRACK_TEXT_TAGS[key]) for key, value in updates.items()
                      if key in MKV_TRACK_TEXT_TAGS)
+        # A plain copy of source track number 'position', with the elements the job edited exempt from the comparison.
         tracks.append(matroska_keep.Track(position, 'copy', edited=edited))
 
+    # managed(level, aimed, entry): decide whether a source tag entry was rewritten on purpose (so its change is not a loss).
     def managed(level, aimed, entry):
+        # The tag name in upper case, as Matroska compares names (empty string when the entry has none).
         name = matroska_keep.mkv.get(entry, 'TagName', '').upper()
+        # A tag that names no track (file-wide, chapter or attachment) counts as managed when the job replaced that (level, name).
         if not aimed:
+            # replaced holds (level, name) pairs.
             return (level, name) in replaced
+        # A track tag counts as managed only when it targets exactly one track and the job wrote that text tag for it.
         return len(aimed) == 1 and aimed[0][0] == 'TagTrackUID' and (aimed[0][1], name) in texts
 
+    # differences() compares both files element by element; check_blocks=False skips the slow per-frame check because
+    # the packet data is verified separately (packet_hashes in package()).
     return matroska_keep.differences(source, target, tracks, managed=managed,
                                      info_changes={'Title'} if retitled else (), check_blocks=False)
 
 
+# package(source, output, record, probe, ...): build one library package folder: the tagged media file plus sidecars.
+# Stages everything in a private scratch folder next to output, verifies it, and only then moves it into place, so a failure or a
+# stop never leaves a half-made package. Steps: copy the source (a clone with cp -c), write the native tags (MKVToolNix for MKV,
+# direct box edits for MP4/MOV), verify media bytes, tracks and chapters are unchanged apart from intended edits, then write the
+# NFO, artwork, Video Station and Plex sidecars and a manifest.json.
+# Inputs: source and output paths; record (metadata dict); probe (callable returning an ffprobe-style dict for a path);
+# artwork ({sidecar name: bytes}); preview, faststart, transform (optional callables for trick-play images, the fast-start step
+# and a conversion applied to the staged file); subtitle_sidecars (a folder to copy in); matroska_tools (tuple of tool paths
+# and the packet_hashes function, required for .mkv); update_progress (callable taking 0..1); track_names / track_properties
+# (edits keyed by ffprobe stream index); edited_fields (record fields the person changed by hand); verify_track_properties
+# (callable run on the result); media_only (return after the media file is placed, with no sidecars).
+# Returns the video size dict from dimensions(). Raises ValueError with a plain sentence for any refusal or failed verification,
+# RuntimeError for APAC audio. Side effects: writes files in the scratch folder and finally in output; runs cp and MKVToolNix.
 def package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False):
+    # Accept str or Path for both arguments.
     source, output = Path(source), Path(output)
+    # Never write into a name that is taken, including a broken symlink (exists() is False for those, is_symlink() catches them).
     if output.exists() or output.is_symlink():
+        # Plain sentence for the person.
         raise ValueError('Choose a new package folder.')
+    # Probe the source once; this is the "before" picture used for every comparison below.
     before = probe(source)
+    # Stop early for spatial audio that a rewrite would break.
     refuse_apac(before)
+    # The format decides which writer is used: MKV by the file name's extension, everything else is MP4/MOV.
     matroska = source.suffix.lower() == '.mkv'
+    # MKV tagging needs the MKVToolNix programs: https://mkvtoolnix.download/doc/mkvpropedit.html
     if matroska and not matroska_tools:
+        # Plain sentence for the person.
         raise ValueError('MKV tagging requires MKVToolNix.')
+    # For MP4/MOV remember the audio fallback links and alternate groups now, to prove they survive the rewrite later.
     if not matroska:
+        # Two dicts: track ID -> fallback track ID, and track ID -> alternate group.
         source_fallbacks, source_groups = mp4_fallbacks(source)
+    # None means no title edits; use an empty dict so lookups work.
     track_names = track_names or {}
+    # Will map the writer's track selector to the new title (MKV: "a1" style, MP4: track ID).
     track_selectors = {}
+    # Same default for property edits.
     track_properties = track_properties or {}
+    # Will map the selector to the property changes.
     property_selectors = {}
+    # Count of streams seen so far per kind, used to build MKV selectors.
     ordinals = {}
+    # Walk the streams in file order.
     for stream in before['streams']:
+        # 'video', 'audio', 'subtitle', 'data' or 'attachment'.
         kind = stream['codec_type']
+        # Running number within the kind (1 for the first audio stream and so on).
         ordinals[kind] = ordinals.get(kind, 0) + 1
+        # Streams with no requested edit only needed counting.
         if stream['index'] not in track_names and stream['index'] not in track_properties:
+            # Next stream.
             continue
+        # c608 and c708 are the sample tags of QuickTime closed-caption tracks, which can be edited in MP4 although they are not "subtitle" kind.
         caption = not matroska and stream.get('codec_tag_string') in {'c608', 'c708'}
+        # Cover pictures and other kinds (data, attachments) cannot take a title or property edit.
         if stream.get('disposition', {}).get('attached_pic') or (
                 kind not in {'video', 'audio', 'subtitle'} and not caption):
+            # Plain sentence for the person.
             raise ValueError('This track does not support title editing.')
+        # MKV selectors are the mkvpropedit form: first letter of the kind plus its number ("v1", "a2", "s1"). MP4 uses the track ID, which ffprobe gives as a hex or decimal text in 'id' (int(x, 0) accepts both).
         selector = (kind[0] + str(ordinals[kind])) if matroska else int(stream['id'], 0)
+        # A new title was asked for this stream.
         if stream['index'] in track_names:
+            # Store it under the writer's selector.
             track_selectors[selector] = track_names[stream['index']]
+        # Property edits were asked for this stream.
         if stream['index'] in track_properties:
+            # Store them under the writer's selector.
             property_selectors[selector] = track_properties[stream['index']]
+    # If any requested stream index did not match a stream, the file changed since the person looked at it.
     if len(track_selectors) != len(track_names) or len(property_selectors) != len(track_properties):
+        # Plain sentence for the person.
         raise ValueError('The selected tracks changed. Reload the source.')
+    # Size and quality class of the main video (raises ValueError when there is no playable video).
     resolution = dimensions(before)
+    # A TV episode record is only useful with its show name, season and episode number.
     if record['type'] == 'episode' and any(record.get(k) in (None, '') for k in ('show', 'season', 'episode')):
+        # Plain sentence for the person.
         raise ValueError('TV episodes need a show name, season and episode number.')
+    # Work on a copy so the caller's dict is not changed.
     art = dict(artwork or {})
     # Only an MP4 or MOV embeds the poster as its cover; for an MKV the poster stays a sidecar file, byte for byte.
+    # embedded_cover returns (bytes, plain lines); [0] keeps the bytes. The cover is prepared before any file is written so a bad picture refuses early.
     chosen_cover = None if matroska else embedded_cover(art.get('poster.jpg') or art.get('poster.png'))[0]
+    # No poster supplied for an MP4/MOV: reuse the picture already inside the file, so the sidecar poster matches the embedded one.
     if not matroska and 'poster.jpg' not in art and 'poster.png' not in art:
+        # All cover pictures embedded in the source (list of bytes).
         pictures = file_pictures(source)
+        # Take the first one if it is a JPEG (FF D8) or a PNG (its 8-byte signature).
         if pictures and pictures[0].startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
+            # Name it poster.jpg or poster.png by its real format.
             art['poster.jpg' if pictures[0].startswith(b'\xff\xd8') else 'poster.png'] = pictures[0]
+    # The poster in use (JPEG preferred); None when there is none. Used only for the checks and aliases that follow.
     cover = art.get('poster.jpg') or art.get('poster.png')
+    # Add alias names (folder, backdrop, landscape, logo) that other library software looks for.
     art = artwork_aliases(art)
+    # Check every artwork name before anything is written; the name becomes a file name, so only known roles are allowed.
     for name in art:
+        # Allowed: poster, folder, fanart, backdrop, landscape, clearlogo, logo, or seasonNN-poster / season-specials-poster, as .jpg or .png.
         if not re.fullmatch(r'(?:(?:poster|folder|fanart|backdrop|landscape|clearlogo|logo)|season(?:[0-9]{2,3}|-specials)-poster)\.(?:jpg|png)', name):
+            # Plain sentence for the person.
             raise ValueError('Unrecognised artwork role.')
+        # Season posters make sense only for TV.
         if name.startswith('season') and record['type'] != 'episode':
+            # Plain sentence for the person.
             raise ValueError('Season art belongs in a TV package.')
+    # job_control.staging makes a private scratch folder beside the output (same drive, so the final move is cheap) and removes it afterwards.
     with job_control.staging('.library-package-', output.parent) as scratch:
+        # The package is assembled in a "package" folder inside the scratch folder.
         staging = Path(scratch, 'package')
+        # Create it.
         staging.mkdir()
+        # The media file keeps its original name inside the package.
         target = staging / source.name
+        # cp -c asks macOS for a copy-on-write clone (instant, no extra space on APFS) and falls back to a real copy where that is not possible. Progress is 90% to 91% of the whole job.
         copy_with_progress(['/bin/cp', '-c', str(source), str(target)], source, target,
                            (lambda value: update_progress(0.90 + 0.01 * value)) if update_progress else None)
+        # MKV branch: edit with MKVToolNix.
         if matroska:
+            # write_matroska returns the (level, tag name) pairs it replaced and whether it changed the segment title.
             replaced, retitled = write_matroska(
                 target, record, Path(scratch), matroska_tools, track_names=track_selectors,
                 track_properties=property_selectors, edited_fields=edited_fields, resolution=resolution)
+            # The third item of matroska_tools is a function that hashes every media packet of a file.
             packet_hashes = matroska_tools[2]
+            # Header-only edits must leave every packet identical; any difference means the media data changed.
             if packet_hashes(source) != packet_hashes(target):
+                # Plain sentence for the person.
                 raise ValueError('Media packet verification failed after Matroska tagging.')
+            # Names of anything the tagged copy no longer holds, ignoring what the job changed on purpose. (walrus := assigns and tests in one step.)
             if lost := _matroska_edit_losses(source, target, before, track_names, track_properties, replaced,
                                              retitled):
+                # Say exactly what would be lost; nothing is published.
                 raise ValueError(f'The tagged copy would not keep: {", ".join(lost)}. Nothing was saved.')
+        # MP4 / MOV branch: edit the boxes directly.
         else:
+            # Write the Apple-style tags (title, date, plot, quality code and so on) and the cover into the movie index.
             write_mp4(target, record, resolution, chosen_cover, edited_fields=edited_fields)
+            # Read the titles of the SOURCE movie index, to decide whether a title box must be written.
             with source.open('rb') as file:
+                # movie_titles looks inside the movie children (index 2 of the tuple).
                 titles = movie_titles(mp4_movie_index(file)[2])
+            # Write the title when the file already carries one and the person edited it or the record's title differs.
             if titles and ('title' in edited_fields or record['title'] not in titles):
+                # Updates the movie-level title box.
                 write_mp4_title(target, record['title'])
+            # Track titles were requested.
             if track_selectors:
+                # relocate=True lets the index move to the end of the file when it grows (allowed here because the media is verified afterwards).
                 write_mp4_track_names(target, track_selectors, relocate=True)
+            # Track property edits (flags, alternate groups and so on); an empty dict changes nothing.
             write_mp4_track_properties(target, property_selectors)
+            # The caller supplied the fast-start step (move the index to the front).
             if faststart:
                 # faststart is the worker's fast-start step: it checks every sample and keeps the file as it is, with
                 # a note in the Run Log, when there is no room or the file cannot be rewritten (D-116).
                 faststart(target, (lambda value: update_progress(0.91 + 0.07 * value)) if update_progress else None)
+            # Prove every media data (mdat) box has the same bytes as in the source.
             verify_media_boxes(source, target)
+            # Optional conversion callable applied to the staged file.
             if transform:
+                # Runs in place on the staged copy.
                 transform(target)
+        # Probe the finished media file for the "after" picture.
         after = probe(target)
+        # Caller-supplied extra check of the property edits.
         if verify_track_properties:
+            # Expected to raise when the properties were not stored.
             verify_track_properties(target)
         # MKV tagging leaves attached pictures alone, so each must still be there with the same name.
         if matroska:
+            # attached(movie): the tag dicts (file name, mime type) of each attached picture stream, as a list.
             attached = lambda movie: [stream.get('tags') for stream in movie['streams']
                                       if stream.get('disposition', {}).get('attached_pic')]
+            # Compare the lists before and after.
             if attached(before) != attached(after):
+                # Plain sentence for the person.
                 raise ValueError('An attached cover picture changed during packaging.')
         # Compare track metadata after accounting for the fields the user chose to edit.
+        # media(p, verify_titles=False): the list of comparable stream dicts of probe result p, with the edited fields removed.
+        # With verify_titles=True it also checks that each requested title was really written.
         def media(p, verify_titles=False):
+            # One comparable dict per real track.
             tracks = []
+            # Walk the streams.
             for stream in p['streams']:
+                # Attached pictures are checked separately above and by the cover checks.
                 if stream.get('disposition', {}).get('attached_pic'):
+                    # Not a track to compare.
                     continue
+                # Copy of the stream facts without 'index', since a rewrite may renumber streams.
                 comparable = {k: v for k, v in stream.items() if k != 'index'}
+                # The property edits requested for this stream.
                 updates = track_properties.get(stream['index'], {})
+                # Lower-cased names of the text tags (description, comment, source) the job wrote; case-insensitive because tag names vary in case.
                 text_tags = {name.casefold() for key, name in MKV_TRACK_TEXT_TAGS.items() if key in updates}
+                # Only streams the job edited need their tags adjusted before comparing.
                 if stream['index'] in track_names or 'language' in updates or text_tags:
+                    # Where the title lives: MKV 'title' tag; MP4 handler name or name box.
                     title_keys = {'title'} if matroska else {'handler_name', 'name'}
+                    # Tags to ignore: the title when it was edited, plus the written text tags.
                     excluded = (title_keys if stream['index'] in track_names else set()) | text_tags
+                    # A language change also changes the IETF (BCP 47) language tag.
                     if 'language' in updates:
+                        # |= adds both names to the exclusion set.
                         excluded |= {'language', 'language_ietf'}
+                    # Keep only the tags that were not deliberately changed.
                     tags = {k: v for k, v in stream.get('tags', {}).items() if k.casefold() not in excluded}
+                    # Put back what is left, or remove the key when nothing is left so both sides look alike.
                     if tags:
+                        # Replace with the filtered tags.
                         comparable['tags'] = tags
+                    # No tags remain.
                     else:
+                        # pop with a default avoids a KeyError when the stream had no tags.
                         comparable.pop('tags', None)
+                    # On the "after" file, also prove each requested title was stored.
                     if verify_titles and stream['index'] in track_names:
+                        # Lower-cased tag names so 'TITLE' and 'title' match.
                         written = {k.casefold(): v for k, v in stream.get('tags', {}).items()}
+                        # MKV stores the title in 'title'; MP4 in the handler name.
                         key = 'title' if matroska else 'handler_name'
+                        # The stored text must equal what was asked for.
                         if written.get(key) != track_names[stream['index']]:
+                            # Plain sentence for the person.
                             raise ValueError('Track title readback failed.')
+                # When property edits were requested, the disposition flags they change must be left out of the comparison.
                 if track_properties:
+                    # MKV: the flags named in the edits (intersection of sets); MP4: every flag the writer can change.
                     edited_flags = set(updates) & MKV_EDITABLE_FLAGS.keys() if matroska else {
                         'default', 'original', 'descriptions', 'visual_impaired', 'dub', 'forced', 'hearing_impaired'
                     }
+                    # Rebuild the disposition without those flags.
                     comparable['disposition'] = {k: v for k, v in stream.get('disposition', {}).items()
                                                  if k not in edited_flags}
+                # Add this track to the list.
                 tracks.append(comparable)
+            # The list for comparison.
             return tracks
+        # Expected tracks: the source's, minus the edited fields.
         expected = media(before)
+        # A conversion step may turn FLAC audio into another codec, so FLAC tracks are not expected to be unchanged.
         if transform:
+            # Drop them from the expectation.
             expected = [s for s in expected if s.get('codec_name') != 'flac']
+        # Tracks must match (and titles must read back), and the chapters must be identical.
         if expected != media(after, verify_titles=True) or before.get('chapters') != after.get('chapters'):
+            # Plain sentence for the person.
             raise ValueError('Track or chapter verification failed.')
+        # More MP4-only proofs.
         if not matroska:
+            # The fallback links and groups of the finished file.
             output_fallbacks, output_groups = mp4_fallbacks(target)
+            # Source links, except those whose track a conversion removed (owner not in the output groups).
             expected_fallbacks = {owner: fallback for owner, fallback in source_fallbacks.items()
                                   if not transform or owner in output_groups}
+            # Every track that is an owner or a target of a link.
             linked_tracks = set(expected_fallbacks) | set(expected_fallbacks.values())
+            # When the person edited properties (including groups), the old links are not expected to stay, so the check is skipped.
             if not property_selectors and (
+                    # The links must be identical, and every linked track keeps its alternate group.
                     output_fallbacks != expected_fallbacks or any(output_groups.get(track) != source_groups.get(track)
                                                                  for track in linked_tracks)):
+                # Plain sentence for the person.
                 raise ValueError('The audio fallback links or alternate groups changed during packaging.')
+            # Read the Apple tags back from the finished file.
             tags = read_apple_tags(target)
+            # hdvd is the iTunes "HD video" quality code; it must match the quality class. If the title was edited it must read back too (b'\xa9nam' is the title atom).
             if (tags.get(b'hdvd') != video_quality_code(record, resolution)
                     or ('title' in edited_fields and tags.get(b'\xa9nam') != record['title'])):
+                # Plain sentence for the person.
                 raise ValueError('Apple tag or cover readback failed.')
+            # Compare the cover pictures of the source and the result with the chosen cover.
             verify_cover_pictures(source, target, chosen_cover)
+        # Caller only wants the media file, with no sidecars.
         if media_only:
+            # Create the output folder (refuses if it appeared meanwhile).
             output.mkdir()
+            # Move the media file in; rename is cheap because both are on the same drive.
             target.rename(output / target.name)
+            # Report the video size.
             return resolution
+        # The NFO is named after the media file, e.g. "Film.nfo".
         filename_nfo = target.stem + '.nfo'
+        # Write the NFO bytes.
         (staging / filename_nfo).write_bytes(nfo(record))
+        # Names written so far, for the manifest.
         nfo_names = [filename_nfo]
+        # Movie folders are also read by their generic "movie.nfo", so write that copy too (unless it is already the same name).
         if record['type'] == 'movie' and filename_nfo != 'movie.nfo':
+            # Same content under the generic name.
             (staging / 'movie.nfo').write_bytes(nfo(record))
+            # Record it in the manifest.
             nfo_names.append('movie.nfo')
+        # Library software prefers artwork named after the media file: poster, "-fanart" and "-logo" variants.
         for role, pattern in [('poster', ''), ('fanart', '-fanart'), ('clearlogo', '-logo')]:
+            # The picture for this role, matched by file name without extension.
             filename = next((name for name in art if Path(name).stem == role), None)
+            # When there is one, add the file-specific name pointing at the same bytes.
             if filename:
+                # Same extension as the original.
                 art[target.stem + pattern + Path(filename).suffix] = art[filename]
+        # Write every picture into the package.
         for name, contents in art.items():
+            # Names were validated above, so they cannot contain a path.
             (staging / name).write_bytes(contents)
+        # Synology Video Station sidecar, named "<media file>.vsmeta".
         synology = target.name + '.vsmeta'
+        # Write its bytes (embeds the JPEG poster when there is one).
         (staging / synology).write_bytes(vsmeta(record, art))
+        # The Plex match hint (None for a movie).
         matching = plex_hint(record, target.name)
+        # Only episodes have one.
         if matching:
+            # Hidden file name; Plex reads it from the folder.
             (staging / '.plexmatch').write_text(matching, encoding='utf-8')
+        # Optional trick-play (scrubbing preview) images, written to "<name>.trickplay" using the finished file's probe result.
         preview_info = preview(target, staging / (target.stem + '.trickplay'), after) if preview else None
+        # The manifest records what the package holds so later tools can check it.
         manifest = {'schema_version': 1, 'media': target.name, 'metadata': record,
                     'video': resolution, 'artwork': sorted(art), 'nfo_aliases': nfo_names, 'vsmeta': synology}
+        # Layout facts (fast-start, index offset) exist for MP4 only.
         if not matroska:
+            # movie_layout raises for fragmented MP4.
             manifest['mp4_layout'] = movie_layout(target)
+        # Name the Plex file only when it was written.
         if matching:
+            # Relative file name.
             manifest['plexmatch'] = '.plexmatch'
+        # Likewise for trick-play.
         if preview_info:
+            # Whatever description the preview step returned.
             manifest['trickplay'] = preview_info
+        # ensure_ascii=False keeps real characters (accents) readable; indent=2 for people; trailing newline for editors. No encoding is given here, so the platform default (UTF-8 on macOS) is used.
         (staging / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n')
+        # Copy the subtitle sidecar folder in, if one was given and exists.
         if subtitle_sidecars and Path(subtitle_sidecars).is_dir():
+            # copytree copies the whole folder under its own name.
             shutil.copytree(subtitle_sidecars, staging / Path(subtitle_sidecars).name)
         # Reserve the output directory without ever replacing existing files.
         # A request to stop waits while the finished folder is put in place.
         with job_control.unstoppable():
+            # mkdir() without exist_ok fails when the folder already exists, so nothing is replaced.
             output.mkdir()
+            # Move each finished item into the output folder.
             for item in staging.iterdir():
+                # rename is a same-drive move, so each item appears whole.
                 item.rename(output / item.name)
+    # The staging folder is removed by the with-statement; report the video size.
     return resolution
 
 
+# publish_flat_package(staging, output, media_name, publish_media=None): publish a finished package's files straight into a
+# shared folder (no sub-folder), without overwriting anything that belongs to another title.
+# Publish staged files without overwriting another title's media or artwork.
+# staging is the folder made by package(); output the destination folder; media_name the media file's name; publish_media an
+# optional callable that places the media file (default: publish_file). Files that would clash are renamed with the media's stem.
+# A shared .plexmatch file is merged by adding only the new lines. If anything fails, everything published so far is removed and the error re-raised.
+# Errors: FileExistsError or OSError from publishing, ValueError if the shared Plex file changed meanwhile. Side effects: writes into output.
 def publish_flat_package(staging, output, media_name, publish_media=None):
     """Publish staged files without overwriting another title's media or artwork."""
+    # The media file name without extension, used as a prefix for files that would collide with other titles' files.
     stem = Path(media_name).stem
+    # Paths published so far, so they can be removed if a later step fails.
     published = []
+    # The manifest inside the staging folder.
     manifest_path = staging / 'manifest.json'
+    # Read it, because file names inside it must be updated to the names actually used.
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    # Maps each staged file name to the name it will have in output.
     names = {}
+    # Becomes (path, old bytes, merged bytes) when an existing .plexmatch is to be extended.
     plex_update = None
+    # Decide the final name of each staged item.
     for item in staging.iterdir():
+        # The media itself is published last, and a generic movie.nfo would clash with other movies' (the file-named NFO is enough).
         if item.name == media_name or (item.name == 'movie.nfo' and stem != 'movie'):
+            # Not in the list of names.
             continue
+        # The manifest becomes "<stem>.manifest.json" so titles do not overwrite each other's; everything else keeps its name for now.
         name = f'{stem}.manifest.json' if item == manifest_path else item.name
+        # Artwork that is not already named after the media gets the stem as a prefix.
         if item.name in manifest['artwork'] and not item.name.startswith((stem + '.', stem + '-')):
+            # e.g. "poster.jpg" becomes "Film-poster.jpg".
             name = f'{stem}-{item.name}'
+        # A .plexmatch already in the output folder may belong to other episodes: merge instead of replace.
         if item.name == '.plexmatch' and os.path.lexists(output / name):
+            # The existing file.
             target = output / name
+            # Merge only into a plain file, never through a symlink.
             if target.is_file() and not target.is_symlink():
+                # What is there now.
                 previous = target.read_bytes()
+                # What this package wants to add.
                 incoming = item.read_bytes()
+                # Split into lines, keeping each file's own text.
                 old_lines, new_lines = previous.splitlines(), incoming.splitlines()
+                # The header lines (title, season, tvdbid) are all lines except the per-episode "ep: " lines.
                 old_headers = [line for line in old_lines if not line.startswith(b'ep: ')]
+                # Same for the new file.
                 new_headers = [line for line in new_lines if not line.startswith(b'ep: ')]
+                # Merge only when the title and season lines (the first two) agree and one header set contains the other.
                 if (old_headers[:2] == new_headers[:2]
                         and (set(old_headers).issubset(new_headers) or set(new_headers).issubset(old_headers))):
                     # Every line of the existing file stays exactly as it is, including the user's own lines and its
                     # line endings; only lines it does not have yet are added at the end (R9).
                     known = {line.strip() for line in old_lines}
+                    # New lines not already present (compared without surrounding spaces).
                     additions = [line for line in new_lines if line.strip() not in known]
+                    # Use the file's own line ending (Windows CR LF if it has one, otherwise LF).
                     newline = b'\r\n' if b'\r\n' in previous else b'\n'
+                    # Start from the existing bytes.
                     merged = previous
+                    # Only touch the file when there is something to add.
                     if additions:
+                        # If the last line has no line ending, add one first so the new lines start on their own line.
                         if merged and not merged.endswith((b'\n', b'\r')):
+                            # Append the line ending.
                             merged += newline
+                        # dict.fromkeys removes duplicate lines but keeps order; join them and end with a line ending.
                         merged += newline.join(dict.fromkeys(additions)) + newline
+                    # Record the update only when the content really changes.
                     if merged != previous:
+                        # Applied later, after the other files are published.
                         plex_update = target, previous, merged
+                    # The staged .plexmatch is handled; do not publish it as a file of its own.
                     continue
+            # Not mergeable (different show or season, or not a plain file): keep this package's hints under its own name.
             name = f'{stem}.plexmatch'
+        # Remember the final name for this staged item.
         names[item.name] = name
+    # Rewrite the manifest's file lists with the final names.
     manifest['artwork'] = [names[name] for name in manifest['artwork']]
+    # NFO files not published (generic movie.nfo) are dropped from the list.
     manifest['nfo_aliases'] = [names[name] for name in manifest['nfo_aliases'] if name in names]
+    # The Plex file may have been renamed.
     if '.plexmatch' in names:
+        # Point the manifest at the name used.
         manifest['plexmatch'] = names['.plexmatch']
+    # Save the updated manifest back in staging, to be published with the rest.
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    # From here on, any failure undoes what was published.
     try:
+        # Publish every item under its final name.
         for old, name in names.items():
+            # Source in staging and its destination in output.
             item, target = staging / old, output / name
+            # A sub-folder (such as subtitles or trick-play).
             if item.is_dir():
+                # mkdir without exist_ok refuses an existing folder, so another title's folder is not merged into.
                 target.mkdir()
+                # Recorded first so it is removed if the copy fails.
                 published.append(target)
+                # Copy the contents in (dirs_exist_ok because the folder was just created).
                 shutil.copytree(item, target, dirs_exist_ok=True)
+            # A plain file.
             else:
+                # Link or move into place without replacing anything.
                 publish_file(item, target)
+                # Remember it for a possible undo.
                 published.append(target)
+        # Extend the shared .plexmatch last of the sidecars.
         if plex_update:
+            # What was decided earlier.
             target, previous, merged = plex_update
+            # Refuse if somebody changed or replaced the file since it was read.
             if target.is_symlink() or target.read_bytes() != previous:
+                # Plain sentence for the person.
                 raise ValueError('The shared Plex match file changed during publication.')
+            # The merged text is written beside first, then swapped in atomically.
             pending = staging / '.plexmatch-pending'
+            # Write the merged bytes.
             pending.write_bytes(merged)
+            # Where the old version is kept in case the rest fails.
             backup = staging / '.plexmatch-backup'
+            # Hard link or copy of the current file.
             keep_copy(target, backup)
+            # os.replace swaps the file in one atomic step.
             os.replace(pending, target)
+        # The media file is published last, so a package without media is never visible.
         media = staging / media_name
+        # The caller may supply its own placement (for example one that also records the file).
         if publish_media:
+            # Use it.
             publish_media(media)
+        # Default placement.
         else:
+            # Link or move without replacing.
             publish_file(media, output / media_name)
+    # Anything, including a cancel, undoes the work.
     except BaseException:
+        # Put the old .plexmatch back only if our merged version is what is there now (nobody else changed it).
         if plex_update and (staging / '.plexmatch-backup').is_file():
+            # Ignore the old bytes; only the merged bytes are needed for the comparison.
             target, _, merged = plex_update
+            # Plain file whose content is exactly what we wrote.
             if target.is_file() and not target.is_symlink() and target.read_bytes() == merged:
+                # Restore the backup atomically.
                 os.replace(staging / '.plexmatch-backup', target)
+        # Remove what this call published, newest first, so folders are emptied before their parents.
         for path in reversed(published):
+            # A conditional expression used as a statement: remove a folder tree or a single file.
             shutil.rmtree(path) if path.is_dir() else path.unlink()
+        # Report the original problem.
         raise
 
 
+# verify_media_boxes(source, target): prove the media data (mdat boxes) of two MP4/MOV files are byte for byte the same.
 # Compare media box payloads byte for byte after index-only edits.
+# Raises ValueError when the number or sizes of the media boxes differ or any byte differs. Reads both files in 8 MiB pieces so
+# even very large files fit in memory. Read-only.
 def verify_media_boxes(source, target):
     # Get media-region offsets and sizes without loading the regions into memory.
+    # payloads(file): list of (start offset of the payload, payload length) for every mdat box, header excluded.
     def payloads(file):
+        # find_boxes yields (type, offset, total size, header size); file.seek(0, 2) gives the end position.
         return [(offset + header, size - header) for kind, offset, size, header
                 in find_boxes(file, 0, file.seek(0, 2)) if kind == b'mdat']
+    # Both files open read-only; a and b are the source and target.
     with Path(source).open('rb') as a, Path(target).open('rb') as b:
+        # Where each media payload is, in each file.
         original, updated = payloads(a), payloads(b)
+        # There must be media, and the list of lengths must match (offsets may differ because the index moved).
         if not original or [n for _, n in original] != [n for _, n in updated]:
+            # Plain sentence for the person.
             raise ValueError('Media box sizes changed unexpectedly.')
+        # Compare each pair of payloads.
         for (x, remaining), (y, _) in zip(original, updated):
+            # Position both files at the start of this payload.
             a.seek(x)
+            # Same for the target.
             b.seek(y)
+            # Read in chunks until nothing remains.
             while remaining:
+                # At most 8 MiB per round.
                 count = min(8 * 1024 * 1024, remaining)
+                # Read from the source.
                 left = a.read(count)
+                # A short read (file shorter than its box claims) or any different byte fails.
                 if len(left) != count or left != b.read(count):
+                    # Plain sentence for the person.
                     raise ValueError('Media bytes changed unexpectedly.')
+                # Count down what is left of this payload.
                 remaining -= count
 
 
+# movie_layout(path): report where the movie index (moov) sits and whether the file is "fast start" (index before the media).
 # Report the index location and whether the file is fast start.
+# Returns {'fast_start': bool, 'movie_index_offset_bytes': int, 'movie_index_size_bytes': int}. Raises ValueError for a
+# fragmented MP4 (it has moof boxes), and (through the single-item unpacking) for a file that does not have exactly one moov.
+# Read-only. Why: a fast-start file can begin playing before it has fully downloaded.
 def movie_layout(path):
+    # Read-only.
     with Path(path).open('rb') as file:
+        # All top-level boxes as (type, offset, size, header size).
         entries = list(find_boxes(file, 0, file.seek(0, 2)))
+    # "index," unpacks a one-item list and raises ValueError unless there is exactly one moov box.
     index, = [item for item in entries if item[0] == b'moov']
+    # A moof box means the file is fragmented, which this module does not tag.
     if any(item[0] == b'moof' for item in entries):
+        # Plain sentence for the person.
         raise ValueError('Fragmented MP4 needs a different tagging backend.')
+    # fast_start is True when moov starts before the first mdat; offsets and sizes are reported in bytes.
     return {'fast_start': index[1] < next(item[1] for item in entries if item[0] == b'mdat'),
             'movie_index_offset_bytes': index[1], 'movie_index_size_bytes': index[2]}
