@@ -17,6 +17,8 @@
 # https://docs.python.org/3/library/pathlib.html
 """Local macOS GUI for verified remuxing and audio companions."""
 # Counter: a dict subclass that counts how often each value appears.
+# Counter (a dict that counts how often each value appears) is imported here for the tallies taken in the checks
+# below.
 from collections import Counter
 # ExitStack closes a variable number of context managers together; contextmanager turns a generator into a with-block.
 from contextlib import ExitStack, contextmanager
@@ -99,11 +101,13 @@ import chapter_signals
 import chapter_suggest
 # chapter_save: saves changed chapters into a staged copy, checks it, and hands it over to replace the original.
 import chapter_save
+# chapter_sound: finds the chapter-related sound details of a file so a chapter edit can keep them.
 import chapter_sound
 # meedyameta_sidecar: keeps what a saved file cannot hold (MKV chapter pictures) in a .meedyameta file beside it, and reads one safely (#410, D-249, D-256).
 import meedyameta_sidecar
 # catalog_lookup: the rules for looking a film or episode up in the online catalogs.
 import catalog_lookup
+# music_catalog: looks a music recording up in the online music catalogs so its tags can be offered.
 import music_catalog
 # chapters: the chapter model (editions, nested chapters, names in several languages, and what an output cannot hold).
 import chapters
