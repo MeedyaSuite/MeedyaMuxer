@@ -21204,7 +21204,7 @@ def refuse_mixed_placement(sources, movies):
         places.append(video_placement(video) if video else (0, 0))
     # If every clip has the first clip's placement the join is safe and nothing more is needed.
     if all(place == places[0] for place in places):
-        # Return quietly: no refusal is needed.
+        # All clips agree, so the join may go ahead and the caller carries on.
         return
     # Find the first clip whose placement differs, so the message can name it (next() over a generator; one always
     # exists here).
@@ -21325,7 +21325,7 @@ def join_formats_keeping_all(job, sources, movies, trees):
     for extension in JOIN_FORMAT_CHOICES:
         # Skip the format already chosen: the question is about the others.
         if f'.{extension}' == current:
-            # Next candidate.
+            # Go on to the next format; the one already chosen needs no check.
             continue
         try:
             # Copy the job with the destination switched to this format (dict(job, key=value) builds a new dict and
@@ -21369,7 +21369,7 @@ def join_detail_losses(job, sources, across_shapes=False, pairs=None):
     extension = Path(job.get('destination') or '').suffix.lower()
     # Without a destination the output format is unknown, so no losses can be named.
     if not extension:
-        # Return empty notices and an empty name set.
+        # Return empty notices and an empty name set: with no output format nothing can be said to be lost.
         return [], set()
     # Notices (text for the dialog), names (what the user is asked to give up) and listed (clips already handled, so a
     # clip given twice is reported once).
@@ -21378,7 +21378,7 @@ def join_detail_losses(job, sources, across_shapes=False, pairs=None):
     for position, source in enumerate(sources):
         # Skip clips whose details cannot be checked (not an MP4 or MOV family file) and clips already reported.
         if not recording_details.checked(source) or source in listed:
-            # Move on to the next clip.
+            # This clip is not checked (or was already reported), so go on to the next one.
             continue
         # Mark this clip as handled.
         listed.add(source)
@@ -21403,7 +21403,7 @@ def join_detail_losses(job, sources, across_shapes=False, pairs=None):
             mine = recording_details.all_names(source)
             # The first clip's details are the ones kept, so nothing is lost from it.
             if position == 0:
-                # Move on to the next clip.
+                # This clip is not checked (or was already reported), so go on to the next one.
                 continue
             # The first clip's details as {(place, key): value}; empty when it has none.
             first = (recording_details.inventory(sources[0])
@@ -21468,7 +21468,7 @@ MOMENT_DETAILS = (recording_details.CREATED, 'com.apple.quicktime.creationdate',
 def trimmed_detail_note(source, start):
     # No notice when the clip is not trimmed or has no readable details.
     if not start or not recording_details.applies(source):
-        # Nothing to say.
+        # Return None: the clip is not trimmed or has no readable details, so no note is wanted.
         return None
     # Reading can fail; the except below returns None because this note is advisory only.
     try:
@@ -21641,7 +21641,7 @@ def keyframes_lack_setup(source, video):
 def clip_needs_staging_copy(source, movie):
     # Only MP4, MOV and M4V clips are copied to MKV first; other types do not need it.
     if source.suffix.lower() not in ORIGINAL_CLIP_TYPES:
-        # Not needed.
+        # Return False: other file types are not copied to MKV first.
         return False
     try:
         # True when any track is mov_text subtitles, or is sound whose first packet asks a player to skip start-up
@@ -21852,7 +21852,7 @@ def require_room(folder, more, doing):
     more = int(more * 1.01) + 16 * 1000 * 1000
     # Bytes free on the drive that holds this folder.
     free = shutil.disk_usage(folder).free
-    # Not enough room.
+    # The drive has less free space than the stage needs.
     if free < more:
         # Stop with a plain message that says what is needed and what is free, and that nothing was changed.
         raise NoRoom(f'Not enough free space left on {join_space.volume_name(folder)} for {doing}: about '
@@ -21973,7 +21973,7 @@ def has_libx265():
 def forecast_reordered(movies, sources, layout=None):
     # A chosen pairing writes its order into the staged files, so no reordering will happen.
     if layout is not None:
-        # Report no reordering.
+        # Return False: with a chosen pairing the staged files already carry the order, so FFmpeg's reordering is not needed.
         return False
     # The first clip's track signatures are the baseline every other clip is lined up against.
     baseline = [join_track_signature(track) for track in movies[0]['streams']]
@@ -21986,11 +21986,11 @@ def forecast_reordered(movies, sources, layout=None):
                      align_join_tracks(source, deepcopy(movie), baseline, quiet=True)['streams']]
             # If the lined-up order is not already ascending, tracks would be reordered.
             if order != sorted(order):
-                # Report reordering.
+                # Return True: this clip's tracks would be put in another order, which only FFmpeg's joining handles.
                 return True
     # Tracks that cannot be matched stop the join later with their own message, so they are not counted here.
     except ValueError:
-        # Report no reordering.
+        # Return False: tracks that cannot be matched are left for the join's own message later.
         return False
     # No clip needs reordering.
     return False
@@ -22019,7 +22019,7 @@ def window_packets(source, index, interval=None):
         fields = packet_fields(line)
         # Packets with no presentation time cannot be placed, so they are left out.
         if fields.get('pts_time') in (None, 'N/A'):
-            # Skip it.
+            # Leave this packet out: without a time it cannot be placed.
             continue
         # Duration may be missing ('N/A').
         duration = fields.get('duration_time')
@@ -22050,22 +22050,22 @@ def pairing_rows(layout, movies):
 def lead_in_obstacle(movie, number, rows, converting):
     # Converting sound leaves no sound to line up around hidden pictures.
     if converting:
-        # Reason text for the dialog.
+        # Return the reason for the dialog: converting the sound re-times it, so it cannot be lined up around hidden pictures.
         return 'this join converts sound'
     # A paired layout that gives this clip no sound where another clip has some makes the join add silence.
     if rows and any(row['type'] == 'audio' and row['cells'][number] is None for row in rows):
-        # Reason text for the dialog.
+        # Return the reason for the dialog: a silent track added by the join has no real sound to line up.
         return 'the join adds a silent sound track to this clip'
     # Look at each track of this clip.
     for track in movie['streams']:
         # Sound whose frame boundaries cannot be lined up cannot be cut around hidden pictures.
         if track['codec_type'] == 'audio' and not can_line_up(track.get('codec_name')):
-            # Reason text naming the sound.
+            # Return the reason for the dialog, naming the sound track that cannot be lined up.
             return f'its {sound_name(track)} sound cannot be lined up around hidden pictures'
     # In a later section the cut lead-in leaves a gap in uncompressed sound that MP4 and MOV cannot keep (#152).
     if number and any(track['codec_type'] == 'audio' and str(track.get('codec_name')).startswith('pcm_')
                       for track in movie['streams']):
-        # Reason text for the dialog.
+        # Return the reason for the dialog: see the comment above about the gap that PCM sound would leave.
         return 'its PCM sound cannot be lined up around hidden pictures in a section after the first'
     # No obstacle: hidden pictures can be used.
     return None
@@ -22088,12 +22088,12 @@ def append_obstacle(movies, converting_to_pcm=False):
             codec = str(track.get('codec_name'))
             # PCM and the sound types in UNAPPENDED_SOUND are put together by FFmpeg, not by MKVToolNix.
             if track['codec_type'] == 'audio' and (codec.startswith('pcm_') or codec in UNAPPENDED_SOUND):
-                # Reason text naming the sound.
+                # Return the reason for the dialog, naming the sound track MKVToolNix cannot append packet for packet.
                 return f'MKVToolNix cannot append the {sound_name(track)} sound in this join'
             # MP4 text subtitles need conversion that a re-compressed start cannot yet do.
             if codec == 'mov_text':
                 # A re-compressed start does not convert them to text yet (P16); a lead-in or keyframe start does.
-                # Reason text for the dialog.
+                # Return the reason for the dialog.
                 return 'a re-compressed start cannot yet carry the MP4 text subtitles of this join'
     # When no clip is an obstacle, the conversion to PCM alone counts as one; otherwise None.
     return 'MKVToolNix cannot append the PCM sound this join converts to' if converting_to_pcm else None
@@ -22144,7 +22144,7 @@ def forecast_start(source, movie, start, end, extension, reordered, obstacle=Non
     first = window_packets(source, video['index'], '%+#64')
     # No packets means nothing to join.
     if not first:
-        # Refuse.
+        # Raise a ValueError (shown to the user) because a clip with no readable pictures cannot be started anywhere.
         raise ValueError('The clip holds no readable pictures.')
     # The earliest picture time (stored times may not start at 0).
     origin = min(packet['pts'] for packet in first)
@@ -22157,11 +22157,11 @@ def forecast_start(source, movie, start, end, extension, reordered, obstacle=Non
                                  f'{float(chosen + margin):.6f}')
         # No packets, or all of them over a second before the start: the start is beyond the clip.
         if not packets or max(packet['pts'] for packet in packets) + Fraction(1) < chosen:
-            # Refuse.
+            # Raise a ValueError (shown to the user): the chosen start lies after the end of the clip.
             raise ValueError('The start is past the end of the clip.')
         # Stop widening once a keyframe after the start is in the window, because that is all the decision needs.
         if any(packet['key'] and packet['pts'] > chosen + exact_starts.SLACK for packet in packets):
-            # Leave the loop.
+            # Leave the loop: the window already holds the keyframe after the start, so the wider window is not needed.
             break
     # Time of the earliest picture read.
     shown_from = min(packet['pts'] for packet in packets)
@@ -22217,12 +22217,12 @@ def recompression_forecast(source, video, packets, choice, first_frame):
                                            video.get('pix_fmt'))
     # Nothing blocks the re-compression, so the choice stands.
     if not found | unwritable:
-        # Return it unchanged.
+        # Return the re-compression choice as it is.
         return choice
     # MP4 and MOV offer a hidden lead-in instead.
     if choice.get('alternative'):
         # MP4 and MOV: a hidden lead-in takes the place of a run that cannot be re-compressed.
-        # Use it.
+        # Return the hidden lead-in alternative instead of the re-compression.
         return choice['alternative']
     # Frames the start moves back to the keyframe.
     early = choice['wanted'] - choice['first_key']
@@ -22230,11 +22230,11 @@ def recompression_forecast(source, video, packets, choice, first_frame):
     reasons = []
     # Data that cannot be copied.
     if found:
-        # Say what it is.
+        # Add the reason, naming the data that cannot be copied.
         reasons.append(f'the pictures to re-compress carry data that cannot be copied ({", ".join(sorted(found))})')
     # Data the encoder cannot write.
     if unwritable:
-        # Say what it is.
+        # Add the reason, naming the setup data the encoder cannot write.
         reasons.append(f'the pictures to re-compress carry {", ".join(sorted(unwritable))}')
     # An exact start was expected here, so the app asks before it joins from the keyframe (D-144).
     # Return the choice changed to a keyframe start: ask=True makes the app ask before it joins from the keyframe; the
@@ -22261,7 +22261,7 @@ def forecast_starts(job, sources, movies, trims, choices=None):
     for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims)):
         # A clip without a start has nothing to forecast.
         if start is None:
-            # Skip it.
+            # Go on to the next clip: nothing to forecast for it.
             continue
         try:
             # Work out what this start will do.
@@ -22294,7 +22294,7 @@ def forecast_starts(job, sources, movies, trims, choices=None):
 def refuse_sound_mp4_cannot_hold(sources, movies, extension, job):
     # Only MP4 output, and only when the sound is not being converted, can have the problem.
     if extension != '.mp4' or job.get('convertAudioTo') is not None:
-        # Nothing to refuse.
+        # Return without checking: the problem only exists for MP4 output with unconverted sound.
         return
     # Look at every clip.
     for source, movie in zip(sources, movies):
@@ -22310,7 +22310,7 @@ def refuse_sound_mp4_cannot_hold(sources, movies, extension, job):
 def join_check_space(job, sources, movies, trims, choices):
     # Without a destination there is no drive to check.
     if not job.get('destination'):
-        # Return None.
+        # Return None: with no destination there is no drive to measure.
         return None
     # Absolute path of the destination file.
     destination = Path(job['destination']).absolute()
@@ -22513,7 +22513,7 @@ def join_start_choices(sources, movies, trims, extension, reordered, layout=None
     for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims)):
         # A clip with no start needs no decision.
         if start is None:
-            # Skip to the next clip.
+            # This clip has no start, so no start method is chosen for it.
             continue
         # The clip's first moving-picture track.
         video = next(track for track in movie['streams'] if is_motion_video(track))
@@ -22521,7 +22521,7 @@ def join_start_choices(sources, movies, trims, extension, reordered, layout=None
         packets = window_packets(source, video['index'])
         # Without a keyframe no start method can be chosen.
         if not any(packet['key'] for packet in packets):
-            # Skip to the next clip.
+            # Go on to the next clip: without a keyframe no start method can be chosen.
             continue
         # Turn frame numbers into times using these packets.
         start, end = frame_range_times(packets, start, end)
@@ -22530,9 +22530,8 @@ def join_start_choices(sources, movies, trims, extension, reordered, layout=None
         # Length of the picture track: the end of the last picture minus the first time.
         length = max(packet['pts'] + packet['duration'] for packet in packets) - origin
         # Times that make no section are refused by the cut itself, which says why.
-        # Not a usable section here (it is refused later by the cut, with its own message).
         if start is None or start >= length or end is not None and end <= start:
-            # Skip to the next clip.
+            # Go on to the next clip: this start is not a usable section and the cut refuses it with its own message.
             continue
         # Choose the start method; the encoder is available in MP4/MOV or when libx265 exists, the appender only when
         # mkvmerge is installed, and the preference comes from the user's choice for this section.
@@ -22587,7 +22586,7 @@ def exact_start_notice(number, source, choice, error, method=exact_starts.KEYFRA
     frames = choice["wanted"] - choice["first_key"]
     # A re-compressed start that failed its checks can fall back to a hidden lead-in.
     if method == exact_starts.LEAD_IN:
-        # Notice for the lead-in case.
+        # Return the notice for the lead-in case.
         return (f'Clip {number + 1} ({source.name}): the re-compressed start was checked and FAILED ({reason}), '
                 f'so a hidden lead-in of {frames} frame(s) starts the section on the '
                 'chosen frame instead. The rest of the join was checked as usual.')
@@ -22605,7 +22604,7 @@ def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFR
     frames = choice["wanted"] - choice["first_key"]
     # A re-compressed start can fall back to a hidden lead-in.
     if method == exact_starts.LEAD_IN:
-        # Notice for the lead-in case.
+        # Return the notice for the lead-in case.
         return (f'Clip {number + 1} ({source.name}): the join with a re-compressed start was checked and FAILED '
                 f'({reason}), so a hidden lead-in of {frames} frame(s) starts this '
                 'section on the chosen frame instead. The cause may lie elsewhere in the join.')
@@ -22665,11 +22664,11 @@ def no_recompressed_hevc_start_across_shapes(sources, movies, methods, choices):
     for number, (source, movie) in enumerate(zip(sources, movies)):
         # Only re-compressed starts are affected.
         if methods[number] != exact_starts.RECOMPRESS:
-            # Skip the other sections.
+            # Only re-compressed starts are changed here, so go on to the next section.
             continue
         # Only HEVC video has the problem described above.
         if not any(track.get('codec_name') == 'hevc' and is_motion_video(track) for track in movie['streams']):
-            # Skip other codecs.
+            # Only HEVC has this problem, so go on to the next section.
             continue
         # Change this section's method in place (lead-in, or keyframe when no lead-in exists).
         now = give_way(methods, choices, number)
@@ -22841,7 +22840,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 leaving.append(sources[0])
         # A chosen layout pairs the tracks by hand.
         if layout is not None:
-            # Report the stage.
+            # Name the stage now running, for the progress display and any failure report.
             at('Arranging the paired tracks')
             # Refuse differing numbers of video tracks.
             check_video_counts(sources, movies)
@@ -22849,7 +22848,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             rows = read_layout(layout, [movies[i] for i in range(len(movies))])
             # Give a notice for every track the pairing leaves out.
             for line in unpaired_tracks(sources, movies, rows):
-                # Show it.
+                # Send the notice to the progress output.
                 progress(line)
             # Output track templates: first the video tracks.
             templates = [(0, t['index']) for t in movies[0]['streams'] if t['codec_type'] == 'video']
@@ -22862,7 +22861,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             staged, movies = [list(part) for part in zip(*arranged)]
         # Sound conversion was approved.
         if reference is not None:
-            # Report the stage.
+            # Name the stage now running, for the progress display and any failure report.
             at('Converting the approved audio')
             # Lossless means converting to PCM.
             if reference == LOSSLESS_AUDIO:
@@ -22898,7 +22897,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     # Re-encode only the approved tracks and keep the rest copied.
                     staged[i], movies[i] = convert_join_audio(
                         staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers)
-        # Report the stage.
+        # Name the stage now running, for the progress display and any failure report.
         at('Checking join inputs')
         # Signatures of the first clip's tracks.
         baseline = [join_track_signature(track) for track in movies[0]['streams']]
@@ -22915,7 +22914,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 except RuntimeError as error:
                     # Raise it so the join stops with a plain message.
                     raise ValueError(f'{source.name}: {error}') from error
-    # Report the stage.
+    # Name the stage now running, for the progress display and any failure report.
     at('Appending clips without re-encoding')
     # The joined MKV file in this attempt's folder.
     output = attempt_folder / 'joined.mkv'
@@ -23161,7 +23160,7 @@ def apple_picture_count(output, most):
     helper = lead_in_checks.apple_helper()
     # No helper means the count is unavailable.
     if helper is None:
-        # Report that the answer is unknown.
+        # Return None: this copy of the app cannot ask Apple's decoder.
         return None
     # Count the pictures Apple's decoder shows, reading at most 'most + 1' so a surplus is noticed.
     try:
@@ -23171,7 +23170,7 @@ def apple_picture_count(output, most):
     except lead_in_checks.CheckFailed:
         # Log the traceback.
         LOG.warning('Apple\'s decoder could not count the pictures.', exc_info=True)
-        # Report unknown.
+        # Return None: the count is unknown because the helper failed.
         return None
 
 
