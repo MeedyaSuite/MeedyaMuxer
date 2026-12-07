@@ -16417,114 +16417,169 @@ def run_native_job(job, batch=False):
 # Collect properties that must agree before clips can share an output track.
 def video_orientation(track):
     """How a player is told to turn or mirror a picture, in words."""
+    # Look through the side data that FFprobe lists for this track (extra facts that are not part of the picture itself).
     for item in track.get('side_data_list', []):
+        # Only the "Display Matrix" entry says how the picture is turned or mirrored; other side data (HDR, Dolby Vision) is skipped here.
         if item.get('side_data_type') != 'Display Matrix':
+            # continue goes straight to the next side-data item.
             continue
+        # Read every number FFprobe printed in the matrix text: each line looks like "00000000: a b c", so the part after the colon is split on spaces and turned into integers (nested list comprehension).
         numbers = [int(value) for line in item.get('displaymatrix', '').splitlines() if ':' in line
                    for value in line.split(':', 1)[1].split()]
+        # A display matrix always has nine numbers (a 3 by 3 grid); anything else cannot be trusted.
         if len(numbers) != 9:
+            # Say so plainly instead of guessing an orientation.
             return 'unreadable orientation'
         # A slight tilt must not read as upright, so only the stored rounding is removed.
         turn = tuple(int(v) if (v := round(numbers[place] / 65536, 3)).is_integer() else v for place in (0, 1, 3, 4))
+        # The four numbers that matter are the 2 by 2 turn part of the matrix; each known combination of them has a plain-English name.
         names = {(1, 0, 0, 1): 'upright', (0, -1, 1, 0): 'turned 90° anticlockwise',
                  (-1, 0, 0, -1): 'upside down', (0, 1, -1, 0): 'turned 90° clockwise',
                  (-1, 0, 0, 1): 'mirrored left to right', (1, 0, 0, -1): 'mirrored top to bottom'}
+        # dict.get returns the name for this turn, or (when the combination is not one of the six known ones) spells the numbers out so the difference is still visible.
         return names.get(turn, 'orientation ' + ' '.join(map(str, turn)))
+    # No display matrix at all means the picture is stored the way it is shown.
     return 'upright'
 
 
 # Where a video's picture sits in its frame, the part of the display matrix that only moves it (the seventh and
 # eighth numbers, in sixteenths of a thousandth), as (x, y) in pixels. Absent or unreadable means (0, 0).
 def video_placement(track):
+    # Look through the side data for this track, as video_orientation does.
     for item in track.get('side_data_list', []):
+        # Only the "Display Matrix" entry carries the placement.
         if item.get('side_data_type') != 'Display Matrix':
+            # Skip every other kind of side data.
             continue
+        # Read the nine matrix numbers out of the text, exactly as video_orientation does.
         numbers = [int(value) for line in item.get('displaymatrix', '').splitlines() if ':' in line
                    for value in line.split(':', 1)[1].split()]
+        # Only a complete matrix (nine numbers) is used.
         if len(numbers) == 9:
+            # The seventh and eighth numbers are the x and y offset, stored as fixed-point values in 65536ths, so dividing by 65536 gives pixels; rounding to 3 places hides floating-point noise.
             offset = tuple(round(numbers[place] / 65536, 3) for place in (6, 7))
             # A turn needs a standard offset to keep the picture in its frame (an iPhone writes it, FFmpeg writes
             # none). Neither is a placement: only what lies beyond the standard offset is (#175).
             standard = standard_turn_offset(numbers, track.get('width'), track.get('height'))
+            # No difference from the standard offset (or no offset at all) means no placement: (0, 0). Otherwise return how far the offset lies beyond the standard one.
             return (0, 0) if offset in (standard, (0, 0)) else (round(offset[0] - standard[0], 3),
                                                                 round(offset[1] - standard[1], 3))
+    # No readable matrix means the picture is not placed anywhere special.
     return (0, 0)
 
 
 # The offset that puts a turned picture back in the positive quadrant: the amount its corners move below zero.
 def standard_turn_offset(numbers, width, height):
+    # try/except guards the conversions below, because width and height may be missing (None) or not numbers.
     try:
+        # The four numbers of the 2 by 2 turn part of the matrix (a, b, c, d), converted from 16.16 fixed point to ordinary numbers by dividing by 65536 (generator expression unpacked into four names).
         a, b, c, d = (numbers[place] / 65536 for place in (0, 1, 3, 4))
+        # The frame size as floating-point numbers; float(None) raises TypeError, which the except below catches.
         width, height = float(width), float(height)
+    # Missing or non-numeric width and height.
     except (TypeError, ValueError):
+        # Without a size no standard offset can be worked out, so say there is none.
         return (0, 0)
+    # Where each of the four corners of the frame lands after the turn: x' = a*x + c*y and y' = b*x + d*y.
     corners = [(a * x + c * y, b * x + d * y) for x in (0, width) for y in (0, height)]
+    # How far the turned corners fall below zero on each axis; that is the shift needed to bring the picture back into view, rounded to 3 places.
     return (round(-min(0, *(x for x, _ in corners)), 3), round(-min(0, *(y for _, y in corners)), 3))
 
 
 def apple_hevc_tag(stream):
     """The sample entry name Apple players need for HEVC video, when FFmpeg would write another."""
+    # Only HEVC video needs this tag; everything else keeps whatever FFmpeg would write.
     if stream.get('codec_type') != 'video' or stream.get('codec_name') != 'hevc':
+        # None means "no special tag".
         return None
     # Dolby Vision profile 5 has no ordinary HEVC picture, so it keeps its own naming.
     dolby = dovi_side_data(stream)
+    # Dolby Vision profile 5 keeps its own naming, so no tag is forced; any other HEVC video gets 'hvc1', the name Apple players accept.
     return None if dolby and dolby.get('dv_profile') == 5 else 'hvc1'
 
 
 def join_track_signature(track):
+    # The properties that must be identical for two clips to share one output track (codec, size, colour description, audio layout and so on).
     fields = ('codec_type', 'codec_name', 'profile', 'extradata_hash', 'width', 'height',
               'sample_aspect_ratio', 'display_aspect_ratio', 'pix_fmt', 'color_range', 'color_space',
               'color_transfer', 'color_primaries', 'channels', 'channel_layout', 'sample_rate',
               'bits_per_raw_sample')
+    # Build a dict of those properties for this track; a missing one becomes None, so both clips are compared on the same keys.
     signature = {field: track.get(field) for field in fields}
     # MP4 text subtitles are carried as the same text in MKV (P16, D-079), so the two kinds pair with each other.
     if signature['codec_name'] == 'mov_text':
+        # Treat MP4 text subtitles as ordinary SubRip text, so an MP4 clip and an MKV clip of the same words pair up.
         signature['codec_name'] = 'subrip'
+        # Their setup data differs between containers and says nothing about the words, so it is ignored.
         signature['extradata_hash'] = None
+    # For audio with no usable speaker layout name...
     if signature['codec_type'] == 'audio' and signature['channel_layout'] in (None, 'unknown'):
+        # ...use the plain name implied by the channel count (1 is mono, 2 is stereo); other counts give None.
         signature['channel_layout'] = {1: 'mono', 2: 'stereo'}.get(signature['channels'])
+    # When join_probe worked out a cleaned setup-data hash for this track (Opus, HEVC, MPEG-2)...
     if track.get('join_setup_hash'):
+        # ...compare that cleaned hash instead of the raw setup data, so harmless differences are ignored.
         signature['extradata_hash'] = track['join_setup_hash']
     # In a join across picture shapes (B6, D-101) the clips' video differs in the shape it is shown in, which each
     # section keeps in its own sample description. The stored size is still compared, so a size change stays refused.
     if SHAPE_JOIN and signature['codec_type'] == 'video':
+        # Blank the fields that only describe the display shape, so clips of different shapes can still join.
         for field in SHAPE_BLIND_FIELDS:
+            # None on both clips compares equal.
             signature[field] = None
     # One file holds one orientation per track, so clips that are turned differently cannot share it.
     signature['orientation'] = video_orientation(track) if signature['codec_type'] == 'video' else None
     # A Dolby Vision picture and a plain one with the same setup data are not the same kind of track (P19, #72).
     item = dovi_side_data(track) if signature['codec_type'] == 'video' else None
+    # Dolby Vision settings (profile, level, base-layer compatibility id) are part of the identity; None when the track has no Dolby Vision data.
     signature['dolby_vision'] = (None if item is None else
                                  (item.get('dv_profile'), item.get('dv_level'), item.get('dv_bl_signal_compatibility_id')))
     # FFmpeg writes 'fra' where mkvmerge writes 'fre' (and 19 more pairs of ISO 639-2 codes): the same language (R9).
+    # The language tag the user sees, 'und' (undetermined) when none is set.
     language = user_tags(track).get('language', 'und')
+    # Map FFmpeg's variant language code to the standard one (fra to fre and so on) so equal languages compare equal.
     signature['language'] = recording_details.SAME_LANGUAGE.get(language, language)
+    # The roles (disposition flags) the track carries, as a tuple so the whole signature can be compared with ==.
     signature['roles'] = tuple(role for role in
                                ('original', 'forced', 'hearing_impaired', 'visual_impaired',
                                 'descriptions', 'comment', 'dub')
                                if track.get('disposition', {}).get(role))
+    # The finished dict is the track's signature.
     return signature
 
 
 # Blank the declared bit rate in MPEG-2 setup data. It is a ceiling that differs between titles.
 def mpeg2_setup_without_bit_rate(data):
+    # Work on a mutable copy of the setup bytes, because bytes cannot be changed in place.
     result = bytearray(data)
+    # Find the MPEG-2 sequence header start code (00 00 01 B3), which holds the declared bit rate.
     position = result.find(b'\x00\x00\x01\xb3')
+    # Not found, or too short to hold the header: nothing to blank, so report None.
     if position < 0 or len(result) < position + 12:
+        # None tells the caller the setup data has no usable header.
         return None
+    # The declared bit rate is an 18-bit figure: bytes 8 and 9 of the header hold its top 16 bits, so both are zeroed.
     result[position + 8] = result[position + 9] = 0
+    # The last 2 bits of the figure are the top two bits of byte 10; the mask 0x3f keeps the low six bits and clears those two.
     result[position + 10] &= 0x3f
+    # Find the sequence extension start code (00 00 01 B5) after the header.
     position = result.find(b'\x00\x00\x01\xb5', position)
+    # Only act when the extension is long enough and is really a sequence extension (its type nibble, the top four bits of the byte after the start code, equals 1).
     if position >= 0 and len(result) >= position + 10 and result[position + 4] >> 4 == 1:
         # Bits 19-30 of the sequence extension hold the high part of the same figure.
+        # The extension's 12-bit bit-rate part starts at bit 19: byte 6 holds its first 5 bits in its low five bits; the mask 0xe0 keeps the top three bits and clears those five.
         result[position + 6] &= 0xe0
+        # Byte 7 holds the next 7 bits in its top seven bits; the mask 0x01 keeps only its last bit (a marker bit) and clears the rest.
         result[position + 7] &= 0x01
+    # Hand back the cleaned bytes as an immutable bytes object.
     return bytes(result)
 
 
 # Read hexadecimal dumps printed by FFprobe.
 def ffprobe_bytes(text):
+    # Pull the hexadecimal part out of every line of the dump ("00000000: 4f70 7573 ..."); re.M makes ^ match at each line start.
     rows = re.findall(r'^[0-9a-f]{8}: ((?:[0-9a-f]{2,4} )+)', text, re.M)
+    # Join all rows, drop the spaces and convert the hexadecimal text into bytes.
     return bytes.fromhex(''.join(rows).replace(' ', ''))
 
 
@@ -16536,71 +16591,109 @@ hevc_setup_without_completeness = stereo_video.hevc_configuration_without_comple
 # Probe a clip for joining. MPEG-2 clips that repeat their sequence header inside the video
 # may differ in declared bit rate, because the decoder reads each clip's own header.
 def join_probe(path):
+    # Run the ordinary probe first.
     movie = probe(path)
     # A QuickTime chapter text track is the clip's chapters, which `chapters` already lists, not a track to pair
     # or copy (#43). Its place is kept in `chapter_tracks`. Chapters are carried by the chapter logic.
     if hidden := chapter_index_streams(path, movie):
+        # Remove the QuickTime chapter text tracks from the list of streams, so they are not paired or copied as ordinary tracks.
         movie['streams'] = [track for track in movie['streams'] if track['index'] not in hidden]
+        # Remember which stream numbers were hidden, in order.
         movie['chapter_tracks'] = sorted(hidden)
+    # Look at every remaining track.
     for track in movie['streams']:
+        # Opus tracks need their setup data checked in a special way.
         if track.get('codec_name') == 'opus':
             # A cut section carries its own start skip in its OpusHead (D-094), so two sections of one kind of Opus
             # differ there and nowhere else: the two bytes are left out of what is compared.
             head = ffprobe_bytes(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']),
                                      '-show_data', '-show_entries', 'stream=extradata', '-of', 'default=nw=1',
                                      str(path)))
+            # Only trust a real OpusHead record of at least 12 bytes.
             if head[:8] == b'OpusHead' and len(head) >= 12:
+                # Hash the head without bytes 10 and 11 (the pre-skip, which differs between cut sections); the "opus:" prefix names the kind of hash.
                 track['join_setup_hash'] = 'opus:' + hashlib.sha256(head[:10] + head[12:]).hexdigest()
+            # Opus is done; go to the next track.
             continue
+        # Only MPEG-2 and HEVC video need the setup-data clean-up; every other codec is skipped.
         if track.get('codec_name') not in {'mpeg2video', 'hevc'}:
+            # Skip this track.
             continue
+        # Shared FFprobe options for the two reads below: quiet, only this stream, and print the raw data bytes.
         select = ('-v', 'error', '-select_streams', str(track['index']), '-show_data')
+        # HEVC branch.
         if track['codec_name'] == 'hevc':
+            # Read the setup data and clear the "complete" marks, which MP4 and MKV set differently.
             setup = hevc_setup_without_completeness(ffprobe_bytes(run(
                 tool('ffprobe'), *select, '-show_entries', 'stream=extradata', '-of', 'default=nw=1', str(path))))
+            # If anything is left after the clean-up...
             if setup:
+                # ...store its hash with an "hevc:" prefix.
                 track['join_setup_hash'] = 'hevc:' + hashlib.sha256(setup).hexdigest()
+            # HEVC is done; next track.
             continue
+        # MPEG-2: read the setup data with the declared bit rate blanked.
         setup = mpeg2_setup_without_bit_rate(ffprobe_bytes(run(
             tool('ffprobe'), *select, '-show_entries', 'stream=extradata', '-of', 'default=nw=1', str(path))))
+        # Read the first packet's data to see whether it repeats the sequence header itself.
         first = ffprobe_bytes(run(tool('ffprobe'), *select, '-read_intervals', '%+#1',
                                   '-show_entries', 'packet=data', '-of', 'default=nw=1', str(path)))
+        # Only when the packet repeats the sequence header (00 00 01 B3) does the decoder use that copy, so only then is the bit rate ignored.
         if setup and b'\x00\x00\x01\xb3' in first:
+            # Store the cleaned hash with an "mpeg2:" prefix.
             track['join_setup_hash'] = 'mpeg2:' + hashlib.sha256(setup).hexdigest()
+    # Hand back the probe, with the chapter tracks hidden and the cleaned hashes added.
     return movie
 
 
 # Accept seconds, minutes:seconds or hours:minutes:seconds, with optional decimals.
 def parse_clip_time(value):
+    # Make sure the value is text, empty if it is None, and trim spaces.
     text = str(value or '').strip()
+    # Nothing typed.
     if not text:
+        # No time given.
         return None
+    # The text must be seconds ("90"), mm:ss or hh:mm:ss, each with optional decimals; anything else is refused. fullmatch means the whole text must fit the pattern.
     if not re.fullmatch(r'(?:(?:\d+:)?[0-5]?\d:[0-5]\d|\d+)(?:\.\d+)?', text):
+        # Message for the user, with an example.
         raise ValueError(f'Could not read the time "{text}". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5.')
+    # Fraction keeps the time exact (no floating-point rounding errors).
     total = Fraction(0)
+    # Walk through hours, minutes and seconds left to right.
     for part in text.split(':'):
+        # Each step multiplies what we have by 60 and adds the next part, which turns "1:02:03.5" into seconds.
         total = total * 60 + Fraction(part)
+    # The exact time in seconds.
     return total
 
 
 def clip_time_label(value):
+    # Round the time in seconds to whole milliseconds.
     milliseconds = round(value * 1000)
+    # Split into whole hours and the milliseconds left over (divmod gives quotient and remainder).
     hours, rest = divmod(milliseconds, 3_600_000)
+    # Split what is left into whole minutes and the remainder.
     minutes, rest = divmod(rest, 60_000)
+    # Format as h:mm:ss.mmm: the f-string pads minutes and seconds to two digits and milliseconds to three.
     return f'{hours}:{minutes:02}:{rest // 1000:02}.{rest % 1000:03}'
 
 
 # How many samples of start-up sound a track says a player should skip: the first packet's mark, or else
 # the stream's own figure.
 def declared_skip(track, packets):
+    # The first packet's own skip mark if there is one, otherwise the track's declared initial padding; "or 0" turns a missing value into 0.
     return (packets[0].get('skip', 0) if packets else 0) or int(track.get('initial_padding') or 0)
 
 
 # An AAC decoder needs the packets before the first one it plays. In a cut section they take the place of the
 # start-up sound the track declares, so that none of the chosen sound is skipped instead.
 def keep_priming_packet(kept, count=1):
+    # Only when there is something kept and it does not start at the very first packet (so there are packets before it)...
     if kept and kept[0] > 0:
+        # ...put the preceding packets (up to count of them) in front of the kept list; slice assignment kept[:0] inserts at the front.
         kept[:0] = range(max(kept[0] - count, 0), kept[0])
+    # Return the changed list.
     return kept
 
 
@@ -16609,14 +16702,18 @@ def keep_priming_packet(kept, count=1):
 # MP4 and MOV need one packet that only starts the decoder and the packet that holds the cut. Matroska applies
 # the skip to the first section of a join only; later sections lose it, so one packet is enough there.
 def priming_count(needed, quicktime, first_section):
+    # MP4 and MOV need at least two packets of priming.
     if quicktime:
+        # Whichever is larger: two or what the track needs.
         return max(2, needed)
+    # Matroska: the first section uses the full need, later sections only one packet.
     return needed if first_section else 1
 
 
 # The packets an MP4 or MOV join keeps before a cut, so that a decoder gives the chosen sound correctly: two, and
 # three for MP3, whose packets borrow from the ones before (E17 i).
 def join_priming(codec):
+    # MP3 needs three priming packets, everything else two.
     return 3 if codec == 'mp3' else 2
 
 
@@ -16624,16 +16721,25 @@ def join_priming(codec):
 # many (a plain set means one packet). aac names the tracks that MP4 and MOV line up: they keep every packet that
 # starts before the section's last picture ends, so that their sound reaches that end.
 def section_sound(track, index, starts, ends, primed, aac, quicktime, first_section, synced=()):
+    # For MP4 and MOV, tracks named in aac keep every packet that starts before the end of the section, so their sound reaches the end.
     if quicktime and index in aac and ends is not None:
+        # Keep the numbers of the packets that start at or after the section start (or all when there is no start) and before the end.
         kept = [i for i, packet in enumerate(track)
                 if (starts is None or packet['pts'] >= starts) and packet['pts'] < ends]
     else:
+        # Otherwise the plain rule: packets between the start and end.
         kept = sound_between(track, starts, ends)
+    # For tracks that can only start at a sync packet (TrueHD), move the start forward to one.
     if index in synced and starts is not None:
+        # Cut to the first major sync packet.
         kept = from_major_sync(track, kept)
+    # For tracks that need packets from before the cut...
     if index in primed:
+        # ...how many: the number given in a dict, or one when primed is a plain set.
         needed = primed[index] if isinstance(primed, dict) else 1
+        # Add the priming packets in front of the kept ones (this changes the list in place).
         keep_priming_packet(kept, priming_count(needed, quicktime, first_section))
+    # The packet numbers to keep.
     return kept
 
 
@@ -16643,9 +16749,13 @@ def section_sound(track, index, starts, ends, primed, aac, quicktime, first_sect
 # times, so it stays in step (run plan section 2 point 4). Nothing is decoded or invented. A cut that finds no major
 # sync packet at all keeps nothing, and the section is refused as having no sound.
 def from_major_sync(track, kept):
+    # Look at each kept packet number in order.
     for position, number in enumerate(kept):
+        # The first keyframe flag (FFprobe marks a TrueHD major sync packet as a key packet) marks the start.
         if track[number]['key']:
+            # Drop everything before it.
             return kept[position:]
+    # No major sync packet at all: keep nothing, so the section is refused as having no sound.
     return []
 
 
@@ -16654,55 +16764,95 @@ def from_major_sync(track, kept):
 # first_section.
 def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=(), aac=(), quicktime=False,
                    first_section=False, synced=()):
+    # The video track's packets (one per stored picture): each is a dict with its show time (pts), duration, keyframe flag and so on.
     video = packets[video_index]
+    # Numbers of the keyframes (pictures that can be decoded alone); a cut may only start on one.
     keys = [i for i, packet in enumerate(video) if packet['key']]
+    # No keyframe at all means nothing can be cut.
     if not keys:
+        # Refuse with a message for the user.
         raise ValueError('The video has no keyframes to cut at.')
+    # When a Start or End is asked for, the clip must itself begin on a keyframe, otherwise even the first picture could not be decoded.
     if (start is not None or end is not None) and not video[0]['key']:
+        # Message for the user.
         raise ValueError('This clip does not begin on a video keyframe, so a section cannot be cut from it.')
+    # The earliest show time in the clip: all times the user typed are counted from here.
     origin = min(packet['pts'] for packet in video)
+    # Length of the clip: the latest end (show time plus duration) minus the origin.
     length = max(packet['pts'] + packet['duration'] for packet in video) - origin
+    # An End that is not after the Start is nonsense.
     if start is not None and end is not None and end <= start:
+        # Message for the user.
         raise ValueError('The end time must be after the start time.')
+    # A Start beyond the clip's length leaves nothing to keep.
     if start is not None and start >= length:
+        # Message for the user, naming the length as h:mm:ss.mmm.
         raise ValueError(f'The start time is past the end of the clip ({clip_time_label(length)}).')
+    # By default the cut starts at the first keyframe, that is, the start of the clip.
     first = keys[0]
+    # When a Start was given (not 0)...
     if start:
+        # ...the keyframes at or before the Start time (1 ms of tolerance for rounding), because a cut can only move outwards to an earlier keyframe.
         earlier = [i for i in keys if video[i]['pts'] <= origin + start + Fraction(1, 1000)]
+        # Use the last such keyframe (the closest one before the Start), or the first keyframe if none qualifies.
         first = earlier[-1] if earlier else keys[0]
+    # By default the cut runs to the last picture.
     stop = len(video)
+    # When an End was given, look for the stop point.
     if end is not None:
         # A section may stop after any stored picture where everything kept is shown before everything left
         # out. Without reordered pictures that is every picture, so the cut is exact.
         later = [None] * (len(video) + 1)
+        # Walk backwards through the pictures to build, for each position, the earliest show time of all pictures from there on (a running minimum).
         for position in range(len(video) - 1, -1, -1):
+            # This picture's show time.
             pts = video[position]['pts']
+            # Smaller of this picture's time and the minimum of the pictures after it (None marks "no later picture yet").
             later[position] = pts if later[position + 1] is None else min(pts, later[position + 1])
+        # Latest end time of the pictures kept so far; None until the first one.
         covered = None
+        # Walk forward from the first kept picture, stopping before the last one.
         for position in range(first, len(video) - 1):
+            # When this picture stops being shown.
             shown = video[position]['pts'] + video[position]['duration']
+            # Keep the largest end time seen so far.
             covered = shown if covered is None else max(covered, shown)
+            # Stop here when the pictures kept already cover the End time (1 ms tolerance) and no picture left out is shown before that coverage ends (2 ms tolerance), so the cut leaves no gap or overlap.
             if covered >= origin + end - Fraction(1, 1000) and later[position + 1] >= covered - Fraction(2, 1000):
+                # Keep pictures up to and including this one.
                 stop = position + 1
+                # Stop searching.
                 break
+    # When the cut starts on a keyframe other than the first, remember that keyframe's show time; None when the section starts with the clip.
     begin = video[first]['pts'] if first != keys[0] else None
     # Pictures shown before the first keyframe depend on frames that are being removed.
     orphaned = {i for i in range(first, stop) if begin is not None and video[i]['pts'] < begin}
+    # The pictures kept: from the first keyframe up to the stop point, without the orphaned ones.
     kept = {video_index: [i for i in range(first, stop) if i not in orphaned]}
+    # The time the section's picture starts: the first kept keyframe's show time, or the clip origin when it starts at the clip start.
     from_time = video[first]['pts'] if begin is not None else origin
+    # The time the section's picture ends: the latest end among the kept pictures.
     until = max(video[i]['pts'] + video[i]['duration'] for i in kept[video_index])
+    # Go through every other track (sound, subtitles, data).
     for index, track in packets.items():
+        # The video was already done above.
         if index == video_index:
+            # Skip it.
             continue
+        # Sound and subtitles start when the picture does; None (no lower limit) when the section starts with the clip.
         starts = None if begin is None else from_time
+        # They end when the picture ends; None (no upper limit) when the section runs to the end of the clip.
         ends = until if stop < len(video) else None
+        # Subtitle tracks are cut by their own rule (a subtitle on screen across a cut is refused); every other track is cut as sound.
         kept[index] = (section_subtitles(track, index, starts, ends, origin, subtitles) if index in subtitles
                        else section_sound(track, index, starts, ends, primed, aac, quicktime, first_section, synced))
+    # The packets to keep for each track, how long before the Start the picture really begins, and where it ends, both counted from the clip's beginning.
     return kept, from_time - origin, until - origin
 
 
 # Sound packets of a section. None means the section is not cut at that side.
 def sound_between(track, starts, ends):
+    # Keep a packet when it begins at or after the start (no limit when None) and when its midpoint is before the end, so a packet is kept when more than half of it is inside the section.
     return [i for i, packet in enumerate(track)
             if (starts is None or packet['pts'] >= starts)
             and (ends is None or packet['pts'] + packet['duration'] / 2 < ends)]
@@ -16712,6 +16862,7 @@ def sound_between(track, starts, ends):
 # Whether a subtitle track is MP4 text (mov_text), the only kind whose two-byte samples are empty gaps. `subtitles` is
 # a dict of track number to codec name; a plain set of numbers (older callers) says nothing about the kind.
 def text_gaps(subtitles, index):
+    # True only for MP4 text subtitles (mov_text), which store empty gap samples between cues; subtitles is a dict of track number to codec name, and a plain set gives False.
     return isinstance(subtitles, dict) and subtitles.get(index) == 'mov_text'
 
 
@@ -16721,22 +16872,33 @@ _pgs_sets = {}
 
 # The packets of one subtitle track that a section keeps: a PGS track by the rules of its display sets, any other by time.
 def section_subtitles(track, index, starts, ends, origin, subtitles):
+    # PGS picture subtitles have their own display sets, remembered per track in _pgs_sets.
     if index in _pgs_sets:
+        # Cut them by display set, using clip_time_label to name times in any error message.
         return pgs_sets.between(track, _pgs_sets[index], starts, ends, origin, clip_time_label)
+    # Text subtitles use the time-based cut.
     return subtitles_between(track, starts, ends, origin, text_gaps(subtitles, index))
 
 
 def subtitles_between(track, starts, ends, origin, gap_samples=False):
+    # The cut times that exist (a missing Start or End is dropped).
     cuts = [cut for cut in (starts, ends) if cut is not None]
+    # Check every subtitle packet.
     for packet in track:
+        # When the cue appears and when it disappears (show time plus duration).
         shown, hidden = packet['pts'], packet['pts'] + packet['duration']
         # An MP4 text track (mov_text only) fills the time between cues with empty samples of two bytes: nothing is
         # on screen. A short SubRip cue such as "OK" is a real cue and is checked (#173 point 2).
+        # An MP4 gap sample (two bytes or fewer) is not a real cue, so it never counts as on screen.
         if gap_samples and packet.get('size', 3) <= 2:
+            # Skip it.
             continue
+        # A cue that appears before a cut and is still showing after it (1 ms tolerance either side) would be split by the cut.
         if any(shown < cut - Fraction(1, 1000) and hidden > cut + Fraction(1, 1000) for cut in cuts):
+            # Refuse with a message that gives the cue's times from the clip's start, so the user can move the Start or End.
             raise ValueError(f'A subtitle is on screen across the cut at {clip_time_label(shown - origin)} '
                              f'to {clip_time_label(hidden - origin)}. Move the Start or End time clear of it.')
+    # Keep every cue that starts inside the section (1 ms tolerance at each end).
     return [i for i, packet in enumerate(track)
             if (starts is None or packet['pts'] >= starts - Fraction(1, 1000))
             and (ends is None or packet['pts'] < ends - Fraction(1, 1000))]
@@ -16744,6 +16906,7 @@ def subtitles_between(track, starts, ends, origin, gap_samples=False):
 
 # The time of the keyframe a section's run is read from, in the clip's own times.
 def shown_key_time(video, choice):
+    # Sort every picture's show time and take the one at the position of the first keyframe; stored order differs from show order when pictures are reordered.
     return sorted(packet['pts'] for packet in video)[choice['first_key']]
 
 
@@ -16753,42 +16916,72 @@ def shown_key_time(video, choice):
 # 'recompress' and key_pts are the file's own picture times, to be encoded again, and the keyframe after them.
 def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed=(), aac=(), quicktime=False,
                      first_section=False, synced=()):
+    # How the start is to be made exact: no change, lead-in, or re-compress.
     method = choice['method']
+    # Any method other than lead-in or re-compress cuts at the ordinary keyframe.
     if method not in (exact_starts.LEAD_IN, exact_starts.RECOMPRESS):
+        # Plan the ordinary cut.
         kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles, primed, aac, quicktime,
                                                 first_section, synced)
+        # Return it in the shared result form: no lead-in, nothing to re-compress and no key time.
         return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': from_time, 'lead_in': Fraction(0),
                 'recompress': [], 'key_pts': None}
+    # The video track's packets.
     video = packets[video_index]
+    # All show times in order.
     shown = sorted(packet['pts'] for packet in video)
+    # The clip's origin: its earliest show time.
     origin = shown[0]
+    # The show time of the exact picture the user asked for; choice['wanted'] is its position in show order.
     chosen = shown[choice['wanted']]
+    # By default no upper limit for sound and subtitles.
     ends = None
+    # Lead-in method: start at the keyframe before the wanted picture and keep the pictures in between, hidden by the edit list until the wanted one.
     if method == exact_starts.LEAD_IN:
+        # Plan the ordinary cut (it moves outwards to that keyframe).
         kept, from_time, until = plan_clip_trim(packets, video_index, start, end, synced=synced)
+        # Nothing to re-compress and no later keyframe time.
         recompress, key_pts = [], None
     else:
+        # Re-compress method: start at the next keyframe after the wanted picture; the few pictures before it are re-encoded.
         key_pts = shown[choice['next_key']]
+        # Plan the cut from that keyframe (key_pts minus the origin gives the time counted from the clip's beginning).
         kept, _, until = plan_clip_trim(packets, video_index, key_pts - origin, end, synced=synced)
+        # The show times of the pictures from the wanted one up to the next keyframe: these are the ones to re-compress.
         recompress = [pts for pts in shown[choice['wanted']:choice['next_key']] if pts < key_pts]
+        # No pictures between means re-compressing is pointless.
         if not recompress:
+            # Message for the user.
             raise ValueError('There are no pictures to re-compress at this start.')
+        # The longest picture duration in the clip.
         longest = max(packet['duration'] for packet in video)
+        # The show times from the first keyframe to the next keyframe, inclusive.
         covered = shown[choice['first_key']:choice['next_key'] + 1]
+        # A gap bigger than one and a half picture durations between neighbouring times means pictures are missing.
         if longest and any(later - earlier > longest * Fraction(3, 2) for earlier, later in zip(covered, covered[1:])):
+            # Message for the user.
             raise ValueError('Pictures are missing before the next keyframe.')
+        # The section starts at the wanted picture.
         from_time = chosen - origin
     # The section ends where plan_clip_trim ended the pictures.
     if end is not None and kept[video_index] and kept[video_index][-1] < len(video) - 1:
+        # When the cut ends before the last picture, sound and subtitles end where the picture does, on the clip's time scale.
         ends = origin + until
+    # Go through every other track.
     for index, track in packets.items():
+        # The video was already done.
         if index == video_index:
+            # Skip it.
             continue
+        # Subtitle tracks...
         if index in subtitles:
+            # ...are cut at the wanted picture's time.
             kept[index] = section_subtitles(track, index, chosen, ends, origin, subtitles)
         else:
             # Sound begins at the chosen picture, even where hidden pictures are kept before it (4.12).
+            # Sound is cut at the wanted picture's time, with the priming rules of section_sound.
             kept[index] = section_sound(track, index, chosen, ends, primed, aac, quicktime, first_section, synced)
+    # The plan: what to keep, when the section's data starts and ends, when the shown picture starts, how much hidden lead-in there is, which pictures to re-compress and the next keyframe's time.
     return {'kept': kept, 'from_time': from_time, 'until': until, 'shown_from': chosen - origin,
             'lead_in': chosen - origin - from_time if method == exact_starts.LEAD_IN else Fraction(0),
             'recompress': recompress, 'key_pts': key_pts}
@@ -16796,10 +16989,15 @@ def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed
 
 # Express chosen packet numbers as an FFmpeg drop expression.
 def packet_drop_expression(kept):
+    # No packets kept: a drop expression that is always true removes everything.
     if not kept:
+        # FFmpeg expression "1" is true.
         return '1'
+    # First and last kept packet numbers.
     first, last = kept[0], kept[-1]
+    # The numbers inside that range that were not kept (a hole in the middle).
     missing = sorted(set(range(first, last + 1)) - set(kept))
+    # A FFmpeg filter expression: true (drop) for n before the first, n after the last, or n equal to one of the holes; the commas are escaped with a backslash because FFmpeg would otherwise read them as filter separators.
     return '+'.join([f'lt(n\\,{first})', f'gt(n\\,{last})', *(f'eq(n\\,{i})' for i in missing)])
 
 
@@ -16807,30 +17005,49 @@ def packet_drop_expression(kept):
 # their times alone: then the cut reads the whole file and drops by packet number, as it always did (#188). For each
 # track, the packets whose own times lie between its first and last kept packet must be exactly the kept ones.
 def seek_window(packets, kept, skipped=()):
+    # Collect the time limits of the packets kept.
     times = []
+    # Look at each track's kept packet numbers.
     for index, chosen in kept.items():
+        # Skip tracks that are named as skipped and tracks with nothing kept.
         if index in skipped or not chosen:
+            # Next track.
             continue
+        # All packets of this track.
         table = packets[index]
+        # The stream-time stamps (ts) of the kept packets.
         stamps = [table[i].get('ts') for i in chosen]
+        # A packet without a stamp makes the window unreliable.
         if None in stamps:
+            # None tells the caller to read the whole file instead of a window.
             return None
+        # Lowest and highest stamp of the kept packets.
         low, high = min(stamps), max(stamps)
+        # If the packets with stamps inside that range are not exactly the kept ones, or any packet of the track lacks a stamp, a window read would pick the wrong packets...
         if {i for i, packet in enumerate(table) if packet.get('ts') is not None and low <= packet['ts'] <= high} != set(chosen) \
                 or any(packet.get('ts') is None for packet in table):
+            # ...so give up (None) and let the caller read everything.
             return None
+        # Add the start and end time of each kept packet to the list.
         times += [table[i]['pts'] for i in chosen] + [table[i]['pts'] + table[i]['duration'] for i in chosen]
+    # Nothing kept in any track.
     if not times:
+        # No window.
         return None
+    # The window: from the earliest time minus a margin (not below 0) to the latest time plus a margin; the margins give FFprobe room to start reading cleanly.
     return max(Fraction(0), min(times) - HASH_MARGIN_BEFORE), max(times) + HASH_MARGIN_AFTER
 
 
 # Drop every packet of a track except those from the first to the last chosen, by their own times. FFmpeg's
 # noise filter reads them as whole numbers in the stream's clock.
 def time_drop_expression(table, kept):
+    # Nothing kept: an expression that is true for every packet, dropping all of them.
     if not kept:
+        # FFmpeg expression "1" is always true.
         return '1'
+    # Stream-time stamps of the kept packets.
     stamps = [table[i]['ts'] for i in kept]
+    # True (drop) for every packet whose stamp is outside the kept range; commas are escaped with a backslash for FFmpeg's filter syntax.
     return f'not(between(pts\\,{min(stamps)}\\,{max(stamps)}))'
 
 
@@ -16838,24 +17055,37 @@ def time_drop_expression(table, kept):
 # marks (no 'hash': None), which takes a fraction of the time on a large file (#188); hash_kept adds the hashes of the
 # packets that are copied.
 def read_clip_packets(path, hashed=True):
+    # Packets collected per stream number.
     packets = {}
 
     def record(index, packet):
+        # FFprobe reports the length of a packet as text such as "0.040000", or "N/A" when it does not know.
         duration = packet.get('duration_time')
+        # Add a packet record to the list for this stream (setdefault creates the empty list first).
         packets.setdefault(index, []).append({
+            # Show time as an exact fraction of a second.
             'pts': Fraction(packet['pts_time']),
+            # Duration as an exact fraction, 0 when FFprobe gave none.
             'duration': Fraction(duration) if duration not in (None, 'N/A') else Fraction(0),
+            # Whether it is a keyframe (the K flag) and the hash of its data, if the scan asked for hashes.
             'key': 'K' in packet.get('flags', ''), 'hash': packet.get('data_hash'),
+            # Start-up samples to skip and padding to discard (audio), from side information on the packet.
             'skip': int(packet.get('skip_samples', 0)), 'padding': int(packet.get('discard_padding', 0)),
+            # Size in bytes.
             'size': int(packet.get('size', 0)),
+            # The stamp in the stream's own time units; lstrip('-').isdigit() checks it is a whole number, possibly negative, otherwise None.
             'ts': int(packet['pts']) if str(packet.get('pts', '')).lstrip('-').isdigit() else None})
 
+    # Run the packet scan; it calls record for each packet it finds (a callback) and hashes the data when hashed is True.
     scan_join_packets(path, record, hashed)
+    # Give video pictures that have no duration a typical one, taken from their neighbours.
     fill_missing_durations(packets, [track['index'] for track in probe(path)['streams'] if is_motion_video(track)])
+    # All packets, by stream number.
     return packets
 
 
 # Margin read around the packets that are copied when only their stretch of the file is hashed.
+# How much extra time before and after the wanted packets is read when hashing (2 s before, 1 s after).
 HASH_MARGIN_BEFORE, HASH_MARGIN_AFTER = Fraction(2), Fraction(1)
 
 
@@ -16863,59 +17093,103 @@ HASH_MARGIN_BEFORE, HASH_MARGIN_AFTER = Fraction(2), Fraction(1)
 # those packets are compared later, so only their stretch of the file is read. Each is matched by (track, time in the
 # stream's own clock, size); a packet that matches none or more than one, or any doubt, reads the whole file as before.
 def hash_kept(source, table, kept):
+    # The (stream, packet) pairs that have no hash yet.
     needed = {(index, i) for index, chosen in kept.items() for i in chosen if table[index][i].get('hash') is None}
+    # Nothing to do.
     if not needed:
+        # Return with the table unchanged.
         return
+    # Show times of the needed packets.
     times = [table[index][i]['pts'] for index, i in needed]
+    # End times of the needed packets.
     ends = [table[index][i]['pts'] + table[index][i]['duration'] for index, i in needed]
+    # Index of needed packets by (stream, stamp, size) for matching.
     wanted = {}
+    # Go through each needed packet.
     for index, i in needed:
+        # Its record.
         packet = table[index][i]
+        # Without a stamp it cannot be matched by stamp.
         if packet.get('ts') is None:
+            # Give up on the quick method.
             wanted = None
+            # Leave the loop.
             break
+        # Record where this (stream, stamp, size) key belongs.
         wanted.setdefault((index, packet['ts'], packet['size']), []).append((index, i))
+    # Hashes found by the quick scan, by key.
     found = {}
+    # Only try the quick scan when every packet has a stamp and no two needed packets share the same key (otherwise they could be mixed up).
     if wanted is not None and not any(len(places) > 1 for places in wanted.values()):
+        # Callback for the scan: gets the stream number and the fields of one packet.
         def take(index, fields):
+            # Build the same key from the scanned packet.
             key = (index, int(fields['pts']) if str(fields.get('pts', '')).lstrip('-').isdigit() else None,
                    int(fields.get('size', 0)))
+            # Only packets we need.
             if key in wanted:
+                # Remember their data hash.
                 found.setdefault(key, []).append(fields['data_hash'])
 
         try:
+            # Scan just the time window around the needed packets, with hashes.
             scan_join_packets(source, take, True, (max(Fraction(0), min(times) - HASH_MARGIN_BEFORE),
                                                    max(ends) + HASH_MARGIN_AFTER))
+        # Failures of the scan are not fatal here...
         except (ValueError, RuntimeError, subprocess.CalledProcessError):
+            # ...discard what was found and use the slow method below.
             found = {}
+        # The quick scan is trusted only when it found every packet exactly once.
         if len(found) == len(wanted) and all(len(values) == 1 for values in found.values()):
+            # For each needed key...
             for key, places in wanted.items():
+                # ...take its position in the table.
                 index, i = places[0]
+                # Store the hash.
                 table[index][i]['hash'] = found[key][0]
+            # Done without reading the whole file.
             return
     # Any doubt: the whole file, hashed, as before.
+    # Slow method: scan the whole file once and compare it with the table.
     whole = read_clip_packets(source)
+    # For each stream with kept packets.
     for index, chosen in kept.items():
+        # The two scans must agree on how many packets the stream has.
         if len(whole.get(index, [])) != len(table[index]):
+            # Message for the user.
             raise ValueError(f'{source.name} could not be read the same way twice.')
+        # For each kept packet.
         for i in chosen:
+            # It must have the same show time in both scans.
             if whole[index][i]['pts'] != table[index][i]['pts']:
+                # Message for the user.
                 raise ValueError(f'{source.name} could not be read the same way twice.')
+            # Take the hash from the full scan.
             table[index][i]['hash'] = whole[index][i]['hash']
 
 
 # Some containers record no duration for a picture. The trim player then uses the usual spacing between pictures
 # (the middle step of the sorted times), so the join does the same and both agree on where a cut falls (P22, #68).
 def fill_missing_durations(packets, video_indices):
+    # Check each video stream.
     for index in video_indices:
+        # Its packets (an empty list if the stream has none).
         table = packets.get(index) or []
+        # If every picture already has a positive duration...
         if not any(packet['duration'] <= 0 for packet in table):
+            # ...nothing to repair.
             continue
+        # Show times in order.
         times = sorted(packet['pts'] for packet in table)
+        # The gaps between neighbouring show times, in order (zip pairs each time with the next).
         steps = sorted(later - earlier for earlier, later in zip(times, times[1:]))
+        # The middle gap, the usual picture length; 1/25 second (0.04) if the clip has a single picture.
         usual = steps[len(steps) // 2] if steps else Fraction(4, 100)
+        # Go through every picture.
         for packet in table:
+            # A picture with no duration...
             if packet['duration'] <= 0:
+                # ...gets the usual one.
                 packet['duration'] = usual
 
 
@@ -16923,68 +17197,97 @@ def fill_missing_durations(packets, video_indices):
 def verify_staged_packets(expected, staged, output_indices, actual=None, rounded=()):
     """rounded names source tracks (Opus) whose packets may each be re-timed by up to 1 ms more, because MKVToolNix
     rounds the times of packets as short as 2.5 ms (#205)."""
+    # Read the packets of the staged file unless the caller already did.
     actual = read_clip_packets(staged) if actual is None else actual
+    # The common time shift; None until the first packet has set it.
     delta = None
+    # Go through each source track and the packets it must keep.
     for source_index, wanted in expected.items():
+        # The packets written for that track in the staged file.
         written = actual.get(output_indices[source_index], [])
+        # The data hashes must be identical in the same order, so nothing was changed.
         if [p['hash'] for p in written] != [p['hash'] for p in wanted]:
+            # Message for the user.
             raise ValueError(f'Preparing the clip changed the packets in track {source_index + 1}.')
+        # Compare each packet with its written copy.
         for before, after in zip(wanted, written):
+            # How far the written packet moved.
             shift = after['pts'] - before['pts']
+            # The first shift sets the reference; every later one is compared to it.
             delta = shift if delta is None else delta
+            # All packets must move by the same amount, within 2 ms (3 ms for the tracks named in rounded).
             if abs(shift - delta) > Fraction(3 if source_index in rounded else 2, 1000):
+                # Message for the user.
                 raise ValueError(f'Preparing the clip changed timing or sync in track {source_index + 1}.')
 
 
 # Remove track statistics that stop being true once a clip is cut, converted or appended.
 # MKV cannot hold MP4 text subtitles (mov_text) as they are, so a staged copy holds them as SubRip text (P16, D-079).
 def text_conversion_options(tracks):
+    # For each track that is MP4 text (mov_text), the FFmpeg options "-c:N srt" that convert track N to SRT text.
     return [option for number, track in enumerate(tracks) if track.get('codec_name') == 'mov_text'
             for option in (f'-c:{number}', 'srt')]
 
 
 # The cues (start, end, text) FFmpeg reads from a text subtitle track, in milliseconds.
 def text_track_cues(path, index):
+    # Ask FFmpeg to write the track as SRT text to standard output, keeping the original times (-copyts).
     text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-copyts', '-i', str(path), '-map', f'0:{index}', '-f', 'srt',
                '-')
+    # The cues found, each as (start ms, end ms, text).
     cues = []
+    # SRT text is separated by blank lines: split the output into one block per cue (the regular expression matches a newline, any spaces, then another newline).
     for block in re.split(r'\n\s*\n', text.strip()):
+        # The lines of one block: number, time line, then the words.
         lines = block.strip().splitlines()
+        # A cue has at least a number and a time line; the time line must look like "00:00:01,000 --> 00:00:02,500" (comma or dot before the milliseconds). The walrus operator := keeps the match for use below.
         if len(lines) >= 2 and (found := re.fullmatch(r'(\d+):(\d+):(\d+)[,.](\d+) --> (\d+):(\d+):(\d+)[,.](\d+)',
                                                         lines[1].strip())):
+            # All eight numbers of the match (hours, minutes, seconds and milliseconds of the start, then of the end) as integers.
             v = list(map(int, found.groups()))
+            # Add (start, end, words) with both times turned into milliseconds: ((hours * 60 + minutes) * 60 + seconds) * 1000 + milliseconds.
             cues.append((((v[0] * 60 + v[1]) * 60 + v[2]) * 1000 + v[3], ((v[4] * 60 + v[5]) * 60 + v[6]) * 1000 + v[7],
                          '\n'.join(lines[2:])))
+    # Hand back the cues.
     return cues
 
 
 # The cues of a source's text track that start at one of the times (seconds) of the packets kept, moved earlier by
 # shift seconds, or all of them when kept is None.
 def cues_in_section(source, index, shift=0, kept=None):
+    # When only some packets are wanted, the set of their times in milliseconds, each allowed 1 ms either side because SRT times are rounded to the millisecond.
     at = None if kept is None else {round(time * 1000) + step for time in kept for step in (-1, 0, 1)}
+    # Keep the cues that start at one of those times (or all cues when kept is None), moving each earlier by shift seconds, in milliseconds.
     return [(round(start - shift * 1000), round(end - shift * 1000), words)
             for start, end, words in text_track_cues(source, index) if at is None or start in at]
 
 
 # Write cues as a SubRip file.
 def write_srt(path, cues):
+    # Turn a number of milliseconds into the SRT clock text hh:mm:ss,mmm.
     def clock(value):
+        # Integer division (//) peels off hours, minutes, seconds and the left-over milliseconds; :02 and :03 pad with zeros.
         return f'{value // 3600000:02}:{value // 60000 % 60:02}:{value // 1000 % 60:02},{value % 1000:03}'
 
+    # Write all the cues in one go as UTF-8 text: each is "number, time line, words, blank line", numbering from 1; negative times are clamped to 0 because SRT cannot hold them.
     Path(path).write_text(''.join(f'{number}\n{clock(max(start, 0))} --> {clock(max(end, 0))}\n{words}\n\n'
                                   for number, (start, end, words) in enumerate(cues, 1)), encoding='utf-8')
 
 
 # Prove that a staged copy's text track holds the cues that were wanted, at the same times.
 def verify_converted_text(name, wanted, staged, staged_index):
+    # The cues the staged file really holds.
     found = text_track_cues(staged, staged_index)
+    # Different count, or any cue whose start or end differs by more than 2 ms or whose words differ, means the conversion changed the subtitles.
     if len(found) != len(wanted) or any(abs(a[0] - b[0]) > 2 or abs(a[1] - b[1]) > 2 or a[2] != b[2]
                                         for a, b in zip(found, wanted)):
+        # Refuse, naming the track.
         raise ValueError(f'{name}: the text subtitles changed when the clip was prepared for joining.')
 
 
 def stale_statistic_options(tracks):
     # QuickTime sample-entry vendor codes are structural, not Matroska track tags.
+    # For every track number and every statistic tag on it (plus the vendor id), build the two FFmpeg options that set that tag to an empty value, so FFmpeg does not copy numbers that stop being true.
     return [option for number, track in enumerate(tracks)
             for key in ['vendor_id', *(k for k in track.get('tags', {}) if STATISTIC_TAG.fullmatch(k))]
             for option in (f'-metadata:s:{number}', f'{key}=')]
@@ -16993,13 +17296,21 @@ def stale_statistic_options(tracks):
 # Say how many pictures before the chosen one a section starts, or nothing when it starts on it. start is the time
 # asked for and from_time where the copied pictures begin, both counted from the first picture.
 def early_start_line(video, start, from_time):
+    # No start asked for means the section starts at the clip's beginning, so nothing to say.
     if not start:
+        # None means no message.
         return None
+    # Show times of all pictures in order.
     shown = sorted(packet['pts'] for packet in video)
+    # The number of the wanted picture in show order: how many pictures are shown at or before the Start (a little slack allowed).
     wanted = sum(pts <= shown[0] + start + exact_starts.SLACK for pts in shown)
+    # The number of the picture the copy really starts at.
     first = sum(pts <= shown[0] + from_time for pts in shown)
+    # If the copy starts at or after the wanted picture, there is no early start.
     if wanted <= first:
+        # None means no message.
         return None
+    # The message: the wanted frame is not a keyframe, so the section starts that many frames early, at the earlier keyframe.
     return (f'frame {wanted} is not a keyframe, so this section starts {wanted - first} frame(s) early, at '
             f'keyframe {first}.')
 
@@ -17011,82 +17322,131 @@ OPUS_PRE_ROLL = Fraction(80, 1000)
 OPUS_RATE, OPUS_SKIP_LIMIT = 48000, 65535
 
 
+# Extends a list of kept packet numbers backwards so an Opus decoder has the pre-roll it needs; see the docstring below.
 def opus_pre_roll(table, kept, cut=None, needed=OPUS_PRE_ROLL):
     """The chosen packet numbers with enough earlier packets in front to cover `needed` seconds before the cut (the
     time of the section's first picture, in the clip's own times), or, with no cut given, `needed` seconds of packets;
     fewer where the clip begins first. A section that starts at the clip's first packet needs none."""
+    # Nothing kept, or the section starts at the very first packet: no earlier packets exist, so nothing is added.
     if not kept or kept[0] == 0:
+        # Return a copy of the list.
         return list(kept)
+    # The first packet to keep so far, and how much sound the earlier packets cover so far.
     first, covered = kept[0], Fraction(0)
+    # Step back while the cut is less than needed seconds after this packet (when a cut time is known) or the covered amount is less than needed, and there are still earlier packets.
     while first > 0 and (cut - table[first]['pts'] < needed if cut is not None else covered < needed):
+        # Include one more earlier packet.
         first -= 1
+        # Add its length, or 20 ms when the clip does not record one (the usual Opus packet length).
         covered += table[first]['duration'] or Fraction(20, 1000)
+    # The added earlier packets followed by the kept ones.
     return list(range(first, kept[0])) + list(kept)
 
 
 def set_opus_pre_skip(path, track_number, samples):
     """Write the start skip (in samples at 48 kHz) into the OpusHead setup data of one track of an MKV file, in place.
     Refuses, changing nothing, unless the track is plain Opus and the setup data is the OpusHead of version 1."""
+    # The message for every failure, so nothing is half done.
     refusal = ('The Opus sound could not be prepared for the cut, so nothing was joined. Choose a start at the '
                'beginning of the clip, or report this.')
+    # Look up where the setup data of the track lies in the file.
     try:
+        # Returns the codec name, the byte position, the size, and whether the setup data is stored compressed or encrypted.
         codec, at, size, encoded = matroska_details.codec_private_place(path, track_number)
+    # The lookup could not read the file.
     except ValueError as error:
+        # Say the same plain message, keeping the original error as the cause.
         raise ValueError(refusal) from error
+    # It must be plain Opus (A_OPUS), stored uncompressed, long enough for an OpusHead (19 bytes), and the new skip must be 1 to 65535.
     if codec != 'A_OPUS' or encoded or size < 19 or not 0 < samples <= OPUS_SKIP_LIMIT:
+        # Refuse.
         raise ValueError(refusal)
+    # Open the file for reading and writing in binary ('r+b'); the with-statement closes it even if an error occurs.
     with open(path, 'r+b') as file:
+        # Go to the start of the setup data.
         file.seek(at)
+        # Read the whole setup data.
         head = file.read(size)
+        # It must start with the text "OpusHead" and have version byte 1.
         if head[:8] != b'OpusHead' or head[8] != 1:
+            # Refuse.
             raise ValueError(refusal)
+        # The start skip is stored at byte 10 of OpusHead (after the 8-byte name, version and channel count).
         file.seek(at + 10)
+        # Write it as a 16-bit little-endian number ('<H').
         file.write(struct.pack('<H', samples))
 
 
 NO_MKVTOOLNIX_FOR_OPUS = ('This join cuts Opus sound partway through a clip, which needs MKVToolNix to keep the sound '
+                          # Message used when MKVToolNix is not installed.
                           'clean at the cut. Nothing was joined. Install MKVToolNix, or start the clip at its beginning.')
 
 
 def prepare_opus_section(section, source, tracks, positions, skips, video_index, packets, kept):
+    # Path of the mkvmerge program, or None if it is not installed.
     """Make a cut section's Opus tracks start exactly at the cut: the start skip in each OpusHead is set to the length
     of the pre-roll kept, and the file is passed through MKVToolNix, which sets the track's codec delay and places
     its blocks to agree with it (#187). skips is {track index: samples}. The video packets are compared with the
     source's afterwards; if MKVToolNix changed them, it is run again told to copy packets unchanged and the codec
     delays it then does not write are set from the skips."""
     mkvmerge = mkv_tool_path('mkvmerge')
+    # Without mkvmerge the section cannot be prepared.
     if not mkvmerge:
+        # Refuse with the install message.
         raise ValueError(NO_MKVTOOLNIX_FOR_OPUS)
+    # Set the new start skip in the OpusHead of every Opus track that needs it.
     for index, samples in skips.items():
+        # The track number mkvmerge uses is the position plus one.
         set_opus_pre_skip(section, positions[index] + 1, samples)
+    # Path of the mkvpropedit program (used only by the second pass).
     editor = mkv_tool_path('mkvpropedit')
+    # Name for the prepared copy next to the section.
     staged = section.with_name(section.stem + '-opus.mkv')
+    # The codec delay (in nanoseconds) mkvmerge reports for each audio track now: its JSON listing of the file, keyed by track id; 0 when none is given.
     old = {track['id']: track['properties'].get('codec_delay') or 0
            for track in json.loads(run(mkvmerge, '-J', str(section)))['tracks'] if track['type'] == 'audio'}
+    # The new codec delay for each track in nanoseconds: the skip in samples divided by 48000, times one billion, as an exact fraction rounded.
     new = {index: round(Fraction(samples * 10 ** 9, OPUS_RATE)) for index, samples in skips.items()}
     # A block's time is its first sound's time plus the track's codec delay. The delay grows from what FFmpeg wrote
     # to the new start skip, so the track's blocks move later by the same amount, and every sound then stays where
     # the pictures say it is. MKVToolNix would otherwise move the pictures instead, and the sound would lead them.
+    # For each track, the --sync option that moves its blocks later by the change in delay, in milliseconds (nanoseconds divided by a million).
     moves = [option for index, delay in new.items()
              for option in ('--sync', f'{positions[index]}:{round((delay - old.get(positions[index], 0)) / 10 ** 6)}')]
+    # Two attempts: first normal, then (if the video changed) with packets passed through unchanged.
     for passthrough in (False, True):
+        # Remove any copy left from the first attempt.
         staged.unlink(missing_ok=True)
+        # Run mkvmerge quietly without writing a date, optionally forcing the pass-through packetizer, writing the copy with the sync moves.
         run(mkvmerge, '--quiet', '--no-date', *(('--engage', 'force_passthrough_packetizer') if passthrough else ()),
             '-o', str(staged), *moves, str(section))
+        # In the second attempt, mkvmerge does not write the codec delay, so it is set by hand.
         if passthrough:
+            # mkvpropedit is needed for that.
             if not editor:
+                # Refuse with the install message.
                 raise ValueError(NO_MKVTOOLNIX_FOR_OPUS)
+            # The source numbers of the audio tracks, in file order.
             order = [track['index'] for track in tracks if track['codec_type'] == 'audio']
+            # For each audio track with its audio number counting from 1.
             for number, index in enumerate(order, 1):
+                # The new delay if there is one, otherwise the one it had.
                 delay = new.get(index, old.get(positions[index]))
+                # Only when there is a delay to set...
                 if delay:
+                    # ...set it with mkvpropedit on that audio track.
                     run(editor, str(staged), '--edit', f'track:a{number}', '--set', f'codec-delay={delay}')
+        # Read the packets of the copy.
         written = read_clip_packets(staged)
+        # The video packet hashes of the copy must equal those of the chosen source video packets, which proves mkvmerge left the pictures alone.
         if [p['hash'] for p in written.get(positions[video_index], [])] == [
                 packets[video_index][i]['hash'] for i in kept[video_index]]:
+            # Good: leave the loop (the for-else below is skipped).
             break
     else:
+        # Both attempts changed the video: refuse.
         raise ValueError('MKVToolNix changed the video of a cut section, so its Opus sound could not be prepared.')
+    # Replace the section with the prepared copy (os.replace is atomic on one volume).
     os.replace(staged, section)
 
 
@@ -17095,104 +17455,169 @@ def prepare_opus_section(section, source, tracks, positions, skips, video_index,
 # both exact methods need, is what exact_starts.choose_start_method decided from the whole video table.
 def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=False, first_section=False,
                    joined=True, method=exact_starts.KEYFRAME, choice=None):
+    # True when this section starts by hiding lead-in pictures.
     lead = method == exact_starts.LEAD_IN
+    # True when it starts by re-compressing the pictures before the next keyframe.
     recompress = method == exact_starts.RECOMPRESS
     # Never cut at the keyframe while another method is expected: the section would start early without a word.
     if (method not in (exact_starts.KEYFRAME, exact_starts.COPY, exact_starts.LEAD_IN, exact_starts.RECOMPRESS)
             or lead and not quicktime):
+        # Refuse with a message.
         raise ValueError(f'Starting a section by {method} is not built yet')
+    # All tracks of the clip.
     tracks = movie['streams']
+    # Exactly one video track is required.
     if sum(map(is_motion_video, tracks)) != 1:
+        # Message for the user.
         raise ValueError(f'{source.name} has more than one video track, so a section cannot be cut from it.')
+    # The picture-subtitle tracks (PGS, DVD, DVB).
     pictures = [track for track in tracks if track.get('codec_name') in {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}]
     # PGS is cut alone, into an MKV (D-154); other picture subtitles, a join of several clips and MP4 or MOV output are
     # refused as they always were.
     if pictures and (joined or quicktime or any(track.get('codec_name') != 'hdmv_pgs_subtitle' for track in pictures)):
+        # Refuse with a message; the second sentence only applies when picture subtitles are present.
         raise ValueError(f'{source.name} has picture subtitles. Cutting a section from it is not supported yet.'
                          + (' Only PGS pictures can be cut, from one MKV into an MKV.' if pictures else ''))
+    # Forget any display sets remembered from an earlier clip.
     _pgs_sets.clear()
+    # For each PGS track...
     for track in pictures:
+        # ...remember its display sets (the units that appear and disappear together) so the cut can respect them.
         _pgs_sets[track['index']] = pgs_sets.display_sets(tool('ffmpeg'), source, track['index'])
     # A file used for several sections is read once.
     packets = dict(read_clip_packets(source, hashed=False) if packets is None else packets)
+    # Number of the video track.
     video_index = next(track['index'] for track in tracks if is_motion_video(track))
+    # Make sure every track has a (maybe empty) packet list.
     for track in tracks:
+        # setdefault adds an empty list when the track has none.
         packets.setdefault(track['index'], [])
+    # Turn frame numbers (if the user typed them) into times from the clip's own picture times.
     start, end = frame_range_times(packets[video_index], start, end)
+    # The start skip declared by each audio track, in samples.
     skips = {track['index']: declared_skip(track, packets[track['index']])
              for track in tracks if track['codec_type'] == 'audio'}
+    # The codec name of every track by its number.
     codecs = {track['index']: track.get('codec_name') for track in tracks}
     # In an MP4 or MOV join of two or more sections (joined), and in any section that hides lead-in pictures,
     # every sound that can be lined up is cut as AAC is, because the join's layout then places it.
+    # True for a two-or-more-section MP4 or MOV join, or any section that hides lead-in pictures.
     several = quicktime and (joined or lead or recompress)
+    # Tracks cut the AAC way: AAC itself, and, in such a join, any sound whose frames can be lined up.
     led = {index for index in skips if codecs[index] == 'aac' or several and can_line_up(codecs[index])}
     # How many packets each declared start skip covers, and, in such a join, the packets the decoder needs.
     primed = {}
+    # Look at each track.
     for track in tracks:
+        # Its number.
         index = track['index']
+        # Skip tracks that are not cut that way, or that have no skip and no join need.
         if index not in led or not (skips[index] or several):
+            # Next track.
             continue
+        # How many packets the declared skip covers: the skip divided by the samples in one packet, rounded up (math.ceil).
         covered = math.ceil(Fraction(skips[index], sound_frame_length(source, track))) if skips[index] else 0
+        # Packets to keep before the cut: the larger of that and what the decoder needs in a join.
         primed[index] = max(covered, join_priming(codecs[index]) if several else 0)
+    # Subtitle tracks and their codecs.
     subtitles = {track['index']: track.get('codec_name') for track in tracks if track['codec_type'] == 'subtitle'}
+    # Tracks (TrueHD and MLP) that can only start at a major sync packet.
     synced = {index for index, codec in codecs.items() if codec in ('truehd', 'mlp')}
     try:
+        # Exact start methods need the choice made earlier.
         if lead or recompress:
+            # That choice must exist and be for this method.
             if choice is None or choice['method'] != method:
+                # Refuse.
                 raise ValueError(f'{source.name}: it is not known where the exact start falls.')
+            # Plan the cut for an exact start.
             planned = plan_exact_start(packets, video_index, start, end, subtitles, choice, primed, led, quicktime,
                                        first_section, synced)
+            # Take the parts of the plan.
             kept, from_time, until = planned['kept'], planned['from_time'], planned['until']
+            # When the wanted picture first shows.
             shown_from = planned['shown_from']
         else:
+            # Ordinary keyframe cut.
             kept, from_time, until = plan_clip_trim(packets, video_index, start, end, subtitles, primed, led, quicktime,
                                                     first_section, synced)
+            # It starts when the copied pictures start.
             shown_from = from_time
+    # A refusal from planning...
     except ValueError as error:
         # Say which clip holds the subtitle that is on screen across the cut (R9).
         if str(error).startswith('A subtitle is on screen across the cut'):
+            # ...gets the clip's name added when it is about a subtitle across the cut, so the user knows which clip.
             raise ValueError(f'{source.name}: {error}') from None
+        # Any other error is passed on unchanged.
         raise
+    # The clip's earliest picture time.
     origin = min(p['pts'] for p in packets[video_index])
+    # How many kept pictures are shown before the wanted start (these are hidden lead-in).
     hidden = sum(packets[video_index][i]['pts'] < origin + shown_from for i in kept[video_index])
+    # Lead-in method: check the result.
     if lead:
+        # The hidden count must equal what was chosen, and the wanted picture must be among those kept.
         if hidden != choice['frames'] or not any(packets[video_index][i]['pts'] == origin + shown_from
                                                  for i in kept[video_index]):
+            # Refuse.
             raise ValueError(f'{source.name}: the section does not hold the chosen picture after the expected '
                              'hidden pictures.')
+        # Tell the user the time range used.
         progress(f'{source.name}: using {clip_time_label(shown_from)} to {clip_time_label(until)} (it starts exactly '
                  'where chosen; an end is exact where the video allows).')
+        # Tell the user how many frames are hidden.
         progress(f'{source.name}: starting exactly at frame {choice["wanted"] + 1} by hiding {hidden} lead-in '
                  'frame(s) (edit list).')
+    # Re-compress method.
     elif recompress:
+        # The wanted frame's number and how many frames are re-compressed.
         number, count = choice['wanted'] + 1, len(planned['recompress'])
+        # Tell the user the time range used.
         progress(f'{source.name}: using {clip_time_label(shown_from)} to {clip_time_label(until)} (it starts exactly '
                  'where chosen; an end is exact where the video allows).')
+        # Tell the user the frame numbers re-compressed.
         progress(f'{source.name}: starting exactly at frame {number} by re-compressing frames {number}–'
                  f'{number + count - 1} without loss ({count} frame(s))…')
     else:
+        # Ordinary cut: tell the user the time range.
         progress(f'{source.name}: using {clip_time_label(from_time)} to {clip_time_label(until)} '
                  '(a start moves back to a keyframe; an end is exact where the video allows).')
+        # Say how many frames early the section starts, if it does.
         if line := early_start_line(packets[video_index], start, from_time):
+            # Show it.
             progress(f'{source.name}: {line}')
+    # Every audio track must have at least one packet in the section.
     if any(track['codec_type'] == 'audio' and not kept[track['index']] for track in tracks):
+        # Refuse with a message.
         raise ValueError(f'{source.name} has no audio in the chosen section.')
     # Opus sound that starts after its clip's first packet keeps 80 ms of packets from before the cut, which its start
     # skip then discards, so that the first sound heard is the sound at the cut (#187, D-094).
     opus_skips, opus_rolled = {}, {}
     # MP4 and MOV keep how Opus cuts have always been made: their writers state a start offset that a raised start skip
     # would change, and Apple's reader was not measured with one (D-094; tracked in the issues).
+    # Not for re-compress or for MP4 and MOV.
     if not recompress and not quicktime:
+        # Look at each track.
         for track in tracks:
+            # Its number.
             index = track['index']
+            # Only Opus tracks with kept packets that do not start at the clip's first packet.
             if track.get('codec_name') != 'opus' or not kept[index] or kept[index][0] == 0:
+                # Next track.
                 continue
+            # Add enough earlier packets to cover 80 ms before the cut.
             kept[index] = opus_pre_roll(packets[index], kept[index], origin + shown_from)
+            # How many samples at 48 kHz lie between the first packet kept and the cut; the decoder discards them.
             samples = round((origin + shown_from - packets[index][kept[index][0]]['pts']) * OPUS_RATE)
+            # The skip must fit in two bytes and be positive.
             if not 0 < samples <= OPUS_SKIP_LIMIT:
+                # Refuse.
                 raise ValueError(f'{source.name}: the Opus sound could not be prepared for the cut, so nothing was '
                                  'joined. Choose a start at the beginning of the clip, or report this.')
+            # Remember the skip to write into the OpusHead.
             opus_skips[index] = samples
+            # Remember how long the pre-roll is, in seconds.
             opus_rolled[index] = origin + shown_from - packets[index][kept[index][0]]['pts']
     # Only the packets that are copied are compared afterwards, so only they are hashed (#188).
     hash_kept(source, packets, kept)
