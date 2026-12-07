@@ -357,7 +357,7 @@ class OneList(unittest.TestCase):
             self.assertIn(needed, app)
         # The text of the offer function, from its start to the next function.
         offer = app[app.index('private func offerLeftoversSoon'):app.index('func findLeftovers')]
-        # "Keep" must come first so it is the default choice.
+        # "Keep" must be listed before "Move to Trash" (the safe choice comes first).
         self.assertLess(offer.index('"Keep"'), offer.index('"Move to Trash"'))
 
 
