@@ -359,12 +359,19 @@ private struct PictureLimitSettings: View {
 
 private let appTitle = "MeedyaMuxer"
 
+/// The bottom-right label (D-224): the version and the build number, as in the release tag and DMG name.
 private let appVersion: String = {
     let info = Bundle.main.infoDictionary ?? [:]
     let version = info["CFBundleShortVersionString"] as? String ?? "unknown"
-    let build = info["MacRemuxBuildID"] as? String ?? info["CFBundleVersion"] as? String
-    return build.map { "v\(version) · build \($0)" } ?? "v\(version)"
+    guard let number = info["CFBundleVersion"] as? String else { return "v\(version)" }
+    return "v\(version) · build \(number)"
 }()
+
+/// The build date and time, kept for support: the Run Log header, reports and the label's tooltip (D-224).
+private let appBuildTime: String? = Bundle.main.infoDictionary?["MacRemuxBuildID"] as? String
+
+/// The version line for the Run Log header, reports and support: the label text plus the build date and time.
+private let appVersionDetail: String = appBuildTime.map { "\(appVersion) (built \($0))" } ?? appVersion
 
 /// Carries the resolved options for one file to the worker.
 private struct RemuxJob: Encodable {
@@ -646,7 +653,7 @@ private struct AuroTrack: Decodable, Identifiable {
             worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
             worker.arguments = ["-B", "-X", "faulthandler", script.path, "--auro-tracks", source.path]
             var environment = ProcessInfo.processInfo.environment
-            environment["MEEDYA_APP_VERSION"] = appVersion
+            environment["MEEDYA_APP_VERSION"] = appVersionDetail
             worker.environment = environment
             worker.standardOutput = pipe
             worker.standardError = FileHandle.nullDevice
@@ -676,7 +683,7 @@ private struct AuroState: Decodable {
         worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         worker.arguments = ["-B", "-X", "faulthandler", script.path, "--auro-detect", source.path]
         var environment = ProcessInfo.processInfo.environment
-        environment["MEEDYA_APP_VERSION"] = appVersion
+        environment["MEEDYA_APP_VERSION"] = appVersionDetail
         worker.environment = environment
         worker.standardOutput = pipe
         worker.standardError = FileHandle.nullDevice
@@ -1138,7 +1145,7 @@ private enum WorkerDiagnostics {
     static func record(_ operation: String, reason: String, output: String = "") -> String {
         let detail = "\(operation) failed. \(reason)"
         let captured = output.isEmpty ? "" : "\n\nRecent worker output:\n\(output.suffix(32_000))"
-        let content = Data("\(Date()) \(appVersion) \(detail)\n\(captured)\n".utf8)
+        let content = Data("\(Date()) \(appVersionDetail) \(detail)\n\(captured)\n".utf8)
         let manager = FileManager.default
         let name = "worker-\(UUID().uuidString).log"
         for directory in [folder, manager.temporaryDirectory] {
@@ -2166,7 +2173,7 @@ final class Workflow: ObservableObject {
         guard let model = propertiesModel else { return "" }
         switch propertiesMode {
         case .grouped:
-            return model.reportText(level: propertiesLevel, search: propertiesSearch, show: propertiesShow, appVersion: appVersion,
+            return model.reportText(level: propertiesLevel, search: propertiesSearch, show: propertiesShow, appVersion: appVersionDetail,
                                     date: PropertiesExport.dateText(Date()))
         case .mediaInfo: return propertiesLevel == .everything && !model.mediaInfoFullText.isEmpty ? model.mediaInfoFullText : model.mediaInfoText
         case .ffprobe: return model.ffprobeText
@@ -2183,7 +2190,7 @@ final class Workflow: ObservableObject {
             var whole = model
             whole.raw["scanText"] = .array(analysisSections.map { .string($0) })
             failure = PropertiesExport.save(model: whole, level: propertiesLevel, search: propertiesSearch, show: propertiesShow,
-                                            appVersion: appVersion, name: name, directory: source.deletingLastPathComponent(),
+                                            appVersion: appVersionDetail, name: name, directory: source.deletingLastPathComponent(),
                                             unfinished: analysing)
         } else {
             let json = propertiesMode == .ffprobe
@@ -2263,7 +2270,7 @@ final class Workflow: ObservableObject {
                     worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
                     worker.arguments = ["-B", "-X", "faulthandler", script.path, "--queue-inspect", url.path]
                     var environment = ProcessInfo.processInfo.environment
-                    environment["MEEDYA_APP_VERSION"] = appVersion
+                    environment["MEEDYA_APP_VERSION"] = appVersionDetail
                     environment.merge(pictureEnvironment) { _, new in new }
                     worker.environment = environment
                     worker.standardOutput = pipe
@@ -2670,7 +2677,7 @@ final class Workflow: ObservableObject {
         Task {
             var failure = ""
             do {
-                let (process, output) = try PropertiesWorker.launch(script: script, source: source, mediaInfo: mediaInfo, build: appVersion)
+                let (process, output) = try PropertiesWorker.launch(script: script, source: source, mediaInfo: mediaInfo, build: appVersionDetail)
                 propertiesProcess = process
                 for try await line in PropertiesWorker.lines(output.fileHandleForReading) {
                     guard current == propertiesRun else { break }
@@ -4076,7 +4083,7 @@ final class Workflow: ObservableObject {
         environment["MEEDYA_FDK_VBR"] = String((1...5).contains(vbrMode) ? vbrMode : 3)
         environment["MEEDYA_TITLE_DEFAULTS"] = TrackTitleDefaults.selected
         environment["MEEDYA_CEA_DEFAULTS"] = SubtitleDefaults.captionFormats.map(String.init).joined(separator: ",")
-        environment["MEEDYA_APP_VERSION"] = appVersion
+        environment["MEEDYA_APP_VERSION"] = appVersionDetail
         environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = AudioSettings.protectsUnchecked ? "1" : "0"
         environment["MEEDYA_WEB_OPTIMISED"] = RemuxSettings.makesWebOptimised ? "1" : "0"
         environment.merge(PictureSettings.environment) { _, new in new }
@@ -6269,6 +6276,7 @@ struct MacRemuxHelperApp: App {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+                    .help(appBuildTime.map { "Built \($0) (UTC)" } ?? "Build time not recorded")
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 5)
