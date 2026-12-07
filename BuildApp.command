@@ -269,6 +269,18 @@ for mkv_file in mkvmerge mkvpropedit mkvextract; do
     # Fail unless it supports this CPU.
     /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$mkv_stage/$mkv_file"
 done
+# Qt Core version for the release record (run plan section 7 step 4). First from the file name: libQt6Core.6.X.Y.dylib gives 6.X.Y.
+# ${mkv_core:t} is the file name; the sed keeps only the digits between "libQt6Core." and ".dylib".
+qt_version=$(print -r -- "${mkv_core:t}" | /usr/bin/sed -n 's/^libQt6Core\.\([0-9][0-9.]*\)\.dylib$/\1/p')
+# Cross-check by reading the library's own "current version" from its load commands. otool -L only reads; no bundled program is run.
+qt_inner=$(/usr/bin/otool -L "$mkv_core" 2>/dev/null | /usr/bin/sed -n '2s/.*current version \([0-9][0-9.]*\)).*/\1/p')
+# The line the record carries; an unreadable name shows as "unknown" rather than stopping the build.
+qt_line="Qt Core (bundled with MKVToolNix): ${qt_version:-unknown}"
+# If the library's own number is readable and differs from the file name, say so in the record too.
+if [[ -n "$qt_inner" && "$qt_inner" != "$qt_version" ]]; then
+    # Both numbers, so a reader can see the disagreement.
+    qt_line="$qt_line (file name) / $qt_inner (library's own current version)"
+fi
 # Same signature check for the Qt Core library.
 /usr/bin/codesign --verify --strict "$mkv_core"
 # Same origin check for the library.
@@ -527,10 +539,12 @@ if [[ "$release_build" == true ]]; then
         print 'NOT NOTARISED: this build is signed ad hoc (no Developer ID certificate), which Apple cannot notarise.'
         # Record it too, so the archive notes carry it.
         print 'MeedyaMuxer: NOT NOTARISED (signed ad hoc)' > "$notary_record"
+        # The Qt Core version goes into this record too.
+        print -r -- "$qt_line" >> "$notary_record"
     # A Developer ID signature exists.
     else
-        # Submit to Apple, wait, staple the ticket, and write the result to the record file.
-        "$repo/tools/notarize_release.zsh" --bundle "$bundle" --record "$notary_record"
+        # Submit to Apple, wait, staple the ticket, and write the result to the record file. --note adds the Qt Core line whatever the outcome.
+        "$repo/tools/notarize_release.zsh" --bundle "$bundle" --record "$notary_record" --note "$qt_line"
     fi
 fi
 # Use the signed-bundle publication helper after verification succeeds.

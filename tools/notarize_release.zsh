@@ -26,6 +26,8 @@ profile=${MEEDYA_NOTARY_PROFILE:-MWBMPartners-Notary}
 bundle=""
 # --record: the text file where the outcome is written for the build notes.
 record=""
+# --note TEXT (may be repeated): extra lines that go into the record whatever the outcome, for example the bundled Qt Core version.
+notes=()
 # Read the options: (( $# )) is true while arguments remain.
 while (( $# )); do
     # Look at the next argument.
@@ -34,8 +36,10 @@ while (( $# )); do
         --bundle) bundle=${2:?}; shift 2 ;;
         # --record PATH.txt: remember where to write the record file.
         --record) record=${2:?}; shift 2 ;;
+        # --note TEXT: remember one extra record line (the array grows by one).
+        --note) notes+=("${2:?}"); shift 2 ;;
         # Any other argument: print the usage text on standard error and stop with status 2.
-        *) print -u2 "Usage: notarize_release.zsh --bundle PATH.app --record PATH.txt"; exit 2 ;;
+        *) print -u2 "Usage: notarize_release.zsh --bundle PATH.app --record PATH.txt [--note TEXT]"; exit 2 ;;
     esac
 done
 # Both options are required, and the bundle must be a folder; otherwise print usage to standard error and stop with status 2 (bad usage).
@@ -86,6 +90,8 @@ write_record() {
         shift
         # One extra line per remaining argument.
         for line in "$@"; do print -r -- "$line"; done
+        # Then the --note lines, so every outcome (accepted, refused, no profile, failed) carries them. They hold no credentials.
+        for line in "${notes[@]}"; do print -r -- "$line"; done
     # Redirect the grouped output into the record file, replacing any older one.
     } > "$record"
 }
