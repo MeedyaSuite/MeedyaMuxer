@@ -705,7 +705,6 @@ def author_track(track, new_id, ratio, positions, language, group, preserve=Fals
             # Copy it into a mutable bytearray.
             header = bytearray(data)
             # Track enabled only on user selection, rather than at movie startup.
-            # Track enabled only on user selection, rather than at movie startup.
             # Unless the caller wants to keep the donor's setting, clear the enabled bit.
             if not preserve:
                 # Bit 0 of the flags (byte 3 of the box) is 'track enabled'; &= ~1 clears it so players start with
