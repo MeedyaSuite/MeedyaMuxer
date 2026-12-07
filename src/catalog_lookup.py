@@ -159,9 +159,7 @@ def rank_candidates(kind, wanted, candidates):
             same_name = name_matches(wanted.get('show'), names)
             title_ok = not wanted.get('title') or identity(wanted['title']) == identity(candidate.get('title'))
             year_ok = not wanted.get('year') or str(candidate.get('year') or '') == str(wanted['year'])
-            if numbers and title_ok and candidate.get('remembered'):
-                level = SURE      # a show already matched confidently: its other episodes need no new name test
-            elif numbers and same_name and title_ok and year_ok:
+            if numbers and same_name and title_ok and year_ok:
                 level = SURE
             elif numbers and name_matches(wanted.get('show'), names, loose=True):
                 level = POSSIBLE
@@ -219,7 +217,7 @@ def decide(kind, wanted, candidates):
     ranked = rank_candidates(kind, wanted, candidates)
     sure = [c for c, level in ranked if level == SURE]
     if sure:
-        if kind == 'episode' and not sure[0].get('remembered'):
+        if kind == 'episode':
             # A close entry of a DIFFERENT series whose words equal the wanted name once "(year)" or "(country)" is
             # taken off ("The Office" and "The Office (US)") makes the sure one doubtful: both are shown (D-214).
             mine = words(wanted.get('show'))
@@ -268,7 +266,6 @@ class Outcome:
         self.held = None       # a plain reason when the file waits for review at the end
         self.skipped = None    # a plain reason when the person or the setting skipped the lookup
         self.skip_all = False  # the person chose 'Skip all uncertain files in this run'
-        self.remember = {}     # {provider key: series id} of a confident show match, to reuse for its other episodes
         self.log = []
 
 
@@ -283,15 +280,14 @@ def _apply(provider, record, candidate, note):
         return False
 
 
-def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3, memory=None):
+def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
     """Look the wanted episode or film up in every provider, apply the sure matches, and deal with doubt.
 
     uncertain: 'ask' (pause and call `ask`), 'hold' (record a reason and carry on) or 'skip'.
     ask(options, why, tried) -> {'action': 'pick', 'candidate': c} | {'action': 'name' | 'id', 'text': t}
                                | {'action': 'skip'} | {'action': 'skip_all'}; None counts as skip.
     note(text): one line for the Run Log.
-    memory: {provider key: series id} of a show already matched confidently in this run or session (episodes only);
-    that catalog's candidates are limited to the remembered series, so the same show is never asked about twice.
+    Every file is decided on its own (D-230): nothing is remembered from one file for another.
     Wrong data in a file is worse than a question, so nothing is applied unless it is sure or the person chose it."""
     outcome = Outcome()
     answers = []
@@ -301,10 +297,6 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3, m
         except (OSError, ValueError, TypeError, KeyError, LookupError) as error:
             note(f'{provider.name}: lookup failed ({type(error).__name__}); continuing without it.')
             continue
-        known = (memory or {}).get(provider.key)
-        if kind == 'episode' and known:
-            candidates = [dict(c, remembered=True) if c.get('series') and str(c['series']) == str(known) else c
-                          for c in candidates if not c.get('series') or str(c['series']) == str(known)]
         status, chosen, options = decide(kind, wanted, candidates)
         answers.append((provider, status, chosen, options))
         if status == SURE:
@@ -335,8 +327,6 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3, m
             if not _apply(provider, record, candidate, note):
                 continue
             outcome.applied.append((provider.key, candidate))
-            if kind == 'episode' and candidate.get('series'):
-                outcome.remember[provider.key] = str(candidate['series'])
         if not outcome.applied:
             outcome.skipped = 'the catalog entry could not be applied'
         return outcome
@@ -365,8 +355,6 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3, m
                 outcome.skipped = 'the chosen catalog entry could not be applied'
                 return outcome
             outcome.applied.append((owner.key, picked))
-            if kind == 'episode' and picked.get('series'):
-                outcome.remember[owner.key] = str(picked['series'])
             note(f'{owner.name}: chosen by the person: {picked.get("id")}.')
             return outcome
         if action == 'skip_all':

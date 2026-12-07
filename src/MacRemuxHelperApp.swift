@@ -1754,8 +1754,6 @@ final class Workflow: ObservableObject {
     @Published private(set) fileprivate var stoppedReviews: [StoppedReview] = []
     /// Files whose catalog lookup was held for review, to resolve once the run has finished (D-216).
     @Published private(set) fileprivate var heldLookups: [HeldLookup] = []
-    /// Shows matched confidently, kept for the whole session so their other episodes are not asked about again.
-    private var catalogShows: [String: [String: String]] = [:]
     /// The person chose to skip every uncertain file in the run in progress.
     private var catalogSkipAll = false
     /// Files whose cosmetic details the setting agreed to, for the jobs about to be made.
@@ -4122,10 +4120,9 @@ final class Workflow: ObservableObject {
             }
             workerSettings["metadataEdits"] = metadataEdits
             workerSettings["runToken"] = runToken
-            // Not secret, so sent with every job: how lookups run, what to do when unsure, and shows already matched.
+            // Not secret, so sent with every job: how lookups run, and what to do when unsure (no show is remembered between files, D-230).
             workerSettings["catalogs"] = jsonString(CatalogChoices.workerPayload(in: UserDefaults.standard,
                                                                                   skipAll: catalogSkipAll))
-            workerSettings["catalogShows"] = jsonString(catalogShows)
             // The Advanced workflow is opened on a bare file path. Give it what the list showed about that file.
             if arguments.count == 1, !arguments[0].hasPrefix("--") {
                 let file = URL(fileURLWithPath: arguments[0])
@@ -4195,14 +4192,12 @@ final class Workflow: ObservableObject {
                         appendToTranscript("A detail was not on the agreed list, but the worker's list could not be read.\n")
                     }
                 } else if line.hasPrefix("MEEDYA_REMEMBER_CATALOGS=") || line.hasPrefix("MEEDYA_CATALOG_REVIEW=")
-                            || line.hasPrefix("MEEDYA_CATALOG_SHOW=") || line.hasPrefix("MEEDYA_CATALOG_SKIP_ALL=") {
+                            || line.hasPrefix("MEEDYA_CATALOG_SKIP_ALL=") {
                     // Each of these carries this run's token. Without it the line is text from a file, and is ignored.
                     if CatalogChoices.remember(line: line, token: runToken, in: UserDefaults.standard) {
                         appendToTranscript("Catalog choice saved in Settings: lookups now run automatically.\n")
                     } else if let held = CatalogChoices.held(from: line, token: runToken) {
                         heldByThisJob.append(held)
-                    } else if let shown = CatalogChoices.show(from: line, token: runToken) {
-                        catalogShows[shown.key, default: [:]].merge(shown.series) { _, new in new }
                     } else if CatalogChoices.skipAll(line: line, token: runToken) {
                         catalogSkipAll = true
                     } else {

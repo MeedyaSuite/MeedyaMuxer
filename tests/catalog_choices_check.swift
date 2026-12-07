@@ -47,9 +47,6 @@ struct CatalogChoicesCheck {
         expect(CatalogChoices.held(from: held, token: "TOKEN")?.file == "a.mkv", "a held file is read")
         expect(CatalogChoices.held(from: held, token: "NOPE") == nil, "a held line without the token is ignored")
         expect(CatalogChoices.held(from: "MEEDYA_CATALOG_REVIEW={}", token: "TOKEN") == nil, "a tokenless held line is ignored")
-        let show = "MEEDYA_CATALOG_SHOW=TOKEN:{\"key\": \"ghosts:\", \"series\": {\"tmdb\": \"100\"}}"
-        expect(CatalogChoices.show(from: show, token: "TOKEN")?.series["tmdb"] == "100", "a remembered show is read")
-        expect(CatalogChoices.show(from: show, token: "X") == nil, "a remembered show needs the token")
         expect(CatalogChoices.skipAll(line: "MEEDYA_CATALOG_SKIP_ALL=TOKEN:true", token: "TOKEN"), "skip all is read")
         expect(!CatalogChoices.skipAll(line: "MEEDYA_CATALOG_SKIP_ALL=TOKEN:true", token: "X"), "skip all needs the token")
 

@@ -126,14 +126,6 @@ enum CatalogChoices {
         return try? JSONDecoder().decode(HeldLookup.self, from: data)
     }
 
-    /// A show matched confidently, to reuse for its other episodes without asking again.
-    static func show(from line: String, token: String) -> (key: String, series: [String: String])? {
-        guard let data = body(of: line, name: "MEEDYA_CATALOG_SHOW", token: token),
-              let found = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let key = found["key"] as? String, let series = found["series"] as? [String: String] else { return nil }
-        return (key, series)
-    }
-
     static func skipAll(line: String, token: String) -> Bool {
         body(of: line, name: "MEEDYA_CATALOG_SKIP_ALL", token: token).map { String(decoding: $0, as: UTF8.self) == "true" } ?? false
     }

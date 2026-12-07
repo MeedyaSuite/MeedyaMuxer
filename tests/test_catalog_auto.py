@@ -1,5 +1,5 @@
 # Checks the automatic catalog lookup (D-213 to D-217): the ': ' retry, sure and possible matches, the margin, the
-# 'When a lookup is not sure' choices, a batch of several files, the show memory, and "Always Use These".
+# 'When a lookup is not sure' choices, a batch of several files, each file decided on its own (D-230), and "Always Use These".
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """No network and no dialogs. Provider replies are the hand-written samples in tests/catalog_responses (each in its
@@ -72,10 +72,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.router = Router()
         self.saved = (worker.tvdb_credentials, worker.tmdb_credential, worker.imdb_directory, worker.RUN_TOKEN,
-                      dict(worker.catalog_settings), dict(worker.catalog_shows), worker.catalog_skip_all)
+                      dict(worker.catalog_settings), worker.catalog_skip_all)
         worker.tvdb_credentials, worker.tmdb_credential, worker.imdb_directory = ('', ''), '', '/nonexistent'
         worker.RUN_TOKEN, worker.catalog_skip_all = 'TOKEN', False
-        worker.catalog_shows.clear()
         worker.catalog_settings.update(rules.parse_settings(None))
         self.lines = []
         self.dialogs = []
@@ -90,12 +89,10 @@ class Base(unittest.TestCase):
     def tearDown(self):
         for item in self.patches:
             item.stop()
-        (worker.tvdb_credentials, worker.tmdb_credential, worker.imdb_directory, worker.RUN_TOKEN, settings, shows,
+        (worker.tvdb_credentials, worker.tmdb_credential, worker.imdb_directory, worker.RUN_TOKEN, settings,
          worker.catalog_skip_all) = self.saved
         worker.catalog_settings.clear()
         worker.catalog_settings.update(settings)
-        worker.catalog_shows.clear()
-        worker.catalog_shows.update(shows)
 
     def dialog(self, script, *values):
         self.dialogs.append((script, values))
@@ -243,27 +240,35 @@ class AutomaticTests(Base):
         self.assertEqual(rows[-3:], [worker.NAME_ROW, worker.ID_ROW, worker.ALL_ROW])
         self.assertEqual(record['ids']['tmdb'], '5100')
         self.assertTrue(any('2 close matches: ' in line for line in self.lines))     # the Run Log says why it paused
-        self.assertIn('MEEDYA_CATALOG_SHOW=TOKEN:', output)
+        self.assertNotIn('MEEDYA_CATALOG_SHOW', output)      # no show is announced for other files (D-230)
 
-    def test_a_confident_show_is_reused_so_the_next_episode_is_not_asked(self):
+    def test_each_file_of_the_same_show_is_matched_on_its_own_and_nothing_is_stored(self):
         worker.tmdb_credential = 'token'
         worker.catalog_settings['episode'] = ['tmdb']
         self.answer = lambda script, prompt, ok, *rows: rows[0]
-        self.run_quiet(worker.lookup_automatic, self.episode('Ghosts', 1, 1), Path('Ghosts S01E01.mkv'), None)
+        first = self.episode('Ghosts', 1, 1)
+        _, output = self.run_quiet(worker.lookup_automatic, first, Path('Ghosts S01E01.mkv'), None)
         self.assertEqual(len(self.dialogs), 1)
-        record = self.episode('Ghosts', 1, 2)
-        result, _ = self.run_quiet(worker.lookup_automatic, record, Path('Ghosts S01E02.mkv'), None)
+        second = self.episode('Ghosts', 1, 2)
+        result, output2 = self.run_quiet(worker.lookup_automatic, second, Path('Ghosts S01E02.mkv'), None)
         self.assertEqual(result, 'applied')
-        self.assertEqual(len(self.dialogs), 1)      # no second question
-        self.assertEqual(record['ids']['tmdb_series'], '100')
+        self.assertEqual(len(self.dialogs), 2)      # the second file is asked about too: the first pick is not reused
+        self.assertNotIn('MEEDYA_CATALOG_SHOW', output + output2)
+        self.assertFalse(hasattr(worker, 'catalog_shows'))      # nothing is kept between files
+        # the second file's own pick decides it: pick the other show this time
+        self.dialogs.clear()
+        self.answer = lambda script, prompt, ok, *rows: [r for r in rows if r[0].isdigit()][-1]
+        third = self.episode('Ghosts', 1, 3)
+        self.run_quiet(worker.lookup_automatic, third, Path('Ghosts S01E03.mkv'), None)
+        self.assertEqual(len(self.dialogs), 1)
+        self.assertNotEqual(third['ids'].get('tmdb_series'), second['ids'].get('tmdb_series'))
 
-    def test_remembered_show_arrives_from_the_app_in_a_later_worker(self):
+    def test_the_worker_ignores_a_remembered_show_sent_by_an_old_app(self):
         worker.tmdb_credential = 'token'
         worker.catalog_settings['episode'] = ['tmdb']
-        worker.catalog_shows['ghosts:'] = {'tmdb': '200'}
         record = self.episode('Ghosts', 1, 1)
         self.run_quiet(worker.lookup_automatic, record, Path('Ghosts S01E01.mkv'), None)
-        self.assertEqual((record['ids']['tmdb_series'], self.dialogs), ('200', []))
+        self.assertEqual(len(self.dialogs), 1)      # still asks: two shows are called Ghosts
 
     def test_a_year_in_the_file_settles_it(self):
         worker.tmdb_credential = 'token'
@@ -393,12 +398,12 @@ class ReviewFixTests(Base):
                                         self.cand('tmdb', '4', ['The Office (UK)'], 'uk2')], applied)]
         notes = []
         outcome = rules.resolve('episode', self.WANTED, providers, 'hold', None, notes.append, record)
-        self.assertEqual((outcome.held is not None, applied, outcome.remember, record), (True, [], {}, {}))
+        self.assertEqual((outcome.held is not None, applied, record), (True, [], {}))
         outcome = rules.resolve('episode', self.WANTED, providers, 'ask',
                                 lambda options, why, tried: asked.append(options) or {'action': 'skip'}, notes.append, record)
         self.assertEqual(len(asked), 1)
         self.assertEqual(len(asked[0]), 3)       # the sure one and the two close ones are all shown
-        self.assertEqual((applied, outcome.remember), ([], {}))
+        self.assertEqual(applied, [])
 
     def test_s1_more_than_three_shows_do_not_hide_the_exact_one(self):
         rows = [{'name': f'Show {i} The Office'} for i in range(5)] + [{'name': 'The Office'}]
@@ -421,7 +426,7 @@ class ReviewFixTests(Base):
         record, notes = {}, []
         providers = [self.fake('tmdb', [self.cand('tmdb', '3', ['The Office'], 'x')], fail=True)]
         outcome = rules.resolve('episode', self.WANTED, providers, 'hold', None, notes.append, record)
-        self.assertEqual((outcome.applied, outcome.remember, outcome.skipped is not None), ([], {}, True))
+        self.assertEqual((outcome.applied, outcome.skipped is not None), ([], True))
         self.assertTrue(any('could not be applied' in note for note in notes))
 
     def test_s3_a_lookup_failure_never_fails_a_finished_remux_but_a_stop_passes(self):
@@ -431,25 +436,27 @@ class ReviewFixTests(Base):
             with self.assertRaises(worker.job_control.Cancelled):
                 worker.lookup_for_job_safely({}, Path('a.mkv'), None, None, False)
 
-    def test_s4_a_remembered_show_is_sure_even_with_a_loose_catalog_name(self):
+    def test_s4_a_loose_catalog_name_is_never_made_sure_by_an_earlier_file(self):
         entry = self.cand('tmdb', '9', ['Ghosts (US)'], '200')
         wanted = dict(self.WANTED, show='Ghosts')
         self.assertEqual(rules.decide('episode', wanted, [entry])[0], 'ask')
-        record, applied = {}, []
-        outcome = rules.resolve('episode', wanted, [self.fake('tmdb', [entry], applied)], 'hold', None, lambda t: None,
-                                record, memory={'tmdb': '200'})
-        self.assertEqual((applied, outcome.held), (['9'], None))
-        # a remembered show still needs the right season and episode
-        self.assertEqual(rules.decide('episode', wanted, [dict(entry, season=3, remembered=True)])[0], 'none')
+        for _ in range(2):      # the same answer for every file: nothing carries over
+            record, applied = {}, []
+            outcome = rules.resolve('episode', wanted, [self.fake('tmdb', [entry], applied)], 'hold', None,
+                                    lambda t: None, record)
+            self.assertEqual((applied, outcome.held is not None), ([], True))
+        self.assertFalse(hasattr(rules.Outcome(), 'remember'))
+        self.assertNotIn('memory', rules.resolve.__code__.co_varnames[:rules.resolve.__code__.co_argcount])
 
-    def test_s4_an_apple_episode_carries_a_show_to_remember(self):
+    def test_s4_an_apple_episode_announces_no_show_to_remember(self):
         worker.catalog_settings['episode'] = ['apple']
         entry = dict(stored('itunes_lookup_tvepisode_chosen')['results'][1], artistId=777, showName='The Chosen',
                      season=6, episode=4)
         with patch.object(library, 'search_apple_episode', return_value=[entry]):
             record = self.episode('The Chosen', 6, 4)
-            self.run_quiet(worker.lookup_automatic, record, Path('The Chosen S06E04.mkv'), {'title': 'S06E04'})
-        self.assertEqual(worker.catalog_shows['thechosen:']['apple'], '777')
+            _, output = self.run_quiet(worker.lookup_automatic, record, Path('The Chosen S06E04.mkv'), {'title': 'S06E04'})
+        self.assertNotIn('MEEDYA_CATALOG_SHOW', output)
+        self.assertFalse(hasattr(worker, 'catalog_shows'))
 
 
 class AlwaysUseTests(Base):

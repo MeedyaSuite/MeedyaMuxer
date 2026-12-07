@@ -8324,10 +8324,9 @@ def app_message(name, payload):
     print(f'{name}=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(payload), flush=True)
 
 
-# The Settings → Catalogs choices (sent by the app), a show already matched in this run or session, and whether the
+# The Settings → Catalogs choices (sent by the app) and whether the
 # person chose to skip every uncertain file in this run.
 catalog_settings = catalog_lookup.parse_settings(None)
-catalog_shows = {}
 catalog_skip_all = False
 
 
@@ -8555,7 +8554,6 @@ def lookup_automatic(record, source, episode_hint=None, destination=None):
                   'episode': number, 'title': None if title in (None, f'S{season:02}E{number:02}') else title,
                   'year': year[1] if year else ''}
         providers = ticked_providers(kind, episode_providers(wanted['show'], season, number))
-        memory_key = f'{catalog_identity(wanted["show"])}:{wanted["year"]}'
     else:
         title, year = library.movie_search_terms(source.stem)
         if not year:
@@ -8567,15 +8565,11 @@ def lookup_automatic(record, source, episode_hint=None, destination=None):
             return 'none'
         wanted = {'title': title, 'year': year}
         providers = ticked_providers(kind, film_providers(year))
-        memory_key = None
     progress(f'Automatic metadata: checking {source.name}.')
     outcome = catalog_lookup.resolve(
         kind, wanted, providers, 'skip' if catalog_skip_all else catalog_settings['uncertain'],
         lambda options, why, tried: ask_uncertain(source.name, kind, options, why, tried),
-        catalog_note, record, memory=catalog_shows.get(memory_key) if memory_key else None)
-    if memory_key and outcome.remember:
-        catalog_shows.setdefault(memory_key, {}).update(outcome.remember)
-        app_message('MEEDYA_CATALOG_SHOW', {'key': memory_key, 'series': catalog_shows[memory_key]})
+        catalog_note, record)
     if outcome.skip_all:
         catalog_skip_all = True
         app_message('MEEDYA_CATALOG_SKIP_ALL', True)
@@ -17293,9 +17287,6 @@ def dispatch():
                 return None
             return value if isinstance(value, dict) else None
         catalog_settings.update(catalog_lookup.parse_settings(structured(settings.get('catalogs'))))
-        shows = structured(settings.get('catalogShows'))
-        if isinstance(shows, dict):
-            catalog_shows.update({str(k): v for k, v in shows.items() if isinstance(v, dict)})
         catalog_skip_all_set(structured(settings.get('catalogs')))
     # What the app showed about the file the Advanced workflow is opened on.
     if len(sys.argv) == 2 and not sys.argv[1].startswith('--') and settings.get('auroShown'):

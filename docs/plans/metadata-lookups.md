@@ -4,6 +4,8 @@
 D-218). P5 and P6 are another builder's. The owner's later answers replace parts of section 7 and the queue rule: a lookup
 that is not sure asks and waits by default, with "Hold for review" and "Skip" as settings (D-215), it applies to every
 job source, and it asks only when no entry is clearly the right one (D-214). Read the decision files for the rules as built.
+Every file is looked up on its own: no show is remembered for other files, in a run, a session or a batch (D-230, which
+replaces the "a confident show is remembered" clause of D-214).
 
 Planned on 6 December 2026 (Opus, high effort, one pass) from `origin/main` at `a6f2cfd`, read from an export, plus
 the owner's eight screenshots in `Build Infrastructure/Staging/meedyamuxer-screenshots-2026-12-06/`. Nothing in the
