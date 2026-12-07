@@ -810,7 +810,8 @@ class AppContractTests(unittest.TestCase):
         self.assertIn('let replaces = !plain && !trimmed && chosen.overwrite', APP)
         self.assertIn('trimmed ? .trim', APP)
         self.assertIn('case .trim: return "{name}_trimmed"', NAMES)
-        self.assertIn('Trimming and Joining', APP)
+        # The settings section titles moved to SettingsLayout.swift with the Settings sidebar (D-180).
+        self.assertIn('Trimming and Joining', (Path(__file__).resolve().parents[1] / 'src' / 'SettingsLayout.swift').read_text(encoding='utf-8'))
         self.assertIn('Button("Trim…")', APP)
         self.assertIn('Button("Clear Trim")', APP)
 

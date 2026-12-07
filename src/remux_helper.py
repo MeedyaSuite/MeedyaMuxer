@@ -16698,7 +16698,7 @@ def run_join_job(job, nested=False, staged=False):
             # What a caller needs from the cut: where each section really began and ended.
             cut_facts = {'sections': [{'seen': joined_parts[1].get('cut_seen'), 'until': joined_parts[1].get('cut_until')}],
                          'methods': list(methods), 'notes': list(early), 'destination': destination}
-            if job.get('lookup') is True and not nested and not staged:
+            if job.get('lookup') is True and not nested:
                 at('Looking up catalog metadata')
                 output = tag_joined_file(output, originals[0], destination, scratch, extension)
             # A request to stop waits while the file is put under its name.
