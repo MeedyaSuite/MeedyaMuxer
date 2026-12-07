@@ -1,0 +1,143 @@
+MeedyaMuxer file properties
+
+File          : mp4_hlg.bin
+Report made   : 2026-12-06 12:00
+App           : 0.24.0 (build test)
+Level         : Standard
+Our checks    : not run
+MediaInfo     : done
+FFprobe       : done
+Our scan      : not run
+
+MPEG-4, 0:00:06, 1.59 MB - HEVC 1280x720 23.976 fps - 1 video, 2 audio, 1 subtitle - 2 chapters
+Badges: HLG, 10-bit
+
+Notices
+  Information: Subtitle 1 - Timed text has no language set.
+
+File
+====
+Overview
+  Container        : MPEG-4
+  Size             : 1.59 MB
+  Duration         : 0:00:06.006
+  Overall bit rate : 2.12 Mb/s
+  Title            : Sample MP4
+Container details
+  Brand             : isom
+  Compatible brands : isom/dby1/iso2/mp41
+  Container version : 512
+  Written by        : Lavf63.16.100
+  Writing library   : Lavf63.16.100
+  Web-optimised     : No
+Structure
+  Start time : 0:00:00.000
+
+Video 1 - HEVC - 1280x720
+=========================
+Overview
+  Format            : HEVC
+  Profile           : Main 10
+  Level             : 3.1
+  Tier              : Main
+  Resolution        : 1280 x 720
+  Frame rate        : 23.976 fps (24000/1001)
+  Scan type         : progressive
+  HDR               : HLG
+  Bit rate (stated) : 1.59 Mb/s
+  Duration          : 0:00:06.006
+  Language          : Not set (und)
+  Flags             : default
+Picture shape
+  Stored size          : 1280 x 720
+  Display aspect ratio : 16:9
+  Pixel aspect ratio   : 1:1
+  Rotation             : 0.000
+Colour and HDR
+  Bit depth                : 10-bit
+  Chroma subsampling       : 4:2:0
+  Chroma location          : Left
+  Colour range             : Limited (TV) range
+  Colour primaries         : BT.2020
+  Transfer characteristics : HLG (ARIB STD-B67)
+  Matrix coefficients      : BT.2020 non-constant
+Coding
+  Codec ID        : hvc1
+  Frame rate mode : Constant
+  Frames          : 144
+  Stream size     : 1.19 MB
+  Encoder         : x265 - 4.3+1-e9b8812:[Mac OS X][clang 21.0.0][64 bit] 10bit
+
+Audio 1 - English - AAC - 1 channel
+===================================
+Overview
+  Format            : AAC
+  Channels          : 1
+  Channel layout    : mono (FFprobe); M (MediaInfo)
+  Sample rate       : 48 kHz
+  Language          : English (en)
+  Flags             : default
+  Bit rate (stated) : 69 kb/s
+  Bit rate mode     : Constant
+  Duration          : 0:00:06.000
+Coding
+  Compression       : Lossy
+  Profile           : LC
+  Samples per frame : 1,024
+  Codec ID          : mp4a-40-2
+  Stream size       : 51.39 kB
+
+Audio 2 - German - E-AC-3 - 6 channels
+======================================
+Overview
+  Format            : E-AC-3 (Dolby Digital Plus)
+  Channels          : 6
+  Channel layout    : 5.1(side) (FFprobe); L R C LFE Ls Rs (MediaInfo)
+  Sample rate       : 48 kHz
+  Language          : German (de)
+  Bit rate (stated) : 448 kb/s
+  Bit rate mode     : Constant
+  Duration          : 0:00:06.000
+Coding
+  Compression       : Lossy
+  Samples per frame : 1,536
+  Codec ID          : ec-3
+  Stream size       : 336.90 kB
+
+Subtitle 1 - Timed text
+=======================
+Overview
+  Format   : Timed text (3GPP) (Timed Text)
+  Made of  : Text
+  Language : Not set (und)
+  Flags    : default
+Content
+  Events      : 1
+  Duration    : 0:00:03.000
+  Codec ID    : tx3g
+  Stream size : 11 bytes
+
+Chapters
+========
+Overview
+  Chapter lists              : 3
+  Chapters in the first list : 2
+Chapters (FFprobe)
+  0:00:00.000  Opening  0:00:04.000
+  0:00:04.000  Middle  0:00:02.000
+Chapters (MediaInfo) - chapter track
+  0:00:00.000  Opening  0:00:04.000
+  0:00:04.000  Middle  
+  This is the QuickTime chapter track, the list most players use.
+Chapters (MediaInfo) - Nero list
+  0:00:00.000  Opening  0:00:04.000
+  0:00:04.000  Middle  
+  This is the Nero chapter list (chpl box).
+
+Sources
+=======
+What each source did
+  Our checks : not run
+  MediaInfo  : done
+  FFprobe    : done
+  Our scan   : not run

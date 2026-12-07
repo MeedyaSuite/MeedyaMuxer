@@ -71,6 +71,8 @@ import mp4_edits
 import output_names
 import picture_shapes
 import plain_copy
+import properties_ours
+import properties_read
 import web_optimised
 import safe_xml
 import ts_segments
@@ -307,6 +309,12 @@ def probe(path, timeout=None):
         media = json.loads(run(*command) if timeout is None else run_with_timeout(*command, timeout=timeout))
     except subprocess.TimeoutExpired:
         raise RuntimeError(f'The file could not be listed within {timeout} seconds.') from None
+    return finish_probe(path, media)
+
+
+# What `probe` adds to FFprobe's own JSON: QuickTime characteristics, hidden chapter picture tracks taken out. Also used by
+# the Properties command, which runs FFprobe itself under a time limit and then finishes the output here.
+def finish_probe(path, media):
     if 'mp4' in media.get('format', {}).get('format_name', '').split(','):
         tags = library.mp4_characteristic_ids(
             path, prefixes=(b'public.', library.LEGACY_ORIGINAL_TRACK_TAG, library.TRACK_METADATA_TAG_PREFIX))
@@ -356,6 +364,79 @@ def probe(path, timeout=None):
     while streams and streams[-1].get('disposition', {}).get('timed_thumbnails'):
         streams.pop()
     return media
+
+
+# The properties of one file for the Properties tab: tools in parallel with limits, revisions through files (D-192).
+PROPERTIES_PROBE_OPTIONS = ('-v', 'error', '-show_streams', '-show_stream_groups', '-show_chapters', '-show_format',
+                            '-show_data_hash', 'sha256', '-of', 'json')
+
+
+def first_line(*command):
+    result = properties_read.run_tool(command, 5, 65536, None, 'The program')
+    lines = result.out.decode('utf-8', 'replace').strip().splitlines() if result.state == 'done' else []
+    return lines[-1].strip() if command[-1] == '--Version' and lines else (lines[0].strip() if lines else '')
+
+
+def read_chapter_document(path):
+    """The chapters of a file for the Properties read, whose programs have a time limit and an output cap."""
+    with chapter_files.bounded():
+        return chapter_files.read_document(path, chapter_tools())
+
+
+def properties_plan(path):
+    """What `properties_read.read_properties` needs: the programs to run and the checks to make for this file."""
+    try:
+        ffprobe = tool('ffprobe')
+    except RuntimeError:
+        ffprobe = None
+    mediainfo = os.environ.get('MEEDYA_MEDIAINFO') or None
+    if mediainfo and not os.access(mediainfo, os.X_OK):
+        mediainfo = None
+    if not mediainfo:
+        try:
+            mediainfo = tool('mediainfo')
+        except RuntimeError:
+            mediainfo = None
+    versions = {}
+    if ffprobe:
+        versions['ffprobe'] = first_line(ffprobe, '-version').replace('ffprobe version ', '').split(' Copyright')[0]
+    if mediainfo:
+        versions['mediainfo'] = first_line(mediainfo, '--Version').replace('MediaInfoLib - ', '')
+    versions['ours'] = os.environ.get('MEEDYA_APP_BUILD', '')
+    cache = os.environ.get('MEEDYA_PROPERTIES_CACHE') or None
+    return {
+        'ffprobe': [ffprobe, *PROPERTIES_PROBE_OPTIONS, path] if ffprobe else None,
+        'mediainfo': [mediainfo, '--Output=JSON', '--Full', path] if mediainfo else None,
+        'mediainfo_text': [mediainfo, path] if mediainfo else None,
+        'mediainfo_full': [mediainfo, '--Full', path] if mediainfo else None,
+        'versions': versions, 'cache': cache, 'build': os.environ.get('MEEDYA_APP_BUILD', ''),
+        'after_ffprobe': lambda media: finish_probe(path, media),
+        'make_checks': lambda movie, info: properties_ours.make_checks(sys.modules[__name__], properties_read.run_tool,
+                                                                       path, movie, info)}
+
+
+def run_properties(path):
+    """`--properties <path>`: print MEEDYA_PROPERTIES_FILE=<json file> for each revision and MEEDYA_PROPERTIES_STATUS=<text>."""
+    try:
+        properties_read.regular_file(path)
+    except ValueError as error:
+        print(f'MEEDYA_PROPERTIES_ERROR={error}', flush=True)
+        raise SystemExit(2)
+    try:   # the words and the file names are UTF-8 whatever the person's locale says (a non-UTF-8 LANG would break printing)
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    except (AttributeError, ValueError):
+        pass
+    signal.signal(signal.SIGTERM, lambda *_: (properties_read.stop_all(), os._exit(properties_read.STOPPED)))
+    properties_read.worker_mode()
+    properties_read.read_properties(
+        path, properties_plan(path), lambda name: print(f'MEEDYA_PROPERTIES_FILE={name}', flush=True),
+        lambda text: print(f'MEEDYA_PROPERTIES_STATUS={text}', flush=True))
+    sys.stdout.flush()
+    # A check that was stopped may still be running in a thread; the program ends here whatever it is doing, after any
+    # program such a thread started in the meantime has been stopped too.
+    properties_read.stop_all()
+    os._exit(0)
 
 
 # The track numbers of the hidden picture tracks of chapter pictures in an MP4, M4A or MOV file: the tracks that a `chap`
@@ -16988,6 +17069,8 @@ def dispatch():
                 setup()
             except (OSError, RuntimeError) as error:
                 progress(f'{name} setup did not complete: {error}')
+    elif len(sys.argv) == 3 and sys.argv[1] == '--properties':
+        run_properties(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] in {'--metadata', '--metadata-inspect', '--metadata-edit'}:
         edits = json.loads(settings['metadataEdits']) if sys.argv[1] == '--metadata-edit' else None
         run_metadata_job(sys.argv[2], sys.argv[1], edits)

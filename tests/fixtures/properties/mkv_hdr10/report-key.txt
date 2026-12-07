@@ -1,0 +1,92 @@
+MeedyaMuxer file properties
+
+File          : mkv_hdr10.bin
+Report made   : 2026-12-06 12:00
+App           : 0.24.0 (build test)
+Level         : Key facts
+Our checks    : not run
+MediaInfo     : done
+FFprobe       : done
+Our scan      : not run
+
+Matroska, 0:00:06, 1.85 MB - HEVC 1280x720 23.976 fps - 1 video, 3 audio, 2 subtitle, 1 picture - 2 chapters
+Badges: HDR10, 10-bit, Lossless
+
+File
+====
+Overview
+  Container        : Matroska
+  Size             : 1.85 MB
+  Duration         : 0:00:06.021
+  Overall bit rate : 2.46 Mb/s
+  Title            : Sample Film
+
+Video 1 - HEVC - 1280x720
+=========================
+Overview
+  Format     : HEVC
+  Profile    : Main 10
+  Level      : 3.1
+  Resolution : 1280 x 720
+  Frame rate : 23.976 fps (24000/1001)
+  Scan type  : progressive
+  HDR        : HDR10
+
+Audio 1 - English - E-AC-3 - 6 channels - Main 5.1
+==================================================
+Overview
+  Format         : E-AC-3 (Dolby Digital Plus)
+  Channels       : 6
+  Channel layout : 5.1(side) (FFprobe); L R C LFE Ls Rs (MediaInfo)
+  Sample rate    : 48 kHz
+  Language       : English (en)
+  Name           : Main 5.1
+
+Audio 2 - French - AAC - 1 channel - Commentary
+===============================================
+Overview
+  Format         : AAC
+  Channels       : 1
+  Channel layout : mono (FFprobe); M (MediaInfo)
+  Sample rate    : 48 kHz
+  Language       : French (fr)
+  Name           : Commentary
+  Flags          : commentary
+
+Audio 3 - English - FLAC - 1 channel
+====================================
+Overview
+  Format         : FLAC
+  Channels       : 1
+  Channel layout : mono (FFprobe); M (MediaInfo)
+  Sample rate    : 48 kHz
+  Language       : English (en)
+
+Subtitle 1 - English - SubRip text
+==================================
+Overview
+  Format   : SubRip text (UTF-8)
+  Made of  : Text
+  Language : English (en)
+  Flags    : forced
+
+Subtitle 2 - French - ASS text
+==============================
+Overview
+  Format   : ASS text (ASS)
+  Made of  : Text
+  Language : French (fr)
+
+Picture 1 - PNG - cover.png
+===========================
+Overview
+  Format         : PNG
+  Size in pixels : 200 x 200
+  Kind           : Cover
+  File name      : cover.png
+
+Chapters
+========
+Overview
+  Chapter lists              : 1
+  Chapters in the first list : 2

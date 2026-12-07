@@ -18,6 +18,9 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import tempfile
+import threading
+import time
 
 import chapter_mp4
 import chapter_sound
@@ -60,12 +63,51 @@ def revision(path):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink]
 
 
-def _run(arguments):
-    result = subprocess.run(list(map(str, arguments)), capture_output=True)
-    if result.returncode:
-        raise ValueError((result.stderr or result.stdout).decode(errors='replace').strip()[-400:]
-                         or f'{Path(str(arguments[0])).name} failed.')
-    return result.stdout
+RUN_LIMIT = 120
+RUN_CAP = 64 * 1024 * 1024
+_bounds = threading.local()
+
+
+class bounded:
+    """`with chapter_files.bounded(limit, cap):` gives every `_run` in this thread a time limit and an output cap (the
+    Properties read uses it). Everywhere else `_run` has none: listing the packet times of an 80 GB file takes as long as
+    it takes, and nothing here may fail it for being slow."""
+
+    def __init__(self, limit=RUN_LIMIT, cap=RUN_CAP):
+        self.values = (limit, cap)
+
+    def __enter__(self):
+        self.before = getattr(_bounds, 'values', None)
+        _bounds.values = self.values
+
+    def __exit__(self, *unused):
+        _bounds.values = self.before
+
+
+def _run(arguments, limit=None, cap=None):
+    """Run a program for its output. Inside `bounded(...)` (or with `limit` and `cap` given) it is stopped when it runs on
+    or prints more than the cap; the output goes to a file while it runs, so memory holds at most `cap` bytes."""
+    default = getattr(_bounds, 'values', None) or (None, None)
+    limit = default[0] if limit is None else limit
+    cap = default[1] if cap is None else cap
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(list(map(str, arguments)), stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        name = Path(str(arguments[0])).name
+        deadline = time.monotonic() + limit if limit else None
+        while process.poll() is None:
+            if (deadline is not None and time.monotonic() > deadline) or (cap and os.fstat(out.fileno()).st_size > cap):
+                process.kill()
+                process.wait()
+                raise ValueError(f'{name} did not finish within {int(limit or 0)} s or printed more than '
+                                 f'{(cap or 0) // (1024 * 1024)} MB.')
+            time.sleep(0.02)
+        out.seek(0)
+        stdout = out.read(cap + 1 if cap else -1)
+        err.seek(0)
+        stderr = err.read(4096 * 16)
+    if process.returncode:
+        raise ValueError((stderr or stdout[:400]).decode(errors='replace').strip()[-400:] or f'{name} failed.')
+    return stdout
 
 
 def probe_summary(path, tools):

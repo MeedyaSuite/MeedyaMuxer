@@ -1,0 +1,3324 @@
+{
+ "file": {
+  "name": "mkv_hdr10.bin"
+ },
+ "notices": [],
+ "raw": {
+  "ffprobeJSON": true,
+  "mediainfoJSON": true,
+  "scanText": false
+ },
+ "readAt": null,
+ "revision": 1,
+ "schema": 1,
+ "sections": [
+  {
+   "badges": [],
+   "groups": [
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "file.container",
+       "label": "Container",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Matroska"
+      },
+      {
+       "chosen": "ffprobe",
+       "exact": "1,848,123 bytes",
+       "id": "file.size",
+       "label": "Size",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "1.85 MB"
+      },
+      {
+       "chosen": "ffprobe",
+       "exact": "6.021 s",
+       "id": "file.duration",
+       "label": "Duration",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "0:00:06.021"
+      },
+      {
+       "chosen": "ffprobe",
+       "exact": "2,455,569 bit/s",
+       "id": "file.bitrate",
+       "label": "Overall bit rate",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "2.46 Mb/s"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.title",
+       "label": "Title",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Sample Film"
+      }
+     ],
+     "id": "overview",
+     "level": "key",
+     "title": "Overview"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "file.version",
+       "label": "Container version",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "4"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.writing_app",
+       "label": "Written by",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Lavf63.16.100"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.writing_library",
+       "label": "Writing library",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Lavf63.16.100"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.unique_id",
+       "label": "Unique ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "132934491641098833971768295376229050291"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.streamable",
+       "label": "Web-optimised",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Yes"
+      }
+     ],
+     "id": "container-details",
+     "level": "standard",
+     "title": "Container details"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "exact": "0.000 s",
+       "id": "file.start_time",
+       "label": "Start time",
+       "level": "standard",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0:00:00.000"
+      }
+     ],
+     "id": "structure",
+     "level": "standard",
+     "title": "Structure"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "file.ff.nb_streams",
+       "label": "nb_streams",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "7"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "file.ff.nb_stream_groups",
+       "label": "nb_stream_groups",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "file.ff.format_name",
+       "label": "format_name",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "matroska,webm"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "file.ff.probe_score",
+       "label": "probe_score",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "100"
+      }
+     ],
+     "id": "other-details-from-ffprobe",
+     "level": "everything",
+     "title": "Other details from FFprobe"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.VideoCount",
+       "label": "VideoCount",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.AudioCount",
+       "label": "AudioCount",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "3"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.TextCount",
+       "label": "TextCount",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "2"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.ImageCount",
+       "label": "ImageCount",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.Audio_Channels_Total",
+       "label": "Audio_Channels_Total",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "8"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.Format_Extensions",
+       "label": "Format_Extensions",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "mkv mk3d mka mks"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.OverallBitRate_Mode",
+       "label": "OverallBitRate_Mode",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "VBR"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.FrameRate",
+       "label": "FrameRate",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "23.976"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.FrameCount",
+       "label": "FrameCount",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "144"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.Movie",
+       "label": "Movie",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Sample Film"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.File_Modified_Date",
+       "label": "File_Modified_Date",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "2026-12-06 21:31:20 UTC"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.Cover",
+       "label": "Cover",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Yes"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.Cover_Description",
+       "label": "Cover_Description",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "cover.png"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.Cover_Type",
+       "label": "Cover_Type",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Cover"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "file.mi.Cover_Mime",
+       "label": "Cover_Mime",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "image/png"
+      }
+     ],
+     "id": "other-details-from-mediainfo",
+     "level": "everything",
+     "title": "Other details from MediaInfo"
+    }
+   ],
+   "id": "file",
+   "kind": "file",
+   "title": "File"
+  },
+  {
+   "badges": [
+    {
+     "explain": "HDR10 static high dynamic range metadata.",
+     "id": "hdr10",
+     "kind": "hdr",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "HDR10"
+    },
+    {
+     "explain": "Each colour is stored with more than 8 bits.",
+     "id": "10-bit",
+     "kind": "depth",
+     "sources": [
+      "ffprobe",
+      "mediainfo"
+     ],
+     "text": "10-bit"
+    }
+   ],
+   "groups": [
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "video.format",
+       "label": "Format",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "HEVC"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.profile",
+       "label": "Profile",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Main 10"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.level",
+       "label": "Level",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "3.1"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.tier",
+       "label": "Tier",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Main"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.resolution",
+       "label": "Resolution",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "1280 x 720"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.frame_rate",
+       "label": "Frame rate",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "23.976 fps (24000/1001)"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.scan_type",
+       "label": "Scan type",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "progressive"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.hdr",
+       "label": "HDR",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "HDR10"
+      },
+      {
+       "chosen": "mediainfo",
+       "exact": "6.006 s",
+       "id": "video.duration",
+       "label": "Duration",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "0:00:06.006"
+      }
+     ],
+     "id": "overview",
+     "level": "key",
+     "title": "Overview"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "video.stored_size",
+       "label": "Stored size",
+       "level": "standard",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1280 x 720"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.display_aspect",
+       "label": "Display aspect ratio",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "16:9"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.pixel_aspect",
+       "label": "Pixel aspect ratio",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "1:1"
+      }
+     ],
+     "id": "picture-shape",
+     "level": "standard",
+     "title": "Picture shape"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "video.bit_depth",
+       "label": "Bit depth",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "10-bit"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.chroma",
+       "label": "Chroma subsampling",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "4:2:0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.chroma_location",
+       "label": "Chroma location",
+       "level": "standard",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "Left"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.color_range",
+       "label": "Colour range",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "Limited (TV) range"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.primaries",
+       "label": "Colour primaries",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "BT.2020"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.transfer",
+       "label": "Transfer characteristics",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "PQ (SMPTE ST 2084)"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.matrix",
+       "label": "Matrix coefficients",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "BT.2020 non-constant"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mastering",
+       "label": "Mastering display",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "min: 0.0001 cd/m2, max: 1000 cd/m2"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mastering_primaries",
+       "label": "Mastering display primaries",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Display P3"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.maxcll",
+       "label": "Maximum content light level",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.maxfall",
+       "label": "Maximum frame-average light level",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "400"
+      }
+     ],
+     "id": "colour-and-hdr",
+     "level": "standard",
+     "title": "Colour and HDR"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "video.codec_id",
+       "label": "Codec ID",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "V_MPEGH/ISO/HEVC"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.frame_rate_mode",
+       "label": "Frame rate mode",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "Constant"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.frames",
+       "label": "Frames",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "144"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.b_frames",
+       "label": "B-frame delay",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "2"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.encoder",
+       "label": "Encoder",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "x265 - 4.3+1-e9b8812:[Mac OS X][clang 21.0.0][64 bit] 10bit"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.encoder_tag",
+       "label": "Encoder (stream tag)",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "Lavc63.24.100 libx265"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.encoding_settings",
+       "label": "Encoding settings",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "cpuid=98 / frame-threads=4 / wpp / no-pmode / no-pme / no-psnr / no-ssim / log-level=0 / input-csp=1 / input-res=1280x720 / interlace=0 / total-frames=0 / level-idc=0 / high-tier=1 / uhd-bd=0 / ref=1 / no-allow-non-conformance / repeat-headers / annexb / no-aud / no-eob / no-eos / no-hrd / info / hash=0 / temporal-layers=0 / open-gop / min-keyint=23 / keyint=250 / gop-lookahead=0 / bframes=3 / b-adapt=0 / b-pyramid / bframe-bias=0 / rc-lookahead=5 / lookahead-slices=4 / scenecut=0 / no-hist-scenecut / radl=0 / no-splice / no-intra-refresh / ctu=32 / min-cu-size=16 / no-rect / no-amp / max-tu-size=32 / tu-inter-depth=1 / tu-intra-depth=1 / limit-tu=0 / rdoq-level=0 / dynamic-rd=0.00 / no-ssim-rd / no-signhide / no-tskip / nr-intra=0 / nr-inter=0 / no-constrained-intra / strong-intra-smoothing / max-merge=2 / limit-refs=0 / no-limit-modes / me=0 / subme=0 / merange=57 / temporal-mvp / no-frame-dup / no-hme / no-weightp / no-weightb / no-analyze-src-pics / deblock=0:0 / no-sao / no-sao-non-deblock / rd=2 / selective-sao=0 / early-skip / rskip / fast-intra / no-tskip-fast / no-cu-lossless / no-b-intra / no-splitrd-skip / rdpenalty=0 / psy-rd=2.00 / psy-rdoq=0.00 / no-rd-refine / no-lossless / cbqpoffs=0 / crqpoffs=0 / rc=crf / crf=28.0 / qcomp=0.60 / qpstep=4 / stats-write=0 / stats-read=0 / ipratio=1.40 / pbratio=1.30 / aq-mode=1 / aq-strength=0.00 / cutree / zone-count=0 / no-strict-cbr / qg-size=32 / no-rc-grain / qpmax=69 / qpmin=0 / no-const-vbv / sar=1 / overscan=0 / videoformat=5 / range=0 / colorprim=9 / transfer=16 / colormatrix=9 / chromaloc=0 / display-window=0 / master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1) / cll=1000,400 / min-luma=0 / max-luma=1023 / log2-max-poc-lsb=8 / vui-timing-info / vui-hrd-info / slices=1 / no-opt-qp-pps / no-opt-ref-list-length-pps / no-multi-pass-opt-rps / scenecut-bias=0.05 / no-opt-cu-delta-qp / no-aq-motion / hdr10 / no-hdr10-opt / no-dhdr10-opt / no-idr-recovery-sei / analysis-reuse-level=… (23 more characters)"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.extradata_hash",
+       "label": "Setup data hash (SHA-256)",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "SHA256:d8a012d094766f19f17c95c0ae067c2647a78d3e0e033bc035c26babfb6df8b3"
+      }
+     ],
+     "id": "coding",
+     "level": "standard",
+     "title": "Coding"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "video.index",
+       "label": "Stream number",
+       "level": "everything",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.track_id",
+       "label": "Track ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.uid",
+       "label": "Unique ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "99391509202553098"
+      }
+     ],
+     "id": "identity",
+     "level": "everything",
+     "title": "Identity"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "video.ff.codec_tag_string",
+       "label": "codec_tag_string",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "[0][0][0][0]"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.ff.codec_tag",
+       "label": "codec_tag",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0x0000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.ff.time_base",
+       "label": "time_base",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1/1000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.ff.start_pts",
+       "label": "start_pts",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.ff.start_time",
+       "label": "start_time",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "video.ff.extradata_size",
+       "label": "extradata_size",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "2565"
+      }
+     ],
+     "id": "other-details-from-ffprobe",
+     "level": "everything",
+     "title": "Other details from FFprobe"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.HDR_Format_Compatibility",
+       "label": "HDR_Format_Compatibility",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "HDR10"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.InternetMediaType",
+       "label": "InternetMediaType",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "video/H265"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.Sampled_Width",
+       "label": "Sampled_Width",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1280"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.Sampled_Height",
+       "label": "Sampled_Height",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "720"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.FrameRate_Mode",
+       "label": "FrameRate_Mode",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "CFR"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.ColorSpace",
+       "label": "ColorSpace",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "YUV"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.Delay",
+       "label": "Delay",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "0.000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.Encoded_Library_Name",
+       "label": "Encoded_Library_Name",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "x265"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.Encoded_Library_Version",
+       "label": "Encoded_Library_Version",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "4.3+1-e9b8812:[Mac OS X][clang 21.0.0][64 bit] 10bit"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.colour_description_present",
+       "label": "colour_description_present",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Yes"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.MasteringDisplay_Luminance_Min",
+       "label": "MasteringDisplay_Luminance_Min",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "0.0001"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "video.mi.MasteringDisplay_Luminance_Max",
+       "label": "MasteringDisplay_Luminance_Max",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1000"
+      }
+     ],
+     "id": "other-details-from-mediainfo",
+     "level": "everything",
+     "title": "Other details from MediaInfo"
+    }
+   ],
+   "id": "stream:0",
+   "kind": "video",
+   "streamIndex": 0,
+   "title": "Video 1 - HEVC - 1280x720",
+   "trackId": 1
+  },
+  {
+   "badges": [],
+   "groups": [
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.format",
+       "label": "Format",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "E-AC-3 (Dolby Digital Plus)"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.channels",
+       "label": "Channels",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "6"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.layout",
+       "label": "Channel layout",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "5.1(side) (FFprobe); L R C LFE Ls Rs (MediaInfo)"
+      },
+      {
+       "chosen": "mediainfo",
+       "exact": "48,000 Hz",
+       "id": "audio.sample_rate",
+       "label": "Sample rate",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "48 kHz"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.language",
+       "label": "Language",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "English (en)"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.name",
+       "label": "Name",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Main 5.1"
+      },
+      {
+       "chosen": "ffprobe",
+       "exact": "640,000 bit/s",
+       "id": "audio.bit_rate",
+       "label": "Bit rate (stated)",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "640 kb/s"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.bit_rate_mode",
+       "label": "Bit rate mode",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Constant"
+      },
+      {
+       "chosen": "mediainfo",
+       "exact": "6.005 s",
+       "id": "audio.duration",
+       "label": "Duration",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "0:00:06.005"
+      }
+     ],
+     "id": "overview",
+     "level": "key",
+     "title": "Overview"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.compression",
+       "label": "Compression",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Lossy"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.samples_per_frame",
+       "label": "Samples per frame",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1,536"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.codec_id",
+       "label": "Codec ID",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "A_EAC3"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.encoder",
+       "label": "Encoder",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Lavc63.24.100 eac3"
+      },
+      {
+       "chosen": "mediainfo",
+       "exact": "480,400 bytes",
+       "id": "audio.stream_size",
+       "label": "Stream size",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "480.40 kB"
+      }
+     ],
+     "id": "coding",
+     "level": "standard",
+     "title": "Coding"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.index",
+       "label": "Stream number",
+       "level": "everything",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "1"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.track_id",
+       "label": "Track ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "2"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.uid",
+       "label": "Unique ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "11065939163455678474"
+      }
+     ],
+     "id": "identity",
+     "level": "everything",
+     "title": "Identity"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.codec_tag_string",
+       "label": "codec_tag_string",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "[0][0][0][0]"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.codec_tag",
+       "label": "codec_tag",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0x0000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.mime_codec_string",
+       "label": "mime_codec_string",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "ec-3"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.sample_fmt",
+       "label": "sample_fmt",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "fltp"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.initial_padding",
+       "label": "initial_padding",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "256"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.seek_preroll",
+       "label": "seek_preroll",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.dmix_mode",
+       "label": "dmix_mode",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.ltrt_cmixlev",
+       "label": "ltrt_cmixlev",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.ltrt_surmixlev",
+       "label": "ltrt_surmixlev",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.loro_cmixlev",
+       "label": "loro_cmixlev",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.loro_surmixlev",
+       "label": "loro_surmixlev",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.r_frame_rate",
+       "label": "r_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.avg_frame_rate",
+       "label": "avg_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.time_base",
+       "label": "time_base",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1/1000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.start_pts",
+       "label": "start_pts",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.start_time",
+       "label": "start_time",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      }
+     ],
+     "id": "other-details-from-ffprobe",
+     "level": "everything",
+     "title": "Other details from FFprobe"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Format_Settings_Endianness",
+       "label": "Format_Settings_Endianness",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Big"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.InternetMediaType",
+       "label": "InternetMediaType",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "audio/eac3"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.BitRate_Mode",
+       "label": "BitRate_Mode",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "CBR"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.SamplingCount",
+       "label": "SamplingCount",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "288240"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.FrameRate",
+       "label": "FrameRate",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "31.250"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Compression_Mode",
+       "label": "Compression_Mode",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Lossy"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Delay",
+       "label": "Delay",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "0.000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Video_Delay",
+       "label": "Video_Delay",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "0.000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.StreamSize_Proportion",
+       "label": "StreamSize_Proportion",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "0.25994"
+      }
+     ],
+     "id": "other-details-from-mediainfo",
+     "level": "everything",
+     "title": "Other details from MediaInfo"
+    }
+   ],
+   "id": "stream:1",
+   "kind": "audio",
+   "streamIndex": 1,
+   "title": "Audio 1 - English - E-AC-3 - 6 channels - Main 5.1",
+   "trackId": 2
+  },
+  {
+   "badges": [],
+   "groups": [
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.format",
+       "label": "Format",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "AAC"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.channels",
+       "label": "Channels",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "1"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.layout",
+       "label": "Channel layout",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "mono (FFprobe); M (MediaInfo)"
+      },
+      {
+       "chosen": "mediainfo",
+       "exact": "48,000 Hz",
+       "id": "audio.sample_rate",
+       "label": "Sample rate",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "48 kHz"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.language",
+       "label": "Language",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "French (fr)"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.name",
+       "label": "Name",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Commentary"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.flags",
+       "label": "Flags",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "commentary"
+      },
+      {
+       "chosen": "mediainfo",
+       "exact": "6.021 s",
+       "id": "audio.duration",
+       "label": "Duration",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "0:00:06.021"
+      }
+     ],
+     "id": "overview",
+     "level": "key",
+     "title": "Overview"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.compression",
+       "label": "Compression",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Lossy"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.profile",
+       "label": "Profile",
+       "level": "standard",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "LC"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.samples_per_frame",
+       "label": "Samples per frame",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1,024"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.codec_id",
+       "label": "Codec ID",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "A_AAC-2"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.encoder",
+       "label": "Encoder",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Lavc63.24.100 aac"
+      }
+     ],
+     "id": "coding",
+     "level": "standard",
+     "title": "Coding"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.index",
+       "label": "Stream number",
+       "level": "everything",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "2"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.track_id",
+       "label": "Track ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "3"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.uid",
+       "label": "Unique ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "10261942096825243793"
+      }
+     ],
+     "id": "identity",
+     "level": "everything",
+     "title": "Identity"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.codec_tag_string",
+       "label": "codec_tag_string",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "[0][0][0][0]"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.codec_tag",
+       "label": "codec_tag",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0x0000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.mime_codec_string",
+       "label": "mime_codec_string",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "mp4a.40.2"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.sample_fmt",
+       "label": "sample_fmt",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "fltp"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.initial_padding",
+       "label": "initial_padding",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1024"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.seek_preroll",
+       "label": "seek_preroll",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1024"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.r_frame_rate",
+       "label": "r_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.avg_frame_rate",
+       "label": "avg_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.time_base",
+       "label": "time_base",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1/1000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.start_pts",
+       "label": "start_pts",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.start_time",
+       "label": "start_time",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.extradata_size",
+       "label": "extradata_size",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "5"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.extradata_hash",
+       "label": "extradata_hash",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "SHA256:643b0e23faf2831be78dddd3de11c0f1b4aac4d4f762554c9bdaab7cc1e9e409"
+      }
+     ],
+     "id": "other-details-from-ffprobe",
+     "level": "everything",
+     "title": "Other details from FFprobe"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Format_Settings_SBR",
+       "label": "Format_Settings_SBR",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "No (Explicit)"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.SamplingCount",
+       "label": "SamplingCount",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "289008"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.FrameRate",
+       "label": "FrameRate",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "46.875"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Compression_Mode",
+       "label": "Compression_Mode",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Lossy"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Delay",
+       "label": "Delay",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "0.000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Video_Delay",
+       "label": "Video_Delay",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "0.000"
+      }
+     ],
+     "id": "other-details-from-mediainfo",
+     "level": "everything",
+     "title": "Other details from MediaInfo"
+    }
+   ],
+   "id": "stream:2",
+   "kind": "audio",
+   "streamIndex": 2,
+   "title": "Audio 2 - French - AAC - 1 channel - Commentary",
+   "trackId": 3
+  },
+  {
+   "badges": [
+    {
+     "explain": "The audio is stored without losing detail.",
+     "id": "lossless",
+     "kind": "quality",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "Lossless"
+    }
+   ],
+   "groups": [
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.format",
+       "label": "Format",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "FLAC"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.channels",
+       "label": "Channels",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "1"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.layout",
+       "label": "Channel layout",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "mono (FFprobe); M (MediaInfo)"
+      },
+      {
+       "chosen": "mediainfo",
+       "exact": "48,000 Hz",
+       "id": "audio.sample_rate",
+       "label": "Sample rate",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "48 kHz"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.language",
+       "label": "Language",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "English (en)"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.bit_rate_mode",
+       "label": "Bit rate mode",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Variable"
+      },
+      {
+       "chosen": "mediainfo",
+       "exact": "6.000 s",
+       "id": "audio.duration",
+       "label": "Duration",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "0:00:06.000"
+      }
+     ],
+     "id": "overview",
+     "level": "key",
+     "title": "Overview"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.compression",
+       "label": "Compression",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Lossless"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.bit_depth",
+       "label": "Bit depth",
+       "level": "standard",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "16-bit"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.codec_id",
+       "label": "Codec ID",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "A_FLAC"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.encoder",
+       "label": "Encoder",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Lavc63.24.100 flac"
+      }
+     ],
+     "id": "coding",
+     "level": "standard",
+     "title": "Coding"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.index",
+       "label": "Stream number",
+       "level": "everything",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "3"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.track_id",
+       "label": "Track ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "4"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.uid",
+       "label": "Unique ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1713998440287847089"
+      }
+     ],
+     "id": "identity",
+     "level": "everything",
+     "title": "Identity"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.codec_tag_string",
+       "label": "codec_tag_string",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "[0][0][0][0]"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.codec_tag",
+       "label": "codec_tag",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0x0000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.mime_codec_string",
+       "label": "mime_codec_string",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "flac"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.sample_fmt",
+       "label": "sample_fmt",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "s16"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.initial_padding",
+       "label": "initial_padding",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.seek_preroll",
+       "label": "seek_preroll",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.r_frame_rate",
+       "label": "r_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.avg_frame_rate",
+       "label": "avg_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.time_base",
+       "label": "time_base",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1/1000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.start_pts",
+       "label": "start_pts",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.start_time",
+       "label": "start_time",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.extradata_size",
+       "label": "extradata_size",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "34"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "audio.ff.extradata_hash",
+       "label": "extradata_hash",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "SHA256:5a30bb46b52e5b6f23d0011bd24c03e0766996724d6de938b8d872fadcb239ca"
+      }
+     ],
+     "id": "other-details-from-ffprobe",
+     "level": "everything",
+     "title": "Other details from FFprobe"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.InternetMediaType",
+       "label": "InternetMediaType",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "audio/x-flac"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.BitRate_Mode",
+       "label": "BitRate_Mode",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "VBR"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.SamplingCount",
+       "label": "SamplingCount",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "288000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Compression_Mode",
+       "label": "Compression_Mode",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Lossless"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Delay",
+       "label": "Delay",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "0.000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "audio.mi.Video_Delay",
+       "label": "Video_Delay",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "0.000"
+      }
+     ],
+     "id": "other-details-from-mediainfo",
+     "level": "everything",
+     "title": "Other details from MediaInfo"
+    }
+   ],
+   "id": "stream:3",
+   "kind": "audio",
+   "streamIndex": 3,
+   "title": "Audio 3 - English - FLAC - 1 channel",
+   "trackId": 4
+  },
+  {
+   "badges": [],
+   "groups": [
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.format",
+       "label": "Format",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "SubRip text (UTF-8)"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.type",
+       "label": "Made of",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Text"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.language",
+       "label": "Language",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "English (en)"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.flags",
+       "label": "Flags",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "forced"
+      }
+     ],
+     "id": "overview",
+     "level": "key",
+     "title": "Overview"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "exact": "3.000 s",
+       "id": "subtitle.duration",
+       "label": "Duration",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "0:00:03.000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.codec_id",
+       "label": "Codec ID",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "S_TEXT/UTF8"
+      }
+     ],
+     "id": "content",
+     "level": "standard",
+     "title": "Content"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.index",
+       "label": "Stream number",
+       "level": "everything",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "4"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.track_id",
+       "label": "Track ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "5"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.uid",
+       "label": "Unique ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "626844156610887224"
+      }
+     ],
+     "id": "identity",
+     "level": "everything",
+     "title": "Identity"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.codec_tag_string",
+       "label": "codec_tag_string",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "[0][0][0][0]"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.codec_tag",
+       "label": "codec_tag",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0x0000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.r_frame_rate",
+       "label": "r_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.avg_frame_rate",
+       "label": "avg_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.time_base",
+       "label": "time_base",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1/1000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.start_pts",
+       "label": "start_pts",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.start_time",
+       "label": "start_time",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.duration_ts",
+       "label": "duration_ts",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "6021"
+      }
+     ],
+     "id": "other-details-from-ffprobe",
+     "level": "everything",
+     "title": "Other details from FFprobe"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.mi.Encoded_Library",
+       "label": "Encoded_Library",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Lavc63.24.100 srt"
+      }
+     ],
+     "id": "other-details-from-mediainfo",
+     "level": "everything",
+     "title": "Other details from MediaInfo"
+    }
+   ],
+   "id": "stream:4",
+   "kind": "subtitle",
+   "streamIndex": 4,
+   "title": "Subtitle 1 - English - SubRip text",
+   "trackId": 5
+  },
+  {
+   "badges": [],
+   "groups": [
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.format",
+       "label": "Format",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "ASS text (ASS)"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.type",
+       "label": "Made of",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "Text"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.language",
+       "label": "Language",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "French (fr)"
+      }
+     ],
+     "id": "overview",
+     "level": "key",
+     "title": "Overview"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "exact": "3.000 s",
+       "id": "subtitle.duration",
+       "label": "Duration",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "0:00:03.000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.codec_id",
+       "label": "Codec ID",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "S_TEXT/ASS"
+      }
+     ],
+     "id": "content",
+     "level": "standard",
+     "title": "Content"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.index",
+       "label": "Stream number",
+       "level": "everything",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "5"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.track_id",
+       "label": "Track ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "6"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.uid",
+       "label": "Unique ID",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "8705664530235452565"
+      }
+     ],
+     "id": "identity",
+     "level": "everything",
+     "title": "Identity"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.codec_tag_string",
+       "label": "codec_tag_string",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "[0][0][0][0]"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.codec_tag",
+       "label": "codec_tag",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0x0000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.r_frame_rate",
+       "label": "r_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.avg_frame_rate",
+       "label": "avg_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.time_base",
+       "label": "time_base",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1/1000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.start_pts",
+       "label": "start_pts",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.start_time",
+       "label": "start_time",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.duration_ts",
+       "label": "duration_ts",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "6021"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.extradata_size",
+       "label": "extradata_size",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "581"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "subtitle.ff.extradata_hash",
+       "label": "extradata_hash",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "SHA256:b5e461cec306ff0ae67539022958c3501441db99172e9a95a9fdc891e9a10278"
+      }
+     ],
+     "id": "other-details-from-ffprobe",
+     "level": "everything",
+     "title": "Other details from FFprobe"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.mi.Compression_Mode",
+       "label": "Compression_Mode",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Lossless"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "subtitle.mi.Encoded_Library",
+       "label": "Encoded_Library",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Lavc63.24.100 ass"
+      }
+     ],
+     "id": "other-details-from-mediainfo",
+     "level": "everything",
+     "title": "Other details from MediaInfo"
+    }
+   ],
+   "id": "stream:5",
+   "kind": "subtitle",
+   "streamIndex": 5,
+   "title": "Subtitle 2 - French - ASS text",
+   "trackId": 6
+  },
+  {
+   "badges": [],
+   "groups": [
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "picture.format",
+       "label": "Format",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "PNG"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.size",
+       "label": "Size in pixels",
+       "level": "key",
+       "sources": [
+        "ffprobe",
+        "mediainfo"
+       ],
+       "value": "200 x 200"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.type",
+       "label": "Kind",
+       "level": "key",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Cover"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.name",
+       "label": "File name",
+       "level": "key",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "cover.png"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mime",
+       "label": "Media type",
+       "level": "standard",
+       "sources": [
+        "mediainfo",
+        "ffprobe"
+       ],
+       "value": "image/png"
+      },
+      {
+       "chosen": "mediainfo",
+       "exact": "7,415 bytes",
+       "id": "picture.bytes",
+       "label": "Stored size",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "7.42 kB"
+      }
+     ],
+     "id": "overview",
+     "level": "key",
+     "title": "Overview"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "picture.index",
+       "label": "Stream number",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "6"
+      }
+     ],
+     "id": "identity",
+     "level": "everything",
+     "title": "Identity"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.codec_tag_string",
+       "label": "codec_tag_string",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "[0][0][0][0]"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.codec_tag",
+       "label": "codec_tag",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0x0000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.coded_width",
+       "label": "coded_width",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "200"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.coded_height",
+       "label": "coded_height",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "200"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.has_b_frames",
+       "label": "has_b_frames",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.sample_aspect_ratio",
+       "label": "sample_aspect_ratio",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1:1"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.display_aspect_ratio",
+       "label": "display_aspect_ratio",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1:1"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.pix_fmt",
+       "label": "pix_fmt",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "rgb24"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.color_range",
+       "label": "color_range",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "pc"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.color_space",
+       "label": "color_space",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "gbr"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.r_frame_rate",
+       "label": "r_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "90000/1"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.avg_frame_rate",
+       "label": "avg_frame_rate",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0/0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.time_base",
+       "label": "time_base",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1/90000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.start_pts",
+       "label": "start_pts",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.start_time",
+       "label": "start_time",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "0.000000"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.duration_ts",
+       "label": "duration_ts",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "541890"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "picture.ff.duration",
+       "label": "duration",
+       "level": "everything",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "6.021000"
+      }
+     ],
+     "id": "other-details-from-ffprobe",
+     "level": "everything",
+     "title": "Other details from FFprobe"
+    },
+    {
+     "facts": [
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mi.Format_Compression",
+       "label": "Format_Compression",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Deflate"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mi.Format_Settings",
+       "label": "Format_Settings",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Linear"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mi.Format_Settings_Packing",
+       "label": "Format_Settings_Packing",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Linear"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mi.MuxingMode",
+       "label": "MuxingMode",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Attachment"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mi.PixelAspectRatio",
+       "label": "PixelAspectRatio",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1.000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mi.DisplayAspectRatio",
+       "label": "DisplayAspectRatio",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "1.000"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mi.ColorSpace",
+       "label": "ColorSpace",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "RGB"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mi.BitDepth",
+       "label": "BitDepth",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "8"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mi.Compression_Mode",
+       "label": "Compression_Mode",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "Lossless"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "picture.mi.StreamSize_Proportion",
+       "label": "StreamSize_Proportion",
+       "level": "everything",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "0.00401"
+      }
+     ],
+     "id": "other-details-from-mediainfo",
+     "level": "everything",
+     "title": "Other details from MediaInfo"
+    }
+   ],
+   "id": "stream:6",
+   "kind": "picture",
+   "streamIndex": 6,
+   "title": "Picture 1 - PNG - cover.png"
+  },
+  {
+   "badges": [],
+   "groups": [
+    {
+     "facts": [
+      {
+       "chosen": "ffprobe",
+       "id": "chapters.lists",
+       "label": "Chapter lists",
+       "level": "key",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "1"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "chapters.count",
+       "label": "Chapters in the first list",
+       "level": "key",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "2"
+      }
+     ],
+     "id": "overview",
+     "level": "key",
+     "title": "Overview"
+    },
+    {
+     "columns": [
+      "Start",
+      "Name",
+      "Length"
+     ],
+     "facts": [],
+     "id": "list-ffprobe",
+     "level": "standard",
+     "more": 0,
+     "note": "",
+     "rows": [
+      [
+       "0:00:00.000",
+       "Opening",
+       "0:00:04.000"
+      ],
+      [
+       "0:00:04.000",
+       "Middle",
+       "0:00:02.000"
+      ]
+     ],
+     "source": "ffprobe",
+     "title": "Chapters (FFprobe)"
+    }
+   ],
+   "id": "chapters",
+   "kind": "chapters",
+   "title": "Chapters"
+  },
+  {
+   "badges": [],
+   "groups": [
+    {
+     "facts": [
+      {
+       "chosen": "ours",
+       "id": "source.ours",
+       "label": "Our checks",
+       "level": "standard",
+       "sources": [
+        "ours"
+       ],
+       "value": "not run"
+      },
+      {
+       "chosen": "mediainfo",
+       "id": "source.mediainfo",
+       "label": "MediaInfo",
+       "level": "standard",
+       "sources": [
+        "mediainfo"
+       ],
+       "value": "done"
+      },
+      {
+       "chosen": "ffprobe",
+       "id": "source.ffprobe",
+       "label": "FFprobe",
+       "level": "standard",
+       "sources": [
+        "ffprobe"
+       ],
+       "value": "done"
+      },
+      {
+       "chosen": "scan",
+       "id": "source.scan",
+       "label": "Our scan",
+       "level": "standard",
+       "sources": [
+        "scan"
+       ],
+       "value": "not run"
+      }
+     ],
+     "id": "tools",
+     "level": "standard",
+     "title": "What each source did"
+    }
+   ],
+   "id": "sources",
+   "kind": "sources",
+   "title": "Sources"
+  }
+ ],
+ "sources": [
+  {
+   "id": "ours",
+   "message": "",
+   "name": "Our checks",
+   "seconds": null,
+   "state": "notRun",
+   "version": ""
+  },
+  {
+   "id": "mediainfo",
+   "message": "",
+   "name": "MediaInfo",
+   "seconds": null,
+   "state": "done",
+   "version": ""
+  },
+  {
+   "id": "ffprobe",
+   "message": "",
+   "name": "FFprobe",
+   "seconds": null,
+   "state": "done",
+   "version": ""
+  },
+  {
+   "id": "scan",
+   "message": "",
+   "name": "Our scan",
+   "seconds": null,
+   "state": "notRun",
+   "version": ""
+  }
+ ],
+ "summary": {
+  "badges": [
+   {
+    "explain": "HDR10 static high dynamic range metadata.",
+    "id": "hdr10",
+    "kind": "hdr",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "HDR10"
+   },
+   {
+    "explain": "Each colour is stored with more than 8 bits.",
+    "id": "10-bit",
+    "kind": "depth",
+    "sources": [
+     "ffprobe",
+     "mediainfo"
+    ],
+    "text": "10-bit"
+   },
+   {
+    "explain": "The audio is stored without losing detail.",
+    "id": "lossless",
+    "kind": "quality",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "Lossless"
+   }
+  ],
+  "line": "Matroska, 0:00:06, 1.85 MB - HEVC 1280x720 23.976 fps - 1 video, 3 audio, 2 subtitle, 1 picture - 2 chapters"
+ }
+}
