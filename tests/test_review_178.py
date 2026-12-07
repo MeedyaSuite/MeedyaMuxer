@@ -391,16 +391,18 @@ class PcmLayoutTests(unittest.TestCase):
         cls.holder = tempfile.TemporaryDirectory()
         # Folder path.
         cls.folder = Path(cls.holder.name)
+        # Layouts this FFmpeg could not build, with the reason, so a short list is explained rather than silent.
+        cls.not_built = {}
         # One file per layout.
         for layout in cls.LAYOUTS:
             # Some FFmpeg builds cannot make every layout.
             try:
                 # Make the file.
                 fixtures.make_disc_layout(cls.folder / f'{layout}.m2ts', layout)
-            # Ignore a layout this FFmpeg cannot build; the test checks how many were made.
-            except Exception:
-                # Nothing to do.
-                pass
+            # Keep a layout this FFmpeg cannot build out of the run, and remember why; the test checks how many were made.
+            except Exception as error:
+                # The reason, shortened, is shown in the failure message of the test if too few layouts were built.
+                cls.not_built[layout] = str(error)[-200:]
 
     # Runs once after the class.
     @classmethod
@@ -423,7 +425,7 @@ class PcmLayoutTests(unittest.TestCase):
         # Layouts that were built.
         found = [layout for layout in self.LAYOUTS if (self.folder / f'{layout}.m2ts').exists()]
         # At least four layouts must exist or the test proves little.
-        self.assertGreaterEqual(len(found), 4, found)
+        self.assertGreaterEqual(len(found), 4, f'built {found}; could not build {self.not_built}')
         # Each layout.
         for layout in found:
             # The layout name as ffprobe reads it.

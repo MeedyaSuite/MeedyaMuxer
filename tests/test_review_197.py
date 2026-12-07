@@ -254,7 +254,11 @@ class SoundHoleTests(unittest.TestCase):
             # Skip codecs this FFmpeg cannot encode (maps test name to encoder name).
             if not media.has_encoder({'ac3': 'ac3', 'eac3': 'eac3', 'mp3': 'libmp3lame', 'mp2': 'mp2',
                                       'dts': 'dca', 'aac': 'aac'}[codec]):
-                # Skip this codec.
+                # Record the skip with its reason (the other codecs still run), so the report shows which were not tried.
+                with self.subTest(codec=codec):
+                    # A skipped sub-test shows in the results with this reason.
+                    self.skipTest(f'this FFmpeg has no encoder for {codec}')
+                # Go on to the next codec.
                 continue
             # Two holed clips.
             clips = [self.clip(f'{codec}{n}', codec, n, hole=HOLE) for n in range(2)]
