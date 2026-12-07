@@ -1609,8 +1609,9 @@ final class ChapterSession: ObservableObject, Identifiable {
     ///   - name: the undo step's name.
     /// - Returns: nil when it worked, or a plain message when it did not.
     func runBulk(_ job: ChapterModifyJob, name: String) async -> String? {
-        // Check the list first so the helper works on exact times. NOTE: `|| true` makes the `!checked.hasErrors` part pointless, so a list with errors is still sent to the helper; whether that is intended is not recorded.
-        guard let checked = await check(), !checked.hasErrors || true else { return "The list could not be checked first." }
+        // Check the list first so the helper works on exact times. A list that still has errors is sent on purpose (a bulk change
+        // can be the way to fix them); Save stays blocked while errors remain, so only a failed check stops this.
+        guard let checked = await check() else { return "The list could not be checked first." }
         // Copy the job so the checked list can be put in.
         var request = job
         // Send the checked list, so the helper does its arithmetic on exact times.

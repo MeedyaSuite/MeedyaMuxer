@@ -91,8 +91,8 @@ struct CompletionCheck {
         expect(countdown.state == .counting(50), "ten seconds on")
         // The clock is set back to 900 (a clock change).
         countdown.tick(now: 900)
-        // It must not extend the countdown. NOTE: the check accepts either 60 or 50, so it would not catch a reset to exactly 60.
-        expect(countdown.state == .counting(60) || countdown.state == .counting(50), "a clock set back does not extend it")
+        // It must not extend the countdown: the ten seconds already counted stay counted, so exactly 50 are left (a reset to 60 fails).
+        expect(countdown.state == .counting(50), "a clock set back does not extend it")
         // 59 seconds after the start...
         countdown.tick(now: 1059)
         // ...1 second left.
@@ -126,8 +126,9 @@ struct CompletionCheck {
         var jump = Countdown(choice: .restart, now: 0)
         // Eight hours pass in one step (the Mac was asleep).
         jump.tick(now: 8 * 3600)
-        // It must be due: a long sleep of the Mac ends the wait. (The message text says it never shortens the wait below sixty ticks of real time, which the check itself does not test.)
-        expect(jump.state == .due, "a long sleep of the Mac ends the wait, never shortens it below sixty ticks of real time")
+        // It must be due: a long sleep of the Mac ends the wait. (Only the ending is checked here; that the wait is never cut short
+        // is covered by the 0.4 second, 10 second and 59 second steps above.)
+        expect(jump.state == .due, "a long sleep of the Mac ends the wait")
 
         // Every combination of 0, 1 and 2 successes, failures and reviews, with and without a stop and 'also if failed'.
         // Every combination of 0, 1 and 2 successes, failures and reviews, with and without a stop and "also if failed".
