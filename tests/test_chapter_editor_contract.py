@@ -29,7 +29,7 @@ import remux_helper as worker
 
 SWIFTC = shutil.which('swiftc')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
-NEW_FILES = ('ChapterModel.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift')
+NEW_FILES = ('ChapterModel.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'ChapterWorkerStream.swift')
 MODEL_FILES = ('ChapterModel.swift', 'LossNotice.swift', 'SettingsStore.swift')
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 
@@ -53,7 +53,7 @@ class AppBuild(unittest.TestCase):
         self.assertEqual(built.returncode, 0, built.stderr[-3000:])
 
     def test_the_worker_files_the_chapter_commands_need_are_copied_into_the_app(self):
-        for name in ('chapters.py', 'chapter_files.py', 'chapter_save.py', 'chapter_sound.py', 'chapter_mp4.py',
+        for name in ('chapters.py', 'chapter_files.py', 'chapter_signals.py', 'chapter_suggest.py', 'chapter_save.py', 'chapter_sound.py', 'chapter_mp4.py',
                      'language-names.txt', 'language_tags.py', 'language-subtag-registry.txt', 'iso-639-2.txt'):
             self.assertIn(name, BUILD)
 

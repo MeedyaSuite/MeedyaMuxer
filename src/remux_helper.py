@@ -93,6 +93,10 @@ import caption_tracks
 import chapter_files
 # chapter_mp4: writes the chapters of an MP4, M4A, M4V or MOV file by rewriting only its movie index.
 import chapter_mp4
+# chapter_signals: reads a file once for the numbers that suggest chapters (scene changes, black pictures, loudness) (#294).
+import chapter_signals
+# chapter_suggest: turns those numbers and the person's settings into a list of proposed chapters (#294).
+import chapter_suggest
 # chapter_save: saves changed chapters into a staged copy, checks it, and hands it over to replace the original.
 import chapter_save
 # catalog_lookup: the rules for looking a film or episode up in the online catalogs.
@@ -29697,7 +29701,10 @@ def run_chapter_command(mode, argument):
                    '--export-chapters': lambda: chapter_files.export_job(job),
                    '--modify-chapters': lambda: chapter_files.modify_job(job),
                    # Build an ordered chapter set from a filter and return it with a preview; nothing is written (D-239).
-                   '--generate-edition': lambda: chapter_files.generate_job(job)}
+                   '--generate-edition': lambda: chapter_files.generate_job(job),
+                   # Read a file once for the signals that suggest chapters, then turn them into a list (#294).
+                   '--chapter-analyse': lambda: chapter_signals.analyse_job(job),
+                   '--chapter-suggest': lambda: chapter_suggest.suggest_job(job)}
         # Run the chosen command and keep its result.
         result = runners[mode]()
     # Print the JSON result on the one line the app reads.
@@ -29707,7 +29714,7 @@ def run_chapter_command(mode, argument):
 # The chapter commands the app may send; dispatch() uses this list to choose run_chapter_command.
 CHAPTER_COMMANDS = ('--read-chapters', '--check-chapters', '--import-chapters', '--export-chapters',
                     '--modify-chapters', '--save-chapters', '--language-tags', '--check-language', '--chapter-picture',
-                    '--chapter-bars', '--generate-edition')
+                    '--chapter-bars', '--generate-edition', '--chapter-analyse', '--chapter-suggest')
 
 
 # Replace a file with a copy that has the edited chapters (plan section 6.4). The person has agreed to the original

@@ -206,6 +206,85 @@ enum ChapterWorker {
         }.value
     }
 
+    /// Like `reply`, for a command that takes a while and reports how far it is (`--chapter-analyse`, #294): the helper's
+    /// progress and step lines reach `onBatch` in bounded batches (D-150, `OutputBatcher`) while it runs, and the one
+    /// `MEEDYA_CHAPTERS=` answer is still returned at the end. Stop works as for `reply` (SIGTERM through the registry);
+    /// the helper then keeps what it read so far and answers with a partial result, or says it was stopped.
+    /// - Parameters:
+    ///   - script: the `remux_helper.py` file inside the app.
+    ///   - mode: the command-line switch (such as `--chapter-analyse`).
+    ///   - argument: the one argument the switch takes.
+    ///   - owner: the tab that asked, so that a stop request can find this run (nil means no tab).
+    ///   - onBatch: called from a background thread, at most about eight times a second, with what arrived since the last call.
+    /// - Returns: the JSON text that followed `MEEDYA_CHAPTERS=`.
+    /// - Throws: `Failure` with a plain message, as `reply` does.
+    static func stream(script: URL, mode: String, argument: String, owner: AnyObject? = nil,
+                       onBatch: @escaping @Sendable (OutputBatcher.Batch) -> Void) async throws -> Data {
+        // Remember who asked, as an identity that does not keep the tab alive.
+        let ownerID = owner.map(ObjectIdentifier.init)
+        // The same size guard as `reply`.
+        guard argument.utf8.count < 900_000 else {
+            throw Failure(message: "There are too many chapters to send to the helper in one go.")
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            // The child process and the pipe its output flows into (standard output and error together, as in `reply`).
+            let worker = Process()
+            let output = Pipe()
+            worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, mode, argument]
+            // The same environment as `reply`: the app's own, the version, the web-optimised setting and the picture limits.
+            var environment = ProcessInfo.processInfo.environment
+            let info = Bundle.main.infoDictionary ?? [:]
+            environment["MEEDYA_APP_VERSION"] = "v" + (info["CFBundleShortVersionString"] as? String ?? "unknown")
+            environment["MEEDYA_WEB_OPTIMISED"] = WebOptimisedSetting.isOn ? "1" : "0"
+            environment.merge(PictureSettings.environment) { _, new in new }
+            worker.environment = environment
+            worker.currentDirectoryURL = script.deletingLastPathComponent()
+            worker.standardOutput = output
+            worker.standardError = output
+            // Register the run so a stop request can find it, and take it off the list however this closure ends.
+            let running = Running(worker, ownerID)
+            registry.add(running)
+            defer { registry.remove(running) }
+            do { try worker.run() } catch { throw Failure(message: "The chapter helper could not be started.") }
+            // Close our copy of the write end so that reading ends when the helper does.
+            try? output.fileHandleForWriting.close()
+            // Lines go to the batcher (for the window) and to the reader (for the final answer); one lock guards the
+            // splitter and the reader because the read loop is the only writer but `finish` runs after it.
+            let batcher = OutputBatcher()
+            var splitter = ChapterLineSplitter()
+            var reader = ChapterReplyReader()
+            let handle = output.fileHandleForReading
+            // A second thread hands batches to the window while this one reads: `drain` returns nil when it is too soon.
+            let pump = Task.detached(priority: .utility) {
+                while !batcher.isFinished {
+                    if let batch = batcher.drain(now: Date().timeIntervalSinceReferenceDate) { onBatch(batch) }
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                }
+            }
+            // Read until the pipe closes. `availableData` returns an empty value only at the end of the stream.
+            while true {
+                let piece = handle.availableData
+                if piece.isEmpty { break }
+                for line in splitter.add(piece) { batcher.add(line); reader.add(line) }
+            }
+            if let last = splitter.finish() { batcher.add(last); reader.add(last) }
+            worker.waitUntilExit()
+            batcher.finish()
+            _ = await pump.value
+            // What arrived after the last periodic batch.
+            if let batch = batcher.drain(now: Date().timeIntervalSinceReferenceDate, force: true) { onBatch(batch) }
+            // An answer printed before or because of a stop (a partial result) is still returned; a stop without an
+            // answer is reported as the person's request, not as a helper fault.
+            switch reader.outcome(status: worker.terminationStatus) {
+            case .answer(let data): return data
+            case .failure(let message):
+                if running.stopped { throw Failure(message: "Stopped at your request.") }
+                throw Failure(message: message)
+            }
+        }.value
+    }
+
     /// Run a command with a JSON job and read the reply as `Reply`.
     /// - Parameters:
     ///   - type: the type to decode the reply into (passed so Swift can infer the generic `Reply`).
