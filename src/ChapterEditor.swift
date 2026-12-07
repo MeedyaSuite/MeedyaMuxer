@@ -149,7 +149,7 @@ enum ChapterWorker {
             worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, mode, argument]
             // Start from the app's own environment so the helper finds the same PATH and home folder.
             var environment = ProcessInfo.processInfo.environment
-            // The app's Info.plist as a dictionary (empty if it cannot be read, e.g. when run outside the app bundle).
+            // The app's Info.plist as a dictionary (empty if it cannot be read).
             let info = Bundle.main.infoDictionary ?? [:]
             // Tell the helper which app version is running; it writes the version into its log file.
             environment["MEEDYA_APP_VERSION"] = "v" + (info["CFBundleShortVersionString"] as? String ?? "unknown")
@@ -162,7 +162,7 @@ enum ChapterWorker {
             environment.merge(PictureSettings.environment) { _, new in new }
             // Hand the finished environment to the process.
             worker.environment = environment
-            // Run the helper in the folder that holds the script. Reason not recorded; the helper finds its own data files with Path(__file__) in any case.
+            // Run the helper in the folder that holds the script. Reason not recorded.
             worker.currentDirectoryURL = script.deletingLastPathComponent()
             // One stream for both: the worker prints its reply on standard output and one plain failure line on
             // standard error, and a failure line starts with "Chapters: ".
@@ -2504,9 +2504,9 @@ private struct ChapterMenuContent: View {
         Button("Choose Chapter Picture…") { if let path { session.chooseImage(for: path) } }
             // Only an editable chapter can have a picture.
             .disabled(!isChapter || !editable)
-        // The black-bar tool is a setting the person turns on in Settings.
+        // The black-bar tool is a setting the person turns on in Settings. Choosing the item finds black bars in the
+        // chapter's picture in a background task; the conditions for enabling it follow the button.
         if PictureSettings.offerBars {
-            // Find black bars in the chapter's picture (a background task).
             Button("Remove Black Bars…") { if let path { Task { await session.findBlackBars(at: path) } } }
                 // Needs a chapter with a picture, no picture work running, and an editable row.
                 .disabled(!isChapter || !editable || session.picturesWorking
