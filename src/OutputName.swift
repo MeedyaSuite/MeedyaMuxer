@@ -98,7 +98,7 @@ enum OutputNameRules {
 
 /// What a job writes, for the pattern of its default name (Settings, Output names).
 enum OutputWorkflow: String, CaseIterable, Identifiable {
-    case join, remux, convert, audio
+    case join, remux, convert, audio, trim
     var id: String { rawValue }
 
     var title: String {
@@ -107,6 +107,7 @@ enum OutputWorkflow: String, CaseIterable, Identifiable {
         case .remux: return "Remux or copy in the same format"
         case .convert: return "Change of format"
         case .audio: return "Audio export in another format"
+        case .trim: return "Trimmed remux (a section cut out)"
         }
     }
 
@@ -114,6 +115,7 @@ enum OutputWorkflow: String, CaseIterable, Identifiable {
         switch self {
         case .join: return "{name}_joined"
         case .remux: return "{name}_remux"
+        case .trim: return "{name}_trimmed"
         case .convert, .audio: return "{name}"
         }
     }

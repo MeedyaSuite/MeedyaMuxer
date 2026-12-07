@@ -445,6 +445,25 @@ private struct RemuxJob: Encodable {
     let dataSidecar: Bool
     /// The chapters the person edited for this output (docs/PROJECT_PLAN.md, chapter editor). Nil keeps the file's own.
     let chapters: ChapterDocument?
+    /// An optional section to cut out first (D-154). Nil, and so absent from the job, keeps the whole file.
+    let trim: TrimJob?
+}
+
+/// The section of one file a remux job cuts first (D-154). The details the person agreed to leave out travel with it, so
+/// that the cut stage is held to exactly what the remux was.
+private struct TrimJob: Encodable {
+    let start: String
+    let end: String
+    let unit: String
+    let method: String?
+    let acceptedLosses: [String]
+    let acceptedLossItems: [LossItem]
+}
+
+/// The file whose section is open in the trim player on the Remux tab.
+private struct RemuxTrimTarget: Identifiable {
+    let clip: JoinClip
+    var id: UUID { clip.id }
 }
 
 /// Identifies the video stream and the exact HDR operations planned for it.
@@ -638,7 +657,8 @@ private struct TrimTarget: Identifiable {
     let id: UUID
 }
 
-private struct JoinRange: Equatable {
+/// A Start and an End typed or chosen for one section: one clip of the Joining list, or one file of the Remux list.
+private struct ClipRange: Equatable {
     var start = ""
     var end = ""
     /// How this section is asked to start: "" for what Settings say, or "lead-in", "recompress" or "keyframe".
@@ -1351,6 +1371,8 @@ private struct QueuedRemux: Identifiable {
     var inspection: QueueInspection? = nil
     var override: QueueOptions? = nil
     var alacOverride: [String: Int]? = nil
+    /// The section chosen for this file (nil when none), so a stopped job comes back with its trim.
+    var trimRange: ClipRange? = nil
     /// The name the job was queued with, and the one typed for it, if any.
     var outputName = ""
     var typedName: String? = nil
@@ -1648,9 +1670,12 @@ final class Workflow: ObservableObject {
     @Published fileprivate var joinSelection: UUID?
     // The clip open in the trim player.
     @Published fileprivate var trimming: TrimTarget?
-    @Published fileprivate var joinRanges: [UUID: JoinRange] = [:] {
+    @Published fileprivate var joinRanges: [UUID: ClipRange] = [:] {
         didSet { if joinRanges != oldValue { joinStartNotes = [:] } }
     }
+    // An optional section for each file of the Remux list (D-154), and the file open in the trim player.
+    @Published fileprivate var remuxRanges: [URL: ClipRange] = [:]
+    @Published fileprivate var trimmingRemux: RemuxTrimTarget?
     @Published fileprivate var joinUnit = SavedChoices.choice(SavedChoices.joinUnit, from: ["time", "frames"]) {
         didSet { SavedChoices.store.set(joinUnit, forKey: SavedChoices.joinUnit) }
     }
@@ -1907,7 +1932,7 @@ final class Workflow: ObservableObject {
     var runnable: [URL] {
         sources.filter { source in
             guard let inspection = inspections[source] else { return false }
-            return inspection.blocker(for: overrides[source] ?? options) == nil
+            return inspection.blocker(for: overrides[source] ?? options) == nil && trimBlocker(source) == nil
         }
     }
 
@@ -1926,12 +1951,45 @@ final class Workflow: ObservableObject {
     }
 
     /// Describe one file’s effective choices and compatibility limits before queueing.
+    /// The section chosen for a file, or nil when Start and End are both blank (no trim, D-011).
+    fileprivate func trimRange(_ source: URL) -> ClipRange? {
+        guard let range = remuxRanges[source] else { return nil }
+        let blank = { (text: String) in text.trimmingCharacters(in: .whitespaces).isEmpty }
+        return blank(range.start) && blank(range.end) ? nil : range
+    }
+
+    /// Why a trim that is set cannot be used with the file's current choices, or nil when it can. A trim is never
+    /// dropped quietly: a whole-file copy or a sound-only output has no section to cut, so the file is not queued
+    /// until the trim is cleared or the format is changed.
+    fileprivate func trimBlocker(_ source: URL) -> String? {
+        guard trimRange(source) != nil, let info = inspections[source] else { return nil }
+        let selected = overrides[source] ?? options
+        if selected.isAudio {
+            return "A trim needs a video format as the output. Choose MKV, MP4 or MOV, or clear the trim."
+        }
+        if info.copiesWhole(selected.format) {
+            return "This file is copied whole to \(selected.format) (Apple spatial audio or timed data), which cannot be trimmed here. Clear the trim or choose another format."
+        }
+        return nil
+    }
+
+    /// What the row says about a trim: the section, and that the file is always a new one.
+    fileprivate func trimLine(_ source: URL) -> String? {
+        guard let range = trimRange(source) else { return nil }
+        if let why = trimBlocker(source) { return "Trim set but cannot be used: \(why)" }
+        let frames = joinUnit == "frames"
+        let start = range.start.isEmpty ? (frames ? "frame 1" : "the start") : (frames ? "frame " : "") + range.start
+        let end = range.end.isEmpty ? (frames ? "the last frame" : "the end") : (frames ? "frame " : "") + range.end
+        return "Trim: \(start) to \(end) · a new file, sound copied exactly"
+    }
+
     func queueSummary(for source: URL) -> String {
         guard let info = inspections[source] else {
             return inspectionFailures.contains(source) ? "Inspection failed" : "Inspecting…"
         }
         let selected = overrides[source] ?? options
         if let blocker = info.blocker(for: selected) { return blocker }
+        if let why = trimBlocker(source) { return why }
         if info.copiesWhole(selected.format) {
             var choices = [selected.format, "Tracks copied as they are"]
             if let left = info.leftOut?[selected.format], !left.isEmpty {
@@ -1970,7 +2028,9 @@ final class Workflow: ObservableObject {
                 choices.append(codec.uppercased() + " if needed")
             }
         }
-        if selected.overwrite && info.container == selected.format {
+        if trimRange(source) != nil {
+            choices.append("Trimmed: new file only")
+        } else if selected.overwrite && info.container == selected.format {
             choices.append("Replace original via Trash")
         } else if selected.trashSourceAfterExport {
             choices.append("Trash source after export")
@@ -2311,6 +2371,7 @@ final class Workflow: ObservableObject {
             overrides.removeValue(forKey: source)
             alacOverrides.removeValue(forKey: source)
             customNames.removeValue(forKey: source)
+            remuxRanges.removeValue(forKey: source)
         }
         releaseAuroChecks(removed)
     }
@@ -2727,6 +2788,8 @@ final class Workflow: ObservableObject {
         overrides[job.source] = job.override
         alacOverrides[job.source] = job.alacOverride
         customNames[job.source] = job.typedName
+        // The trim comes back too: without it the file would be queued whole, and a replace option could then replace the original.
+        remuxRanges[job.source] = job.trimRange
         if hasLosslessAudio(job.source) { detectAuro([job.source]) }
     }
 
@@ -2996,7 +3059,9 @@ final class Workflow: ObservableObject {
                                    listing: Bool = false) -> PlannedOutput? {
         guard let info = inspections[source] else { return nil }
         let plain = chosen.isAudio || info.copiesWhole(chosen.format)
-        let replaces = !plain && chosen.overwrite && info.container == chosen.format
+        // A trimmed file is always a new file (D-156).
+        let trimmed = !plain && trimRange(source) != nil
+        let replaces = !plain && !trimmed && chosen.overwrite && info.container == chosen.format
         let sourceFolder = source.deletingLastPathComponent()
         let folder = useSourceFolder || replaces ? sourceFolder : outputFolder ?? sourceFolder
         let ext = chosen.format.lowercased()
@@ -3018,7 +3083,7 @@ final class Workflow: ObservableObject {
         if RemuxSettings.keepsDataSidecar && MediaTypes.television.contains(source.pathExtension.lowercased()) {
             derived.append("data")
         }
-        let workflow: OutputWorkflow = source.pathExtension.lowercased() == ext ? .remux
+        let workflow: OutputWorkflow = trimmed ? .trim : source.pathExtension.lowercased() == ext ? .remux
             : chosen.isAudio ? .audio : .convert
         let taken = OutputNamer.taken(in: folder, reserved: reserved, listing: listing)
         let fat = OutputNameRules.isFAT(folder.path)
@@ -3071,6 +3136,11 @@ final class Workflow: ObservableObject {
         let names = plannedOutputs(runnable, listing: true)
         let jobs: [QueuedRemux] = ready.compactMap { source in
             guard let info = inspections[source] else { return nil }
+            if let why = trimBlocker(source) {
+                status = "\(source.lastPathComponent) was not queued. \(why)"
+                transcript.append("Could not add \(source.lastPathComponent): \(why)\n")
+                return nil
+            }
             var selected = overrides[source] ?? options
             if selected.isAudio || info.copiesWhole(selected.format) {
                 // Video options have no meaning for an audio file, and nothing may be replaced in place.
@@ -3084,6 +3154,13 @@ final class Workflow: ObservableObject {
                 selected.renameAudio = false
                 selected.renameSubtitles = false
                 selected.trashSourceAfterExport = false
+            }
+            let trimmed = !selected.isAudio && !info.copiesWhole(selected.format) && trimRange(source) != nil
+            if trimmed {
+                // A trimmed file is always a new file, and the original is never moved (D-156).
+                selected.overwrite = false
+                selected.trashSourceAfterExport = false
+                selected.package = false
             }
             guard let output = names[source], output.plan.canUse else {
                 let why = names[source]?.plan.errors.joined(separator: " ") ?? "Its output name could not be worked out."
@@ -3138,7 +3215,12 @@ final class Workflow: ObservableObject {
                                    selected.pictureShape ?? PictureShapeChoice.setting(),
                                    shapes: info.pictureShapes?.count ?? 0),
                                dataSidecar: RemuxSettings.keepsDataSidecar,
-                               chapters: editedChapters[source])
+                               chapters: editedChapters[source],
+                               trim: trimmed ? trimRange(source).map {
+                                   TrimJob(start: $0.start, end: $0.end, unit: joinUnit,
+                                           method: $0.method.isEmpty ? nil : $0.method,
+                                           acceptedLosses: LossNotice.ids(agreed), acceptedLossItems: agreed)
+                               } : nil)
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 return nil
             }
@@ -3158,7 +3240,7 @@ final class Workflow: ObservableObject {
                                    .compactMap { $0 }.joined(separator: " · "),
                                arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
                                replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
-                               alacOverride: alacOverrides[source], outputName: filename,
+                               alacOverride: alacOverrides[source], trimRange: self.trimRange(source), outputName: filename,
                                typedName: customNames[source])
         }
         removeSources(Set(jobs.map(\.source)))
@@ -3539,7 +3621,7 @@ final class Workflow: ObservableObject {
         let clips = joinList
         let sources = clips.map(\.url)
         let trims = clips.map { clip -> [String: String] in
-            let range = joinRanges[clip.id] ?? JoinRange()
+            let range = joinRanges[clip.id] ?? ClipRange()
             var trim = ["start": range.start, "end": range.end, "unit": joinUnit]
             if !range.method.isEmpty { trim["method"] = range.method }
             return trim
@@ -5163,6 +5245,13 @@ struct MacRemuxHelperApp: App {
         if workflow.editedChapters[source] != nil {
             Button("Use the File's Own Chapters Again") { workflow.editedChapters[source] = nil }
         }
+        Button(workflow.trimRange(source) == nil ? "Trim…" : "Trim… (set)") {
+            workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source))
+        }
+        .disabled(workflow.running || workflow.inspecting || workflow.inspections[source] == nil)
+        if workflow.trimRange(source) != nil {
+            Button("Clear Trim") { workflow.remuxRanges[source] = nil }
+        }
         Button("View Metadata") { workflow.showMetadata(of: source) }
             .disabled(workflow.metadataDraft.editing || !MediaTypes.fileTabs.contains(source.pathExtension.lowercased()))
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
@@ -5184,7 +5273,20 @@ struct MacRemuxHelperApp: App {
                     }
             }
             if !workflow.sources.isEmpty {
-                Text("Input Files · \(workflow.sources.count)").font(.headline)
+                HStack {
+                    Text("Input Files · \(workflow.sources.count)").font(.headline)
+                    Spacer()
+                    // Shared with Joining. Changing it clears the typed sections, which mean something else in the other unit.
+                    Picker("Trim by", selection: Binding(get: { workflow.joinUnit },
+                                                         set: { if $0 != workflow.joinUnit { workflow.remuxRanges = [:]; workflow.joinRanges = [:] }
+                                                                workflow.joinUnit = $0 })) {
+                        Text("Time").tag("time")
+                        Text("Frame").tag("frames")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 200)
+                    .help("Whether a trim's Start and End are times or picture numbers.")
+                }
                 let names = workflow.plannedOutputs(workflow.runnable)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
@@ -5227,6 +5329,15 @@ struct MacRemuxHelperApp: App {
                                                       + "lossy copy is made from it. See Settings, under Audio, "
                                                       + "for tracks that cannot be checked.")
                                         }
+                                        if let line = workflow.trimLine(source) {
+                                            HStack(spacing: 6) {
+                                                Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                                    .help("The part you cut away is never lost: the original is kept, and Replace Original and Move to Trash do not apply.")
+                                                Button("Clear Trim") { workflow.remuxRanges[source] = nil }
+                                                    .buttonStyle(.link).font(.caption)
+                                                    .accessibilityLabel("Clear the trim of \(source.lastPathComponent)")
+                                            }
+                                        }
                                         if let edited = workflow.editedChapters[source] {
                                             Text("Edited chapters (\(edited.chapterCount)) will be written")
                                                 .font(.caption)
@@ -5254,6 +5365,11 @@ struct MacRemuxHelperApp: App {
                                         }
                                     }
                                     Spacer()
+                                    Button("Trim…") { workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source)) }
+                                        .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting
+                                                  || workflow.inspections[source]?.copiesWhole(workflow.options.format) == true)
+                                        .help("Keep only a section of this file. The new file is always a separate one, and the sound is copied exactly.")
+                                        .accessibilityLabel("Trim \(source.lastPathComponent) to a section")
                                     Button("Chapters…") { workflow.showChapters(of: source, forRemux: true) }
                                         .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting)
                                         .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
@@ -5304,6 +5420,26 @@ struct MacRemuxHelperApp: App {
                 }
                 .accessibilityLabel("Files to add")
                 .frame(height: fileListHeight)
+                .sheet(item: $workflow.trimmingRemux) { target in
+                    // The same player and start methods as Joining, with one clip; the output's own format decides
+                    // which exact starts are possible (D-154).
+                    let source = target.clip.url
+                    TrimPlayerView(
+                        clips: [target.clip], selected: target.id, unit: workflow.joinUnit,
+                        destinationExtension: (workflow.overrides[source] ?? workflow.options).format.lowercased(),
+                        values: { _ in
+                            let range = workflow.remuxRanges[source] ?? ClipRange()
+                            return (range.start, range.end)
+                        },
+                        apply: { _, start, end in
+                            if let start { workflow.remuxRanges[source, default: ClipRange()].start = start }
+                            if let end { workflow.remuxRanges[source, default: ClipRange()].end = end }
+                        },
+                        method: { _ in workflow.remuxRanges[source]?.method ?? "" },
+                        chooseMethod: { _, method in workflow.remuxRanges[source, default: ClipRange()].method = method },
+                        done: { workflow.trimmingRemux = nil })
+                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
+                }
 
                 GroupBox {
                     let count = workflow.sources.count - workflow.overrides.count
@@ -5473,9 +5609,9 @@ struct MacRemuxHelperApp: App {
         #endif
     }
 
-    private func joinTime(_ clip: UUID, _ field: WritableKeyPath<JoinRange, String>) -> Binding<String> {
-        Binding(get: { (workflow.joinRanges[clip] ?? JoinRange())[keyPath: field] },
-                set: { workflow.joinRanges[clip, default: JoinRange()][keyPath: field] = $0 })
+    private func joinTime(_ clip: UUID, _ field: WritableKeyPath<ClipRange, String>) -> Binding<String> {
+        Binding(get: { (workflow.joinRanges[clip] ?? ClipRange())[keyPath: field] },
+                set: { workflow.joinRanges[clip, default: ClipRange()][keyPath: field] = $0 })
     }
 
     /// The right-click list of a clip's lossless audio tracks, to choose which are treated as Auro-3D.
@@ -5602,15 +5738,15 @@ struct MacRemuxHelperApp: App {
                     clips: workflow.joinList, selected: target.id, unit: workflow.joinUnit,
                     destinationExtension: workflow.joinFormat,
                     values: { clip in
-                        let range = workflow.joinRanges[clip] ?? JoinRange()
+                        let range = workflow.joinRanges[clip] ?? ClipRange()
                         return (range.start, range.end)
                     },
                     apply: { clip, start, end in
-                        if let start { workflow.joinRanges[clip, default: JoinRange()].start = start }
-                        if let end { workflow.joinRanges[clip, default: JoinRange()].end = end }
+                        if let start { workflow.joinRanges[clip, default: ClipRange()].start = start }
+                        if let end { workflow.joinRanges[clip, default: ClipRange()].end = end }
                     },
                     method: { workflow.joinRanges[$0]?.method ?? "" },
-                    chooseMethod: { clip, method in workflow.joinRanges[clip, default: JoinRange()].method = method },
+                    chooseMethod: { clip, method in workflow.joinRanges[clip, default: ClipRange()].method = method },
                     done: { workflow.trimming = nil })
                 .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
             }
@@ -6127,7 +6263,7 @@ struct MacRemuxHelperApp: App {
                 GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
                 RemuxSettings().tabItem { Label("Remuxing", systemImage: "arrow.triangle.swap") }
                 OutputNameSettings().tabItem { Label("Output Names", systemImage: "character.cursor.ibeam") }
-                JoiningSettings().tabItem { Label("Joining", systemImage: "rectangle.stack") }
+                JoiningSettings().tabItem { Label("Trimming and Joining", systemImage: "rectangle.stack") }
                 TrackTitleSettings().tabItem { Label("Track Titles", systemImage: "tag") }
                 ChapterSettings().tabItem { Label("Chapters", systemImage: "list.bullet.indent") }
                 PictureLimitSettings().tabItem { Label("Pictures", systemImage: "photo") }

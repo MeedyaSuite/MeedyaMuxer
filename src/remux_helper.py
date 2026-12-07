@@ -55,6 +55,12 @@ import exact_sections
 import exact_starts
 import lead_in_checks
 import loss_items
+import flac_streaminfo
+import pgs_sets
+import trim_attachments
+import mp4_audio_boxes
+import audio_flags
+import remux_trim
 import lossless
 import hdr_metadata
 import job_control
@@ -10172,6 +10178,194 @@ def agreed_items(ids, given, movie, container, file=''):
 
 
 # Execute one saved queue job, publish verified output and report progress to Swift.
+# What share of a trimmed job's percentage the cut takes; the remux of the cut section takes the rest. A fixed share,
+# because the section's size is not known before it is cut (D-146 asks only that the number never goes back).
+TRIM_CUT_SHARE = 0.45
+
+
+class ScaledProgress:
+    """Stands in for standard output while a step that prints its own MEEDYA_PROGRESS runs as a part of a larger job: its
+    fractions are moved into the part of the whole that it has, and everything else passes through unchanged."""
+
+    def __init__(self, inner, low, span):
+        self.inner, self.low, self.span, self.pending = inner, low, span, ''
+
+    def write(self, text):
+        self.pending += text
+        while '\n' in self.pending:
+            line, self.pending = self.pending.split('\n', 1)
+            if line.startswith('MEEDYA_PROGRESS='):
+                try:
+                    line = f'MEEDYA_PROGRESS={self.low + self.span * min(float(line.split("=", 1)[1]), 1.0):.3f}'
+                except ValueError:
+                    pass
+            self.inner.write(line + '\n')
+        return len(text)
+
+    def flush(self):
+        self.inner.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def trim_request(job):
+    """The (start, end) of the trim a remux job asks for, or None for no trim. A blank Start and End is no trim at all
+    (D-011), and the job then takes today's path unchanged."""
+    value = job.get('trim')
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError('The trim must give a Start and an End.')
+    start, end = join_job_trims({'trims': [value]}, 1)[0]
+    return None if (start, end) == (None, None) else (start, end)
+
+
+def decoded_md5(path, index):
+    """The MD5 of one audio track after decoding, to compare two files that should sound exactly the same."""
+    result = subprocess.run([tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{index}',
+                             '-f', 'md5', '-'], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f'Track {index + 1} of {Path(path).name} could not be decoded to compare it.')
+    return result.stdout.strip()
+
+
+def plain_layout(layout):
+    return re.sub(r'\(.*?\)', '', str(layout or '')).strip()
+
+
+def check_trimmed_audio(job, original, movie, staged, staged_movie, final, report):
+    """After a trimmed remux, before anything is published: every sound track of the original is in the new file as it
+    was, and the matrix and extension flags of the kept packets are unchanged (D-155). Raises ValueError, naming each
+    difference, when anything is not. Compared: codec, profile, channels, layout, rate and depth with the original; the
+    Dolby and DTS flags, the ambisonic marking, the decoded sound of lossless tracks and MP4 sound boxes between the cut
+    section and the new file; Auro-3D detection on the new file. Packets themselves were proven by hash (D-093)."""
+    result = probe(final)
+    originals = [s for s in movie['streams'] if s['codec_type'] == 'audio']
+    cut_tracks = [s for s in staged_movie['streams'] if s['codec_type'] == 'audio']
+    finals = [s for s in result['streams'] if s['codec_type'] == 'audio']
+    problems, taken, pairs = [], set(), []
+    detected = {item for item in (job.get('auro_detected') or []) if type(item) is int}
+    for ordinal, old in enumerate(originals):
+        number = old['index'] + 1
+        name = old.get('codec_name')
+        candidates = [s for s in finals if s['index'] not in taken and s.get('codec_name') == name
+                      and s.get('channels') == old.get('channels') and s.get('sample_rate') == old.get('sample_rate')]
+        if not candidates:
+            problems.append(f'sound track {number} ({name}) is not in the new file as it was')
+            continue
+        new = candidates[0]
+        taken.add(new['index'])
+        cut = cut_tracks[ordinal]
+        pairs.append((ordinal, old, cut, new))
+        for field in ('profile', 'bits_per_raw_sample'):
+            if old.get(field) not in (None, 'unknown') and new.get(field) not in (None, 'unknown') \
+                    and old[field] != new[field]:
+                problems.append(f'sound track {number}: {field.replace("_", " ")} is {new[field]}, it was {old[field]}')
+        if old.get('channel_layout') not in (None, 'unknown') and new.get('channel_layout') not in (None, 'unknown') \
+                and plain_layout(old['channel_layout']) != plain_layout(new['channel_layout']):
+            problems.append(f'sound track {number}: speaker layout is {new["channel_layout"]}, it was {old["channel_layout"]}')
+        try:
+            before = audio_flags.stream_flags(tool('ffmpeg'), staged, cut['index'], name, ffprobe=tool('ffprobe'))
+            after = audio_flags.stream_flags(tool('ffmpeg'), final, new['index'], name, ffprobe=tool('ffprobe'))
+        except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            problems.append(f'sound track {number}: its matrix and extension flags could not be read ({error})')
+            before = after = None
+        problems += [f'sound track {number}: {line}' for line in audio_flags.compare(before, after)]
+        if after:
+            report(f'Sound track {number} ({name}, {new.get("profile") or "no profile"}): copied exactly. Flags: '
+                   + '; '.join(audio_flags.describe(key) for key in after) + '.')
+        else:
+            report(f'Sound track {number} ({name}, {new.get("profile") or "no profile"}): copied exactly.')
+        # audio_preservation_status is not compared: measured on the same packets it gave 'unknown' in MKV and 'matrix'
+        # in MP4, so a difference would say nothing about the sound. The flags above and the packet proof decide.
+        if is_ambisonic(cut) != is_ambisonic(new):
+            problems.append(f'sound track {number}: it is {"no longer" if is_ambisonic(cut) else "now"} marked ambisonic')
+        if is_lossless_source(old) and decoded_md5(staged, cut['index']) != decoded_md5(final, new['index']):
+            problems.append(f'sound track {number}: the lossless sound of the new file does not decode to the same '
+                            'sound as the cut section')
+        if (old['index'] in detected or is_auro_audio(old)) and may_carry_auro(new):
+            state = examine_auro_tracks(final, result, [new]).get(new['index'], (None, ''))[0]
+            if state != auro_detect.DETECTED:
+                problems.append(f'sound track {number} was Auro-3D, and the new file no longer shows it')
+    if final.suffix.lower() in QUICKTIME_EXTENSIONS and original.suffix.lower() in {'.mp4', '.m4v', '.mov'}:
+        # The cut stage writes these boxes again too, so the new file is compared with the ORIGINAL's.
+        before_boxes, after_boxes = mp4_audio_boxes.audio_entries(original), mp4_audio_boxes.audio_entries(final)
+        if before_boxes is not None and after_boxes is not None:
+            by_final = {f['index']: n for n, f in enumerate(finals)}
+            matched = [(before_boxes[ordinal], after_boxes[by_final[new['index']]]) for ordinal, _, _, new in pairs
+                       if ordinal < len(before_boxes) and by_final[new['index']] < len(after_boxes)]
+            problems += mp4_audio_boxes.problems([a for a, _ in matched], [b for _, b in matched])
+    if problems:
+        raise ValueError('The sound of the new file is not exactly the original\'s, so nothing was saved: '
+                         + '; '.join(problems) + '. Choose MKV, which keeps these as they are, or leave the trim out. '
+                         'Nothing was changed.')
+
+
+def cut_for_trim(job, source, movie, destination, extension, conversion):
+    """The first stage of a remux with a trim: cut the one section into a staged file of the output's own format by the
+    one-clip join (D-154). Every kept sound packet is the source's own packet, proven by hash by the join (D-093).
+    Returns (staged file, its probe, cut facts). Nothing is published, and nothing is written when a rule refuses."""
+    reasons = remux_trim.refusals(job, extension, movie, source.suffix.lower(), source.suffix.lower() in VIDEO_INPUTS,
+                                  source.suffix.lower() in VIDEO_INPUTS and needs_whole_copy(source, movie))
+    if reasons:
+        raise ValueError(' '.join(reasons) + remux_trim.REASON_END)
+    if source.suffix.lower() in {'.mp4', '.m4v', '.mov'}:
+        ambisonic = [number for number, entry in enumerate(mp4_audio_boxes.audio_entries(source) or [], 1)
+                     if entry['sa3d'] is not None]
+        if ambisonic:
+            raise ValueError(f'Sound track(s) {", ".join(map(str, ambisonic))} of this file are marked as ambisonic sound '
+                             '(an SA3D box), and no file this app writes can carry that marking yet, so a trim would '
+                             'leave the sound unmarked. Nothing was changed.')
+    folder = conversion.enter_context(job_control.staging('.meedya-trim-', destination.parent))
+    staged = Path(folder, f'{source.stem}{extension}')
+    attached = [s for s in movie['streams'] if is_attached(s)]
+    if attached:
+        if not (source.suffix.lower() == '.mkv' and extension == '.mkv'):
+            raise ValueError(f'{source.name} has attached files (fonts, pictures or other files). A trim can keep them '
+                             'only from an MKV into an MKV for now, so nothing was changed. Choose MKV, or take the '
+                             'attached files off first.')
+        # The attached files come off a copy before the cut, and are put back, checked, into the finished file.
+        lone = Path(folder, 'without-attachments')
+        lone.mkdir()
+        cut_source = lone / source.name
+        require_room(folder, file_bytes(source), 'setting the attached files aside before the cut')
+        trim_attachments.strip(mkv_tool_path('mkvmerge'), source, cut_source)
+        # The cut proves its sound and pictures against the file it is given, so that file must hold exactly the
+        # original's packets, with the same times. If MKVToolNix changed any, the proof would be about a different file.
+        progress('Checking that setting the attached files aside kept every packet exactly (this reads the file twice).')
+        if not trim_attachments.same_packets(tool('ffprobe'), source, cut_source, say=progress):
+            raise ValueError(f'{source.name} has attached files, and setting them aside would have changed its packets or '
+                             'their times (MKVToolNix rewrote them), so the cut could not be proven against your original. '
+                             'Nothing was changed. Make a copy of the MKV without its attached files (MKVToolNix can do that) '
+                             'and trim the copy, or choose another file.')
+        progress(f'{len(attached)} attached file(s) are set aside for the cut and put back into the new file.')
+        source_for_cut = cut_source
+    else:
+        source_for_cut = source
+    cut_job = {'sources': [str(source_for_cut)], 'destination': str(staged), 'trims': [dict(job['trim'])],
+               'exactStarts': job.get('exactStarts'), 'auroDetected': [job.get('auro_detected')],
+               'auroUnchecked': [job.get('auro_unchecked')], 'auroUnexamined': [job.get('auro_unexamined')]}
+    cut_job.update({key: job[key] for key in remux_trim.CARRIED_AGREEMENTS if key in job})
+    for key in ('acceptDetailLoss', 'acceptedLosses', 'acceptedLossItems', 'allowPlainChapters'):
+        if key in job['trim']:
+            cut_job[key] = job['trim'][key]
+    progress(f'Trim: cutting {source.name} first, then remuxing the cut section. Sound is copied exactly, never re-encoded.')
+    real_output = sys.stdout
+    sys.stdout = ScaledProgress(real_output, 0.0, TRIM_CUT_SHARE)
+    try:
+        facts = run_join_job(cut_job, nested=True, staged=True)
+    finally:
+        sys.stdout = real_output
+    cut = probe(staged)
+    wanted = [(s['codec_type'], s.get('codec_name')) for s in movie['streams'] if not is_attached(s)]
+    got = [(s['codec_type'], s.get('codec_name')) for s in cut['streams'] if not is_attached(s)]
+    if wanted != got:
+        raise RuntimeError('The cut section does not hold the same tracks as the original, so nothing was saved. '
+                           'Nothing was changed.')
+    return staged, cut, facts
+
+
 def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     progress(f'Run log: {log_path}')
@@ -10225,6 +10419,26 @@ def run_native_job(job, batch=False):
         for line in loss_items.block(agreed):
             progress(line)
         note_shown_auro(source, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
+        # Said, not silently lost (#323): FFmpeg does not copy these two boxes of an MP4 or MOV sound description.
+        if source.suffix.lower() in {'.mp4', '.m4v', '.mov'}:
+            for number, entry in enumerate(mp4_audio_boxes.audio_entries(source) or [], 1):
+                if entry['sa3d'] is not None:
+                    progress(f'Sound track {number} is marked as ambisonic sound (an SA3D box). FFmpeg does not copy that '
+                             'marking, so the new file will not carry it. The sound itself is copied exactly.')
+                if entry['dec3'] and entry['dec3'][0]:
+                    progress(f'Sound track {number} is labelled Dolby Atmos in its MP4 or MOV description (the dec3 box). '
+                             'FFmpeg writes that box again from the sound; check that the new file still shows the label.')
+        # An optional trim (D-154): the one section is cut into a staged file first, and the rest of the job is the
+        # ordinary remux of that file. A job with no trim, or a blank Start and End, takes none of these steps.
+        cut = None
+        if trim_request(job) is not None:
+            stage_name = 'Cutting the chosen section'
+            statistics(stage_name)
+            original_movie = movie
+            staged, staged_movie, cut = cut_for_trim(job, source, movie, destination, extension, conversion)
+            note_shown_auro(staged, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
+            source, movie = staged, staged_movie
+            stage_name = 'Inspecting the input and checking compatibility'
         # Once a new output exists, or the original is replaced, stopping is too late.
         job_control.watch(None if overwrite or os.path.lexists(destination) else destination)
         if extension in audio_export.AUDIO_OUTPUTS:
@@ -10379,7 +10593,13 @@ def run_native_job(job, batch=False):
                 if target['changes']:
                     approved[(index, 'aac')] = target
         # Send one machine-readable progress fraction to the app.
+        reached = [0.0]
+
         def fraction(value):
+            if cut:
+                # A trimmed job's percentage never goes back (D-146); the plain job's own steps are left as they were.
+                value = max(TRIM_CUT_SHARE + (1 - TRIM_CUT_SHARE) * value, reached[0])
+                reached[0] = value
             print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
         stage_name = 'Preparing tracks and staging files'
         statistics(stage_name)
@@ -10444,7 +10664,12 @@ def run_native_job(job, batch=False):
             work = stage / 'remux'
             work.mkdir()
             target = (work / f'{destination.stem}_remux{extension}' if overwrite
-                      else work / destination.name if package else destination)
+                      else work / destination.name if package or cut else destination)
+            edited_chapters = job.get('chapters')
+            if cut and edited_chapters is not None:
+                section = cut['sections'][0]
+                edited_chapters = remux_trim.retime_chapter_document(deepcopy(edited_chapters), section['seen'],
+                                                                     section['until'])
             stage_name = 'Remuxing and verifying tracks'
             statistics(stage_name)
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
@@ -10456,7 +10681,7 @@ def run_native_job(job, batch=False):
                             sort_tracks=True, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
-                            speaker_fallback=speaker_fallback, edited_chapters=job.get('chapters'))
+                            speaker_fallback=speaker_fallback, edited_chapters=edited_chapters)
             fraction(0.9)
             if package:
                 stage_name = 'Preparing library metadata and artwork'
@@ -10536,6 +10761,38 @@ def run_native_job(job, batch=False):
                     if overwrite:
                         job_control.commit()
                 progress(f'Tagged media and sidecars saved beside each other: {destination}')
+            elif cut:
+                # The remux output has been checked against the cut section. The details the original states are
+                # compared with it as well, so that a loss in the cut is found and written back or named (D-046).
+                stage_name = 'Checking what the trimmed file holds'
+                statistics(stage_name)
+                if any(is_attached(s) for s in original_movie['streams']):
+                    stage_name = 'Putting the attached files back'
+                    statistics(stage_name)
+                    with tempfile.TemporaryDirectory(dir=stage) as scratch_folder:
+                        count = trim_attachments.restore((mkv_tool_path('mkvmerge'), mkv_tool_path('mkvpropedit'),
+                                                          mkv_tool_path('mkvextract')), original, target, scratch_folder)
+                    progress(f'Put back {count} attached file(s), byte for byte, and checked them against the original.')
+                keep_recording_details(original, target, progress)
+                stage_name = 'Checking the sound of the trimmed file'
+                statistics(stage_name)
+                check_trimmed_audio(job, original, original_movie, source, staged_movie, target, progress)
+                stage_name = 'Publishing the trimmed file'
+                statistics(stage_name)
+                sidecars = target.with_name(target.name + '.subtitles')
+                final_sidecars = destination.with_name(destination.name + '.subtitles')
+                with job_control.unstoppable():
+                    if sidecars.is_dir():
+                        if os.path.lexists(final_sidecars):
+                            raise RuntimeError(f'{final_sidecars.name} already exists. Nothing was saved.')
+                        shutil.copytree(sidecars, final_sidecars)
+                    try:
+                        library.publish_file(target, destination)
+                    except BaseException:
+                        if sidecars.is_dir():
+                            shutil.rmtree(final_sidecars, ignore_errors=True)
+                        raise
+                progress(f'Trimmed and remuxed, checked and saved: {destination}')
             elif overwrite:
                 stage_name = 'Replacing the original with the verified remux'
                 statistics(stage_name)
@@ -10869,7 +11126,7 @@ def plan_clip_trim(packets, video_index, start, end, subtitles=(), primed=(), aa
             continue
         starts = None if begin is None else from_time
         ends = until if stop < len(video) else None
-        kept[index] = (subtitles_between(track, starts, ends, origin, text_gaps(subtitles, index)) if index in subtitles
+        kept[index] = (section_subtitles(track, index, starts, ends, origin, subtitles) if index in subtitles
                        else section_sound(track, index, starts, ends, primed, aac, quicktime, first_section, synced))
     return kept, from_time - origin, until - origin
 
@@ -10886,6 +11143,17 @@ def sound_between(track, starts, ends):
 # a dict of track number to codec name; a plain set of numbers (older callers) says nothing about the kind.
 def text_gaps(subtitles, index):
     return isinstance(subtitles, dict) and subtitles.get(index) == 'mov_text'
+
+
+# The display sets of the PGS tracks of the clip now being cut, by track number (D-154).
+_pgs_sets = {}
+
+
+# The packets of one subtitle track that a section keeps: a PGS track by the rules of its display sets, any other by time.
+def section_subtitles(track, index, starts, ends, origin, subtitles):
+    if index in _pgs_sets:
+        return pgs_sets.between(track, _pgs_sets[index], starts, ends, origin, clip_time_label)
+    return subtitles_between(track, starts, ends, origin, text_gaps(subtitles, index))
 
 
 def subtitles_between(track, starts, ends, origin, gap_samples=False):
@@ -10947,7 +11215,7 @@ def plan_exact_start(packets, video_index, start, end, subtitles, choice, primed
         if index == video_index:
             continue
         if index in subtitles:
-            kept[index] = subtitles_between(track, chosen, ends, origin, text_gaps(subtitles, index))
+            kept[index] = section_subtitles(track, index, chosen, ends, origin, subtitles)
         else:
             # Sound begins at the chosen picture, even where hidden pictures are kept before it (4.12).
             kept[index] = section_sound(track, index, chosen, ends, primed, aac, quicktime, first_section, synced)
@@ -11266,8 +11534,15 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
     tracks = movie['streams']
     if sum(map(is_motion_video, tracks)) != 1:
         raise ValueError(f'{source.name} has more than one video track, so a section cannot be cut from it.')
-    if any(track.get('codec_name') in {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'} for track in tracks):
-        raise ValueError(f'{source.name} has picture subtitles. Cutting a section from it is not supported yet.')
+    pictures = [track for track in tracks if track.get('codec_name') in {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}]
+    # PGS is cut alone, into an MKV (D-154); other picture subtitles, a join of several clips and MP4 or MOV output are
+    # refused as they always were.
+    if pictures and (joined or quicktime or any(track.get('codec_name') != 'hdmv_pgs_subtitle' for track in pictures)):
+        raise ValueError(f'{source.name} has picture subtitles. Cutting a section from it is not supported yet.'
+                         + (' Only PGS pictures can be cut, from one MKV into an MKV.' if pictures else ''))
+    _pgs_sets.clear()
+    for track in pictures:
+        _pgs_sets[track['index']] = pgs_sets.display_sets(tool('ffmpeg'), source, track['index'])
     # A file used for several sections is read once.
     packets = dict(read_clip_packets(source, hashed=False) if packets is None else packets)
     video_index = next(track['index'] for track in tracks if is_motion_video(track))
@@ -11494,6 +11769,10 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         # Joins into FFmpeg's own append cannot carry this pre-roll cleanly (see build_join).
         result['opus_pre_roll'] = {index: float(length) for index, length in opus_rolled.items()}
     result['trim_window'] = (zero, until - from_time)
+    # Where the section really begins and ends on the source's own timeline (seconds), for a job that cuts one section
+    # and then goes on to remux it (D-154): the first picture a viewer sees, and the end.
+    result['cut_seen'] = seen
+    result['cut_until'] = origin + until
     # Re-compressed pictures come before the copied ones.
     shown = sorted([*(planned['recompress'] if recompress else ()),
                     *(packets[video_index][i]['pts'] for i in kept[video_index])])
@@ -12059,7 +12338,8 @@ def mark_slots(movie):
 
 
 # What is known about a clip and must follow it through each staged copy.
-CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in', 'run', 'opus_pre_roll')
+CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in', 'run', 'opus_pre_roll', 'cut_seen',
+                      'cut_until')
 
 
 # Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
@@ -15680,7 +15960,12 @@ def hidden_join_notice(count):
             'you may want to join again.')
 
 
-def run_join_job(job, nested=False):
+def run_join_job(job, nested=False, staged=False):
+    """Join the clips named in the job. Returns what a caller that goes on to use the file needs (D-154): the real
+    start and end of each cut section on its source's own timeline, the start methods used, and the notes made.
+
+    staged is for a file that is only a step in a larger job: it is not made fast start, because the stage after it
+    writes the final layout (D-116)."""
     # A join made inside another job (the parts of a spliced recording) writes to that job's log, and leaves that
     # job's approvals and crash logging as they were (#178).
     outer = dict(detail_approval, accepted=set(detail_approval['accepted'])) if nested else None
@@ -15973,14 +16258,25 @@ def run_join_job(job, nested=False):
             agree_to_losses(join_inventory_check(sources[0], original_movies[0], output, *joined_parts),
                             progress, JOIN_INVENTORY_ADVICE if extension != '.mkv' else JOIN_INVENTORY_ADVICE_FOR_MKV,
                             inventory=True)
+            # A FLAC track cut out of a longer one states the whole recording's length and checksum: it now states its
+            # own (#324, D-155). The sound packets are not touched.
+            if any(track.get('codec_name') == 'flac' for movie in original_movies for track in movie['streams']):
+                at('Correcting the stated length of FLAC sound')
+                for line in flac_streaminfo.correct(tool('ffmpeg'), tool('ffprobe'), output):
+                    progress(line)
             if extension in QUICKTIME_EXTENSIONS:
                 require_room(scratch, file_bytes(output), 'arranging the file for web use')
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
-            optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            if not staged:
+                optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            # What a caller needs from the cut: where each section really began and ended.
+            cut_facts = {'sections': [{'seen': joined_parts[1].get('cut_seen'), 'until': joined_parts[1].get('cut_until')}],
+                         'methods': list(methods), 'notes': list(early), 'destination': destination}
             # A request to stop waits while the file is put under its name.
             with job_control.unstoppable():
                 library.publish_file(output, destination)
-        print('MEEDYA_PROGRESS=1.000', flush=True)
+        if not staged:
+            print('MEEDYA_PROGRESS=1.000', flush=True)
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
         for line in early:
             progress(line)
@@ -15989,6 +16285,7 @@ def run_join_job(job, nested=False):
             print(f'MEEDYA_JOIN_WARNING={summary}', flush=True)
         if hidden:
             progress(hidden_join_notice(hidden))
+        return cut_facts
     except Exception as error:
         report_failure(stage_name, error)
         raise SystemExit(1)

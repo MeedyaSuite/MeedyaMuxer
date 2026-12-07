@@ -189,6 +189,12 @@ Originals are kept unless you choose otherwise:
 
 Some jobs always keep the original, and say so.
 
+### Trimming a file
+
+Click **Trim…** beside a file in the Remux tab to play it and choose a start, an end or both (**Time** or **Frame**). Leave both blank for no trim; the file is then remuxed as before. A trimmed job always writes a **new file** named `{name}_trimmed` (the pattern can be changed in Settings, under Output Names). **Replace Original** and **Move Original to Trash** are switched off for it, so the part you cut away is never lost. Sound is never re-encoded: every kept sound packet is the source's own, so Dolby Surround, Surround EX, Headphone and the DTS ES and DTS-HD extension flags stay as they were. The app reads these flags before and after, and stops with a reason, and no new file is saved, if the new file lost one. A Dolby Atmos label (dec3 JOC) is checked only for MP4 and MOV sources; an MKV source's Atmos label is not checked. How a section that starts between keyframes is started follows **Settings > Trimming and Joining**.
+
+Refused, with the reason in the Run Log: Apple spatial audio (APAC; the Apple route is not built yet), IAMF, MPEG-H, AC-4 and unknown sound formats; an MP4 sound track with an SA3D (ambisonic) box; a Dolby Atmos label (dec3 JOC) that the new container would lose; attachments and cover art except MKV into MKV; picture subtitles except PGS, from one MKV into an MKV, cut by their display sets (a picture still on screen across the cut stops the job). A cut FLAC track gets its stored length and checksum corrected. Tested on generated files only; Dolby Atmos, DTS:X and Auro-3D samples were not available, and the app window was not opened. The trim in Remux is built but **not yet reviewed**. (#322)
+
 ### Output names
 
 Every new file shows its name before the job starts, and you can change it.
@@ -700,9 +706,9 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 Every Settings tab has a question-mark button that opens this topic, and every window of the app that has features of its own (the chapter editor, the trim player and a file's options) has one that opens its topic.
 
 - **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Keep the Mac awake while processing** (on by default); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
-- **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format and an audio export. They affect only jobs added afterwards (see **Output names** under Remuxing).
+- **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format, an audio export and a trimmed file (`{name}_trimmed` unless you change it). They affect only jobs added afterwards (see **Output names** under Remuxing).
 - **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
-- **Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV (see **Starting a section on any frame** under Joining).
+- **Trimming and Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV, for both a join and a trim in Remuxing (see **Starting a section on any frame** under Joining and **Trimming a file** under Remuxing).
 - **Track Titles**: which kinds of track are renamed by default.
 - **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).
 - **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
