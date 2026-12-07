@@ -312,9 +312,9 @@ def find_tool(name, directories):
         path = Path(directory, name)
         # Accept it only if it is a regular file the user is allowed to run (X_OK is the execute permission).
         if path.is_file() and os.access(path, os.X_OK):
-            # Return the path as text.
+            # Return the full path as text (a plain str), which is what callers pass to subprocess.
             return str(path)
-    # Nothing found in any folder.
+    # The loop finished without a match, so the program is in none of the trusted folders.
     return None
 
 
@@ -371,7 +371,7 @@ def choose_mkv_tool(name):
             installed = None
     # After that check, are there still two copies?
     if bundled and installed:
-        # Ask each for its version.
+        # Ask the version of each copy; they are compared next.
         have, other = mkv_tool_version(bundled), mkv_tool_version(installed)
         # Use the installed copy only when both versions are known and it is strictly newer.
         if have is not None and other is not None and other > have:
@@ -379,7 +379,7 @@ def choose_mkv_tool(name):
             return installed, 'installed', other
         # Otherwise keep the bundled copy, and its version.
         return bundled, 'bundled', have
-    # Only a bundled copy exists.
+    # Only a bundled copy is left after the duplicate check.
     if bundled:
         # Return the bundled path, the word 'bundled' and its version (possibly None).
         return bundled, 'bundled', mkv_tool_version(bundled)
@@ -393,7 +393,7 @@ def choose_mkv_tool(name):
 
 # The path of a MKVToolNix program, or None when there is none. Use this where the program is optional.
 def mkv_tool_path(name):
-    # Decide which copy to use.
+    # Decide which copy of the MKVToolNix program to use (D-059).
     chosen = choose_mkv_tool(name)
     # Log only for mkvmerge (the main program) and only once per distinct choice.
     if chosen and name == 'mkvmerge' and chosen not in MKV_LOGGED:
@@ -414,13 +414,13 @@ MKV_LOGGED = []
 def tool(name):
     # The four MKVToolNix programs go through the bundled-or-installed choice.
     if name in MKV_TOOLS:
-        # Look the program up.
+        # Ask the bundled-or-installed chooser for the program's path (None if it is nowhere).
         path = mkv_tool_path(name)
         # It is required here, so a missing program is an error.
         if path is None:
-            # Say which program is missing.
+            # The error names the program so the person can see which tool is missing.
             raise RuntimeError(f'{name} was not found.')
-        # Return the chosen path.
+        # Return the path of the MKVToolNix program that was chosen.
         return path
     # The default search order for other programs: Homebrew on Apple silicon, then Homebrew on Intel, then the system
     # folder.
@@ -432,13 +432,13 @@ def tool(name):
         if found := find_tool(name, (chosen,)):
             # Look for the program in that folder only.
             return found
-    # If found there, use it.
+    # The override folder had the program, so use it and skip the default folders.
     if name == 'mediainfo':
         # MediaInfo is bundled inside the app, beside the other programs in Contents/MacOS.
         bundled = Path(__file__).resolve().parent.parent / 'MacOS' / name
         # Use the bundled MediaInfo if it is a runnable file.
         if bundled.is_file() and os.access(bundled, os.X_OK):
-            # Return its path.
+            # Return the bundled MediaInfo's path as text.
             return str(bundled)
     # For FFmpeg, FFprobe and qt-faststart, prefer the Homebrew 'ffmpeg-full' build, and try the plain 'ffmpeg' build
     # last.
@@ -448,11 +448,11 @@ def tool(name):
                        *directories, '/opt/homebrew/opt/ffmpeg/bin', '/usr/local/opt/ffmpeg/bin')
     # Search the folders in that order.
     path = find_tool(name, directories)
-    # Nothing was found.
+    # The search found nothing in any of the folders.
     if path is None:
         # A required program is missing, so fail now with its name instead of failing later in the middle of a job.
         raise RuntimeError(f'{name} was not found.')
-    # Return the path found.
+    # Return the first match from the search order above.
     return path
 
 
@@ -467,9 +467,9 @@ def fdk_ffmpeg():
     script = Path(__file__).resolve()
     # A copy of the FDK-enabled FFmpeg may be bundled in the app's Contents/MacOS.
     bundled = script.parent.parent / 'MacOS' / 'ffmpeg-fdk'
-    # Use it when present.
+    # A copy bundled inside the app is preferred over a local build.
     if bundled.is_file():
-        # Return its path.
+        # Return the bundled helper's path as text.
         return str(bundled)
     # Otherwise look in a local build folder, for each of the two app names this project has used.
     for app in ('MeedyaMuxer.app', 'Meedya Remux Helper.app'):
@@ -477,7 +477,7 @@ def fdk_ffmpeg():
         local_build = script.parent.parent / 'build' / app / 'Contents' / 'MacOS' / 'ffmpeg-fdk'
         # Is there a file at that place?
         if local_build.is_file():
-            # Use it.
+            # Use the local build folder's copy (used when running from a development build).
             return str(local_build)
     # No special copy found: fall back to the ordinary FFmpeg.
     return tool('ffmpeg')
@@ -513,7 +513,7 @@ def run_bytes(*args):
     if result.returncode:
         # Decode the error text leniently (errors='replace') because it is bytes and may not be valid UTF-8.
         raise command_failure(args[0], result.returncode, result.stderr.decode(errors='replace'))
-    # Return the raw bytes.
+    # Return the bytes the program wrote to standard output.
     return result.stdout
 
 
@@ -526,7 +526,7 @@ def probe(path, timeout=None):
     try:
         # Parse the JSON text FFprobe printed, running it with a time limit only when one was asked for.
         media = json.loads(run(*command) if timeout is None else run_with_timeout(*command, timeout=timeout))
-    # The time limit passed.
+    # The time limit given to run_with_timeout ran out.
     except subprocess.TimeoutExpired:
         # Turn the timeout into a plain message the person can read; 'from None' hides the technical cause.
         raise RuntimeError(f'The file could not be listed within {timeout} seconds.') from None
@@ -544,7 +544,7 @@ def finish_probe(path, media):
         # audio description and forced subtitles).
         tags = library.mp4_characteristic_ids(
             path, prefixes=(b'public.', library.LEGACY_ORIGINAL_TRACK_TAG, library.TRACK_METADATA_TAG_PREFIX))
-        # Marker values per track id.
+        # Marker values (as bytes, such as b'public.easy-to-read') mapped to the track ids that carry them.
         characteristics = {}
         # For each marker value and the track ids that carry it...
         for value, ids in tags.items():
@@ -574,7 +574,7 @@ def finish_probe(path, media):
         for track in media['streams']:
             # A stream without an id cannot be matched to a marker.
             if not track.get('id'):
-                # Skip it.
+                # This stream is not a numbered MP4 track, so no marker can belong to it.
                 continue
             # Ids are text such as '0x1' or '1'; base 0 lets int() read both forms.
             track_id = int(track['id'], 0)
@@ -588,22 +588,22 @@ def finish_probe(path, media):
                 flags.update(visual_impaired=1, descriptions=0)
             # A track marked as the original-language track (old or new marker)...
             if values & {library.ORIGINAL_TRACK_TAG, library.LEGACY_ORIGINAL_TRACK_TAG}:
-                # ...gets the 'original' flag.
+                # The marker means this is the original-language track, so set FFprobe's 'original' disposition flag.
                 flags['original'] = 1
             # An audio track marked as dubbed...
             if track['codec_type'] == 'audio' and library.DUBBED_TAG in values:
-                # ...gets the 'dub' flag.
+                # The marker means a dubbed track, so set FFprobe's 'dub' disposition flag.
                 flags['dub'] = 1
             # Subtitle tracks have two possible markers.
             if track['codec_type'] == 'subtitle':
-                # Marked as forced subtitles...
+                # Subtitle tracks may carry a forced-subtitles marker.
                 if library.FORCED_SUBTITLES_TAG in values:
-                    # ...gets the 'forced' flag.
+                    # Set the 'forced' disposition flag, as an MKV or FFprobe would show it.
                     flags['forced'] = 1
                 # Both 'transcribes dialog' and 'describes sound' present means captions for the deaf and hard of
                 # hearing...
                 if {library.TRANSCRIBES_DIALOG_TAG, library.DESCRIBES_SOUND_TAG} <= values:
-                    # ...so set 'hearing_impaired'.
+                    # Set the 'hearing_impaired' disposition flag, which FFprobe would show for these markers.
                     flags['hearing_impaired'] = 1
             # Our own metadata for this track...
             if track_id in track_metadata:
@@ -627,7 +627,7 @@ def finish_probe(path, media):
                               and int(stream['id'], 0) in hidden)]
     # Also drop trailing picture streams marked timed_thumbnails, for files where the reference could not be read.
     while streams and streams[-1].get('disposition', {}).get('timed_thumbnails'):
-        # Remove the last stream.
+        # Remove the last stream; it is a leftover chapter picture track that was not named by a 'chap' reference.
         streams.pop()
     # Return the cleaned FFprobe data.
     return media
@@ -679,7 +679,7 @@ def properties_plan(path):
             mediainfo = tool('mediainfo')
         # MediaInfo is optional for Properties, so a missing program is not an error here.
         except RuntimeError:
-            # Record it as absent.
+            # Mark MediaInfo as unavailable.
             mediainfo = None
     # The version text of each program, shown in the Properties tab and used in the cache key.
     versions = {}
@@ -688,7 +688,7 @@ def properties_plan(path):
         # Take the first line of 'ffprobe -version' and cut it down to just the version number: remove the leading
         # 'ffprobe version ' and everything from ' Copyright' on.
         versions['ffprobe'] = first_line(ffprobe, '-version').replace('ffprobe version ', '').split(' Copyright')[0]
-    # Likewise for MediaInfo.
+    # MediaInfo's version, when it is installed, is added the same way.
     if mediainfo:
         # Take the last line of 'mediainfo --Version' (see first_line) and remove the 'MediaInfoLib - ' label.
         versions['mediainfo'] = first_line(mediainfo, '--Version').replace('MediaInfoLib - ', '')
@@ -764,7 +764,7 @@ def hidden_picture_track_ids(path):
         return set(chapter_mp4.plan_all(movie)[1])
     # A file that cannot be read or has damaged boxes counts as having no hidden tracks.
     except (OSError, ValueError, KeyError, struct.error, IndexError):
-        # Return an empty set.
+        # An unreadable file counts as having no chapter picture tracks.
         return set()
 
 
@@ -783,17 +783,17 @@ def restore_cover_details(path, media):
     except (OSError, KeyError, ValueError, struct.error):
         # Note it in the Run Log with the stack trace, for diagnosis.
         LOG.info('Could not read cover picture names.', exc_info=True)
-        # Give up on cover names.
+        # Details that cannot be read are not worth failing the probe for, so leave the cover tags as FFprobe gave them.
         return
     # The names must match the pictures one to one; if the counts differ they no longer belong together.
     if len(details) != len(pictures):
-        # So change nothing.
+        # The details cannot be matched to the pictures reliably, so leave the tags as FFprobe gave them.
         return
     # Pair each cover track with its saved details, in picture order.
     for track, entry in zip(pictures, details):
         # Add the saved details to the track's tags, keeping only text values.
         track.setdefault('tags', {}).update({key: value for key, value in entry.items() if isinstance(value, str)})
-    # The file-level tags.
+    # The tags that belong to the whole file, which may hold the cover-details label.
     tags = media.get('format', {}).get('tags', {})
     # Find tag names equal to the cover-details label (case-insensitive via casefold), which is the app's own
     # bookkeeping tag...
@@ -845,7 +845,7 @@ def cover_bytes(source, stream):
         subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-y', f'-dump_attachment:{stream["index"]}', str(target),
                         '-i', str(source)), capture_output=True)   # FFmpeg exits 1 here: it has no output file
         try:
-            # Read what was written.
+            # Return the attachment's bytes as FFmpeg wrote them.
             return target.read_bytes()
         # No file means the attachment could not be read.
         except OSError:
@@ -878,11 +878,11 @@ def predicted_cover_conversions(path, errors):
     # image_rules is imported here, not at the top, because it is only needed by this prediction.
     import image_rules
     try:
-        # Read the file's streams.
+        # List the file's tracks with FFprobe; the cover pictures among them are what is checked.
         movie = probe(path)
     # A file that cannot be listed gives no predictions.
     except (RuntimeError, ValueError, OSError):
-        # Return an empty answer.
+        # A file that cannot be listed gives no prediction, so the caller shows no cover warning.
         return {}
     # Container name -> list of phrases.
     result = {}
@@ -905,7 +905,7 @@ def predicted_cover_conversions(path, errors):
                 except (RuntimeError, OSError):
                     # Log a warning with the stack trace.
                     LOG.warning('A cover picture could not be read for the prediction.', exc_info=True)
-                    # Go on to the next container.
+                    # Continue with the next container; this one has been dealt with.
                     continue
                 # Decide: keep as is, convert, or lost.
                 kind, before, after = audio_cover_decision(data, covers[0], extension)
@@ -917,15 +917,15 @@ def predicted_cover_conversions(path, errors):
             continue
         # Skip containers that are not MP4 or MOV, or where covers are already set to be omitted.
         if extension not in QUICKTIME_EXTENSIONS or (blockers and 'omit' in blockers):
-            # Move on.
+            # This container is not MP4 or MOV (or covers are omitted), so there is nothing to convert; try the next.
             continue
-        # Phrases for this container.
+        # The loss sentences for this container, one per cover that would be converted.
         phrases = []
-        # Look at every stream.
+        # Check each track of the file for a cover picture that this container cannot hold.
         for stream in movie['streams']:
             # Only covers that would be converted.
             if not converts_cover(stream, extension):
-                # Skip the others.
+                # This track is not a cover that needs converting, so look at the next track.
                 continue
             try:
                 # Predict the conversion from the picture's header only; the first returned value (the kind) is not
@@ -933,15 +933,15 @@ def predicted_cover_conversions(path, errors):
                 _, before, after = image_rules.predict_carried_cover(cover_bytes(path, stream))
             # A picture that is refused or cannot be read cannot be predicted.
             except (image_rules.PictureRefused, RuntimeError, OSError):
-                # Log it.
+                # Keep a note in the Run Log, with the stack trace, of why the prediction is missing.
                 LOG.warning('A cover picture could not be read for the prediction.', exc_info=True)
-                # Skip this stream.
+                # Without the picture no sentence can be made; go to the next track.
                 continue
             # Add the sentence for this cover.
             phrases.append(cover_conversion_phrase(stream, container, before, after))
         # Only record containers that have phrases.
         if phrases:
-            # Store them.
+            # Store this container's sentences under its name.
             result[container] = phrases
     # Return the map of container to phrases.
     return result
@@ -976,17 +976,17 @@ def audio_cover_decision(data, stream, extension):
     try:
         # The output holds this codec as it is, and the picture is within the size limit (or there is none).
         if codec in AUDIO_COVER_HOLDS[extension] and (limit is None or len(data) <= limit):
-            # No details are read for M4A.
+            # M4A takes any of its held formats unchanged, so there is no picture header to read.
             info = None
             # For M4A no information is needed.
             if extension != '.m4a':
                 # For FLAC and OGG read the width and height from the JPEG or PNG header.
                 info = chapter_pictures.jpeg_info(data) if codec == 'mjpeg' else chapter_pictures.png_info(data)
-            # 'keep' with the information.
+            # 'keep' means the output stores the picture as it is; info holds its width and height (or None for M4A).
             return 'keep', info, None
         # Otherwise it must be converted; ask what the conversion would do (sizes before and after).
         _, before, after = image_rules.predict_carried_cover(data)
-        # 'convert' with the sizes.
+        # 'convert' means the picture must become a JPEG; before and after are its size now and after conversion.
         return 'convert', before, after
     # A picture that cannot be read or is refused.
     except (image_rules.PictureRefused, ValueError):
@@ -1017,23 +1017,23 @@ def audio_cover_phrase(stream, extension, before, after):
 def audio_cover_left_out(source, extension, movie):
     """['the cover picture on track N (it could not be read)'], or [] : the cover picture that an audio output leaves out
     because it cannot be read. The lists before the job and the job itself both ask this."""
-    # The first cover picture.
+    # The file's first cover picture, as a one-item list (the output carries only one).
     covers = audio_export.cover_pictures(movie)[:1]
     # With no cover, an output that does not carry covers, or APAC audio (the same rule as in
     # predicted_cover_conversions), no cover is left out.
     if not covers or extension not in AUDIO_COVER_HOLDS or audio_export.has_apac(movie):
-        # So nothing is listed.
+        # Nothing is left out, so report an empty list.
         return []
     try:
-        # Take the picture's bytes.
+        # Pull the picture's bytes out of the file with FFmpeg.
         data = picture_bytes(source, covers[0]['index'])
-    # Not readable.
+    # FFmpeg failed or the picture could not be taken out.
     except (RuntimeError, OSError):
         # List it as left out, naming the track from 1.
         return [f'the cover picture on track {covers[0]["index"] + 1} (it could not be read)']
     # It can also be unreadable once opened.
     if audio_cover_decision(data, covers[0], extension)[0] == 'lost':
-        # List it as left out too.
+        # An unreadable picture is listed as left out, which is what the job will do.
         return [f'the cover picture on track {covers[0]["index"] + 1} (it could not be read)']
     # Otherwise nothing is left out.
     return []
@@ -1060,20 +1060,20 @@ def plan_audio_cover(source, movie, extension, stage, report):
     try:
         # Take the picture out of the file.
         data = picture_bytes(source, stream['index'])
-    # If it cannot be taken out...
+    # FFmpeg could not take the picture out of the file.
     except (RuntimeError, OSError):
         return lost   # the picture cannot even be taken out of the file: it is left out, and was listed as left out
-    # Decide keep, convert or lost.
+    # Decide whether the output keeps the picture, converts it, or has to leave it out.
     kind, first, second = audio_cover_decision(data, stream, extension)
-    # It cannot be read.
+    # The decision says the picture cannot be read.
     if kind == 'lost':
-        # Leave it out.
+        # Return the 'omit' marker: the picture is left out and the rest of the file is still saved.
         return lost
     # The output can hold it as it is.
     if kind == 'keep':
         # M4A takes it without any work.
         if extension == '.m4a':
-            # So no plan is needed.
+            # M4A holds the picture as it is, so no cover work is planned.
             return None
         # FLAC and OGG need to be told whether it is a JPEG or PNG.
         mime = 'image/jpeg' if stream.get('codec_name') == 'mjpeg' else 'image/png'
@@ -1092,17 +1092,17 @@ def plan_audio_cover(source, movie, extension, stage, report):
             # Tell the person, in plain words, that the cover is left out.
             report(f'The cover picture on track {stream["index"] + 1} could not be converted, so it is left out. '
                    'The audio was copied as it is.')
-            # Leave it out.
+            # The conversion failed, so leave the picture out; the audio itself was copied unchanged.
             return lost
-        # The converted picture.
+        # The converted picture: its JPEG bytes, size and MIME type.
         result = {'data': done['data'], 'width': done['width'], 'height': done['height'], 'mime': 'image/jpeg'}
     # FLAC and M4A need a file on disk when the data was changed (the `is not` test means converted).
     if extension in ('.flac', '.m4a') and result['data'] is not data:
         # The file's place in the staging folder.
         path = Path(stage) / 'cover.jpg'
-        # Write the bytes.
+        # Save the converted picture so the output tool can read it from a file.
         path.write_bytes(result['data'])
-        # Record the file's place.
+        # Record where the file is, for the caller.
         result['path'] = path
     # OGG takes the cover as a text comment inside the file.
     if extension == '.ogg':
@@ -1120,18 +1120,18 @@ def plan_cover_conversions(source, covers, extension):
     RuntimeError with a plain sentence when a cover cannot be read."""
     # Imported here because only this function needs it.
     import image_rules
-    # Results by stream index.
+    # Converted pictures, keyed by the source stream's index.
     changes = {}
     # Look at each cover picture track in turn.
     for stream in covers:
         # Only those that need converting.
         if not converts_cover(stream, extension):
-            # Skip the others.
+            # This stream is not a cover that needs converting; look at the next.
             continue
         try:
             # Convert to JPEG (read from the file first).
             done = image_rules.convert_carried_cover(cover_bytes(source, stream))
-        # A refused picture.
+        # The picture is of a kind the converter will not read (for example a damaged one).
         except image_rules.PictureRefused as refused:
             # Raise with the refusal's own plain message.
             raise RuntimeError(str(refused)) from None
@@ -1156,7 +1156,7 @@ def picture_bytes(source, index):
     if result.returncode:
         # Raise an error that names FFmpeg and carries its error text (decoded leniently because it is bytes).
         raise command_failure(ffmpeg, result.returncode, result.stderr.decode(errors='replace'))
-    # Return the raw picture bytes.
+    # Return the raw bytes of the one picture, exactly as stored in the file.
     return result.stdout
 
 
@@ -1175,7 +1175,7 @@ def packet_hashes(path):
         # Start FFprobe with its output on a pipe we read line by line; the with-block waits for it to finish and closes
         # the pipe.
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
-            # One line for each packet.
+            # Each line describes one packet; FFprobe writes them as it goes, so the loop uses little memory.
             for line in process.stdout:
                 # Split the line at '|' into 'key=value' pieces and build a dict, ignoring pieces with no '='.
                 fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
@@ -1219,7 +1219,7 @@ def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=
     if not digest.startswith('SHA256=') or digest == f'SHA256={hashlib.sha256().hexdigest()}':
         # Say so plainly, counting tracks from 1 as the person does.
         raise ValueError(f'No decoded PCM could be verified for track {index + 1}.')
-    # Return the 'SHA256=...' text.
+    # Return the hash text, which begins 'SHA256='.
     return digest
 
 
@@ -1281,9 +1281,9 @@ def comparable_side_data(item, quantize_mastering=False):
                 result[field] = str(value)
             # An unreadable value is left as it was.
             except (TypeError, ValueError, ZeroDivisionError):
-                # Nothing to do.
+                # Leave the field as it is when it is not a number.
                 pass
-    # Return the normalised copy.
+    # Return the normalised copy; the original item is unchanged.
     return result
 
 
@@ -1291,7 +1291,7 @@ def comparable_side_data(item, quantize_mastering=False):
 def chapter_index_streams(path, movie):
     # Only MOV-family files with chapters can have chapter picture or text tracks; FFprobe lists 'mov' for MP4 too.
     if not movie.get('chapters') or 'mov' not in movie['format']['format_name'].split(','):
-        # Otherwise none.
+        # Not a MOV-family file with chapters, so no chapter text tracks exist.
         return set()
     # Candidate tracks: timed-text data tracks (tag 'text'), keyed by their track id (as a number) with FFprobe's stream
     # index as the value.
@@ -1300,7 +1300,7 @@ def chapter_index_streams(path, movie):
                   and stream.get('id')}
     # No text tracks, so none can be chapter tracks.
     if not candidates:
-        # Return the empty set.
+        # There are no text tracks, so no chapter tracks.
         return set()
     # Track ids that a 'chap' reference names.
     chapter_ids = set()
@@ -1310,7 +1310,7 @@ def chapter_index_streams(path, movie):
         for kind, offset, size, header in library.find_boxes(file, 0, os.fstat(file.fileno()).st_size):
             # Only the 'moov' box (the movie index) holds track references.
             if kind != b'moov':
-                # Skip other boxes.
+                # This is not the movie index box, so look at the next top-level box.
                 continue
             # Move to just after the moov header.
             file.seek(offset + header)
@@ -1318,13 +1318,13 @@ def chapter_index_streams(path, movie):
             for track_kind, track in library.atoms(file.read(size - header)):
                 # Only 'trak' boxes (one per track).
                 if track_kind != b'trak':
-                    # Skip others.
+                    # This is not a track box, so look at the next one.
                     continue
                 # Look inside the track for its child boxes.
                 for reference_kind, reference in library.atoms(track):
                     # Only 'tref' (track reference) boxes.
                     if reference_kind != b'tref':
-                        # Skip others.
+                        # This is not a track reference box, so look at the next one.
                         continue
                     # Each entry in a tref is a reference type with a list of track ids.
                     for subtype, ids in library.atoms(reference):
@@ -1376,7 +1376,7 @@ def video_own_colour(movie, stream, field):
     path = movie.get('format', {}).get('filename')
     # Only a video stream of a file that still exists can be asked.
     if not path or not Path(path).is_file() or stream.get('codec_type') != 'video':
-        # Return None, meaning unknown.
+        # The video's colour value could not be read, so it is treated as unknown.
         return None
     try:
         # Ask FFprobe for the field of the first frame only (-read_intervals '%+#1' means one frame from the start),
@@ -1388,7 +1388,7 @@ def video_own_colour(movie, stream, field):
         return (json.loads(output).get('frames') or [{}])[0].get(field)
     # If the program cannot run, fails, prints bad JSON or times out, the value is unknown.
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
-        # Return None.
+        # Return None: no value could be read.
         return None
 
 
@@ -1422,9 +1422,9 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
             return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
         # The source's side data, rounded when the output format is the QuickTime kind (or both are to be rounded).
         original_side_data = side_data(source, mastering_to_quicktime or quantize_both)
-        # The output's side data.
+        # The output's side data, rounded only when both sides are to be rounded.
         written_side_data = side_data(output, quantize_both)
-        # They must match exactly.
+        # Any difference in the side data (HDR values, rotation, stereo data) fails the check.
         if original_side_data != written_side_data:
             # Fail with both lists so the difference can be seen.
             raise RuntimeError(f'{prefix} changed its side data list. '
@@ -1491,11 +1491,11 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
             # A creation time kept as 'source_creation_time' in an MKV...
             if (name == 'creation_time' and tags.get('source_creation_time') == value
                     and 'matroska' in after['format']['format_name'].split(',')):
-                # Skip: the date is kept.
+                # The output keeps the creation date under another name, so nothing is lost.
                 continue
             # An 'und' (undetermined) language that the output simply leaves out is no loss.
             if name == 'language' and value == 'und' and name not in tags:
-                # Skip.
+                # A source language of 'und' (undetermined) that is simply absent in the output loses nothing.
                 continue
             # A blank vendor code records nothing, so FFmpeg stamping its own loses nothing.
             if name == 'vendor_id' and value == '[0][0][0][0]':
@@ -1523,17 +1523,17 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
         # MP4 may report the same creation time from both the movie header and mdta. MKV holds it once.
         if key == 'creation_time' and recording_details.dates_kept(
                 value, written, output_tags.get(recording_details.OTHER_DATES)):
-            # Skip: the dates are kept.
+            # The dates are kept (possibly under another key), so this field is accepted.
             continue
         # Any other difference is a failure.
         if written != value:
-            # Say which field was lost.
+            # Name the field so the person can see which file-level tag was lost or changed.
             raise RuntimeError(f'File metadata field {key} did not survive.')
     # The chapters before and after.
     chapters = before.get('chapters', []), after.get('chapters', [])
     # The same number of chapters is needed.
     if len(chapters[0]) != len(chapters[1]):
-        # Fail otherwise.
+        # The two lists have different lengths, so some chapter was added or lost.
         raise RuntimeError('Chapter count changed.')
     # Compare chapters in order, numbering from 1.
     for number, (source, output) in enumerate(zip(*chapters), 1):
@@ -1570,7 +1570,7 @@ def close_chapter_gaps(chapters):
             if next_start - end > Fraction(2, 1000):
                 # Remember the chapter number, its title (empty if none) and the seconds added.
                 changed.append((number, user_tags(chapter).get('title', ''), next_start - end))
-    # Return the list of changes.
+    # Return the (number, name, seconds added) entries for the caller to report.
     return changed
 
 
@@ -1588,7 +1588,7 @@ def timestamp_chapter_titles(movie):
             r'\s*(?:\(\d+\)\s*)?(\d+):([0-5]\d):([0-5]\d)(?:[:.,](\d{3}))?\s*', title)
         # Not a timestamp title, so it is a real name and is left alone.
         if not timestamp:
-            # Go on to the next chapter.
+            # This title is a real name, so keep it and look at the next chapter.
             continue
         # Split the match into its parts (the milliseconds part is None when absent).
         hours, minutes, seconds, millis = timestamp.groups()
@@ -1602,7 +1602,7 @@ def timestamp_chapter_titles(movie):
         if abs(start * 1000 - milliseconds) <= Fraction(1, 2):
             # ...and gets a readable name such as 'Chapter 07' (numbered from 1, two digits).
             names[index] = f'Chapter {index + 1:02d}'
-    # Return the replacements.
+    # Return chapter index -> new name for the chapters that have only a timestamp as a title.
     return names
 
 
@@ -1611,7 +1611,7 @@ def verify_track_offset(source, output):
     # Only audio, video and subtitle tracks are checked, and cover pictures (attached_pic) are not timed media.
     if (source['codec_type'] not in {'audio', 'video', 'subtitle'}
             or source.get('disposition', {}).get('attached_pic')):
-        # Nothing to check.
+        # These track kinds have no timing to check, so accept them.
         return
     # The start time each side reports, in seconds as text, or None when absent.
     start, written = source.get('start_time'), output.get('start_time')
@@ -1619,9 +1619,9 @@ def verify_track_offset(source, output):
     if start is None and written is None:
         # Say which track, counting from 1.
         raise RuntimeError(f'Track {source["index"] + 1} has no reported start offset to verify.')
-    # Only one has a start offset.
+    # Only one of the two files reports a start offset.
     if start is None or written is None:
-        # That is a change in itself.
+        # A start offset that appears or disappears is a timing change, so refuse.
         raise RuntimeError(f'Track {source["index"] + 1} lost or gained a reported start offset.')
     # FFprobe prints six decimal places. Allow a timestamp tick for container rounding.
     tolerance = max(Fraction(source['time_base']), Fraction(output['time_base'])) + Fraction(1, 1000000)
@@ -1657,7 +1657,7 @@ def verify_video_offset(source_path, source, output_path, output):
                   earliest_presentation_time(output_path, output['index']))
         # If one of them cannot be read, the original failure stands.
         if None in starts:
-            # Raise the first error again.
+            # No earliest time could be read for one file, so the first failure is the real answer; raise it again.
             raise error
         # Compare again using the displayed times in place of the reported start times (dict(source, start_time=...)
         # makes a modified copy); this raises if they still differ.
@@ -1692,7 +1692,7 @@ def layout_step(keep_fast_start=False):
         # lets the saved setting decide.
         return web_optimised.optimise(path, say=progress, update_progress=update_progress,
                                       setting=True if keep_fast_start else None)
-    # Hand back the step function.
+    # Return the function that runs the step; the library package calls it later.
     return step
 
 # The FFmpeg output format name for each output file extension.
@@ -1716,15 +1716,15 @@ BITMAP_SUBTITLE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
 def stereo_export_blockers(movie, extension):
     # Only MP4 and MOV outputs can lose stereo signals; also nothing is lost when the source is already MP4 or MOV.
     if extension not in QUICKTIME_EXTENSIONS or any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
-        # So there are no blockers.
+        # Nothing can be lost, so there are no blocking tracks.
         return []
     # Track numbers that would lose stereoscopic information.
     blockers = []
-    # Look at each track.
+    # Check each track of the source.
     for stream in movie['streams']:
-        # Cover pictures are not video.
+        # Cover pictures carry no stereo signal, so only motion video is looked at.
         if not is_motion_video(stream):
-            # Skip them.
+            # Go on to the next track.
             continue
         # The stereo layout tag (side by side, top and bottom and so on), or None.
         mode = stereo_video.stereo_mode(stream)
@@ -1737,13 +1737,13 @@ def stereo_export_blockers(movie, extension):
                 or (stereo and (mode not in stereo_video.PACKED_MP4_MODES or stereo.get('inverted')))):
             # Add the track number counted from 1.
             blockers.append(str(stream['index'] + 1))
-    # Return the list of numbers.
+    # Return the track numbers (as text) that block the output.
     return blockers
 
 
 # Reject exports that would silently lose native video relationships.
 def check_native_video_compatibility(path, movie, extension):
-    # Matroska to MP4 or MOV.
+    # The source is an MKV and the output is MP4 or MOV.
     if extension in QUICKTIME_EXTENSIONS and same_container(movie, '.mkv'):
         # A projection that only turns or mirrors the picture is carried across and checked as orientation.
         if any(relationships or 0x53b9 in fields
@@ -1752,7 +1752,7 @@ def check_native_video_compatibility(path, movie, extension):
             # Refuse: it has track relationships (0x53b9 is the old stereo mode element) or a projection (0x7670) that
             # does more than turn or mirror the picture.
             raise RuntimeError('The source has Matroska video relationships or projection metadata. Use MKV to retain them.')
-    # MP4 or MOV to Matroska.
+    # The output is an MKV and the source is MP4 or MOV.
     elif extension == '.mkv' and any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
         # Refuse when a track has stereo boxes or references that are not one of the plain layouts MKV can express.
         if any((any(entries) or refs) and not stereo_video.plain_mp4_stereo_mode((entries, refs))
@@ -1794,19 +1794,19 @@ def laced_packet_groups(path, indices):
                 fields = dict(token.split('=', 1) for token in line.strip().split('|') if '=' in token)
                 # Skip lines without a stream number.
                 if 'stream_index' not in fields:
-                    # Go on.
+                    # This line is not a packet line, so go on to the next.
                     continue
                 # The stream the packet belongs to.
                 index = int(fields['stream_index'])
                 # Ignore streams that were not asked for.
                 if index not in groups:
-                    # Go on.
+                    # This stream was not asked for, so ignore its packets.
                     continue
                 # The packet's byte position in the file, or 'N/A' when the reader does not know it.
                 location = fields.get('pos', 'N/A')
                 # Without positions laces cannot be told apart.
                 if location == 'N/A':
-                    # Refuse rather than guess.
+                    # Without positions the lacing cannot be checked, so refuse rather than guess.
                     raise RuntimeError('Could not verify the original stereoscopic block structure.')
                 # This is packet number counts[index] of the stream, counting from 1.
                 counts[index] += 1
@@ -1824,7 +1824,7 @@ def laced_packet_groups(path, indices):
                 raise RuntimeError(errors.read().strip() or 'Stereoscopic block verification failed.')
     # A stream with no packets at all cannot be verified.
     if not all(counts.values()):
-        # Say so.
+        # Say that no packets were found, so the block structure could not be checked.
         raise RuntimeError('No packets were available to verify stereoscopic block structure.')
     # Return stream -> list of packet numbers that share a block with the previous one.
     return groups
@@ -1843,11 +1843,11 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
     # triples; only the first part, the source track, is used).
     pairs = [(original, written) for (original, _, _), written in zip(planned, after['streams'])
              if is_motion_video(original)]
-    # Check each pair.
+    # Compare the source and the written track of every pair.
     for original, written in pairs:
         # These fields describe the stereo views, the codec profile and level; they must not change.
         for key in ('view_ids_available', 'view_pos_available', 'profile', 'level'):
-            # A difference...
+            # Compare the stereo, profile and level values on both sides.
             if original.get(key) != written.get(key):
                 # ...is an error, naming the track from 1 and the field.
                 raise RuntimeError(f'Video track {original["index"] + 1} changed its {key}.')
@@ -1862,7 +1862,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                 # flags is accepted.
                 if (original.get('codec_name') != 'hevc' or
                         stereo_video.normalized_hevc_configuration(old) != stereo_video.normalized_hevc_configuration(new)):
-                    # Any other change fails.
+                    # The decoder configuration really differs, which would change how the video is decoded; refuse.
                     raise RuntimeError(f'Video track {original["index"] + 1} changed its stereoscopic codec configuration.')
     # Is the source a Matroska file, and is the output?
     source_mkv, dest_mkv = same_container(before, '.mkv'), same_container(after, '.mkv')
@@ -1870,7 +1870,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
     if source_mkv and dest_mkv:
         # Read the source's per-track signals (stereo mode, projection, relationships).
         old_signals = stereo_video.mkv_video_signals(source)
-        # Read the output's signals.
+        # Read the output's signals in the same way.
         new_signals = stereo_video.mkv_video_signals(destination)
         # Cover pictures are attachments in Matroska, not video tracks.
         source_video = video_track_streams(before)
@@ -1884,15 +1884,15 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
         if len(old_signals) != len(source_video) or len(new_signals) != len(dest_video):
             # Otherwise they cannot be matched.
             raise RuntimeError('Could not match the Matroska video metadata to all video tracks.')
-        # Check each pair.
+        # Compare the signals of every pair.
         for original, written in pairs:
-            # Signals of the source track.
+            # The source track's signals, found by the stream index.
             old_signal = old_by_index[original['index']]
-            # Signals of the written track.
+            # The written track's signals, found by its stream index.
             new_signal = new_by_index[written['index']]
             # Compare them in a normal form (order and number width ignored).
             if stereo_video.comparable_signals(old_signal) != stereo_video.comparable_signals(new_signal):
-                # Fail if they differ.
+                # The two sets of signals differ, so the muxer changed the stereo or projection data; refuse.
                 raise RuntimeError(f'Video track {original["index"] + 1} changed its Matroska stereo or projection metadata.')
         # Tracks whose stereo mode is 13 or 14 (both eyes laced into one block, left or right eye first): the block
         # grouping must be checked.
@@ -1902,32 +1902,32 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
         if laced:
             # Find which packets share a block in the source.
             old = laced_packet_groups(source, [a for a, _ in laced])
-            # And in the output.
+            # The same for the output.
             new = laced_packet_groups(destination, [b for _, b in laced])
             # Compare the grouping for each pair.
             if any(old[a] != new[b] for a, b in laced):
-                # Fail if the muxer changed it.
+                # The muxer changed which packets are laced together, so refuse.
                 raise RuntimeError('The muxer changed the grouping of laced stereoscopic video blocks.')
     # Is the source an MP4 or MOV, and is the output?
     source_mp4, dest_mp4 = (any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS)
                             for movie in (before, after))
-    # Only when either is.
+    # Only when the source or the output is an MP4 or MOV.
     if source_mp4 or dest_mp4:
         # Read the source's stereo boxes and references by track id, if it is MP4 or MOV.
         old = stereo_video.mp4_video_signals(source) if source_mp4 else {}
-        # And the output's.
+        # The same for the output.
         new = stereo_video.mp4_video_signals(destination) if dest_mp4 else {}
         # MP4 track references contain IDs. Match their targets by the actual output mapping.
         mapped_ids = {int(a['id'], 0): int(b['id'], 0) for a, b in pairs} if source_mp4 and dest_mp4 else {}
-        # Compare each pair.
+        # Compare each pair of tracks.
         for original, written in pairs:
             # The source track's boxes and references, or empty ones when it has none.
             source_signal = old.get(int(original.get('id', '0'), 0), ([], ()))
             # The same for the written track.
             dest_signal = new.get(int(written.get('id', '0'), 0), ([], ()))
-            # Split the source pair.
+            # The source track's boxes and references.
             original_boxes, original_refs = source_signal
-            # Split the written pair.
+            # The written track's boxes and references.
             written_boxes, written_refs = dest_signal
             # MP4 or MOV to MP4 or MOV: boxes and references must match exactly.
             if source_mp4 and dest_mp4:
@@ -1939,9 +1939,9 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                     # Repeat the source's single description so each description of the output has something to compare
                     # with.
                     original_boxes = original_boxes * len(written_boxes)
-                # Everything must be the same.
+                # The boxes and references must be identical.
                 if (original_boxes, refs) != dest_signal:
-                    # Fail otherwise.
+                    # They differ, so the stereo boxes or references were changed; refuse.
                     raise RuntimeError(f'Video track {original["index"] + 1} changed its MP4 stereoscopic boxes or references.')
             # MP4 or MOV to something else (MKV) with stereo information.
             elif source_mp4 and (any(original_boxes) or original_refs):
@@ -1949,7 +1949,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                 mode = stereo_video.plain_mp4_stereo_mode(source_signal)
                 # It must be a plain one, and the output must state the same layout.
                 if not mode or stereo_video.stereo_mode(written) != mode:
-                    # Fail otherwise.
+                    # The boxes cannot be reduced to a plain layout MKV can state, so refuse.
                     raise RuntimeError('This MP4 has native stereoscopic metadata that cannot be mapped losslessly to MKV.')
                 # The expected description of this track, which is adjusted below.
                 predicted = expected['streams'][written['index']]
@@ -1957,7 +1957,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                 predicted.setdefault('tags', {})['stereo_mode'] = mode
                 # The expected Stereo 3D data...
                 side = stereo_video.stereo_data(predicted)
-                # ...and the actual one.
+                # The stereo data FFprobe reports for the written track.
                 actual_side = stereo_video.stereo_data(written)
                 # If the expectation says 'unspecified' while the output states a type...
                 if side and actual_side and side.get('type') == 'unspecified':
@@ -1971,7 +1971,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                 # then the mode).
                 if not written_boxes or any((b'st3d', bytes([0, 0, 0, 0, mode])) not in entry
                                             for entry in written_boxes):
-                    # Fail otherwise.
+                    # The st3d layout box is missing or wrong, so refuse.
                     raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box.')
                 # The expected description of this track.
                 predicted = expected['streams'][written['index']]
@@ -1981,9 +1981,9 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                 # FFprobe can report the st3d layout as unspecified when it also sees vexu.
                 # The exact edition of st3d was checked above; compare the remaining attributes.
                 side = stereo_video.stereo_data(written)
-                # The expected Stereo 3D data.
+                # The stereo data FFprobe reports for the expected track.
                 old_side = stereo_video.stereo_data(predicted)
-                # If it says 'unspecified'...
+                # If the expected layout type is only 'unspecified'...
                 if side and old_side and side.get('type') == 'unspecified':
                     # ...take the type that the written file states.
                     side['type'] = old_side['type']
@@ -1996,7 +1996,7 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
     # Closed captions in CEA-608 or CEA-708 form ('c608', 'c708') cannot be put in Matroska this way.
     if extension == '.mkv' and any(stream.get('codec_tag_string') in {'c608', 'c708'}
                                   for stream in movie['streams']):
-        # Say how to proceed.
+        # Tell the person how to avoid the problem.
         raise RuntimeError('Separate CEA tracks require MP4 or MOV. To make an MKV without those tracks, turn off separate subtitles and captions in the queue.')
     # Checks for MP4 and MOV outputs.
     if extension in QUICKTIME_EXTENSIONS:
@@ -2006,7 +2006,7 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
         stereo = stereo_export_blockers(movie, extension)
         # Any such track blocks the output.
         if stereo:
-            # Say which, and suggest MKV.
+            # Name the tracks and suggest MKV, which can keep the layout.
             raise RuntimeError(f'{container} cannot preserve the verified stereoscopic layout for video track(s) {", ".join(stereo)}. Use MKV.')
         # Subtitle formats these containers cannot hold.
         unsupported = BITMAP_SUBTITLE_CODECS | {'dvb_teletext'}
@@ -2026,18 +2026,18 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
             raise RuntimeError(f'These tracks cannot be kept in {container}: {names}. Use MKV to retain them.')
         # MLP (Dolby TrueHD's older form) cannot be kept in MP4 or MOV.
         if any(s.get('codec_name') == 'mlp' for s in movie['streams']):
-            # Say so.
+            # Tell the person MLP cannot be kept here and suggest MKV.
             raise RuntimeError('This file contains MLP. Use MKV to retain it.')
-        # MOV is stricter than MP4.
+        # MOV is stricter than MP4 and refuses a few more audio formats.
         if extension == '.mov':
             # Audio formats MP4 can hold but FFmpeg cannot copy into MOV, with display names.
             mp4_only = {'flac': 'FLAC', 'truehd': 'Dolby TrueHD', 'opus': 'Opus'}
             # The sorted display names of the formats present.
             blocked = sorted({mp4_only[s['codec_name']] for s in movie['streams']
                               if s.get('codec_name') in mp4_only})
-            # Anything found blocks it.
+            # One or more formats were found.
             if blocked:
-                # Say so, naming them.
+                # Name the formats and suggest MP4 or MKV.
                 raise RuntimeError(f'MOV cannot copy {" or ".join(blocked)} with FFmpeg. Use MP4 or MKV.')
 
 
@@ -2071,7 +2071,7 @@ def alac_final_packet_duration(source, stream):
 def delayed_aac_start(source, stream):
     # Only a track that starts after zero can need the edit; a zero start returns None.
     if Fraction(stream.get('start_time') or '0') <= 0:
-        # Nothing to preserve.
+        # The start is not after zero, so there is no delay to keep.
         return None
     # Read the first packet's time and its 'skip samples' side data (the encoder delay a player discards), as JSON.
     data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
@@ -2092,7 +2092,7 @@ def delayed_aac_start(source, stream):
         # ...return the stream's start and the skipped length in seconds (samples divided by the sample rate), as exact
         # fractions.
         return Fraction(stream['start_time']), Fraction(skipped, int(stream['sample_rate']))
-    # Otherwise no edit.
+    # No skipped samples were found, so there is nothing to keep.
     return None
 
 
@@ -2103,25 +2103,25 @@ def delayed_dolby_start(source, stream):
     start = Fraction(stream.get('start_time') or '0')
     # A start of zero or less needs no lead-in handling.
     if start <= 0:
-        # Return None.
+        # The start is not after zero, so there is no lead-in delay to keep.
         return None
     # Read the first packet's time and skip_samples side data.
     data = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']),
                           '-read_intervals', '%+#1', '-show_packets',
                           '-show_entries', 'packet=pts_time:packet_side_data=skip_samples',
                           '-of', 'json', str(source)))
-    # The packets read.
+    # The packets FFprobe returned, which may be an empty list.
     packets = data.get('packets', [])
     # No packets, nothing to measure.
     if not packets:
-        # Return None.
+        # There are no packets to examine, so no edit is returned.
         return None
     # The first non-zero skip_samples value.
     skipped = next((item['skip_samples'] for item in packets[0].get('side_data_list', ())
                     if item.get('skip_samples')), None)
     # Nothing is skipped, so the start is some other kind of delay.
     if not skipped:
-        # Return None.
+        # Nothing is skipped, so the delay is not encoder priming; verification will report any real difference.
         return None
     # The skipped length in seconds.
     priming = Fraction(skipped, int(stream['sample_rate']))
@@ -2162,23 +2162,23 @@ def verify_contiguous_audio(path, stream):
                     fields = dict(item.split('=', 1) for item in line.strip().split('|') if '=' in item)
                     # Skip lines that are not frames.
                     if 'nb_samples' not in fields:
-                        # Go on.
+                        # This line is not a frame line, so go on to the next.
                         continue
-                    # The frame's time.
+                    # The frame's time as text, or None/'N/A' when FFprobe has none.
                     timestamp = fields.get('best_effort_timestamp_time')
                     # Without a time the timeline cannot be checked.
                     if timestamp in (None, 'N/A'):
-                        # Refuse.
+                        # Refuse, because a timeline with no times cannot be proved continuous.
                         raise ValueError('Apple ALAC staging requires an audio timeline with timestamps.')
                     # The frame's start as an exact fraction.
                     start = Fraction(timestamp)
                     # The first frame sets the origin.
                     if origin is None:
-                        # Remember it.
+                        # The first frame's start becomes the origin that all later frames are measured from.
                         origin = start
                     # Later frames must start where the samples so far say they should, within the tolerance.
                     elif abs(start - expected) > tolerance:
-                        # A hole or overlap is refused.
+                        # A hole or overlap that is more than the tolerance is refused.
                         raise ValueError('Apple ALAC staging would change an audio gap or discontinuity.')
                     # Add this frame's samples to the running count.
                     counted += int(fields['nb_samples'])
@@ -2186,21 +2186,21 @@ def verify_contiguous_audio(path, stream):
                     expected = origin + Fraction(counted, rate)
                 # A failed run, any error text, or no frames at all means the timeline could not be checked.
                 if process.wait() or errors.tell() or expected is None:
-                    # Say so.
+                    # Say that the timeline could not be verified.
                     raise ValueError('The audio timeline could not be verified for Apple ALAC staging.')
                 # Return where the audio ends (origin plus its length).
                 return expected
             finally:
                 # Whatever happened, make sure FFprobe is not left running: poll() is None while it is still running.
                 if process.poll() is None:
-                    # Ask it to stop.
+                    # Ask FFprobe to stop (SIGTERM) so no process is left running.
                     process.terminate()
 
 
 # MP4 and MOV store PCM as one unbroken run of samples, so a gap or overlap would move later audio.
 def require_continuous_pcm(path, stream):
     try:
-        # Check the continuity.
+        # Check that the PCM sound plays without a gap or overlap; the caller catches ValueError.
         return verify_contiguous_audio(path, stream)
     # A hole or overlap, or an unreadable timeline.
     except ValueError as error:
@@ -2239,13 +2239,13 @@ def packet_sound_hole(path, stream):
                '-show_entries', 'packet=pts_time,duration_time', '-of', 'compact=p=0', str(path))
     # (time, duration) of each packet.
     packets = []
-    # Read the lines.
+    # Read FFprobe's packet lines one by one.
     for line in text.splitlines():
-        # Split into fields.
+        # Split each line into key/value fields.
         fields = packet_fields(line)
         # Use only packets that have a time.
         if fields.get('pts_time') not in (None, 'N/A', ''):
-            # Its duration, if stated.
+            # The packet's length in seconds, or None when not stated.
             length = fields.get('duration_time')
             # Store the time and the duration (None when not stated) as exact fractions.
             packets.append((Fraction(fields['pts_time']),
@@ -2256,7 +2256,7 @@ def packet_sound_hole(path, stream):
     steps = sorted(later[0] - earlier[0] for earlier, later in zip(packets, packets[1:]))
     # Fewer than two packets: no gaps to measure.
     if not steps:
-        # Return None.
+        # Return None, meaning no hole.
         return None
     # The middle gap is the usual frame length.
     usual = steps[len(steps) // 2]
@@ -2268,7 +2268,7 @@ def packet_sound_hole(path, stream):
         if later[0] - earlier[0] - frame > frame + SOUND_HOLE_TOLERANCE:
             # Return where the hole ends and how long it is beyond one frame.
             return later[0], later[0] - earlier[0] - frame
-    # No hole found.
+    # No hole of that size was found, so return None.
     return None
 
 
@@ -2277,7 +2277,7 @@ def packet_sound_hole(path, stream):
 def require_unbroken_join_sound(path, movie, stream):
     # Only audio can have this problem.
     if stream.get('codec_type') != 'audio':
-        # Nothing to check.
+        # Not audio, so there is nothing to check.
         return
     # The codec's name, or empty text.
     codec = str(stream.get('codec_name', ''))
@@ -2289,11 +2289,11 @@ def require_unbroken_join_sound(path, movie, stream):
             raise ValueError(f'{path.name}: track {stream["index"] + 1} {sound_name(stream)} sound has a hole of '
                              f'{float(hole[1]):.3f} s at {float(hole[0]):.3f} s, which MP4 and MOV cannot keep in '
                              'step. Choose MKV output.')
-        # Done with this kind.
+        # Compressed sound was checked above, so stop.
         return
     # Only PCM (uncompressed sound) remains to check.
     if not codec.startswith('pcm_'):
-        # Anything else needs no check.
+        # Other codecs need no check.
         return
     try:
         # Check PCM for gaps; this returns where the sound ends.
@@ -2306,7 +2306,7 @@ def require_unbroken_join_sound(path, movie, stream):
     clip_end = Fraction(movie['format'].get('start_time') or 0) + Fraction(movie['format'].get('duration') or 0)
     # The sound may stop up to 20 ms early; more is refused.
     if clip_end and end + SOUND_SHORT_AT_END < clip_end:
-        # Say how many seconds early.
+        # Say how many seconds early the sound stops.
         raise ValueError(f'{path.name}: track {stream["index"] + 1} PCM audio stops {float(clip_end - end):.3f} s '
                          'before the clip ends, which MP4 and MOV cannot keep in step. Choose MKV output.')
 
@@ -2330,7 +2330,7 @@ def stage_apple_alac(source, stream, target, stage):
     run(target['apple_encoder'], '-f', 'm4af', '-d', f'alac/{flag}', str(pcm), str(encoded))
     # Delete the large temporary PCM file.
     pcm.unlink()
-    # Return the encoded file.
+    # Return the Apple-encoded ALAC file.
     return encoded
 
 
@@ -2338,7 +2338,7 @@ def stage_apple_alac(source, stream, target, stage):
 def verify_container(movie, extension, label='Output'):
     # The container FFprobe sees must match the extension asked for.
     if not same_container(movie, extension):
-        # What FFprobe reported.
+        # The format name FFprobe actually found, for the message.
         reported = movie['format']['format_name']
         # Raise a clear error naming both.
         raise RuntimeError(f'{label} container does not match {extension}. FFprobe reported {reported}.')
@@ -2365,9 +2365,9 @@ def choose_title_types(movie):
                  is_motion_video(track) or track['codec_type'] in {'audio', 'subtitle'}}
     # Offer only types that exist, with their display names.
     labels = {kind: label for kind, label in TRACK_TITLE_TYPES.items() if kind in available}
-    # Nothing to offer.
+    # No track types are present, so there is nothing to ask.
     if not labels:
-        # Return an empty choice.
+        # Return an empty choice, meaning no dialog was needed.
         return set()
     # Defaults from the saved setting, a comma separated list.
     defaults = title_types(os.getenv('MEEDYA_TITLE_DEFAULTS', '').split(','))
@@ -2384,7 +2384,7 @@ def choose_title_types(movie):
         'if picked is false then return "CANCEL"\n'
         'return picked as text',
         ','.join(labels.values()), ','.join(label for kind, label in labels.items() if kind in defaults))
-    # Cancel, or no answer.
+    # The person cancelled (or no answer came), so return None to cancel the job.
     if answer is None or answer == 'CANCEL':
         # Return None, which means 'cancelled' and differs from an empty choice.
         return None
@@ -2414,7 +2414,7 @@ def choose_cea_formats(embedded):
         'return picked as text',
         ','.join(labels.values()), ','.join(label for number, label in labels.items() if number in defaults),
         prompt + ' Clear both selections to skip CEA generation.')
-    # Cancel or no answer.
+    # The person cancelled, so return None to cancel the job.
     if answer is None or answer == 'CANCEL':
         # Return None, meaning cancelled.
         return None
@@ -2446,9 +2446,9 @@ def read_mux_progress(lines, duration, hdr_share, update_progress, report_statis
         if key == 'progress':
             # If statistics are wanted and values exist...
             if report_statistics and fields:
-                # ...report them.
+                # Report the current statistics block (speed, size, time) to the progress display.
                 report_statistics('Copying and encoding tracks', fields)
-            # Start a new block.
+            # Start collecting a new block of values.
             fields = {}
 
 
@@ -2461,7 +2461,7 @@ def write_back_m4a_details(source, partial, tracks, report):
     items, names = [], []
     # Text tags the source had that the copy lost.
     lost = recording_details.lost_text_tags(source, partial)
-    # Go through each lost tag.
+    # Handle each tag the copy lost.
     for key, values in lost.items():
         # Several values are joined with '; '.
         value = '; '.join(values)
@@ -2480,7 +2480,7 @@ def write_back_m4a_details(source, partial, tracks, report):
     # Track ids of audio tracks whose source was marked original; each new track is matched to its source in order.
     originals = {int(new['id'], 0) for old, new in zip(tracks, plain_copy.media_tracks(probe(partial)))
                  if old['codec_type'] == 'audio' and 'original' in plain_copy.roles(old)}
-    # Only if there are some...
+    # If any audio track was marked original in the source...
     if originals:
         # ...write the 'original' characteristic for those tracks.
         library.write_mp4_characteristics(partial, {library.ORIGINAL_TRACK_TAG: originals})
@@ -2496,9 +2496,9 @@ def mark_described_audio(partial, tracks):
     # Ids of the new audio tracks whose source track was marked as audio description (visual impaired).
     ids = {int(new['id'], 0) for old, new in zip(tracks, plain_copy.media_tracks(probe(partial)))
            if old['codec_type'] == 'audio' and 'visual_impaired' in plain_copy.roles(old)}
-    # Only if any.
+    # Only when some track was marked as audio description.
     if ids:
-        # Write the characteristic.
+        # Write the audio-description characteristic for those tracks.
         library.write_mp4_characteristics(partial, {library.AUDIO_DESCRIPTION_TAG: ids})
 
 
@@ -2508,11 +2508,11 @@ def apple_audio_copy():
     helper = Path(__file__).resolve().parent.parent / 'MacOS' / 'AppleAudioCopy'
     # The MEEDYA_APPLE_COPY setting can point to another one (used for tests).
     helper = Path(os.getenv('MEEDYA_APPLE_COPY') or helper)
-    # If it is not a file...
+    # If the helper is missing...
     if not helper.is_file():
         # ...the app is incomplete, so say so.
         raise RuntimeError('The app bundle is missing its Apple audio copy helper.')
-    # Return the path as text.
+    # Return the helper's path as text.
     return str(helper)
 
 
@@ -2552,7 +2552,7 @@ def covers_held_as_attachments(source, output):
     names, count = recording_details.cover_names(source)
     # With no pictures there is nothing to cover.
     if not count:
-        # Return the empty set.
+        # The source has no cover pictures, so no detail names stand for them.
         return set()
     # The output's pictures: tracks FFprobe marks as attached pictures.
     held = [stream for stream in probe(output)['streams'] if stream.get('disposition', {}).get('attached_pic')]
@@ -2568,7 +2568,7 @@ def covers_held_as_attachments(source, output):
     # was lost.
     if any(user_tags(stream).get(key) != value for stream, entry in zip(held, record)
            for key, value in entry.items() if isinstance(value, str)):
-        # So the names are not covered.
+        # The names were not kept, so nothing is covered.
         return set()
     # Everything matches, so these detail names are held as attachments and are not lost.
     return names
@@ -2578,7 +2578,7 @@ def covers_held_as_attachments(source, output):
 def keep_recording_details(source, output, report, also_lost=(), title=None, cover=None, packaged=None):
     # Skip files that are not checked, unless the caller already knows of losses to report.
     if not recording_details.checked(source) and not also_lost:
-        # Nothing to do.
+        # The file is not one whose recording details are checked.
         return
     try:
         # Put the source's recording details back into the output where the copy dropped them.
@@ -2595,7 +2595,7 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
         LOG.warning('Recording details could not be read.', exc_info=True)
         # Treat it as one loss the person can approve, rather than failing the whole job.
         lost = [UNREADABLE_DETAILS]
-        # Tell the person.
+        # Tell the person the details could not be checked.
         report(f'Recording details could not be checked: {error}')
     # A detail written twice is a fault in the new file, not a loss the user could agree to.
     if twice := [name for name in lost if name.startswith(recording_details.REPEATED)]:
@@ -2668,12 +2668,14 @@ def agree_to_losses(lost, report, advice, inventory=False):
         line = f'Not kept, as agreed: {", ".join(loss_items.clean(name) for name in lost)}.'
         # A join checks the clips it copies and then the joined file: the same line is said once.
         if detail_approval.get('last_line') != line:
-            # Say it once.
+            # Report it only once.
             report(line)
-        # Remember the line.
+        # Remember the line to avoid saying it twice.
         detail_approval['last_line'] = line
 
 
+# True for a track that is really an attached file: a stream FFprobe lists as an attachment (an MKV font or picture
+# file) or as an attached picture (cover art).
 def is_attached(stream):
     # True for attachments and cover pictures (files carried along with the tracks).
     return stream.get('codec_type') == 'attachment' or bool(stream.get('disposition', {}).get('attached_pic'))
@@ -2682,6 +2684,7 @@ def is_attached(stream):
 # Put a Matroska output's attached files in the order the job expects. Matroska lists them after every track,
 # in the source's own order, which need not be the order they were asked for.
 def match_attachments(expected, actual):
+    # The comparison key of a stream: its kind and its 'filename' tag, which identifies an attachment.
     def key(stream):
         # The comparison key: the kind of stream and its file name tag.
         return stream.get('codec_type'), user_tags(stream).get('filename')
@@ -2690,7 +2693,7 @@ def match_attachments(expected, actual):
     held = [stream for stream in actual if is_attached(stream)]
     # An iterator over the real tracks of the output, which hands them out one at a time in order.
     tracks = iter([stream for stream in actual if not is_attached(stream)])
-    # The reordered list.
+    # The streams in the order the job expects.
     ordered = []
     # Go through the streams as the job expects them.
     for stream in expected:
@@ -2707,11 +2710,11 @@ def match_attachments(expected, actual):
         else:
             # Otherwise take the next real track.
             found = next(tracks, None)
-            # If none is left...
+            # If none is left, the order cannot be restored.
             if found is None:
                 # ...return the output's own order.
                 return actual
-        # Add it to the new order.
+        # Add the matched stream to the new order.
         ordered.append(found)
     # Anything left over means the counts did not match.
     rest = [*tracks, *held]
@@ -2730,7 +2733,7 @@ def matroska_track_plan(before, planned, written, origins, changed=(), excluded=
     for number, stream in enumerate(written):
         # Attached files are not tracks.
         if is_attached(stream):
-            # Skip them.
+            # Attached files are not tracks.
             continue
         # This output track came from the job's plan...
         if number < len(planned):
@@ -2741,12 +2744,12 @@ def matroska_track_plan(before, planned, written, origins, changed=(), excluded=
                     else 'companion' if codec else 'copy')
         # Companion tracks that the plan does not list are looked up by output number.
         elif number in origins:
-            # Their source and kind.
+            # Its source track and kind.
             original, kind = origins[number], 'companion'
         else:
             # A track with no known source is recorded as a new one with nothing to restore.
             plan.append(matroska_keep.Track())
-            # Go on to the next.
+            # This track has no source to match, so go on to the next track.
             continue
         # Flags that changed on purpose, and the new name, if any.
         flags, name = {}, None
@@ -2759,7 +2762,7 @@ def matroska_track_plan(before, planned, written, origins, changed=(), excluded=
                      if wanted.get(flag, 0) != held.get(flag, 0)}
             # A title that differs is a deliberate rename...
             if (title := user_tags(stream).get('title')) != user_tags(original).get('title'):
-                # ...to be written.
+                # The title differs, so write the new name.
                 name = title
         # Add the track: source position, kind, changed flags, new name and, for a track whose colour was written, the
         # 'Colour' element marked as edited.
@@ -2776,24 +2779,24 @@ def keep_matroska_details(source, output, plan, before, scratch, report, renamed
     # one.
     if len(matroska_details.tracks(matroska_details.read(source))) != len(
             [stream for stream in before['streams'] if not is_attached(stream)]):
-        # Stop with a plain message.
+        # Stop with a plain message that nothing was saved.
         raise RuntimeError('FFmpeg cannot read every track of this MKV, so a copy would drop one. Nothing was saved.')
     # Use MKVToolNix's extract and edit programs if they are available; the walrus operator names them.
     if tools := matroska_chapter_tools():
-        # Tell the person.
+        # Tell the person what is being done.
         report('Putting back chapters, tags, attachments, file links and track details…')
         # Write chapters, tags, attachments, file links and track details from the source into the copy; only headers
         # change, the media data is not touched.
         matroska_keep.restore(source, output, plan, tools, scratch, run, renamed)
-        # Done.
+        # The details were restored, so the function is done.
         return
     # Without the tools, check the one thing that can be kept another way: the segment title.
     wanted = stereo_video.mkv_segment_title(source)
-    # The title FFprobe reports.
+    # The segment title FFprobe reports as the 'title' tag.
     shown = user_tags(before['format']).get('title')
     # If the file has a segment title that differs from the TITLE tag, the copy would lose one of them.
     if wanted is not None and wanted != shown:
-        # Stop with a plain message.
+        # Stop with a plain message pointing to Set Up Tools.
         raise RuntimeError('This file has a segment title and a different TITLE tag. MKVToolNix is needed to '
                            'keep both. Use Set Up Tools, then try again.')
     # Otherwise say that the rest cannot be put back.
@@ -2806,7 +2809,7 @@ def verify_matroska_details(source, output, plan, left_out, report, renamed=None
     report('Comparing every Matroska element with the source…')
     # Names of everything in the output that differs from the source, apart from the deliberate changes.
     lost = matroska_keep.differences(source, output, plan, left_out=left_out, renamed=renamed)
-    # The default advice.
+    # The default advice when something is lost.
     advice = 'Agree to leave these out, or keep the original file.'
     # If MKVToolNix is missing it is the real reason the details could not be kept...
     if lost and not matroska_chapter_tools():
@@ -2820,7 +2823,7 @@ def verify_matroska_details(source, output, plan, left_out, report, renamed=None
 def needs_whole_copy(source, movie):
     # APAC (Apple spatial audio) must be copied whole.
     if audio_export.has_apac(movie):
-        # So yes.
+        # The file needs a whole copy.
         return True
     # Files from Apple sources with a 'mebx' track (timed metadata recorded moment by moment) also need a whole copy.
     return Path(source).suffix.lower() in audio_export.APPLE_SOURCES and any(
@@ -2833,6 +2836,7 @@ def stored_pieces(path):
     return [count for _, count in library.sample_counts(path)]
 
 
+# True when the file starts like a QuickTime movie: bytes 4 to 8 are 'ftyp' and bytes 8 to 12 are the brand 'qt  '.
 def is_quicktime_file(path):
     # Open the file read-only in binary mode.
     with Path(path).open('rb') as file:
@@ -2849,11 +2853,11 @@ def picture_edits(path):
     try:
         # Ask mp4_edits for the hidden pictures of the file.
         return mp4_edits.hidden_pictures(path)
-    # A file that cannot be read...
+    # The file's movie index could not be read.
     except (OSError, ValueError, KeyError, IndexError, struct.error):
         # ...is logged with its stack trace, and not checked.
         LOG.warning('The edit lists of %s could not be read, so they were not checked.', path, exc_info=True)
-        # None means unknown.
+        # Return None to mean 'unknown'.
         return None
 
 
@@ -2864,9 +2868,9 @@ def uneven_edits(path):
     try:
         # Ask mp4_edits for the tracks with several stretches or another speed.
         return mp4_edits.uneven_tracks(path)
-    # Unreadable file...
+    # The file's movie index could not be read.
     except (OSError, ValueError, KeyError, IndexError, struct.error):
-        # ...is logged.
+        # Record that in the Run Log with its stack trace.
         LOG.warning('The edit lists of %s could not be read, so they were not checked.', path, exc_info=True)
         # An empty list means none were found.
         return []
@@ -2877,7 +2881,7 @@ def hidden_summary(tracks):
     among the tracks, and otherwise the sound or other track."""
     # No video: describe the sound, subtitle or data track instead.
     if not any(track['kind'] == 'video' for track in tracks):
-        # The kinds of track involved.
+        # The set of track kinds in the list.
         kinds = {track['kind'] for track in tracks}
         # Sound first, then subtitles, otherwise 'a data track'.
         what = next((words for kind, words in (('sound', 'sound'), ('subtitle', 'subtitles')) if kind in kinds),
@@ -2886,11 +2890,11 @@ def hidden_summary(tracks):
         what = what if what == 'a data track' else f'its {what}'
         # An edit list the app cannot follow.
         if any(track['unknown'] for track in tracks):
-            # Describe that.
+            # Describe it as stored in fragments with an edit list this app cannot follow.
             return f'stores its media in fragments, with an edit list for {what} that this app cannot follow'
         # Another speed.
         if any(track['speed_change'] for track in tracks):
-            # Describe that.
+            # Describe it as played at another speed.
             return f'plays {what} at another speed'
         # Otherwise several separate stretches.
         return f'plays {what} in several separate stretches'
@@ -2902,12 +2906,12 @@ def hidden_summary(tracks):
         return f'keeps {hidden} picture{"" if hidden == 1 else "s"} hidden, which players skip'
     # An edit list the app cannot follow.
     if any(track['unknown'] for track in tracks):
-        # Describe that.
+        # Describe the video as stored in fragments.
         return ('stores its video in fragments with an edit list that leaves some of it out, so players may skip '
                 'pictures in it')
     # Another speed.
     if any(track['speed_change'] for track in tracks):
-        # Describe that.
+        # Describe it as played at another speed.
         return 'plays some parts of its video at another speed'
     # Otherwise the edit list just plays chosen stretches.
     return 'plays chosen stretches of its stored video one after another'
@@ -2920,11 +2924,17 @@ HIDDEN_CAUSE = ('(an edit list, left by an earlier cut: an exact start made by t
 UNEVEN_CAUSE = '(an edit list, as some joins made by this app and some files edited in other apps have)'
 
 
+# Pick the sentence that explains the edit list: the hidden-pictures one when any track is video, the other one
+# otherwise.
 def hidden_cause(tracks):
     # Choose the explanation according to whether video is involved.
     return HIDDEN_CAUSE if any(track['kind'] == 'video' for track in tracks) else UNEVEN_CAUSE
 
 
+# Refuse to make an MKV or WebM from a file whose edit lists (instructions that make a player hide pictures or play
+# stretches or speeds) Matroska cannot represent. Input: the file name for messages, the tracks as read by mp4_edits,
+# the output extension, and whether PCM sound with gaps is the blocker. Output: none; it always raises RuntimeError with
+# a plain message ending 'Nothing was saved.' and naming MP4 or MOV as the way out where that works.
 def refuse_matroska_for_hidden(name, tracks, extension, pcm_stuck=False):
     # The container name used in messages.
     label = 'WebM' if extension == '.webm' else 'MKV'
@@ -2932,20 +2942,20 @@ def refuse_matroska_for_hidden(name, tracks, extension, pcm_stuck=False):
     stuck = any(track['unknown'] or track['speed_change'] and track['kind'] == 'video' for track in tracks)
     # Hidden pictures cannot be reproduced in MKV, so they would be shown.
     if any(track['hidden'] for track in tracks):
-        # Say so and offer MP4 or MOV.
+        # Hidden pictures would be shown by a player; say so and offer MP4 or MOV.
         why = (f'{label} cannot hide pictures in a way players follow, so they would be shown. Choose MP4 or MOV, '
                'which keep them hidden.')
     else:
-        # Say that more generally.
+        # Otherwise give the general explanation.
         why = (f'{label} cannot hold that in a way players follow. Choose MP4 or MOV, which keep the file playing as '
                'it does now.')
     # Fragmented or variable-speed video cannot go to MP4 or MOV either.
     if stuck:
-        # Say so.
+        # Fragmented or variable-speed video: say it cannot be remuxed yet.
         why = f'{label} cannot hold that in a way players follow, and this app cannot yet remux such a file.'
     # PCM with gaps cannot go to MP4 or MOV either.
     elif pcm_stuck:
-        # Say so.
+        # PCM with gaps: say it cannot be copied yet.
         why = (f'{label} cannot hold that in a way players follow, and this app cannot yet copy PCM sound that plays '
                'in separate stretches, with gaps, into MP4 or MOV either.')
     # Refuse the job with the file name, what it does, why (the edit list) and the choice, ending with 'Nothing was
@@ -2960,20 +2970,33 @@ def hidden_route(name, tracks, changes):
     plays one stretch at normal speed. changes names what the export would convert or add; raises where neither way
     can be used.
     """
+    # The reason is decided below.
     reason = None
+    # Video that plays at another speed cannot be copied to MP4 or MOV either...
     if any(track['speed_change'] and track['kind'] == 'video' for track in tracks):
+        # ...so the reason is that this app cannot copy it yet.
         reason = 'it plays some parts at another speed, which this app cannot copy yet'
+    # A file stored in fragments, whose edit lists the app cannot read.
     elif any(track['unknown'] for track in tracks):
+        # The reason depends on whether video is among the tracks.
         reason = ('its video is stored in fragments, which this app cannot yet copy with those pictures kept hidden'
                   if any(track['kind'] == 'video' for track in tracks) else
                   'this app cannot yet copy such a file')
+    # Nothing is to be converted or added...
     elif not changes:
+        # ...so True: copy the tracks without edit lists, then write the source's own into the copy.
         return True
+    # When every track that hides something plays one stretch at normal speed...
     elif all(track['stretches'] == 1 and not track['speed_change'] for track in tracks if mp4_edits.hides(track)):
+        # ...FFmpeg's ordinary copy is right, so False.
         return False
+    # Where the way is blocked and no particular reason was found, the blocker is the conversions or added tracks asked
+    # for.
     if reason is None:
+        # Say what cannot be done and suggest remuxing without them.
         reason = (f'{" and ".join(changes)} cannot be done to such a file yet. Remux it without conversions or added '
                   'tracks, or convert it first in another app')
+    # Refuse with the file name, what the file does, the cause and the reason.
     raise RuntimeError(f'{name} {hidden_summary(tracks)} {hidden_cause(tracks)}, and {reason}. Nothing was saved.')
 
 
@@ -2985,21 +3008,35 @@ def check_hidden_output(source_tracks, output, videos, advice=''):
     hides nothing. advice says what the user can do where a source that hides pictures cannot be copied this way.
     Does nothing when the source's index could not be read.
     """
+    # The source's index could not be read, so nothing can be compared; the job goes on as before.
     if source_tracks is None:
+        # Do nothing: the source's index could not be read.
         return
+    # What each video track of the new file keeps from view, read from the new file's own index.
     written = mp4_edits.hidden_pictures(output)
+    # The number of video tracks must match the list of tracks the output was made from.
     if len(written) != len(videos):
+        # Otherwise the comparison would pair the wrong tracks.
         raise RuntimeError('The video tracks of the new file could not be checked for hidden pictures.')
+    # The source's tracks by track number.
     held = {track['track']: track for track in source_tracks}
+    # Pair each output video track with the source track it was made from, counting from 1 for messages.
     for number, (new, origin) in enumerate(zip(written, videos), 1):
+        # The source track, or None when unknown.
         old = held.get(origin)
+        # The source hides nothing.
         if old is None or not mp4_edits.hides(old):
+            # ...so the output must not hide anything either.
             if mp4_edits.hides(new):
+                # Say the new file would hide pictures that the source shows.
                 raise RuntimeError(f'Video track {number} of the new file would hide pictures that the source shows. '
                                    'Nothing was saved.')
+        # The source hides something: the count of pictures shown, the number of stretches and the speed changes must
+        # all be the same, and the output must be fully readable.
         elif (new['pictures'] - new['hidden'] != old['pictures'] - old['hidden']
               or new['stretches'] != old['stretches'] or new['speed_change'] != old['speed_change']
               or new['unknown']):
+            # Say the new file would not show the same pictures and give the advice.
             raise RuntimeError(f'Video track {number} of the new file would not show the same pictures as the source, '
                                f'which hides some. {advice}Nothing was saved.')
 
@@ -3011,27 +3048,39 @@ class NotCarried(RuntimeError):
 def carry_hidden_pictures(source, partial, sources):
     """Write the source's edit lists into a copy made without them. sources maps output tracks to source tracks."""
     try:
+        # Write the source's edit lists into the copy's movie index.
         mp4_edits.carry_edits(source, partial, sources)
+    # Damaged or unexpected box data.
     except (ValueError, KeyError, IndexError, struct.error) as error:
+        # Raise NotCarried, the error that tells the caller it could not be done, keeping the cause.
         raise NotCarried(f'The edit lists could not be copied into the new file: {error}. Nothing was '
                          'saved.') from error
 
 
 def verify_hidden_pictures(source, output, track_ids):
     """Raise unless every carried track, found by its ID in the finished file, holds the source's samples and edits."""
+    # Read the finished file's movie index.
     movie = mp4_edits.read_movie(output)
+    # Map each track's ID (from its 'tkhd' box) to its position among the tracks; the underscore functions are
+    # mp4_edits' own helpers.
     numbers = {mp4_edits._track_number(boxes): number
                for number, (_, _, boxes) in enumerate(mp4_edits._tracks(movie))}
     try:
+        # Check that every carried track holds the source's samples and plays the same stretches, using FFprobe and
+        # FFmpeg to compare.
         mp4_edits.verify_carried(source, output, {numbers[track_id]: origin for track_id, origin in track_ids.items()},
                                  tool('ffprobe'), tool('ffmpeg'))
+    # Damaged data or a failed comparison.
     except (ValueError, KeyError, IndexError, struct.error) as error:
+        # Raise a plain error that nothing was saved.
         raise RuntimeError(f'The copied edit lists could not be verified: {error}. Nothing was saved.') from error
 
 
 def track_ids_of(path, sources):
     """{track ID in the file: source track} for a map from track numbers to source tracks."""
+    # The tracks of the file, in order.
     tracks = mp4_edits._tracks(mp4_edits.read_movie(path))
+    # Map each track's ID in the file to the source track it was made from.
     return {mp4_edits._track_number(tracks[number][2]): origin for number, origin in sources.items()}
 
 
@@ -3039,21 +3088,35 @@ def last_end_padding(path, index):
     """(codec name, end padding in samples) of one stream: the padding that its last packet carries, 0 when it carries
     none. Reads only that stream, and only its last seconds when its length is stated, so a cover picture or any other
     stream without times cannot upset it and a large file is not read through."""
+    # Ask FFprobe for the stream's codec name and its stated duration, in compact form.
     head = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-show_entries',
                'stream=codec_name,duration', '-of', 'compact=p=0', str(path))
+    # Parse the first line into fields, or use none if the output was empty.
     fields = packet_fields(head.splitlines()[0]) if head.strip() else {}
+    # The codec name, or None when FFprobe printed nothing.
     codec = fields.get('codec_name')
     try:
+        # Read only the last three seconds (a start of duration minus 3, never below 0; the % means 'to the end') of the
+        # stream.
         window = ('-read_intervals', f'{max(float(fields["duration"]) - 3, 0):.3f}%')
+    # No duration (a cover picture) or an unreadable one.
     except (KeyError, ValueError):
+        # Then read the whole stream, which is cheap for such streams.
         window = ()
+    # List each packet's time and its discard_padding side data (samples the player must drop at the very end).
     text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), *window, '-show_entries',
                'packet=pts_time:packet_side_data=discard_padding', '-of', 'compact=p=0', str(path))
+    # Start with no padding.
     padding = 0
+    # Check each packet line in order.
     for line in text.splitlines():
+        # Only a line for a packet that has a time.
         if 'pts_time' in packet_fields(line):
+            # Find the padding value on that line.
             found = re.search(r'discard_padding=(\d+)', line)
+            # The last packet read decides; its padding, or 0 when it has none.
             padding = int(found[1]) if found else 0
+    # Return the codec name and the padding.
     return codec, padding
 
 
@@ -3069,44 +3132,70 @@ def restore_end_trims(source, partial, planned, report):
     in the Run Log (#365). Raises RuntimeError, so nothing is saved, only when the verification of the written edit
     list fails.
     """
+    # Only MP4, M4V and MOV sources are examined, because reading the others would need the whole file.
     if source.suffix.lower() not in {'.mp4', '.m4v', '.mov'}:
         # Only an MP4 or MOV source is examined: its sound is found without reading the whole file, and its own edit
         # list is what is written back. An MKV or other source would need a full read of the file for each remux.
         return
+    # Track number -> (source stream, samples lost).
     lost = {}
+    # Go through the planned tracks; a copy of the stream has codec None in the plan.
     for number, (stream, codec, _) in enumerate(planned):
+        # Only audio tracks that are copied as they are.
         if codec is None and stream.get('codec_type') == 'audio':
             try:
+                # Read the end padding of the source stream and of the same track in the copy.
                 (name, before), (written, after) = last_end_padding(source, stream['index']), last_end_padding(partial, number)
+            # Either file's stream could not be read.
             except (RuntimeError, ValueError, OSError):
                 # Not being able to look must not stop a remux that was fine before: it is saved, as it always was.
                 LOG.warning('The end trim of track %d could not be compared.', stream['index'] + 1, exc_info=True)
+                # ...skip that track, leaving the remux as it was.
                 continue
             # The source's number and the copy's are compared only when both name the same codec.
             if name == written == stream.get('codec_name') and before > after:
+                # The copy kept less padding than the source: that is a lost end trim, with the number of samples.
                 lost[number] = (stream, before - after)
+    # No track lost its end trim.
     if not lost:
+        # There is nothing to report.
         return
+    # Sample rate per track (0 when unknown) to express the loss in milliseconds.
     rates = {number: int(stream.get('sample_rate') or 0) for number, (stream, _) in lost.items()}
 
+    # Build the sentence about one track; `ending` says whether it was put back.
     def say(number, ending):
+        # The stream and the number of samples lost.
         stream, samples = lost[number]
+        # The sample rate of this track.
         rate = rates[number]
+        # Sentence: the track, the codec, the samples and (with a known rate) the milliseconds, then the ending.
         return (f'Sound track {stream["index"] + 1} ({stream.get("codec_name")}): FFmpeg did not keep its end trim '
                 f'({samples} samples{f", about {samples * 1000 / rate:.0f} ms" if rate else ""} of padding sound at the '
                 f'very end). {ending}')
 
     try:
+        # Map each lost track's number in the copy to its source stream index.
         mapping = {number: stream['index'] for number, (stream, _) in lost.items()}
+        # Write the source's edit list into the copy.
         carry_hidden_pictures(source, partial, mapping)
+        # Then verify it from the finished file.
         verify_hidden_pictures(source, partial, track_ids_of(partial, mapping))
+    # The edit list could not be written back or verified.
     except NotCarried:
+        # Log it with its stack trace.
         LOG.warning('The end trim could not be carried.', exc_info=True)
+        # Report each lost track.
         for number in lost:
+            # Tell the person (the run report) that the end trim could not be written back, using the shared sentence
+            # builder.
             report(say(number, 'It could not be written back, so the new file plays that padding sound at its end. '
                                'The sound is otherwise copied exactly.'))
+        # The file is still saved, as before.
         return
+    # Otherwise say that it was written back and checked.
     for number in lost:
+        # Tell the person that the end trim was written back and verified.
         report(say(number, 'The source\'s own edit list for that track was written back and checked.'))
 
 
@@ -3115,17 +3204,27 @@ def check_uneven_output(source_tracks, output):
     holds the same tracks in the same order. macOS may count the same edits in another movie clock, so times may
     differ by up to 2 ms.
     """
+    # Leave out tracks of the 'other' kind.
     source_tracks = [track for track in source_tracks if track['kind'] != 'other']
+    # No tracks to check.
     if not source_tracks:
+        # There is nothing to check.
         return
+    # The edit list of each track of the output, by track number.
     written = {track['track']: track['edits'] for track in mp4_edits.uneven_tracks(output)}
+    # 2 milliseconds, as exact fractions: macOS may count the same edits in a different movie clock.
     near = Fraction(2, 1000)
+    # Check each source track.
     for track in source_tracks:
+        # The output's edits for it, or none.
         found = written.get(track['track'], [])
+        # Fail when the number of edits differs, or any edit's speed differs, its length differs by more than 2 ms, or
+        # its start differs (an empty edit, marked -1, must stay empty).
         if len(found) != len(track['edits']) or any(
                 rate != speed or abs(length - duration) > near
                 or (start != media if -1 in (start, media) else abs(start - media) > near)
                 for (length, start, speed), (duration, media, rate) in zip(found, track['edits'])):
+            # Say which track differs.
             raise RuntimeError(f'Track {track["track"] + 1} of the new file would not play the same stretches as in '
                                'the source. Nothing was saved.')
 
