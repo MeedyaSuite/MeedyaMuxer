@@ -11,19 +11,19 @@
 
 import Foundation
 
-// @main marks the struct as the program entry point.
+/// @main marks the struct as the program entry point.
 @main
 struct ChapterStreamCheck {
     // Set to true by the first failed check; main then exits with status 1.
     static var failed = false
 
-    // Records one check: prints FAIL with the description when ok is false, and remembers that something failed.
+    /// Records one check: prints FAIL with the description when ok is false, and remembers that something failed.
     static func expect(_ ok: Bool, _ what: String) {
         // Only failures print; passing checks are silent.
         if !ok { failed = true; print("FAIL \(what)") }
     }
 
-    // Runs every check in order, prints DONE or FAILED and exits with status 0 or 1.
+    /// Runs every check in order, prints DONE or FAILED and exits with status 0 or 1.
     static func main() {
         // Lines arrive in pieces that split lines and even a two-byte character.
         // Lines arrive in pieces that split lines and even a two-byte character.

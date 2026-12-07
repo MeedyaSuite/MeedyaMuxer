@@ -117,9 +117,9 @@ var sample: CMSampleBuffer?
 // Wrap the block as one audio sample buffer holding all frames, starting at time zero, with no packet descriptions (PCM has fixed-size frames).
 CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block!, formatDescription: format,
     sampleCount: frames, presentationTimeStamp: .zero, packetDescriptions: nil, sampleBufferOut: &sample)
-// Make one chapter title sample: text samples in MP4 are a 2-byte big-endian length followed by UTF-8 text.
-// Inputs: the chapter name, its start time and its length in seconds. Returns a ready CMSampleBuffer. Exits with code 6
-// if CoreMedia refuses the sample.
+/// Make one chapter title sample: text samples in MP4 are a 2-byte big-endian length followed by UTF-8 text.
+/// Inputs: the chapter name, its start time and its length in seconds. Returns a ready CMSampleBuffer. Exits with code 6
+/// if CoreMedia refuses the sample.
 func chapter(_ name: String, at seconds: Double, length: Double) -> CMSampleBuffer {
     // The sample payload being built.
     var bytes = Data()

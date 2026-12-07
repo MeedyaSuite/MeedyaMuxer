@@ -15,19 +15,19 @@ import Foundation
 // AppKit is not linked into this command-line check, so the constant is declared here with the same value (-1001).
 let NSApplicationAbort = -1001
 
-// @main marks the struct as the program entry point.
+/// @main marks the struct as the program entry point.
 @main
 struct CompletionCheck {
     // Set to true by the first failed check; main then exits with status 1.
     static var failed = false
 
-    // Records one check: prints FAIL with the description when ok is false, and remembers that something failed.
+    /// Records one check: prints FAIL with the description when ok is false, and remembers that something failed.
     static func expect(_ ok: Bool, _ what: String) {
         // Only failures print; passing checks are silent.
         if !ok { failed = true; print("FAIL \(what)") }
     }
 
-    // Runs every check in order, prints DONE and exits with status 1 if any failed.
+    /// Runs every check in order, prints DONE and exits with status 1 if any failed.
     static func main() {
         // A fresh in-memory settings store, so first-run defaults can be checked and the user's real settings are never touched.
         let store = MemorySettings()
@@ -49,7 +49,7 @@ struct CompletionCheck {
 
         // A queue result with 3 successful jobs and nothing else wrong.
         let good = QueueOutcome(succeeded: 3)
-        // Test shorthand: asks CompletionRules.decide with the defaults (failures not allowed, no blocker) unless a test overrides one.
+        /// Test shorthand: asks CompletionRules.decide with the defaults (failures not allowed, no blocker) unless a test overrides one.
         func decide(_ choice: CompletionChoice, also: Bool = false, _ outcome: QueueOutcome = good, blocker: String? = nil) -> CompletionDecision {
             CompletionRules.decide(choice: choice, alsoIfFailed: also, outcome: outcome, blocker: blocker)
         }
@@ -178,9 +178,9 @@ struct CompletionCheck {
         }
         // The abort code means cancelled.
         expect(CountdownEnding.ending(response: NSApplicationAbort, goResponses: [1001, 2001]) == .cancelled, "abort is a cancel")
-        // A hidden app or a minimised window is brought back before looking; with no window the log does not say cancelled.
-        // A hidden app or a minimised window is brought back before looking; with no window the log does not say cancelled.
-        // A stand-in window with the three facts the finder looks at.
+        /// A hidden app or a minimised window is brought back before looking; with no window the log does not say cancelled.
+        /// A hidden app or a minimised window is brought back before looking; with no window the log does not say cancelled.
+        /// A stand-in window with the three facts the finder looks at.
         struct Win { var minimised: Bool; var visible: Bool; var sheet = false }
         // One minimised, invisible window.
         var wins = [Win(minimised: true, visible: false)]

@@ -11,19 +11,19 @@
 
 import Foundation
 
-// Test program: a struct of static helpers and the main function. @main marks it as the entry point (Swift runs its static main()).
+/// Test program: a struct of static helpers and the main function. @main marks it as the entry point (Swift runs its static main()).
 @main
 struct AwakeCheck {
     // Set to true by the first failed check, so main can exit with status 1 at the end.
     static var failed = false
 
-    // Records one check: prints FAIL with the description when ok is false and remembers that something failed.
+    /// Records one check: prints FAIL with the description when ok is false and remembers that something failed.
     static func expect(_ ok: Bool, _ what: String) {
         // Only failures print; passing checks are silent.
         if !ok { failed = true; print("FAIL \(what)") }
     }
 
-    // Stand-in for the operating system: counts how often an assertion was begun and ended and keeps the reasons given.
+    /// Stand-in for the operating system: counts how often an assertion was begun and ended and keeps the reasons given.
     final class Fake {
         // Counters (begun, ended) and the list of reasons passed to begin.
         var begun = 0, ended = 0, reasons: [String] = []
@@ -34,8 +34,8 @@ struct AwakeCheck {
         }
     }
 
-    // Asks the real system what sleep assertions exist by running /usr/bin/pmset -g assertions and returns its text.
-    // Used to check the real assertion appears while held and is gone afterwards. Spawns a process; reads all output.
+    /// Asks the real system what sleep assertions exist by running /usr/bin/pmset -g assertions and returns its text.
+    /// Used to check the real assertion appears while held and is gone afterwards. Spawns a process; reads all output.
     static func assertions() -> String {
         // A child process and the pipe that carries its output back.
         let task = Process(), pipe = Pipe()
@@ -55,7 +55,7 @@ struct AwakeCheck {
         return String(decoding: data, as: UTF8.self)
     }
 
-    // Runs every check in order, prints DONE at the end and exits with status 1 if any check failed.
+    /// Runs every check in order, prints DONE at the end and exits with status 1 if any check failed.
     static func main() {
         // The lifecycle: one assertion for any number of holds, taken first and ended last.
         // The lifecycle: one assertion for any number of holds, taken first and ended last.

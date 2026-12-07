@@ -113,8 +113,8 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(!first.undoManager.canUndo, "the editor closing cleared the remaining undo steps")
 }
 
-// Adding a generated edition (#392) is one undo step, selects the new set, and a new default set takes the flag.
-// Scenario: one existing edition, then a generated one made default.
+/// Adding a generated edition (#392) is one undo step, selects the new set, and a new default set takes the flag.
+/// Scenario: one existing edition, then a generated one made default.
 @MainActor func generateRules() {
     // A session with no real file.
     let session = make("generate")

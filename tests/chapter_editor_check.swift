@@ -24,7 +24,7 @@
 // Foundation: JSON encoding and decoding, URL, Data and exit().
 import Foundation
 
-// @main marks the struct as the program entry point; the modes are chosen by the first command-line word.
+/// @main marks the struct as the program entry point; the modes are chosen by the first command-line word.
 @main
 struct ChapterEditorCheck {
     // Number of failed checks; the run ends with exit status 1 when it is not zero.
@@ -59,7 +59,7 @@ struct ChapterEditorCheck {
         let value: Encodable
         // Store it.
         init(_ value: Encodable) { self.value = value }
-        // Encode by asking the wrapped value to encode itself.
+        /// Encode by asking the wrapped value to encode itself.
         func encode(to encoder: Encoder) throws { try value.encode(to: encoder) }
     }
 
@@ -287,7 +287,7 @@ struct ChapterEditorCheck {
 
     /// The chapter picture rules: the field survives the JSON, and the chapter that gets a grabbed frame.
     static func pictures() {
-        // Helper: a chapter starting at a given nanosecond, optionally with an end time and a name made from its start.
+        /// Helper: a chapter starting at a given nanosecond, optionally with an end time and a name made from its start.
         func chapter(_ start: Int64, end: Int64? = nil) -> Chapter {
             // Create it and set its times (nanoseconds, optional end).
             var c = Chapter(); c.start = .nanoseconds(start); c.end = end.map { .nanoseconds($0) }
@@ -769,7 +769,7 @@ struct ChapterEditorCheck {
         document.addEdition(at: 0)
         // Make it ordered.
         document.editions[0].ordered = true
-        // Helper: a chapter with a start, end and name.
+        /// Helper: a chapter with a start, end and name.
         func chapter(_ start: Int64, _ end: Int64?, _ name: String) -> Chapter {
             // A new chapter.
             var made = Chapter()
@@ -811,8 +811,8 @@ struct ChapterEditorCheck {
         let workers = try! JSONDecoder().decode([String: EditionPreset].self, from: read(path))
         // The Songs preset in the app must equal the worker's.
         expect(workers["songs"] == EditionPreset.songs(), "the app's Songs preset equals the worker's")
-        // Print both in one object so the test can compare them with the worker's own JSON.
-        // A small type to print both presets together.
+        /// Print both in one object so the test can compare them with the worker's own JSON.
+        /// A small type to print both presets together.
         struct Both: Encodable { var app: EditionPreset; var worker: [String: EditionPreset] }
         // Print them for the calling test to compare.
         show(Both(app: EditionPreset.songs(), worker: workers))
@@ -846,7 +846,7 @@ struct ChapterEditorCheck {
     static func filterReply(_ path: String) {
         // Decode the reply.
         let reply = try! JSONDecoder().decode(EditionFilterReply.self, from: read(path))
-        // The facts to print.
+        /// The facts to print.
         struct Seen: Encodable {
             var preview: EditionPreview
             var chapters: Int

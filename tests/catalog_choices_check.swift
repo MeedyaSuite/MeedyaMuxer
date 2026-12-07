@@ -11,19 +11,19 @@
 
 import Foundation
 
-// @main marks the struct as the program entry point.
+/// @main marks the struct as the program entry point.
 @main
 struct CatalogChoicesCheck {
     // Set to true by the first failed check; main then exits with status 1.
     static var failed = false
 
-    // Records one check: prints FAIL with the description when ok is false, and remembers that something failed.
+    /// Records one check: prints FAIL with the description when ok is false, and remembers that something failed.
     static func expect(_ ok: Bool, _ what: String) {
         // Only failures print; passing checks are silent.
         if !ok { failed = true; print("FAIL \(what)") }
     }
 
-    // Runs every check in order and prints DONE or FAILED. Nothing here touches the real user settings.
+    /// Runs every check in order and prints DONE or FAILED. Nothing here touches the real user settings.
     static func main() {
         // A fresh in-memory settings store, so every default seen below is the true first-run default.
         let store = MemorySettings()
