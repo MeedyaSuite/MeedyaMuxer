@@ -56,10 +56,18 @@ private struct AudioSettings: View {
     static let encoderKey = "preferredAACEncoder"
     static let vbrKey = "fdkAACVBRMode"
     static let protectUncheckedKey = "protectUncheckedAuroTracks"
+    /// Settings, Audio: "Replace stereo Dolby Digital with AAC automatically" (#434, D-276). Off unless switched on.
+    static let replaceStereoDolbyKey = "replaceStereoDolbyWithAAC"
     @AppStorage(Self.encoderKey) private var encoder = "libfdk_aac"
     @AppStorage(Self.vbrKey) private var vbrMode = 3
     @AppStorage(Self.protectUncheckedKey) private var protectUnchecked = true
     @AppStorage(SpeakerFallback.key) private var speakerFallback = SpeakerFallback.standard
+    @AppStorage(Self.replaceStereoDolbyKey) private var replaceStereoDolby = false
+
+    /// Off unless the user switched it on. Read when a job is made, and sent to the worker in the job (#434).
+    static var replacesStereoDolby: Bool {
+        UserDefaults.standard.object(forKey: replaceStereoDolbyKey) as? Bool ?? false
+    }
 
     /// On unless the user switched it off.
     static var protectsUnchecked: Bool {
@@ -89,6 +97,13 @@ private struct AudioSettings: View {
                         + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
                         + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
                         + "is mixed down unless you choose that. Each file can override this in Edit Options.")
+            Toggle("Replace stereo Dolby Digital with AAC automatically", isOn: $replaceStereoDolby)
+            SettingNote(summary: "In the Run Queue, a plain stereo Dolby Digital track is replaced by its AAC copy in the new file.",
+                        detail: "Applies to Dolby Digital and Dolby Digital Plus tracks with two channels, when AAC copies are added "
+                        + "and the track has no surround or matrix encoding and only the usual broadcast hints (a dialogue level "
+                        + "and compression). Surround, lossless, Atmos and other spatial tracks, and any track the app cannot "
+                        + "check, are always kept beside the AAC copy. AAC is lossy. The original file is never changed, and the "
+                        + "Run Log names each track replaced and why. Off by default.")
             Toggle("Protect tracks that can't be checked", isOn: $protectUnchecked)
             SettingNote(summary: "Keeps a lossless track that could not be checked for Auro-3D height sound from being converted.",
                         detail: "Auro-3D is extra height sound hidden inside some lossless tracks. When on, a lossless track that "
@@ -410,6 +425,8 @@ private struct RemuxJob: Encodable {
     let lookup: Bool
     let trickplay: Bool
     let catalog_artwork: Bool
+    /// The Settings choice "Replace stereo Dolby Digital with AAC automatically" (#434). A worker without it ignores it.
+    let replace_stereo_dolby: Bool
     /// Stores one operation record per eligible video stream.
     let hdr_streams: [HDRStreamJob]
     /// What the list showed about the file's tracks when the job was made, which the job must not treat as less
@@ -3404,6 +3421,7 @@ final class Workflow: ObservableObject {
                                accept_losses: agreed,
                                speaker_fallback: selected.effectiveSpeakerFallback,
                                lookup: selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
+                               replace_stereo_dolby: AudioSettings.replacesStereoDolby,
                                hdr_streams: hdr, auro_detected: auroDetected(source).sorted(),
                                auro_unchecked: auroNotChecked(source).sorted(),
                                auro_unexamined: auroUnchecked.contains(source),

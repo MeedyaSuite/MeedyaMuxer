@@ -5969,7 +5969,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
-          edited_chapters=None):
+          edited_chapters=None, replace_stereo_hints=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         source = Path(source)
@@ -6312,10 +6312,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if action not in (None, 'add', 'replace') or (action and
                 (stream['codec_type'] != 'audio' or stream.get('codec_name') == 'aac')):
             raise ValueError('Invalid AAC action.')
-        # Replacement is allowed only for plain stereo that is verified to carry no playback metadata.
+        # Replacement is allowed only for plain stereo that is verified to carry no playback metadata. With the
+        # 'Replace stereo Dolby Digital with AAC automatically' setting (#434, D-276) a stereo AC-3 or E-AC-3 track whose only
+        # extras are dialogue-level and compression hints is allowed too.
         if action == 'replace' and (stream['index'] in iamf_tracks
                                     or is_lossless_source(stream)
-                                    or audio_preservation_status(source, stream) != 'plain'):
+                                    or audio_preservation_status(source, stream, replace_stereo_hints)
+                                    not in (('plain', 'hints') if replace_stereo_hints else ('plain',))):
             # Refuse with the reason.
             raise ValueError('Replacement requires verified plain stereo without detected playback metadata.')
         # Lossless companions need a lossless source that is not already that codec.
@@ -9826,7 +9829,10 @@ def eac3_stereo_mode(frame):
 # Why: a single frame or the container tag can be wrong, so the whole elementary stream is scanned.
 # Inputs: source (the file) and stream (its ffprobe dict). Output: 'plain', 'matrix', 'metadata' or 'unknown'.
 # Side effects: runs ffmpeg to copy the stream to a pipe and reads it; the process is stopped if still running at the end.
-def scan_stereo_bitstream(source, stream):
+# split_hints (#434, default False, so every older caller sees no change): when True, a stream whose only extras are the usual
+# broadcast hints (a dialogue level other than 31 and/or a dynamic range compression gain) answers 'hints' instead of 'metadata'.
+# In AC-3 and E-AC-3 those two hints are the only things the frame readers above call 'metadata', so the split is exact.
+def scan_stereo_bitstream(source, stream, split_hints=False):
     # The codec name from ffprobe.
     codec = stream.get('codec_name')
     # Only AC-3, E-AC-3 and core DTS are understood (DTS-HD or others are not).
@@ -9908,8 +9914,8 @@ def scan_stereo_bitstream(source, stream):
                     seen_frame = True
                 # A clean end needs ffmpeg exit status 0, no error text at all and a frame seen.
                 if process.wait() == 0 and errors.tell() == 0 and seen_frame:
-                    # Return the accumulated verdict.
-                    return status
+                    # Return the accumulated verdict; with split_hints the hint-only 'metadata' is named 'hints' (#434).
+                    return 'hints' if split_hints and status == 'metadata' else status
                 # Anything else (error output, no frames, ffmpeg failure) gives no verdict.
                 return 'unknown'
             # finally runs on every exit, including the early returns above.
@@ -9992,7 +9998,10 @@ def is_spatial_audio(stream):
 # Inputs: source (the file) and stream (its ffprobe dict). Output: 'spatial', 'matrix', 'metadata', 'plain' or 'unknown'.
 # Rules (D-nnn not recorded here): spatial formats first, then matrix-encoded surround, then side data or tags such as ReplayGain,
 # then a scan of the elementary stream, then a scan of ffmpeg's own report. Side effects: may run ffmpeg twice.
-def audio_preservation_status(source, stream):
+# split_hints (#434, D-276, default False so the answer is unchanged for every older caller): when True, a stereo AC-3 or
+# E-AC-3 track whose only extras are the usual broadcast hints (dialogue level other than 31 and/or dynamic range compression)
+# answers 'hints' instead of 'metadata'. Any other metadata (side data, ReplayGain, downmix tags) is still 'metadata'.
+def audio_preservation_status(source, stream, split_hints=False):
     # Spatial audio is classified first because nothing else matters for it.
     if is_spatial_audio(stream):
         # Return 'spatial': IAMF, MPEG-H, Apple spatial or ambisonic audio cannot be copied to ordinary stereo without losing it.
@@ -10016,11 +10025,16 @@ def audio_preservation_status(source, stream):
     # Only plain two-channel stereo streams are scanned further.
     stereo = stream.get('channels') == 2 and stream.get('channel_layout') == 'stereo'
     # Scan the whole elementary stream for stereo flags; other streams are 'unknown'.
-    status = scan_stereo_bitstream(source, stream) if stereo else 'unknown'
+    status = scan_stereo_bitstream(source, stream, split_hints) if stereo else 'unknown'
     # A positive finding is final.
     if status in ('matrix', 'metadata'):
         # Return the finding from the stream scan.
         return status
+    # Hint-only metadata (#434): remember it, but still run ffmpeg's own matrix check below, then report 'hints' at the end.
+    hints_only = status == 'hints'
+    # Treat it as plain for the rest of this function, so the same checks as for a plain track apply.
+    if hints_only:
+        status = 'plain'
 
     # FFmpeg reports matrix side data only for codecs whose decoder exposes it.
     # A missing side-data entry, or "none" from an older decoder, proves nothing.
@@ -10061,8 +10075,8 @@ def audio_preservation_status(source, stream):
                     else:
                         # A stereo layout was reported, so the scan did see the stream.
                         seen_stereo = True
-            # A verdict counts only if ffmpeg ended cleanly and stereo was seen.
-            return status if process.wait() == 0 and seen_stereo else 'unknown'
+            # A verdict counts only if ffmpeg ended cleanly and stereo was seen; a plain verdict that came from hints only stays 'hints' (#434).
+            return ('hints' if hints_only and status == 'plain' else status) if process.wait() == 0 and seen_stereo else 'unknown'
         finally:
             # Stop ffmpeg if it is still running, whether we returned early or not.
             if process.poll() is None:
@@ -18441,6 +18455,42 @@ def companion_source_group(track, languages=None):
     return language, roles, separate
 
 
+# Decide whether a track chosen for an AAC companion may be replaced by it automatically (#434, D-276; setting off by default).
+# Answers the Run Log reason when it may (a text), or None when the original must stay beside the AAC.
+# Inputs: source (the file), stream (ffprobe dict), target (the AAC plan for it, with 'changes'). Side effects: may run ffmpeg
+# to scan the track (audio_preservation_status). Rules: only a stereo (exactly 2 channels) AC-3 or E-AC-3 track, with no lossless,
+# spatial, Atmos, Auro-3D or IAMF signal and no change to its AAC target, whose status is 'plain' or 'hints' (only dialogue-level and
+# compression hints). Matrix-encoded, 'metadata' (anything else), 'unknown' and every surround layout are never replaced.
+def automatic_replace_reason(source, stream, target):
+    # Only Dolby Digital (AC-3) and Dolby Digital Plus (E-AC-3) are covered by the setting.
+    if stream.get('codec_name') not in ('ac3', 'eac3'):
+        # Keep the original.
+        return None
+    # Exactly two channels in a stereo layout: no surround or multichannel track is ever replaced.
+    if stream.get('channels') != 2 or stream.get('channel_layout') != 'stereo':
+        # Keep the original.
+        return None
+    # Lossless, spatial (Atmos and others) and Auro-3D tracks are never replaced; a changed AAC target is never replaced.
+    if is_lossless_source(stream) or is_spatial_audio(stream) or holds_auro(stream) or target['changes']:
+        # Keep the original.
+        return None
+    # Name for the Run Log, as the owner knows the format.
+    name = 'Dolby Digital' if stream['codec_name'] == 'ac3' else 'Dolby Digital Plus'
+    # Look at the whole stream, with the two broadcast hints reported separately from other metadata.
+    status = audio_preservation_status(source, stream, True)
+    # Plain stereo: nothing the copy would lose.
+    if status == 'plain':
+        # The reason for the Run Log.
+        return f'{name} stereo track {stream["index"] + 1} replaced by AAC: no surround or matrix encoding and no playback hints'
+    # Only dialogue-level and compression hints.
+    if status == 'hints':
+        # The reason for the Run Log.
+        return (f'{name} stereo track {stream["index"] + 1} replaced by AAC: only dialogue-level and compression hints, '
+                'no surround or matrix encoding')
+    # Matrix, other metadata or unknown: keep the original.
+    return None
+
+
 # Choose one eligible AAC source per group and retain approved parameter changes.
 # Chooses one eligible AAC source per group and keeps approved parameter changes.
 # Input: movie, layouts (AAC layouts), allow_changes (True if changes were approved), report, languages. Output: dict of source track index to its AAC target. Side effects: reports skips.
@@ -19340,10 +19390,24 @@ def run_native_job(job, batch=False):
         if aac_layouts is not None:
             # Choose AAC sources and targets.
             targets = queued_aac_companions(movie, aac_layouts, job['audio_changes'], progress, languages)
+            # The setting 'Replace stereo Dolby Digital with AAC automatically' (#434, D-276); only a true value counts.
+            replace_stereo = job.get('replace_stereo_dolby') is True
+            # The probed audio tracks by stream number, to look at the chosen ones.
+            streams_by_index = {stream['index']: stream for stream in movie['streams']}
             # Each chosen source.
             for index, target in targets.items():
                 # Mark the track as "add a companion".
                 audio[index] = 'add'
+                # With the setting on, a safe stereo Dolby Digital track is replaced in the new output (the original file is untouched).
+                if replace_stereo:
+                    # The Run Log reason, or None when the original must stay.
+                    why = automatic_replace_reason(source, streams_by_index[index], target)
+                    # A reason means every check passed.
+                    if why:
+                        # Plan the replacement instead of an added copy.
+                        audio[index] = 'replace'
+                        # Say which track and why.
+                        progress(why)
                 # When the target changes something...
                 if target['changes']:
                     # ...record the approval.
@@ -19519,7 +19583,8 @@ def run_native_job(job, batch=False):
                             sort_tracks=True, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
-                            speaker_fallback=speaker_fallback, edited_chapters=edited_chapters)
+                            speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
+                            replace_stereo_hints=job.get('replace_stereo_dolby') is True)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # When a library package is requested.

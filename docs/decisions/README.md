@@ -281,3 +281,4 @@ machine-detectable:
 | [D-273](273-a-chapter-for-each-joined-file-is-a-join-setting-off-by-default-which-keeps-today-s-joins-as-they-are.md) | 2026-12-07 | A chapter for each joined file is a Join setting, off by default, which keeps today's joins as they are | in force |
 | [D-274](274-suggesting-chapters-is-not-automatic-in-the-queue-or-in-batch-remuxes-in-this-work.md) | 2026-12-07 | Suggesting chapters is not automatic in the queue or in batch remuxes in this work | in force |
 | [D-275](275-a-silent-checking-step-moves-the-bar-by-a-capped-estimate-that-stops-after-four-times-the-expected-time.md) | 2026-12-07 | A silent checking step moves the bar by a capped estimate that stops after four times the expected time | in force |
+| [D-276](276-replace-stereo-dolby-digital-with-aac-automatically-is-a-setting-off-by-default.md) | 2026-12-07 | Replace stereo Dolby Digital with AAC automatically is a setting, off by default | in force |

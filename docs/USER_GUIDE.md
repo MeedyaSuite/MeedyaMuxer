@@ -135,6 +135,17 @@ A track is **protected** when it was detected, when its name or description says
 - When a job renames tracks, or adds an exact lossless copy, a name that said **Auro-3D** goes on saying it.
 - A job treats no track as less protected than the list showed when the job was made, even if the job's own check finds nothing or runs out of time.
 
+### Replace stereo Dolby Digital with AAC automatically
+
+This setting is in **Settings**, under **Audio**, and is **off** by default (D-276).
+
+- **Off:** a Run Queue job adds an AAC copy beside a Dolby Digital track and keeps the original. No question is asked, so the original always stays.
+- **On:** the Run Queue replaces the track with its AAC copy in the new file when it is a Dolby Digital or Dolby Digital Plus track with exactly two channels, and the app finds no surround or matrix encoding, and nothing else the copy would lose except the usual broadcast hints (a dialogue level other than the default, and/or dynamic range compression). AAC is lossy.
+- **Never replaced:** Dolby Surround (matrix) stereo, any track with more than two channels, lossless, Atmos and other spatial tracks, Auro-3D, a track that could not be checked, a track with other playback information, or a track whose AAC copy would need a different rate, speaker layout or depth.
+- The original file is never changed. The Run Log says, for example, "Dolby Digital stereo track 2 replaced by AAC: only dialogue-level and compression hints, no surround or matrix encoding".
+- The questions in the Advanced remux are unchanged: they still ask, and Keep Original is still the default.
+- The setting is read when a job is made. **Tried:** the decision rules on generated Dolby Digital and Dolby Digital Plus clips. **Not tried:** a long run on real broadcast recordings.
+
 ### Protect tracks that can't be checked
 
 This setting is in **Settings**, under **Audio**, and is on unless you switch it off.
@@ -788,7 +799,7 @@ The Settings window lists every section in a sidebar on the left, so none is hid
 - **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).
 - **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
-- **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing).
+- **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing), and **Replace stereo Dolby Digital with AAC automatically**, which is off unless you switch it on (see Remuxing).
 - **Catalogs**: keys for online catalogs, the IMDb data folder, and **Automatic Lookup** (when a lookup runs, which catalogs, and what happens when it is not sure).
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 
