@@ -76,6 +76,5 @@ class OpenGopShapeJoin(unittest.TestCase):
 
 # Allow running this file directly.
 if __name__ == '__main__':
-if __name__ == '__main__':
     # Discover and run the tests in this module.
     unittest.main()
