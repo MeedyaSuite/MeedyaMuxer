@@ -20832,232 +20832,430 @@ def write_matroska_chapters(path, root, tools, scratch):
 
 
 # Name the chapter structures a join cannot carry. Their meaning depends on one file's own timeline.
+# Input: the chapter XML root from mkvextract (or None). Output: a list of plain-English names of structures found,
+# empty when the chapters can be joined. Ordered chapters (EditionFlagOrdered) play pieces of other files by timeline,
+# and segment links, track links and chapter commands point outside the file, so none of them can be carried into a joined
+# file. No side effects.
 def unjoinable_chapters(root):
+    # No chapter document: nothing unjoinable.
     if root is None:
+        # An empty list is the answer for 'nothing is left out / unjoinable'; callers test it for truth.
         return []
+    # Will collect the names of the problem structures.
     found = []
+    # An edition flagged ordered (text '1') makes its chapters a playback sequence that depends on this file's timeline.
     if any((node.text or '').strip() == '1' for node in root.iter('EditionFlagOrdered')):
+        # Name the problem so the refusal message can tell the user what the clip holds.
         found.append('ordered chapters')
+    # ChapterSegmentUID/ChapterTrack/ChapProcess link to other segments, tracks or commands; any one of them counts.
     if any(next(root.iter(tag), None) is not None for tag in ('ChapterSegmentUID', 'ChapterTrack', 'ChapProcess')):
+        # Name the problem so the refusal message can tell the user what the clip holds.
         found.append('chapters linked to other segments, tracks or commands')
+    # The names of unjoinable structures; empty means the chapters can be joined.
     return found
 
 
 # Read each MKV clip's own chapter document, refusing structures a join cannot carry and chapters that FFmpeg would
 # lose from a clip (stored out of order, or fewer listed than stored; #197). movies are the clips as FFmpeg reads them.
+# Read each MKV clip's chapter XML and refuse any clip whose chapters cannot be joined or that FFmpeg would damage.
+# Inputs: sources (clip paths), movies (the clips as FFmpeg reads them). Output: list of chapter trees in clip order, with
+# None for a non-MKV clip; or [None, ...] when MKVToolNix is missing (then nothing can be checked here).
+# Errors: ValueError with a plain message and "Nothing was written." Read-only.
 def check_joinable_chapters(sources, movies):
+    # Find the MKVToolNix chapter tools; if absent, skip these checks.
     if not (tools := matroska_chapter_tools()):
+        # One None per clip: no tree could be read.
         return [None] * len(sources)
+    # One chapter tree per clip, in clip order, so callers can pair them with the clips.
     trees = []
+    # Go through the clips and their FFmpeg descriptions together.
     for source, movie in zip(sources, movies):
+        # Only MKV files have a Matroska chapter document; other types give None.
         tree = read_matroska_chapters(source, tools[0]) if source.suffix.lower() == '.mkv' else None
+        # Find structures that cannot be joined.
         if found := unjoinable_chapters(tree):
+            # Refuse and name the clip and the structures.
             raise ValueError(f'{source.name} has {" and ".join(found)}, which Joining cannot keep. '
                              'Nothing was written.')
+        # Find chapters FFmpeg would lose, comparing with how many chapters FFmpeg lists for the clip.
         if reason := matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
+            # Refuse with the reason and what to do.
             raise ValueError(reason + ' Nothing was written. Put the chapters in order, with none at the same time '
                              'as another, and join again.')
+        # Remember the tree (or None) for the caller.
         trees.append(tree)
+    # Trees in clip order; None entries mark clips with no readable chapters.
     return trees
 
 
 # Several chapter sets, or chapters inside chapters. FFmpeg cannot carry either.
+# Tell whether the chapters have more than one chapter set (edition) or chapters inside chapters.
+# Input: chapter XML root or None. Output: True or False. No side effects.
 def has_chapter_structure(root):
+    # True when there is a root and either several EditionEntry elements or a ChapterAtom nested in another.
     return root is not None and (len(root.findall('EditionEntry')) > 1
                                  or root.find('EditionEntry/ChapterAtom//ChapterAtom') is not None)
 
 
+# Choose the chapter set (edition) that plays by default: the first flagged EditionFlagDefault 1, otherwise the first.
+# Input: a chapter XML root. Output: an EditionEntry element.
+# NOTE: editions[0] raises IndexError when the document has no EditionEntry; callers must check first.
 def main_edition(root):
+    # Every chapter set (EditionEntry), because only the first is read for FFmpeg's count.
     editions = root.findall('EditionEntry')
+    # The first default-flagged set, else the first one in the file.
     return next((e for e in editions if (e.findtext('EditionFlagDefault') or '').strip() == '1'), editions[0])
 
 
+# Convert a chapter time string to seconds with the project's own parser (parse_clip_time).
+# Input: text such as '00:01:02.500000000'. Output: a Fraction of seconds (None for empty text), exact for comparing.
 def chapter_seconds(text):
+    # parse_clip_time accepts the clock form that Matroska chapter times use and gives exact seconds.
     return parse_clip_time(text)
 
 
 # Say what a single plain chapter list, as in MP4 and MOV, cannot hold.
+# List, in plain words, the chapter features that a single plain chapter list (MP4, MOV) cannot hold.
+# Input: chapter XML root or None. Output: list of descriptions, empty when nothing would be lost. No side effects.
 def left_out_of_plain_list(root):
+    # No chapter document: nothing lost.
     if root is None:
+        # An empty list is the answer for 'nothing is left out / unjoinable'; callers test it for truth.
         return []
+    # The plain-English list of what would be left out, built up by the checks below.
     found = []
+    # Number of chapter sets beyond the main one; the walrus assignment keeps it and zero counts as false.
     if extra := len(root.findall('EditionEntry')) - 1:
+        # Say how many other sets are left out.
         found.append(f'{extra} other chapter set(s)')
+    # Only look inside the main set if the document has one.
     if root.findall('EditionEntry'):
+        # The main set is the only one a plain list can hold, so counts below are about it.
         main = main_edition(root)
+        # Chapters below the top level: all atoms anywhere inside the set minus the top-level ones.
         if nested := len(list(main.iter('ChapterAtom'))) - len(main.findall('ChapterAtom')):
+            # Say how many are left out.
             found.append(f'{nested} chapter(s) inside other chapters')
+        # An ordered playback sequence cannot be kept in a plain list.
         if (main.findtext('EditionFlagOrdered') or '').strip() == '1':
+            # An ordered edition plays chapters as a sequence, which a plain list cannot express.
             found.append('the ordered playback sequence')
+    # Links to other files, tracks or commands cannot be kept either.
     if any(next(root.iter(tag), None) is not None for tag in ('ChapterSegmentUID', 'ChapterTrack', 'ChapProcess')):
+        # Links to other segments, tracks or commands have no meaning in a plain list.
         found.append('chapter links to other files, tracks or commands')
+    # The descriptions; an empty list tells the caller nothing is lost.
     return found
 
 
 # Keep only the top level of the main chapter set.
+# Build a chapter XML document holding only the top level of the main chapter set.
+# Input: chapter XML root (must hold at least one EditionEntry). Output: a new Chapters element; the input is not changed
+# (atoms are deep-copied). Used when the user agreed to leave the other chapters out of a plain chapter list.
 def plain_chapter_document(root):
+    # New root element called Chapters.
     document = ElementTree.Element('Chapters')
+    # Only the main chapter set survives into the plain document.
     source = main_edition(root)
+    # One new chapter set (EditionEntry) to hold the kept chapters.
     edition = ElementTree.SubElement(document, 'EditionEntry')
+    # Copy the edition's own settings (UID and flags) but none of its chapters.
     edition.extend(deepcopy(node) for node in source if node.tag != 'ChapterAtom')
+    # Go through the top-level chapters.
     for original in source.findall('ChapterAtom'):
+        # Deep copy so the source tree is not touched.
         atom = deepcopy(original)
+        # Look at any chapters nested inside it.
         for child in atom.findall('ChapterAtom'):
+            # Remove them: only the top level is kept.
             atom.remove(child)
+        # Add the chapter to the new edition.
         edition.append(atom)
+    # The new document keeps only the top level of the main set.
     return document
 
 
 # Describe the main set's top level the way FFprobe describes chapters.
+# Describe the main set's top level as FFprobe lists chapters, so later code can treat both sources alike.
+# Inputs: chapter XML root and the clip's duration in seconds (used as the end of the last chapter when it has none).
+# Output: a list of dicts with id, time_base, start and end in nanoseconds, start_time and end_time as text, tags.
 def plain_chapter_list(root, duration):
+    # Top-level chapters of the main set.
     atoms = main_edition(root).findall('ChapterAtom')
+    # The FFprobe-style chapter dicts built below, in chapter order.
     chapters = []
+    # Go through the chapters with their position.
     for position, atom in enumerate(atoms):
+        # Start time of this chapter as exact seconds (a Fraction), so comparisons and shifts do not round.
         start = chapter_seconds(atom.findtext('ChapterTimeStart'))
+        # End as written in the file, or None.
         end = atom.findtext('ChapterTimeEnd')
+        # When an end is stored, convert it.
         if end:
+            # Convert the stored end text to exact seconds.
             end = chapter_seconds(end)
         else:
+            # Otherwise the chapter ends where the next one starts, or at the clip's duration for the last one.
             end = (chapter_seconds(atoms[position + 1].findtext('ChapterTimeStart'))
                    if position + 1 < len(atoms) else duration)
+        # First display title of the chapter, or None when it has none (then no tags are written).
         title = atom.findtext('ChapterDisplay/ChapterString')
+        # Build FFprobe style fields; the id is the stored UID or else a number from the position.
         chapters.append({'id': int(atom.findtext('ChapterUID') or position + 1), 'time_base': '1/1000000000',
                          'start': round(start * 1_000_000_000), 'end': round(end * 1_000_000_000),
                          'start_time': f'{float(start):.6f}', 'end_time': f'{float(end):.6f}',
                          'tags': {'title': title} if title else {}})
+    # The chapters in the shape the rest of the code expects from FFprobe.
     return chapters
 
 
 # Move one level of chapters, and those inside them, onto the joined timeline.
+# Move one level of chapters (and, by recursion, the chapters inside them) from one clip's own time onto the joined
+# timeline.
+# Inputs: atoms (ChapterAtom elements), offset (seconds trimmed from the clip's start), length (seconds kept, or None for
+# to the end), shift (where the clip starts in the joined file), limit (end used for a last chapter that has none).
+# Output: new deep-copied atoms with ChapterTimeStart/End rewritten. Chapters left shorter than 2 ms after cutting
+# are dropped. No side effects on the input.
 def shifted_atoms(atoms, offset, length, shift, limit):
+    # The copies that have been moved onto the joined timeline; chapters that vanish are not added.
     moved = []
+    # Go through the atoms with position.
     for position, atom in enumerate(atoms):
+        # Start time of this chapter as exact seconds (a Fraction), so comparisons and shifts do not round.
         start = chapter_seconds(atom.findtext('ChapterTimeStart'))
+        # ChapterTimeEnd text; it is optional in Matroska, so it may be None.
         end = atom.findtext('ChapterTimeEnd')
+        # A stored end is used as it is; otherwise the next chapter's start or the limit is used.
         if end:
+            # Convert the stored end text to exact seconds.
             end = chapter_seconds(end)
+        # Else use the next chapter's start.
         elif position + 1 < len(atoms):
+            # Convert the stored end text to exact seconds.
             end = chapter_seconds(atoms[position + 1].findtext('ChapterTimeStart'))
         else:
+            # The last chapter without an end uses the limit.
             end = limit
+        # Move to the clip's trimmed time and never before zero; end is moved by the same offset.
         first, last = max(start - offset, Fraction(0)), end - offset
+        # Only when the kept length is known.
         if length is not None:
+            # Cut the chapter at the end of the kept part.
             last = min(last, length)
+        # A chapter of 2 ms or less is lost in Matroska's clock rounding (the same limit correct_join_timing uses), so it is dropped.
         if last - first <= Fraction(2, 1000):
+            # Drop this chapter from the joined result.
             continue
+        # Copy the atom so the source is untouched.
         result = deepcopy(atom)
+        # Its children are moved separately below.
         for child in result.findall('ChapterAtom'):
+            # Remove them from the copy.
             result.remove(child)
+        # Write both times, shifted onto the joined timeline.
         for tag, value in (('ChapterTimeStart', first + shift), ('ChapterTimeEnd', last + shift)):
+            # The time element already in the copy, or None when the source omitted it.
             element = result.find(tag)
+            # Create it when the source had none.
             if element is None:
+                # Add the missing time element so both times can be written.
                 element = ElementTree.SubElement(result, tag)
+            # Format as hours:minutes:seconds.nanoseconds, never negative.
             element.text = chapter_clock(max(value, Fraction(0)))
+        # Move the child chapters the same way and put them back; the parent's end is their limit.
         result.extend(shifted_atoms(atom.findall('ChapterAtom'), offset, length, shift, end))
+        # Keep the shifted copy; the original atom stays untouched.
         moved.append(result)
+    # The moved copies, ready to be added to the joined edition.
     return moved
 
 
+# Make one new chapter with a name, a start and an end in seconds.
+# Inputs: title text, start and end (seconds, Fraction). Output: a ChapterAtom element with language 'und' (undetermined).
+# Used to fill gaps where a clip has no chapter of its own. No side effects.
 def added_atom(title, start, end):
+    # A new ChapterAtom, the Matroska element for one chapter.
     atom = ElementTree.Element('ChapterAtom')
+    # The same step for the start and the end element; chapter_clock turns seconds into hh:mm:ss.nnnnnnnnn text.
     for tag, value in (('ChapterTimeStart', start), ('ChapterTimeEnd', end)):
+        # Add the child with the time as text.
         ElementTree.SubElement(atom, tag).text = chapter_clock(value)
+    # ChapterDisplay groups one title with its language; Matroska allows several per chapter.
     display = ElementTree.SubElement(atom, 'ChapterDisplay')
+    # ChapterString is the title a player shows for the chapter.
     ElementTree.SubElement(display, 'ChapterString').text = title
+    # Language 'und': nobody knows the title language.
     ElementTree.SubElement(display, 'ChapterLanguage').text = 'und'
+    # The new chapter, ready to be added to an edition.
     return atom
 
 
 # Combine chapter sets by position. A clip with fewer sets contributes its main set to the rest.
 # A window is the (start, length) taken from a trimmed clip, in the original clip's own time.
+# Build the joined chapter document from each clip's own chapter sets.
+# Inputs: trees (chapter XML per clip, may be None), windows ((offset, length) taken from a trimmed clip), shifts (where
+# each clip starts in the joined file), bounds ((start, end) of each clip on the joined timeline, seconds).
+# Output: a Chapters element; sources are not changed. Clips with fewer sets use their main set for the rest; clips with
+# no chapters get one made-up chapter. Edition and chapter UIDs are made unique as Matroska requires.
 def joined_edition_document(trees, windows, shifts, bounds):
     # Each clip's main set comes first, so the joined main set plays every clip's own main set.
     ordered = []
+    # Look at each clip's chapter tree.
     for tree in trees:
+        # No chapters at all: no sets for this clip.
         if tree is None or not tree.findall('EditionEntry'):
+            # An empty list marks a clip with no chapter sets.
             ordered.append([])
+            # Keep the placeholder and skip the main-set lookup, which needs at least one set.
             continue
+        # The set that plays by default; it goes first so the joined default set plays every clip's default chapters.
         main = main_edition(tree)
+        # Main first, then the other sets in file order.
         ordered.append([main] + [e for e in tree.findall('EditionEntry') if e is not main])
+    # Most sets any clip has; the joined file gets that many.
     count = max(map(len, ordered), default=0)
+    # Root element of the joined document; Matroska chapter XML has a Chapters root.
     document = ElementTree.Element('Chapters')
+    # Used chapter UIDs and edition UIDs so far.
     used, editions_used = set(), set()
 
+    # Make sure an element has a non-zero numeric ID not used before, creating it if missing.
     def unique(element, tag, seen):
+        # The UID child element if the source had one.
         identifier = element.find(tag)
+        # Matroska requires a UID on every set and chapter, so a missing one is added.
         if identifier is None:
+            # Add an empty UID element; it is numbered by the lines below.
             identifier = ElementTree.SubElement(element, tag)
+        # Existing UID as a number, or 0 when it is empty (0 is invalid and is replaced below).
         value = int(identifier.text or 0)
+        # Zero is not allowed and duplicates are not either (UIDs must be unique in Matroska).
         while not value or value in seen:
+            # Make a random 56-bit number (7 bytes) from the operating system.
             value = int.from_bytes(os.urandom(7), 'big')
+        # Matroska stores the UID as decimal text.
         identifier.text = str(value)
+        # Record it so the next element cannot get the same number.
         seen.add(value)
 
+    # For each chapter set number.
     for number in range(count):
+        # One output chapter set for this position.
         edition = ElementTree.SubElement(document, 'EditionEntry')
+        # The first clip that has a set at this position supplies the edition's own settings.
         header = next(editions[number] for editions in ordered if len(editions) > number)
+        # Copy those settings, without chapters.
         edition.extend(deepcopy(node) for node in header if node.tag != 'ChapterAtom')
+        # Each EditionUID must differ across the joined file; clips may have copied the same one.
         unique(edition, 'EditionUID', editions_used)
+        # The edition's default flag, copied from the source if it had one.
         flag = edition.find('EditionFlagDefault')
+        # The first joined set must be marked default.
         if number == 0 and flag is None:
+            # The first set needs a default flag; make the element, then move it to the front below.
             flag = ElementTree.SubElement(edition, 'EditionFlagDefault')
+            # Remove it again, so that it can go first.
             edition.remove(flag)
+            # Put it as the first child (the order Matroska writers use).
             edition.insert(0, flag)
+        # Set the default flag to 1 for the first set and 0 for the rest, so exactly one set is the default.
         if flag is not None:
+            # Only the first set is the default.
             flag.text = '1' if number == 0 else '0'
 
+        # Will hold each clip's chapters for this set.
         parts = []
+        # Visit every clip by position so its window, shift and bounds can be looked up by the same i.
         for i, editions in enumerate(ordered):
+            # A clip without any chapter set keeps its slot so positions still line up.
             if not editions:
+                # An empty list marks a clip that has nothing at this set position.
                 parts.append([])
+                # Move on; this clip adds nothing at this set position.
                 continue
+            # Use this set number, or the main set when the clip has fewer.
             chosen = editions[number] if number < len(editions) else editions[0]
+            # offset and length: the part of the original clip that was kept (seconds), used to move its chapters.
             offset, length = windows[i]
+            # This clip's place in the joined timeline.
             shift = shifts[i]
+            # Move the chapters; the last chapter without an end is limited to the end of the kept part (bounds minus shift when
+            # the whole clip is kept).
             parts.append(shifted_atoms(chosen.findall('ChapterAtom'), offset, length, shift,
                                        offset + (length if length is not None else bounds[i][1] - shift)))
+        # End of the last chapter so far.
         previous = Fraction(0)
+        # Go through the clips' chapters in order.
         for i, atoms in enumerate(parts):
+            # This clip has chapters at this set position, which are used as they are.
             if atoms:
+                # Start of its first chapter.
                 start = chapter_seconds(atoms[0].findtext('ChapterTimeStart'))
+                # For the first clip, a gap of a second or more at the start gets an 'Opening' chapter.
                 if i == 0 and start >= 1:
+                    # Cover the first seconds, which the first real chapter does not, with an Opening chapter.
                     edition.append(added_atom('Opening', Fraction(0), start))
             else:
+                # No chapters for this clip: start where the clip starts, but not before the previous chapter ended.
                 start = max(bounds[i][0] if i else Fraction(0), previous)
+                # The last clip.
                 if i + 1 == len(parts):
+                    # Name it 'Closing' (or 'Opening' if it is the only clip) and let it end at the clip's end.
                     name, end = 'Closing' if i else 'Opening', bounds[i][1]
                 else:
+                    # Name for the middle clips: 'Opening' for the first, otherwise 'Part' and the clip's number.
                     name = 'Opening' if not i else f'Part {i + 1}'
+                    # The next clip's chapters.
                     following = parts[i + 1]
+                    # End where the next clip's first chapter starts, or at its clip start when it has none.
                     end = (chapter_seconds(following[0].findtext('ChapterTimeStart'))
                            if following else bounds[i + 1][0])
+                # Make the one chapter.
                 atoms = [added_atom(name, start, end)]
+            # Every chapter of this clip.
             for atom in atoms:
+                # Includes chapters inside chapters.
                 for inner in atom.iter('ChapterAtom'):
+                    # Give each a unique ID.
                     unique(inner, 'ChapterUID', used)
+                # Put the chapter into the joined set in clip order.
                 edition.append(atom)
+            # Remember the end of the last chapter of the clip.
             previous = chapter_seconds(atoms[-1].findtext('ChapterTimeEnd'))
+    # The finished joined Chapters document, ready to be written with mkvpropedit.
     return document
 
 
 # Everything a joined chapter document must keep, including which chapter sits inside which.
+# Boil a chapter document down to what a join must keep, as nested tuples that can be compared with ==.
+# Inputs: root (a chapter document) and intended (the document that was meant to be written; its language fields decide
+# whether the IETF language is compared). Output: a list with one tuple per edition: UID, flags, names and the chapters
+# with times (rounded to milliseconds), UID, flags, names and their children. Times are whole milliseconds. No side effects.
 def chapter_outline(root, intended):
+    # Whether the intended document uses the IETF language field; MKVToolNix adds it only when it is wanted.
     ietf = next(intended.iter('ChapLanguageIETF'), None) is not None
 
+    # Text of a child element, stripped, with a default when it is missing.
     def text(element, tag, default=''):
+        # Missing elements read as the default so comparisons treat 'absent' and 'default' alike.
         return (element.findtext(tag) or default).strip()
 
+    # Reduce one chapter (and its children) to a tuple.
     def atom(element):
+        # Start and end rounded to milliseconds (a tool may round the stored times slightly when it rewrites them).
         times = tuple(round(chapter_seconds(text(element, tag, '0')) * 1000)
                       for tag in ('ChapterTimeStart', 'ChapterTimeEnd'))
+        # Names as (text, language, IETF language) triples, sorted; 'und' is blanked in the IETF field.
         names = tuple(sorted(
             (text(d, 'ChapterString'), text(d, 'ChapterLanguage', 'eng'),
              text(d, 'ChapLanguageIETF').replace('und', '') if ietf else '')
             for d in element.findall('ChapterDisplay')))
+        # Everything of the chapter, with the children described the same way.
         return (times, text(element, 'ChapterUID'), text(element, 'ChapterFlagHidden', '0'),
                 text(element, 'ChapterFlagEnabled', '1'), names,
                 tuple(map(atom, element.findall('ChapterAtom'))))
 
+    # One tuple per edition, with its flags, display names and chapters.
     return [(text(edition, 'EditionUID'), text(edition, 'EditionFlagDefault', '0'),
              text(edition, 'EditionFlagHidden', '0'),
              tuple(sorted((node.findtext('EditionString') or '').strip()
@@ -21066,15 +21264,26 @@ def chapter_outline(root, intended):
             for edition in root.findall('EditionEntry')]
 
 
+# Write the chapters of a joined file and check the sets, nesting and names survived.
+# Inputs: path, chapter document, tools pair, scratch folder. Output: None.
+# Errors: ValueError when the read-back differs. Side effects: edits the file in place.
 def write_edition_document(path, document, tools, scratch):
+    # Write the chapters and check their text fields.
     write_matroska_chapters(path, document, tools, scratch)
+    # Read them back and compare the outlines (sets, nesting, times, flags).
     if chapter_outline(read_matroska_chapters(path, tools[0]), document) != chapter_outline(document, document):
+        # Refuse: structure was not kept.
         raise ValueError('The chapter sets or nested chapters could not be verified.')
 
 
+# Ask the user in a dialog whether to continue when a copy to a plain chapter list will leave things out.
+# Inputs: lines (what will be left out), extension (such as '.mp4'). Output: True only if they chose Continue; a Cancel
+# or closing the dialog counts as no (Cancel is the default). Side effects: shows an AppleScript dialog.
 def confirm_plain_chapters(lines, extension):
+    # Build the message; extension[1:] drops the dot, upper-cased.
     message = (f'{extension[1:].upper()} holds one plain chapter list. These will be left out:\n\n'
                + '\n'.join(lines) + '\n\nThe main chapter set\'s top level is kept. Continue?')
+    # Show it; the return value is compared with 'Continue'.
     return dialog('return button returned of (display dialog (item 1 of argv) '
                   'buttons {"Cancel", "Continue"} default button "Cancel" cancel button "Cancel")',
                   message) == 'Continue'
