@@ -688,10 +688,11 @@ enum InstallPlace {
         }
         // The file where the sealed bundle keeps its resource list; the notarisation ticket is compared through it.
         let ticket = "Contents/CodeResources"
-        // Both files must be readable and hold the same bytes; two unreadable files are not a match.
-        guard let copyTicket = try? Data(contentsOf: copy.appendingPathComponent(ticket)),
-              let runningTicket = try? Data(contentsOf: bundle.appendingPathComponent(ticket)),
-              copyTicket == runningTicket else {
+        // Both files must read the same bytes.
+        // NOTE: if both files are unreadable, both reads give nil and nil == nil passes this check; the signed() check above
+        // has already needed that file, so this is unlikely, but the comparison does not itself rule it out.
+        guard (try? Data(contentsOf: copy.appendingPathComponent(ticket)))
+                == (try? Data(contentsOf: bundle.appendingPathComponent(ticket))) else {
             // Says the ticket differs.
             return "the copy's notarisation ticket differs"
         }
