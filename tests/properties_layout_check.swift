@@ -5,77 +5,109 @@
 // PaneSplit.swift, SettingsStore.swift and tests/memory_settings.swift. Argument 1: the folder of stored cases. Settings are
 // held in memory. Nothing is ordered front. With a second argument (a folder) a picture of each window is saved there.
 
+// Why Swift: the Properties window (grouped facts about a media file, with a sidebar of sections) is SwiftUI code in
+// src/PropertiesView.swift. Its layout can only be measured by really laying it out, so this program hosts it in windows
+// that are never shown (same technique as tests/player_layout_check.swift). test_properties_view.py compiles and runs it
+// and reads "FAIL:" and "MEASURED" lines. A failure means the sidebar or fact area would be the wrong width, a label
+// would be cut off, or a screen reader row would have no spoken text.
 import AppKit
 import SwiftUI
 
+// Turn off output buffering so lines printed before a crash still reach the Python test.
 setvbuf(stdout, nil, _IONBF, 0)
 
+// Number of failed checks; @MainActor keeps it on the main thread with the UI code.
 @MainActor var failures = 0
+// Counts and prints "FAIL: <what>" when ok is false.
 @MainActor func expect(_ ok: Bool, _ what: String) {
     if !ok { failures += 1; print("FAIL: \(what)") }
 }
 
+// Runs the main run loop for the given seconds in 50 ms slices so SwiftUI can finish layout (it happens through the run loop, not synchronously).
 @MainActor func spin(_ seconds: Double) {
     let end = Date().addingTimeInterval(seconds)
     while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
 }
 
+// Receives the measurements (sidebar width, content width, label column width) that the view reports through a preference.
 final class Probe { var measure = PropertiesMeasure() }
 
+// A window that is never ordered front, holding one SwiftUI view at exactly one size, with a Probe to read what the view measured.
 @MainActor final class Offscreen {
     let window: NSWindow
     let probe = Probe()
     let host: NSHostingView<AnyView>
 
+    // Builds a titled, resizable, deferred window of the given size and hosts the view in it.
     init<Content: View>(_ view: Content, size: CGSize) {
         window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        // Stops AppKit freeing the window on close, which would crash under ARC.
         window.isReleasedWhenClosed = false
+        // Local copy so the closure below does not capture self before init finishes.
         let probe = probe
+        // The view reports its measurements through PropertiesMeasureKey, is forced to exactly the window size and gets the normal window background.
         host = NSHostingView(rootView: AnyView(view
             .onPreferenceChange(PropertiesMeasureKey.self) { probe.measure = $0 }
             .frame(width: size.width, height: size.height)
             .background(Color(nsColor: .windowBackgroundColor))))
         window.contentView = host
         window.setContentSize(size)
+        // Eight layout passes with short waits: the label column width is measured on one pass and used on the next.
         for _ in 0..<8 { host.layoutSubtreeIfNeeded(); spin(0.05) }
     }
 
+    // Writes a PNG of the window to path so a person can look at it; failures are ignored on purpose because the picture is optional.
     func save(_ path: String) {
         guard let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: picture)
         try? picture.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
+    // Detaches the view and closes the window, then lets the run loop clear up.
     func close() { window.contentView = nil; window.close(); spin(0.1) }
 }
 
+// Opens the real Properties body at three window sizes and in several states, and checks the measured widths.
 @MainActor func run() throws {
     _ = NSApplication.shared
+    // "Prohibited" means no Dock icon and nothing is brought to the front.
     NSApp.setActivationPolicy(.prohibited)
+    // Argument 1: the folder of stored cases (tests/fixtures/properties).
     let folder = URL(fileURLWithPath: CommandLine.arguments[1])
+    // Optional argument 2: a folder to save screenshots in.
     let pictures = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : nil
+    // Stored expected-result JSON of an MKV file with HDR10; a real model the app would build from the worker's output.
     let data = try Data(contentsOf: folder.appendingPathComponent("mkv_hdr10").appendingPathComponent("expected.json"))
     let model = try PropertiesModel.decode(data)
+    // The split rule (minimum widths, default share) for the sidebar.
     let rule = PaneLayout.propertiesSidebar
+    // The sizes tried: two common screens and the smallest the window allows.
     let windows: [(String, CGSize)] = [("1440x900", CGSize(width: 1440, height: 900)), ("1920x1080", CGSize(width: 1920, height: 1080)),
                                        ("smallest", CGSize(width: 900, height: 560))]
+    // Every fact visible at the Standard level; used to test label widths and spoken text.
     let shownFacts = model.visible(level: .standard).flatMap(\.groups).flatMap(\.facts)
 
     for (name, size) in windows {
         let store = MemorySettings()
+        // The real body view with search empty, all facts shown and the sidebar visible; the in-memory store stands in for saved divider sizes.
         let body = PropertiesBody(model: model, level: .standard, search: "", show: .all, showSources: false, sidebarShown: true)
             .environment(\.paneStore, store)
         let shown = Offscreen(body, size: size)
         let measured = shown.probe.measure
+        // The sidebar width the split rule gives for this window with nothing remembered.
         let wanted = PaneLayout.shown(rule, total: size.width, in: MemorySettings())
         print("MEASURED \(name) sidebar \(Int(measured.sidebar)) content \(Int(measured.content)) labels \(Int(measured.labelColumn))")
+        // The real sidebar width must equal the rule's answer (1.5 points tolerance for rounding).
         expect(abs(measured.sidebar - wanted) < 1.5, "\(name): the sidebar is \(measured.sidebar), the rule says \(wanted)")
+        // The facts area must take every remaining point after the sidebar and the divider.
         expect(abs(measured.content - (size.width - PaneLayout.divider - wanted)) < 1.5,
                "\(name): the facts take every other point: \(measured.content) of \(size.width - PaneLayout.divider - wanted)")
         expect(measured.content >= rule.mainMinimum, "\(name): the content is at least \(rule.mainMinimum) wide")
         expect(wanted >= rule.sideMinimum, "\(name): the sidebar is at least \(rule.sideMinimum) wide")
+        // Merely opening the window must not save a divider size.
         expect(store.values.isEmpty || store.values.keys.allSatisfy { !$0.hasPrefix("paneSize") }, "opening saves no divider size: \(store.values)")
         // Every label at Standard fits its column (no truncation), measured with the same font the rows use.
+        // The same font the fact rows use, so the text width measured here matches what the screen shows.
         let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
         for fact in shownFacts {
             let width = (fact.label as NSString).size(withAttributes: [.font: font]).width
@@ -105,6 +137,7 @@ final class Probe { var measure = PropertiesMeasure() }
     hidden.close()
 
     // Levels never change the layout rule.
+    // Each detail level (Key, Standard, Everything) with source marks shown.
     for level in PropertiesLevel.allCases {
         let leveled = Offscreen(PropertiesBody(model: model, level: level, search: "", show: .all, showSources: true, sidebarShown: true)
             .environment(\.paneStore, MemorySettings()), size: CGSize(width: 1440, height: 900))
@@ -112,15 +145,18 @@ final class Probe { var measure = PropertiesMeasure() }
         leveled.close()
     }
     // A search with nothing found and a model with nothing in it still lay out.
+    // No assertion on purpose: this only proves a search with no matches lays out without crashing.
     let none = Offscreen(PropertiesBody(model: model, level: .standard, search: "zzzz", show: .all, showSources: false, sidebarShown: true)
         .environment(\.paneStore, MemorySettings()), size: CGSize(width: 1440, height: 900))
     none.close()
     let empty = try PropertiesModel.decode(Data("{}".utf8))
+    // Likewise an empty model must lay out without crashing (smallest window, Everything level).
     let bare = Offscreen(PropertiesBody(model: empty, level: .everything, search: "", show: .all, showSources: false, sidebarShown: true)
         .environment(\.paneStore, MemorySettings()), size: CGSize(width: 900, height: 560))
     bare.close()
 }
 
+// Top-level code is not formally on the main actor, so assert it, run the check, count a thrown error as a failure and report the result.
 MainActor.assumeIsolated {
     do { try run() } catch { failures += 1; print("FAIL: \(error)") }
     print(failures == 0 ? "PASSED" : "FAILED")

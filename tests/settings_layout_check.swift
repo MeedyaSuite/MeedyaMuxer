@@ -4,9 +4,15 @@
 // Built by tests/test_settings_layout.py with src/SettingsLayout.swift. Nothing is ordered front. Optional first
 // argument: a folder to save a picture of each section's page there.
 
+// Why Swift: the Settings window (a sidebar of sections and a page for each) is SwiftUI code in src/SettingsLayout.swift
+// (D-180). Its size rules (opening size, smallest size, scrolling of tall pages, no content wider than the page) can only
+// be measured by laying it out. This program hosts the real shell in unshown windows with made-up pages that hold the
+// hardest content the real pages have. test_settings_layout.py compiles and runs it and reads "FAIL:" and "MEASURED" lines.
+// A failure means a Settings page would grow the window, be cut off, or the window could not be resized sensibly.
 import AppKit
 import SwiftUI
 
+// Unbuffered output so lines printed before a crash reach the Python test.
 setvbuf(stdout, nil, _IONBF, 0)
 
 @MainActor var failures = 0
@@ -14,6 +20,7 @@ setvbuf(stdout, nil, _IONBF, 0)
     if !ok { failures += 1; print("FAIL: \(what)") }
 }
 
+// Runs the main run loop in 50 ms slices so SwiftUI layout and window resize callbacks can complete.
 @MainActor func spin(_ seconds: Double) {
     let end = Date().addingTimeInterval(seconds)
     while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
@@ -21,9 +28,11 @@ setvbuf(stdout, nil, _IONBF, 0)
 
 /// A page with the hardest things the real pages hold: long toggle and picker labels, a very long note with its detail,
 /// a text field and a stepper. `rows` makes some sections far taller than the window, so they must scroll.
+// Stand-in page: long labels and notes, a text field and a stepper repeated "rows" times, so tall pages must scroll inside a window of fixed size.
 struct SamplePage: View {
     let section: SettingsSection
     let rows: Int
+    // @State properties give the controls somewhere to keep their values; their contents do not matter to the test.
     @State private var on = true
     @State private var choice = "automatic"
     @State private var text = "{name}_trimmed"
@@ -39,6 +48,7 @@ struct SamplePage: View {
                 }
                 TextField("A remux in the same format", text: $text)
                 Stepper(value: $number, in: 100...5000, step: 100) { Text("Largest cover picture: \(number) pixels") }
+                // A note with a very long visible line and a very long hidden detail (behind the information button): both must wrap, never widen the page.
                 SettingNote(summary: String(repeating: "A very long line that must wrap inside the page and never be cut off. ", count: 4),
                             detail: String(repeating: "The rest of the explanation is kept behind the information button. ", count: 30))
             }
@@ -51,11 +61,15 @@ struct SamplePage: View {
     let window: NSWindow
     let host: NSHostingView<AnyView>
 
+    // Builds a titled window (resizable comes from the shell itself, which is part of what is tested) and hosts the real SettingsShell with the sample page.
     init(section: SettingsSection, rows: Int, size: CGSize) {
         window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled],
                           backing: .buffered, defer: true)
+        // Stops AppKit freeing the window on close, which would crash under ARC.
         window.isReleasedWhenClosed = false
+        // The shell is given a scale of 2 (Retina) and the normal window background.
         host = NSHostingView(rootView: AnyView(
+            // The footer is an information-button stand-in image.
             SettingsShell(page: { _ in SamplePage(section: section, rows: rows) }, footer: { Image(systemName: "questionmark.circle") })
                 .environment(\.displayScale, 2)
                 .background(Color(nsColor: .windowBackgroundColor))))
@@ -69,6 +83,7 @@ struct SamplePage: View {
         for _ in 0..<6 { host.layoutSubtreeIfNeeded(); spin(0.05) }
     }
 
+    // Writes a PNG of the window for a person to look at; failures are ignored because the picture is optional.
     func save(_ path: String) {
         guard let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: picture)
@@ -78,26 +93,33 @@ struct SamplePage: View {
     func close() { window.contentView = nil; window.close(); spin(0.1) }
 }
 
+// Formats a size as "WIDTHxHEIGHT"; absurdly large (unbounded) sizes print as "unbounded".
 @MainActor func words(_ size: CGSize) -> String {
     guard size.width < 100_000, size.height < 100_000 else { return "unbounded" }
     return "\(Int(size.width))x\(Int(size.height))"
 }
 
+// Checks the settings shell for every section and for short and tall pages.
 @MainActor func run() {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.prohibited)
+    // Optional argument 1: folder for screenshots.
     let pictures = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : nil
+    // The size the window should open at (from SettingsLayout).
     let opening = CGSize(width: SettingsLayout.width, height: SettingsLayout.height)
+    // Pins the number of sections; adding or removing one means updating this test on purpose.
     expect(SettingsSection.allCases.count == 11, "every section is in the sidebar: \(SettingsSection.allCases.count)")
     expect(Set(SettingsSection.allCases.map(\.title)).count == SettingsSection.allCases.count, "titles are different")
     expect(SettingsLayout.minimumWidth <= SettingsLayout.width && SettingsLayout.minimumHeight <= SettingsLayout.height,
            "the smallest size is not above the opening size")
 
+    // Collects the window size asked for by each section, to prove they are all the same.
     var shellSizes = Set<String>()
     for section in SettingsSection.allCases {
         // A short page and a page far taller than the window: the window is the same size for both.
         for rows in [1, 14] {
             let page = Offscreen(section: section, rows: rows, size: opening)
+            // The size the shell asks for (fittingSize); must equal the opening size whether the page is short or very tall.
             let ideal = page.host.fittingSize
             shellSizes.insert(words(ideal))
             print("MEASURED \(section.title) rows \(rows) window \(words(page.window.contentLayoutRect.size)) ideal \(words(ideal))")
@@ -108,6 +130,7 @@ struct SamplePage: View {
                    && page.window.contentMinSize.height >= SettingsLayout.minimumHeight,
                    "\(section.title): the smallest size is \(words(page.window.contentMinSize))")
             let screen = SheetSizing.largest(on: SheetSizing.screenSize())
+            // The largest size is bounded by the screen, not unlimited.
             expect(page.window.contentMaxSize.width <= screen.width && page.window.contentMaxSize.height <= screen.height,
                    "\(section.title): the largest size is not bounded: \(words(page.window.contentMaxSize))")
             if let pictures, rows == 1 || section == .general {
@@ -116,13 +139,16 @@ struct SamplePage: View {
             page.close()
         }
         // Content never needs more width than the page has, at the opening size and at the smallest.
+        // Two widths: the page's opening width and its smallest (smallest window width less the sidebar and one point).
         for width in [SettingsLayout.pageWidth, SettingsLayout.minimumWidth - SettingsLayout.sidebarWidth - 1] {
             let controller = NSHostingController(rootView: SamplePage(section: section, rows: 3))
+            // The width the content needs when offered unlimited height.
             let needed = controller.sizeThatFits(in: CGSize(width: width, height: 100_000))
             print("MEASURED \(section.title) page width \(Int(width)) needs \(Int(needed.width))")
             expect(needed.width <= width + 0.5, "\(section.title): content needs \(Int(needed.width)) points, the page has \(Int(width))")
         }
     }
+    // All sections and page heights gave one identical shell size.
     expect(shellSizes.count == 1, "the window size differs between sections: \(shellSizes)")
     print(failures == 0 ? "PASSED" : "FAILED")
     exit(failures == 0 ? 0 : 1)

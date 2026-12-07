@@ -2,6 +2,11 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # Test framework: https://docs.python.org/3/library/unittest.html
 
+# How it fits: the app's queue shows, before a job runs, whether an AAC copy of each audio track will
+# be made (the "AAC plan": which tracks get a copy without changes, which only if rate, precision or speakers change,
+# and notes). The worker builds that plan in src/remux_helper.py (queue_inspection and queue_aac_plan). These tests run it
+# on real generated files, because the plan depends on what ffprobe reports, and a failure means the queue would
+# promise the wrong AAC copy or hide a moving-video capability.
 """Generated clips with ffmpeg: AAC already present, a track that needs no change, a track that needs a change of rate,
 no encoder found, and an audio file with cover art (not a moving video)."""
 from pathlib import Path  # Builds file paths.
@@ -34,6 +39,8 @@ def encoder_found():
     return True
 
 
+# Protects: the shape of the aacPlan answer (lists of track numbers plus notes), its "unknown" value (None) when no
+# encoder can be found, and the motion-video capability that must not count cover art. Each test makes no sound; clips are one second long.
 # The AAC plan on real generated files.
 @unittest.skipUnless(FFMPEG, 'ffmpeg is needed')
 class AacPlanTests(unittest.TestCase):
@@ -90,6 +97,7 @@ class AacPlanTests(unittest.TestCase):
         # The worker's own call.
         return worker.queue_inspection(worker.probe(path), str(path))
 
+    # Scenario: Dolby Digital stereo only. A failure means a plain copy would be planned wrongly, or counted as a change.
     # A track that needs an AAC copy and no change: both lists name it, nothing is "changing".
     @unittest.skipUnless(encoder_found(), 'an AAC encoder is needed')
     def test_copy_needed_without_change(self):
@@ -101,6 +109,7 @@ class AacPlanTests(unittest.TestCase):
         # No change of rate, precision or speakers.
         self.assertEqual(plan['changing'], [])
 
+    # Scenario: AAC and AC-3 in the same language. A failure means the app would plan a duplicate AAC copy.
     # An AAC track already matches: nothing is planned and the note says why.
     @unittest.skipUnless(encoder_found(), 'an AAC encoder is needed')
     def test_aac_already_present(self):
@@ -111,6 +120,7 @@ class AacPlanTests(unittest.TestCase):
         # The run's own skip line is carried over.
         self.assertTrue(any('Existing AAC track' in note for note in plan['notes']), plan['notes'])
 
+    # Scenario: 24-bit 96 kHz FLAC. A failure means a change of rate or precision would be hidden from the user.
     # A source that needs a change: only the "changes allowed" list has it.
     @unittest.skipUnless(encoder_found(), 'an AAC encoder is needed')
     def test_copy_needs_a_change(self):
@@ -121,6 +131,7 @@ class AacPlanTests(unittest.TestCase):
         self.assertEqual(plan['withChanges'], [0])
         self.assertEqual(plan['changing'], [0])
 
+    # Scenario: AAC only. The patched lookup raises if called, so a failure means the plan needlessly asks for an encoder (slow, and wrong when none exists).
     # Only AAC audio: the plan is empty and no encoder lookup happens.
     def test_aac_only_needs_no_encoder(self):
         # Make the lookup fail loudly if it is called.
@@ -130,6 +141,7 @@ class AacPlanTests(unittest.TestCase):
         # An honest empty plan, not "unknown".
         self.assertEqual(plan, {'withoutChanges': [], 'withChanges': [], 'changing': [], 'notes': []})
 
+    # Scenario: the encoder lookup fails. A failure means the app would show a false plan instead of "unknown".
     # No usable encoder: the plan is unknown (None), so the app keeps the option available.
     def test_no_encoder_means_unknown(self):
         # Pretend no encoder was found.
@@ -139,6 +151,7 @@ class AacPlanTests(unittest.TestCase):
         # Unknown.
         self.assertIsNone(info['aacPlan'])
 
+    # Scenario: calls queue_aac_plan directly. A failure means the inspection and the run no longer share one plan function.
     # The same function the run uses, called directly with the encoder's layouts.
     @unittest.skipUnless(encoder_found(), 'an AAC encoder is needed')
     def test_plan_function_with_given_layouts(self):
@@ -151,6 +164,7 @@ class AacPlanTests(unittest.TestCase):
         # With no layouts known the plan is unknown.
         self.assertIsNone(worker.queue_aac_plan(movie, {}, None))
 
+    # Scenario: audio with a cover, a real video and audio only. A failure means cover art would be treated as video (the older "video" flag still does count it, on purpose).
     # A cover picture is not a moving video; a real video is.
     def test_motion_video_capability(self):
         # Audio with cover art: has "video" (the cover) but not "motion-video".

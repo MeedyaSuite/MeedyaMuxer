@@ -3,6 +3,8 @@
 
 // Built with src/QueueProgress.swift by tests/test_queue_progress.py; prints FAIL lines and exits non-zero on any failure.
 
+// Protects the overall progress bar of the job queue: how finished, running and waiting jobs are weighted, how a bad
+// running fraction is cleaned, and the "3 of 7" and state wording. A failure means the queue bar or its label would be wrong.
 import Foundation // exit()
 
 /// The check program: one @main entry that runs every case.
@@ -20,6 +22,7 @@ struct QueueProgressCheck {
     static func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-9 }
 
     static func main() {
+        // Short name for the maths type under test.
         typealias M = QueueProgressMath
         expect(M.fraction(finished: [], running: nil, runningFraction: 0, waiting: []) == 0, "no jobs gives 0")
         // Equal weights: no sizes known (zeros), 1 finished + running at half + 2 waiting = 1.5 / 4.
@@ -36,8 +39,10 @@ struct QueueProgressCheck {
         expect(near(M.fraction(finished: [5, 5], running: nil, runningFraction: 0, waiting: []), 1), "all finished is 1")
         // Waiting only: nothing done yet.
         expect(near(M.fraction(finished: [], running: nil, runningFraction: 0.9, waiting: [5, 5]), 0), "waiting only is 0")
+        // position gives the "N of M" label: finished + running + waiting jobs in total.
         expect(M.position(finished: 0, waiting: 0) == "1 of 1", "single job")
         expect(M.position(finished: 2, waiting: 4) == "3 of 7", "third of seven")
+        // The state names shown to the user, in display order.
         expect(QueueJobState.allCases.map(\.label) == ["Waiting", "Running", "Done", "Failed", "Stopped"], "state words")
         print(failures == 0 ? "OK" : "\(failures) failure(s)")
         exit(failures == 0 ? 0 : 1)
