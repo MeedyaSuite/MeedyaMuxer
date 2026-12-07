@@ -5587,6 +5587,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             # A raw video stream has no times. MKVToolNix reads its frame rate from the stream.
             # Find mkvmerge. https://mkvtoolnix.download/doc/mkvmerge.html
             merge = mkv_tool_path('mkvmerge')
+            # Without mkvmerge the raw stream cannot be timed, so stop and tell the user how to set the tools up.
             if not merge:
                 # Say how to set it up.
                 raise RuntimeError('MKVToolNix is needed to time a raw video stream. Use Set Up Tools first.')
@@ -5669,6 +5670,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             run(*command)
         # Carry the edit lists across.
         if carry:
+            # When edit lists are to be carried, tell the user, since the copy can take a while on a long file.
             report('Copying the source\'s edit lists…')
             # Map written track numbers to source track numbers.
             copied = {new: old['index'] for new, old in enumerate(tracks)}
@@ -5684,7 +5686,11 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             shape_sets = keep_picture_shapes(source, partial, extension, tracks, before, picture_shape, report, stage)
         # MOV needs the described-audio flag set on matching tracks.
         if extension == '.mov':
+            # Mark the described-audio tracks in the MOV with the QuickTime track characteristic, since FFmpeg does
+            # not write the flag for MOV.
             mark_described_audio(partial, tracks)
+        # Matroska output: carry the source's chapters, tags and attachments across with the track plan built below,
+        # and check them.
         if matroska:
             # Position of each source track among the tracks that are not attached files.
             positions = {stream['index']: position for position, stream in enumerate(
@@ -5703,11 +5709,14 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         if update_progress:
             # 60 percent: the copy is made, the proof begins.
             update_progress(0.6)
+        # Tell the user the proof has begun, now the progress bar has reached 60 per cent.
         report('Verifying every track…')
         # Probe the written file.
         written = probe(partial)
         # The walrus finds guide details that the output could not hold.
         if missing := [key for key in guide if key not in {name.lower() for name in written['format'].get('tags', {})}]:
+            # Say which broadcast guide details the output format had no place for, so the user knows they were not
+            # kept.
             report('The broadcast guide gave ' + ', '.join(missing) + ', which this format could not hold.')
         # The tracks that were copied, in the order of the written file.
         kept = plain_copy.plan(working, extension)[0]
@@ -5779,6 +5788,7 @@ def export_audio(source, destination, report, update_progress=None, lookup=False
     source, destination = Path(source).resolve(), Path(destination)
     # The output kind from its extension.
     extension = destination.suffix.lower()
+    # Never overwrite: a file or link that already exists at the destination is refused below.
     if os.path.lexists(destination):
         # Refuse and ask for a new name.
         raise RuntimeError('That output already exists. Choose a new name.')
@@ -5811,12 +5821,16 @@ def export_audio(source, destination, report, update_progress=None, lookup=False
     with job_control.staging('.meedya-audio-', destination.parent) as stage:
         # Working file inside it.
         partial = Path(stage, f'audio{extension}')
+        # Tell the user the audio is being copied without re-encoding.
         report('Copying audio without re-encoding…')
         # Whether any kept audio is Apple spatial audio.
         spatial = audio_export.has_apac(before)
         # Cover picture plan, if any.
         cover = None
+        # Apple spatial audio (APAC) is copied with a macOS tool; every other source goes through FFmpeg in the branch
+        # after this one.
         if spatial:
+            # Tell the user that the macOS copy tool is used for this spatial audio.
             report('Copying Apple spatial audio with macOS…')
             # Copy the audio with the macOS tool.
             run(apple_audio_copy(), 'copy', str(source), str(partial), 'audio')
@@ -5845,10 +5859,13 @@ def export_audio(source, destination, report, update_progress=None, lookup=False
             mark_described_audio(partial, kept)
             # When the source's details are not applied by the recording tool, copy them back in.
             if not recording_details.applies(source):
+                # Put back the tags and original mark that the copy tool left out, since this source's recording tool
+                # does not apply them itself.
                 write_back_m4a_details(source, partial, kept, report)
             # FFmpeg leaves out the hidden picture track of chapter pictures; M4A holds it, so it is put back (D-125).
             # Only for sources that carry chapter pictures.
             if source_type in CHAPTER_PICTURE_SOURCES:
+                # Copy the chapter pictures across into the new file; only sources that have them reach this line.
                 carry_chapter_pictures(source, partial, report)
         # The written audio tracks.
         written_roles = plain_copy.media_tracks(probe(partial))
@@ -5862,7 +5879,9 @@ def export_audio(source, destination, report, update_progress=None, lookup=False
         optimise_layout(partial, report)
         # Only report progress when asked.
         if update_progress:
+            # Move the progress bar to 70 per cent now the copy is made and verification begins.
             update_progress(0.7)
+        # Tell the user the copied audio is being checked.
         report('Verifying the copied audio…')
         # Probe the written file.
         written = probe(partial)
@@ -5871,22 +5890,28 @@ def export_audio(source, destination, report, update_progress=None, lookup=False
                             track_digests(partial, audio_export.audio_tracks(written)), source_type)
         # Tags that did not carry across.
         if lost := audio_export.lost_tags(before, written, extension, source_type):
+            # List the tags the new file does not hold, so the user can see what the format cannot keep.
             report(f'These tags are not in the new file: {", ".join(lost)}.')
+        # The ordinary track inventory check below does not suit a spatial copy, which gets its own check afterwards.
         if not spatial:
             # What else the new sound no longer holds, such as its start delay (E.1 step 1, P25, #70).
             # Ask the user to agree to anything lost.
             agree_to_losses(inventory_check(source, partial, list(zip(kept, audio_export.audio_tracks(written))),
                                             before, written), report, INVENTORY_ADVICE, inventory=True)
+        # A spatial copy is judged by its own losses: lost holds what the macOS copy could not carry over.
         if spatial:
             # Lost languages and chapters.
             lost = apple_copy_losses(source, before, partial, written)
             # Ask the user to agree.
             agree_to_losses(lost, report, 'Choose MOV or MP4 to keep a complete copy.')
+            # Nothing was lost, so say that the languages and chapters were checked and match.
             if not lost:
                 # Say that languages and chapters were checked.
                 report('Track languages and chapters were checked in the new file.')
         # Look the music up and tag the staged copy (never fails the export, D-218).
         if lookup:
+            # Look the music up and tag the staged copy; a failure here is reported but never fails the export
+            # (D-218).
             tag_audio_output(partial, source, destination, extension, report, written)
         # Block stop requests while the file moves.
         with job_control.unstoppable():
@@ -5908,13 +5933,18 @@ def tag_audio_output(partial, source, destination, extension, report, written):
     try:
         # Music lookup is off, or the person unticked MusicBrainz.
         if not music_ticked():
+            # The music lookup is off, or MusicBrainz was unticked, so the file is left as saved.
             return
         # OGG keeps its comment header inside Ogg pages that need new checksums: not written yet (tracker issue).
         if extension in ('.ogg', '.oga', '.opus'):
+            # Tell the user why OGG files get no tags: the comment header sits inside Ogg pages that would need new
+            # checksums.
             report('MusicBrainz tags are not written to OGG files yet; the file was saved with the tags it had.')
+            # End here: the file is saved with the tags it already had.
             return
         # Only these outputs have a tag writer.
         if extension not in ('.m4a', '.mp3', '.flac', '.mka'):
+            # This format has no tag writer, so end here and leave the file as saved.
             return
         # The MKA writer needs MKVToolNix.
         matroska = matroska_package_tools() if extension == '.mka' else None
@@ -5924,48 +5954,80 @@ def tag_audio_output(partial, source, destination, extension, report, written):
         snapshot = json.dumps(record, sort_keys=True, default=str)
         # The lookup: sure matches are applied, the rest asked, held or skipped (D-214 to D-216).
         extras = {}
+        # Run the automatic lookup: sure matches are applied to record; extras collects notes and a cover picture.
         status = lookup_automatic(record, source, None, destination, extras, found=written)
+        # Go through the notes the lookup produced (what it matched or could not decide).
         for line in extras.get('notes', []):
+            # Show the note to the user.
             report(line)
+        # Compare the record with the copy taken before the lookup: if nothing was applied or nothing changed, there
+        # is nothing to write.
         if status != 'applied' or json.dumps(record, sort_keys=True, default=str) == snapshot:
+            # Tell the user no tags were added.
             report('MusicBrainz: no tags were added to this file.')
+            # Nothing to write, so end here.
             return
         # Stop with a clear message if the drive cannot hold a tagged copy.
         require_room(partial.parent, file_bytes(partial), 'writing the music tags')
+        # The tagged copy is written next to the staged file under a new name and only replaces it once it has been
+        # checked.
         tagged = partial.with_name('tagged' + extension)
+        # The cover picture the lookup found, or None.
         cover = extras.get('cover')
+        # The tag names to write, worked out from the record.
         names = library.music_names_to_write(record)
         try:
             # Each format's writer works on a copy; the staged file stays as it was until the copy is checked.
             if extension == '.mp3':
+                # MP3 tags are an ID3 header, written by chapter_sound with the cover picture when there is one; every
+                # format writes to the copy, not the staged file.
                 chapter_sound.write_music_mp3(partial, tagged, names, cover)
+            # FLAC tags are Vorbis comments, written by chapter_sound.
             elif extension == '.flac':
+                # Write the FLAC tags and show each note the writer returns (for example a cover that could not be
+                # added).
                 for line in chapter_sound.write_music_flac(partial, tagged, names, cover)['notes']:
+                    # Show the writer's note to the user.
                     report(line)
             else:
+                # Any other format (M4A or Matroska) starts as a plain copy that the writer below changes; copy2 keeps
+                # the file's dates.
                 shutil.copy2(partial, tagged)
+                # M4A tags are iTunes-style atoms.
                 if extension == '.m4a':
+                    # library.write_mp4 writes the record, and the cover if there is one, into the M4A copy.
                     library.write_mp4(tagged, record, None, cover)
                 else:
+                    # Matroska audio (MKA) is tagged through a scratch folder for the temporary files; the folder is
+                    # removed when the with-block ends.
                     with job_control.staging('.meedya-music-', partial.parent) as scratch:
+                        # Write the record into the Matroska copy.
                         library.write_matroska(tagged, record, Path(scratch), matroska)
+                    # A cover was found, but Matroska has no cover slot here.
                     if cover:
+                        # Tell the user the cover was not written, rather than dropping it silently.
                         report('MKV and MKA files do not hold a cover picture here, so the cover was not written.')
             # Every sound packet must be as it was.
             after = probe(tagged)
+            # Compare the sound of the staged and tagged files packet by packet; they must be identical.
             if (track_digests(partial, audio_export.audio_tracks(written))
                     != track_digests(tagged, audio_export.audio_tracks(after))):
+                # The tagged copy's sound differs from the staged one, so refuse to use it; the except below turns
+                # this into a message.
                 raise ValueError('the sound in the tagged copy differs from the original')
             # The checked copy replaces the staged file.
             os.replace(tagged, partial)
         finally:
             # A copy left behind by a failure is removed.
             Path(tagged).unlink(missing_ok=True)
+        # Tell the user the tags are in and the sound was checked unchanged.
         report('Wrote the MusicBrainz tags into the file. The sound is unchanged.')
     # Tagging must never fail the export.
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, LookupError, struct.error, subprocess.CalledProcessError,
             ElementTree.ParseError) as error:
+        # Record the failure with its stack trace in the log for the maintainer.
         LOG.warning('Music tagging failed', exc_info=True)
+        # Tell the user why the tags could not be written; the file is still saved without them.
         report(f'MusicBrainz tags could not be written ({type(error).__name__}: {error}). The file was saved without them.')
 
 
@@ -6019,6 +6081,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           edited_chapters=None, replace_stereo_hints=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
+        # Make the source a Path so the checks below can use its methods.
         source = Path(source)
         # Refuse a link, a source that cannot be replaced, or one that changed since it was opened (file_revision).
         if source.is_symlink() or not can_replace_source(source) or file_revision(source) != replace_revision:
@@ -6034,6 +6097,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     source, destination = Path(source).resolve(), Path(destination)
     # Source must be a file of a supported kind.
     if not source.is_file() or source.suffix.lower() not in VIDEO_INPUTS:
+        # Stop with plain words: only MKV, MP4, M4V and MOV sources are accepted.
         raise RuntimeError('Choose an MKV, MP4, M4V or MOV source file.')
     # The output kind from the extension.
     extension = destination.suffix.lower()
@@ -6057,6 +6121,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     hiding = [track for track in pictures or () if mp4_edits.hides(track)]
     # Tracks with uneven edit lists.
     uneven = uneven_edits(source)
+    # Only MKV output needs the checks of the sound and subtitles it writes.
     if extension == '.mkv':
         # Sound and subtitles that this export writes. Data tracks are not written to MKV.
         # Map stream index to kind.
@@ -6071,12 +6136,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                    and any(track['track'] == stream['index'] and track['kind'] == 'sound' for track in written_uneven)]
             # Whether a gap exists in the PCM sound.
             gapped = False
+            # Check every PCM sound track that has uneven edit lists for a gap.
             for stream in pcm:
                 # Verification may find gaps.
                 try:
                     # Raises ValueError if the sound is not contiguous.
                     verify_contiguous_audio(source, stream)
+                # A ValueError means verify_contiguous_audio found a gap in this sound track.
                 except ValueError:
+                    # The sound is not continuous, so remember that this source has a gap.
                     gapped = True
             # Refuse with the reason.
             refuse_matroska_for_hidden(source.name, hiding + written_uneven, extension, gapped)
@@ -6116,6 +6184,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             plain_chapters = plain_chapter_list(tree, Fraction(before['format'].get('duration') or 0))
             # Use it as the chapter list.
             before['chapters'] = plain_chapters
+            # Tell the user which chapter lists were left out when only the main one is kept.
             report('Keeping the main chapter list only. Left out: ' + ', '.join(lines) + '.')
     # Replacement needs the same container.
     if replace_revision is not None and not same_container(before, extension):
@@ -6146,8 +6215,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     aac_actions = aac_actions or {}
     # Replace None with an empty dict.
     approved_audio_changes = approved_audio_changes or {}
+    # ALAC tracks to write: an empty set when none were asked for, so later membership tests need no None check.
     alac_tracks = set(alac_tracks or ())
+    # FLAC tracks to write: an empty set when none were asked for.
     flac_tracks = set(flac_tracks or ())
+    # Tracks to make a stereo matrix companion for: an empty set when none were asked for.
     matrix_tracks = set(matrix_tracks or ())
     # Write the job's choices to the log (LOG is the module's logger).
     LOG.info('Remux source: %s. Destination: %s. AAC choices: %s. ALAC tracks: %s.',
@@ -6165,24 +6237,31 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     restore_stereo = extension in QUICKTIME_EXTENSIONS and any(any(entries) or refs for entries, refs in native_stereo.values())
     # MKV stereo modes by track.
     mkv_modes = {}
+    # Stereo-3D modes are only mapped for MKV output.
     if extension == '.mkv':
         # Each track's signal.
         for track_id, signal in native_stereo.items():
             # Skip tracks with no stereo metadata.
             if not (any(signal[0]) or signal[1]):
+                # This track states no stereo-3D signal, so it needs no mode; go on to the next track.
                 continue
             # The MKV equivalent.
             mode = stereo_video.plain_mp4_stereo_mode(signal)
+            # No MKV equivalent exists for this signal, so the file cannot be written without losing it.
             if not mode:
                 # Refuse with a plain-English message.
                 raise RuntimeError('This MP4 has native stereoscopic metadata that cannot be mapped losslessly to MKV.')
+            # Remember the MKV stereo mode for this track number; used when the output tracks are written.
             mkv_modes[track_id] = mode
     # Tracks that need the QuickTime chapter index rebuilt.
     chapter_indices = chapter_index_streams(source, before)
+    # Streams needing the index to be rebuilt exist.
     if chapter_indices:
+        # Tell the user the QuickTime chapter index is being rebuilt, with the chapter count.
         report(f'Rebuilding the QuickTime chapter index from {len(before["chapters"])} chapters.')
     # MP4 and MOV output.
     if extension in QUICKTIME_EXTENSIONS:
+        # Look at each source track for the QuickTime checks that follow.
         for stream in before['streams']:
             # PCM with 6 or 8 channels and no named layout.
             if (str(stream.get('codec_name', '')).startswith('pcm_') and (stream.get('channels') or 0) in (6, 8)
@@ -6208,6 +6287,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     preserved_captions = [stream for stream in before['streams']
                           if not exclude_subtitles and extension in QUICKTIME_EXTENSIONS and any(same_container(before, ext) for ext in QUICKTIME_EXTENSIONS)
                           and stream.get('codec_tag_string') in {'c608', 'c708'}]
+    # The stream indexes of the CEA caption tracks (c608 and c708) that are copied as they are.
     caption_indices = {stream['index'] for stream in preserved_captions}
     # Bitmap subtitle tracks (PGS and the like) that will be saved beside the file.
     pgs_tracks = [stream for stream in before['streams'] if
@@ -6220,6 +6300,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     if pgs_tracks and os.path.lexists(destination.with_name(destination.name + '.subtitles')):
         # Say why, in plain English, and what to do instead.
         raise RuntimeError('The subtitle sidecar folder already exists. Choose a new destination.')
+    # The stream indexes of the bitmap subtitle tracks (PGS) that will be saved beside the file.
     pgs_indices = {stream['index'] for stream in pgs_tracks}
     # Reviewed subtitles default to an empty dict.
     reviewed_subtitles = reviewed_subtitles or {}
@@ -6267,6 +6348,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     for slot, donor in alac_replacements.items():
         # Refuse unknown pairs, or a track that is also being converted to AAC or FLAC.
         if (slot, donor) not in valid_replacements or slot in aac_actions or slot in flac_tracks:
+            # The replacement does not match the old track, so refuse; mixing parameters would change how the sound
+            # plays.
             raise ValueError('The ALAC replacement source and slot do not have matching audio properties.')
         # The old track and the lossless donor stream.
         old, lossless = source_streams[slot], source_streams[donor]
@@ -6276,6 +6359,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         tolerance = max(Fraction(old['time_base']), Fraction(lossless['time_base']))
         # Both tracks must be gapless and end at the same time within that tolerance.
         if abs(verify_contiguous_audio(source, old) - verify_contiguous_audio(source, lossless)) > tolerance:
+            # The two tracks end at different times, so the replacement would drift against the picture; refuse.
             raise ValueError('The ALAC replacement and the old track have different end times.')
     # A track order must list every track exactly once.
     if track_order is not None and (len(track_order) != len(source_streams) or set(track_order) != source_streams.keys()):
@@ -6292,6 +6376,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                    | matrix_tracks | set(alac_replacements) | set(alac_replacements.values()))
     # Look for Auro-3D (a 3D sound format) in those tracks and report it.
     detect_auro(source.name, source, before, [source_streams[index] for index in sorted(copied_from)], report)
+    # Check each track that is to be replaced by an ALAC copy.
     for slot in alac_replacements:
         # A track that is Auro-protected cannot be replaced.
         if auro_protection(source_streams[slot]):
@@ -6321,6 +6406,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         stream_index = stream['index']
         # Skip chapter tracks, bitmap subtitles, captions, excluded tracks and covers; they are handled separately.
         if stream_index in chapter_indices | pgs_indices | caption_indices | excluded | cover_indices:
+            # Those tracks are handled by their own steps, so they are not given an ordinary map entry here.
             continue
         # The AAC action for this track: None, 'add' or 'replace'.
         action = aac_actions.get(stream_index)
@@ -6344,6 +6430,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 raise ValueError(reason or 'ALAC replacement requires exact sample parameters.')
             # The replacement must not lower the existing bit depth.
             if target['depth'] < int(stream.get('bits_per_raw_sample') or 0):
+                # Refuse: replacing the track with fewer bits per sample would lose detail.
                 raise ValueError('The replacement would reduce the existing ALAC bit depth.')
             # Auro-3D tracks need a check before they may be copied into ALAC.
             if holds_auro(donor) and (blocker := auro_copy_blocker(donor, 'alac', target)):
@@ -6358,6 +6445,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # AAC actions are only add/replace, and only for audio that is not already AAC.
         if action not in (None, 'add', 'replace') or (action and
                 (stream['codec_type'] != 'audio' or stream.get('codec_name') == 'aac')):
+            # The action must be add or replace, and only for an audio track that is not already AAC; refuse anything
+            # else.
             raise ValueError('Invalid AAC action.')
         # Replacement is allowed only for plain stereo that is verified to carry no playback metadata. With the
         # 'Replace stereo Dolby Digital with AAC automatically' setting (#434, D-276) a stereo AC-3 or E-AC-3 track whose only
@@ -6387,6 +6476,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         for codec, selected in (('aac', action), ('flac', add_flac), ('alac', add_alac)):
             # Skip those not wanted.
             if not selected:
+                # The track was not chosen for conversion, so go on to the next.
                 continue
             # The encoding parameters, or a reason it cannot be done.
             target, reason = companion_parameters(stream, codec, layouts[codec], speaker_fallback)
@@ -6400,9 +6490,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 raise ValueError(blocker)
             # A change in parameters needs the user's earlier approval.
             if target['changes'] and approved_audio_changes.get((stream_index, codec)) != target:
+                # Refuse: the user has not yet confirmed these changed parameters, so the conversion is not run.
                 raise ValueError(f'Track {stream_index + 1}: Confirm the {codec.upper()} parameter changes first.')
             # A replacement may not change the audio parameters.
             if action == 'replace' and target['changes']:
+                # Refuse: a conversion that changes the audio parameters must keep the original track beside it.
                 raise ValueError('A conversion with changed audio parameters must keep the original track.')
             # Remember the target for this plan position.
             targets[len(planned)] = target
@@ -6412,14 +6504,18 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if stream_index in matrix_tracks:
             # Auro-3D needs a check before a matrix copy.
             if holds_auro(stream) and (blocker := auro_copy_blocker(stream, 'ac3', {})):
+                # Refuse with the reason Auro-3D gives, because a matrix copy would damage the protected sound.
                 raise ValueError(blocker)
             # Needs a supported multichannel source and no AAC conversion of the same track.
             if action or not matrix_source(stream, iamf_tracks):
+                # Refuse: a matrix companion needs a supported multichannel source and no other AAC conversion on the
+                # same track.
                 raise ValueError('Matrix companions need a supported multichannel source without another AAC conversion.')
             # The source's sample rate.
             rate = int(stream['sample_rate'])
             # The AAC encoder must be able to use the same rate.
             if aac_rate(rate, 'stereo', 's16') != rate:
+                # Refuse: the AAC encoder cannot encode this stereo mix at the source's own sample rate.
                 raise ValueError('The selected AAC encoder cannot encode this stereo matrix at the source sample rate.')
             # Both an AC-3 and an AAC matrix companion are made.
             for codec, sample_format in (('ac3', 'fltp'), ('aac', 's16')):
@@ -6435,6 +6531,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     subtitle_order = sort_tracks and track_order is None
     # Language of the original sound, used to order subtitles.
     original_language = original_audio_language(before, title_languages) if subtitle_order else 'und'
+    # When ordering is on, the audio and (for MKV) the subtitles are sorted so the original language comes first.
     if subtitle_order:
         # Sort the planned audio.
         planned, targets = sort_planned_audio(planned, targets)
@@ -6447,6 +6544,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                                       key=lambda item: subtitle_priority(item[0], original_language, title_languages))
             # Put them back into the plan's subtitle slots in sorted order.
             for index, item in zip(indices, sorted_subtitles):
+                # Write the sorted subtitle into its slot, so the audio items keep their positions.
                 planned[index] = item
     # Lossless copies can be large. Nothing is written when the destination cannot hold the file and them (#219).
     # Check the free space; refuses if too little.
@@ -6471,6 +6569,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             hdr_metadata.validate_ops(hdr_analysis[index], ops, hdr_analysis[index]['blocker'])
         # MKV with embedded CEA captions cannot combine with HDR conversion.
         if cea_companions and extension == '.mkv':
+            # Refuse: captions embedded in MKV cannot be combined with HDR conversion yet.
             raise ValueError('Embedded MKV CEA cannot be combined with HDR conversion yet.')
         # Staging needs about (conversions + 2) times the source size.
         needed_space = (len(hdr_conversions) + 2) * source.stat().st_size
@@ -6519,6 +6618,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         else:
             # Other tracks: say the edit lists are written so it plays as it does now.
             kept = 'Its edit lists are written into the new file, so that it plays as it does now.'
+        # Tell the user which pictures are hidden and that the edit lists are carried, so the file plays as it does
+        # now.
         report(f'{source.name} {hidden_summary(hiding)}. {kept}')
     # The options chosen, collected for the log and for the report. A dict of label to value.
     selections = {
@@ -6569,7 +6670,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Subtitle tracks in text form.
             text_sources = [stream for stream, _, _ in planned
                             if stream.get('codec_name') in {'subrip', 'ass', 'ssa'}]
+            # When there are text subtitle tracks, test their conversion first.
             if text_sources:
+                # Tell the user the subtitles are checked before the long video and audio copy, so a problem shows
+                # early.
                 report('Checking subtitle conversion before copying video and audio…')
                 # Check and convert them before copying (preflight); sidecar fallback is possible.
                 prepared_text, text_sidecars = preflight_text_tracks(
@@ -6579,12 +6683,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             if text_sidecars:
                 # A sidecar export cannot replace the source or reuse an existing sidecar folder.
                 if replace_revision is not None or os.path.lexists(destination.with_name(destination.name + '.subtitles')):
+                    # Refuse: sidecar export needs a new output file and a new sidecar folder.
                     raise RuntimeError('Subtitle sidecars require a new output and sidecar folder.')
                 # The entries that fell back to a sidecar.
                 fallback_entries = [entry for _, entry in text_sidecars
                                     if entry['source_stream_index'] not in prepared_text]
                 # Ask the user; if they decline, stop (returns None).
                 if fallback_entries and confirm_text_sidecars and not confirm_text_sidecars(fallback_entries):
+                    # The user declined the fallback sidecars, so the export stops with nothing written.
                     return None
                 # Source stream indexes of the sidecar entries.
                 sidecar_indices = {entry['source_stream_index'] for entry in fallback_entries}
@@ -6613,13 +6719,16 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # Whether the standard placement could be used instead.
                     can_drop_placement = (source_index in subtitle_positions and confirm_standard_placement
                                           and standard_placement_verifies(path, cues, Path(stage), muxer, video_size))
+                    # When standard placement can replace the bitmap, ask about it below.
                     if can_drop_placement:
+                        # Remember this track needs a placement review, so it is handled in that step.
                         placement_review_sidecars.add(source_index)
                     # Positions are dropped for this track.
                     subtitle_positions = {index: review for index, review in subtitle_positions.items()
                                           if index != source_index}
                     # If the user accepts standard placement.
                     if can_drop_placement and confirm_standard_placement(source_streams[source_index]):
+                        # Tell the user the bitmap track is embedded as text with standard placement.
                         report(f'Embedding bitmap track {source_index + 1} as text with standard placement.')
                         # Go on to the next subtitle.
                         continue
@@ -6636,6 +6745,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         report('Copying tracks and encoding selected audio companions…')
         # Whether any AAC encoding is needed.
         encode_aac = any(codec == 'aac' for _, codec, _ in planned)
+        # The FFmpeg program path; tool() raises a plain error when it is missing.
         ffmpeg = tool('ffmpeg')
         # If AAC is needed.
         if encode_aac:
@@ -6661,6 +6771,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         for index, (stream, codec, _) in enumerate(planned):
             # Only ALAC tracks encoded by Apple's own encoder.
             if codec != 'alac' or not targets[index]['apple_encoder']:
+                # Not an Apple-encoded ALAC track, so there is no staging step; go on to the next.
                 continue
             # The stream to encode from.
             encode_source = source_streams[alac_replacements.get(stream['index'], stream['index'])]
@@ -6668,6 +6779,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             if encode_source.get('start_time') is None:
                 # Refuse with the reason.
                 raise ValueError(f'Track {stream["index"] + 1} has no offset for staging Apple ALAC.')
+            # Tell the user which track is being encoded with Apple's ALAC encoder, and its bit depth.
             report(f'Encoding track {stream["index"] + 1} at {targets[index]["depth"]} bits with Apple ALAC…')
             # Encode the track into a staging file with Apple's encoder.
             encoded = stage_apple_alac(source, encode_source, targets[index], Path(stage))
@@ -6681,11 +6793,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         for stream in pgs_tracks:
             # Its reviewed SRT.
             path = reviewed_subtitles.get(stream['index'])
+            # The user supplied no reviewed SRT for this track, so it keeps its own subtitles.
             if path is None:
+                # No reviewed file for this track, so go on to the next one.
                 continue
+            # Probe the reviewed file to see what tracks it holds.
             from_file = probe(path)['streams']
             # It must hold exactly one SubRip track.
             if len(from_file) != 1 or from_file[0].get('codec_name') != 'subrip':
+                # Refuse: the reviewed file must hold exactly one SubRip track.
                 raise RuntimeError(f'{Path(path).name} must contain one SubRip subtitle track.')
             # Remember the pair.
             reviewed_inputs.append((path, stream))
@@ -6701,12 +6817,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             original = source_streams.get(source_index, {})
             # Needs MKV output and a bitmap track.
             if extension != '.mkv' or original.get('codec_name') not in BITMAP_SUBTITLE_CODECS:
+                # Refuse: a positioned ASS companion needs MKV output and a matching bitmap track.
                 raise ValueError('A positioned ASS companion requires MKV and a matching bitmap track.')
             # Probe the ASS file.
             streams = probe(path)['streams']
             # It must hold exactly one ASS track.
             if len(streams) != 1 or streams[0].get('codec_name') != 'ass':
+                # Refuse: the file must hold exactly one ASS subtitle track.
                 raise ValueError(f'{Path(path).name} must contain one ASS subtitle track.')
+            # Remember the ASS file and the bitmap track it replaces, by the source stream index.
             ass_inputs[source_index] = (Path(path), original)
         # MKV with cropped bitmap subtitles.
         if extension == '.mkv' and bitmap_crop:
@@ -6714,6 +6833,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             originals = [stream for stream in before['streams'] if stream.get('codec_name') == 'hdmv_pgs_subtitle']
             # A folder for the cropped files.
             crop_folder = Path(stage) / 'pgs-crop'
+            # Create the folder (it must not already exist), where the cropped bitmap files will be written.
             crop_folder.mkdir()
             # Extract the sidecars if any.
             manifest = extract_pgs_sidecars(source, before, originals, crop_folder) if originals else []
@@ -6721,16 +6841,19 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             video = next((stream for stream, _, _ in planned if is_motion_video(stream)), None)
             # Each extracted subtitle.
             for entry in manifest:
+                # Crop this subtitle's margins; True means a cropped file was made for it.
                 if prepare_cropped_pgs(crop_folder, entry, bitmap_crop, video, report):
                     # The cropped file's path.
                     path = crop_folder / entry['crop_adjusted']
                     # Its source stream.
                     stream = source_streams[entry['source_stream_index']]
+                    # Keep the cropped file with its source track, so it can be mapped in the right place.
                     cropped_inputs.append((path, stream))
                     # Add it as a FFmpeg input.
                     command.extend(('-i', str(path)))
         # Add the positioned ASS files as inputs, in order.
         for path, _ in ass_inputs.values():
+            # Add the ASS file as an FFmpeg input; the order matches the numbering used later.
             command.extend(('-i', str(path)))
         # Lyrics (an LRC file) to be added as a subtitle track.
         if lyrics:
@@ -6745,6 +6868,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             duration = before['format'].get('duration')
             # Without it the lyrics cannot be placed.
             if duration is None:
+                # Refuse: without a duration the lyrics cannot be placed along the timeline.
                 raise ValueError('The source has no duration for placing lyrics.')
             # The temporary SubRip file made from the LRC.
             lyric_srt = Path(stage) / 'lyrics.srt'
@@ -6771,6 +6895,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         hdr_share = 0.3 if hdr_conversions else 0
         # Tell the user the HDR step has begun.
         if hdr_conversions and report_statistics:
+            # Tell the progress display that the HDR step has begun.
             report_statistics('Preparing HDR video tracks')
         # Stage each HDR conversion.
         for position, (index, ops) in enumerate(sorted(hdr_conversions.items())):
@@ -6778,7 +6903,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Inner function that maps one HDR track's progress to the job's whole progress (position is bound as a
             # default argument).
             def hdr_update(value, position=position):
+                # Report only when the caller asked for progress.
                 if update_progress:
+                    # Scale this HDR track's progress into its share of the first part of the bar.
                     update_progress(hdr_share * (position + value) / len(hdr_conversions))
             # Convert and stage the HDR video.
             hdr_staged[index] = stage_hdr_video(source, source_streams[index], hdr_analysis[index], ops,
@@ -6791,6 +6918,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # the box is written from the source's own record afterwards. Tracks converted above carry their own.
         # Dolby Vision records by stream index.
         dovi_records = {}
+        # Only MOV needs the Dolby Vision record put back from the source.
         if extension == '.mov':
             # Each source track.
             for stream in before['streams']:
@@ -6798,6 +6926,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 for item in stream.get('side_data_list', []) if is_motion_video(stream) else ():
                     # Only unconverted tracks.
                     if item.get('side_data_type') == DOVI_SIDE_DATA and stream['index'] not in hdr_staged:
+                        # Read the Dolby Vision record from the side data and keep it by stream index.
                         dovi_records[stream['index']] = hdr_metadata.record_from_side_data(item)
         # Records of the converted tracks.
         dovi_records.update({index: staged['record'] for index, staged in hdr_staged.items()})
@@ -6828,11 +6957,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         '-map_metadata', '0', '-c', 'copy'))
         # Add the recording's tag options.
         command.extend(recording_details.tag_options(source, extension))
+        # For MKV the creation date is written through the recording details.
         if extension == '.mkv':
             # Add the creation date.
             command.extend(recording_details.date_options(user_tags(before['format']).get('creation_time')))
         # Do not carry the cover record.
         command.extend(recording_details.without_cover_record(source))
+        # For MP4 and MOV the muxer writes the brand boxes itself, so the source's brand tags are blanked below.
         if extension in QUICKTIME_EXTENSIONS:
             # The selected muxer writes ftyp. Do not duplicate the source brand in mdta.
             # Blank these three tags.
@@ -6843,6 +6974,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             dates = set(user_tags(before['format']).get('creation_time', '').split(';'))
             # If they agree, write that one.
             if len(dates) == 1 and (creation_time := next(iter(dates))):
+                # Write the one agreed creation date into the output.
                 command.extend(('-metadata', f'creation_time={creation_time}'))
         # A deep copy of the source's description, which is changed to say what the output should contain.
         expected = deepcopy(before)
@@ -6850,6 +6982,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         expected['streams'] = []
         # Audio start edits.
         audio_start_edits = {}
+        # Per-track creation dates, filled in below.
         track_dates = {}
         # MP4 and MOV from MKV.
         if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv'):
@@ -6865,8 +6998,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 expected['format'].setdefault('tags', {})['segment_title'] = segment_title
         # Chapters without a title, named by time.
         chapter_titles = timestamp_chapter_titles(before)
+        # Only when some chapters have no real title.
         if chapter_titles:
+            # Tell the user how many chapters get a time as their name.
             report(f'Naming {len(chapter_titles)} timestamp-only chapters…')
+        # Go through each chapter that needs a name.
         for index, title in chapter_titles.items():
             # The expected chapter.
             chapter = expected['chapters'][index]
@@ -6893,7 +7029,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             elif stream['index'] in text_inputs:
                 # Map its subtitle.
                 command.extend(('-map', f'{text_inputs[stream["index"]]}:s:0'))
+            # The converted HDR track takes the place of the original video in the map.
             elif stream['index'] in hdr_inputs:
+                # Map the staged HDR file's video track instead of the source's.
                 command.extend(('-map', f'{hdr_inputs[stream["index"]]}:v:0'))
             # Otherwise take it from the source.
             else:
@@ -6905,23 +7043,31 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             predicted = deepcopy(stream)
             # A converted HDR track.
             if stream['index'] in hdr_staged:
+                # The expected result shows the converted HDR side data, not the source's.
                 predicted['side_data_list'] = deepcopy(hdr_staged[stream['index']]['side_data_list'])
             # Motion video with a track id.
             if is_motion_video(stream) and stream.get('id'):
+                # Look up the stereo-3D mode worked out for this track's number, if any.
                 mode = mkv_modes.get(int(stream['id'], 0))
+                # Only when a mode was found.
                 if mode:
+                    # Write the stereo mode as a tag on the output track.
                     command.extend((f'-metadata:s:{index}', f'stereo_mode={mode}'))
             # The output position.
             predicted['index'] = index
             # Time code reel name for video.
             if is_motion_video(stream) and stream['index'] in reels and extension != '.mp4':
+                # Write the time code reel name as a tag on the output track.
                 command.extend((f'-metadata:s:{index}', f'reel_name={reels[stream["index"]]}'))
+                # For MKV, add it to the expected tags as well so the check afterwards expects it.
                 if extension == '.mkv':
+                    # Add the reel name to the expected tags for the later check.
                     predicted['tags'] = dict(predicted.get('tags', {}), reel_name=reels[stream['index']])
             # A copied video whose HDR10 details are inside the video only.
             if codec is None and stream['index'] not in hdr_staged and (found := in_stream_hdr(source, stream)):
                 # MKV needs mkvpropedit.
                 if extension == '.mkv' and not mkv_tool_path('mkvpropedit'):
+                    # Tell the user the HDR10 details found inside the video cannot be written without mkvpropedit.
                     report('MKVToolNix is not installed, so the HDR10 details found inside the video are not written '
                            'as the file\'s own. The video itself is unchanged.')
                     # Nothing to write.
@@ -6993,6 +7139,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     audio_start_edits[index] = delay, None
             # The track's tags as the user set them.
             source_tags = user_tags(stream)
+            # The track title, or None.
             title = source_tags.get('title')
             # Its handler name (the label an MP4 stores for how the track is handled).
             handler_name = source_tags.get('handler_name')
