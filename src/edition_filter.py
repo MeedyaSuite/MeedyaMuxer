@@ -37,6 +37,7 @@ import unicodedata
 
 # The chapter model (UIDs, names, helpers) and the ordered-edition engine (playback checks and ranges).
 import chapters
+# ordered_editions finds the ranges of an ordered set and checks that it plays correctly; its checks are reused for the new set.
 import ordered_editions
 
 # A regular expression longer than this is refused (the plan for #392, section 4.3).
@@ -47,6 +48,7 @@ MAX_RULE_NODES = 200
 MAX_RULE_DEPTH = 8
 # The note symbols of the built-in preset: U+266B always, and these two when the option is on.
 SONG_SYMBOL = '♫'
+# The extra note symbols are matched only when the person turns that option on.
 EXTRA_SONG_SYMBOLS = ('♪', '\U0001f3b5')
 # The strategies a request may name.
 STRATEGIES = ('outermost', 'innermost')
@@ -70,11 +72,15 @@ def builtin_presets(extra_symbols=False):
 
 # ---------------------------------------------------------------- reading the rules
 
+# Text normalised to Unicode NFC form. Input: any value (turned into text with str). Output: the NFC text, so that a name typed with a
+# combining accent compares equal to the same name stored as one composed character.
 def _normal(text):
     # NFC normalisation, so that visually equal text compares equal whatever way it was typed or stored.
     return unicodedata.normalize('NFC', str(text))
 
 
+# Checks that a rule value is a whole number. Inputs: the value and a short description used in the message. Output: the same value.
+# Raises ValueError with a plain sentence (the app shows it) for anything else, including True/False.
 def _whole(value, what):
     # A whole number of nanoseconds or a count; bool is an int subclass in Python, so it is refused by name.
     if isinstance(value, bool) or not isinstance(value, int):
@@ -98,6 +104,8 @@ def skip_type(chapter):
     return 0
 
 
+# The languages a name rule looks at. Input: the condition dictionary. Output: None (any language) or the list of chosen language tags.
+# Raises ValueError when the list is not made of text.
 def _languages(condition):
     # The languages a name rule looks at: None means every language; otherwise the chosen BCP 47 tags.
     chosen = condition.get('languages')
@@ -113,6 +121,8 @@ def _languages(condition):
     return [tag.casefold() for tag in chosen]
 
 
+# The texts of a chapter's names that a name rule should test. Inputs: the chapter dictionary and the language tags (None for all).
+# Output: a list of NFC texts; a language matches by exact tag or by its primary language (for example en matches en-GB).
 def _name_texts(chapter, languages):
     # Every name of the chapter, in NFC, that is in one of the chosen languages (all names when none are chosen).
     return [_normal(entry.get('name', '')) for entry in chapter.get('names', [])
@@ -143,6 +153,7 @@ def _name_test(condition):
         try:
             # IGNORECASE unless the person asked for case to matter.
             pattern = re.compile(text, 0 if sensitive else re.IGNORECASE)
+        # The pattern text is not a valid regular expression.
         except re.error as error:
             # Plain words with Python's own reason.
             raise ValueError(f'The pattern is not valid: {error}.') from None
@@ -170,6 +181,8 @@ def _name_test(condition):
     return lambda chapter, depth: any(test(name) for name in _name_texts(chapter, languages))
 
 
+# Builds a number comparison for skip type, depth or length rules. Inputs: the condition dictionary, a word for messages and a function that
+# reads the number from a chapter. Output: a predicate. Raises ValueError for an operation that is not offered or a value that is not whole.
 def _number_test(condition, what, read):
     # A comparison of a number read from the chapter with the rule's value: used for skip type, depth and length.
     value = _whole(condition.get('value'), f'The {what} in a rule')
@@ -186,6 +199,8 @@ def _number_test(condition, what, read):
     return lambda chapter, depth: (lambda found: found is not None and compare[operation](found))(read(chapter, depth))
 
 
+# Turns one condition dictionary into a predicate function (chapter, depth) -> True/False. Input: the condition (its 'kind' picks the builder).
+# Raises ValueError for a rule kind this version does not know (or for bad values inside a rule). Pure function: reads nothing outside its arguments.
 def _condition(condition):
     # Turn one condition dictionary into a predicate function (chapter, depth) -> bool.
     kind = condition.get('kind')
@@ -280,6 +295,8 @@ class _Node:
     # __slots__ keeps a document with many chapters light on memory.
     __slots__ = ('path', 'chapter', 'depth', 'parent', 'siblings', 'children', 'matched', 'forced', 'excluded', 'dead')
 
+    # Creates the node for one chapter. Inputs: its position path, the chapter dictionary, the parent node (None at the top) and the list of
+    # sibling chapters. The flags matched, forced, excluded and dead start false and are set later by the filter.
     def __init__(self, path, chapter, parent, siblings):
         # The position path (as chapters.walk gives it) and the chapter dictionary itself.
         self.path, self.chapter = tuple(path), chapter
@@ -294,6 +311,8 @@ class _Node:
         self.matched = self.forced = self.excluded = self.dead = False
 
 
+# Builds the tree of nodes for one level of chapters and, recursively, the levels below. Inputs: the chapter list, the parent node and the
+# position path so far. Output: the list of nodes for this level. No side effects on the chapters themselves.
 def _build_nodes(chapter_list, parent=None, base=()):
     # Build the nodes of one level and, recursively, the levels below it; returns the nodes of this level.
     level = []
@@ -309,6 +328,7 @@ def _build_nodes(chapter_list, parent=None, base=()):
     return level
 
 
+# Yields every node, parents before children, in stored order (a generator that recurses with yield from). Input: a list of nodes.
 def _flatten(nodes):
     # Every node, parents before their children, in stored order.
     for node in nodes:
@@ -318,6 +338,7 @@ def _flatten(nodes):
         yield from _flatten(node.children)
 
 
+# A short name for messages. Input: a node. Output: the chapter's first name, else 'Chapter 2.1' built from its position path.
 def _label(node):
     # A short name for messages: the first name the chapter has, or its position when it has none.
     name = next((entry.get('name') for entry in node.chapter.get('names', []) if entry.get('name')), '')
@@ -325,6 +346,7 @@ def _label(node):
     return name or 'Chapter ' + '.'.join(str(position + 1) for position in node.path)
 
 
+# True when the node or anything inside it is a match that is not excluded. Input: a node. Recurses through the children.
 def _has_match(node):
     # True when this node or anything inside it is matched and not dead (a match that can still play).
     return not node.dead and (node.matched or any(_has_match(child) for child in node.children))
@@ -341,6 +363,8 @@ def _select(nodes, strategy):
     # The nodes that will play, and the matches that were found but not added (each with the reason).
     selected, skipped = [], []
 
+    # Handles matches inside a chapter that is already selected: each is recorded as not added. Inputs: the node whose children to look at and
+    # the selected chapter that owns them. Appends to `skipped` in the enclosing function.
     def inside(node, owner):
         # Matches inside an already selected chapter: record why each was not added, then do not descend further
         # than needed (every matched descendant is listed once).
@@ -357,6 +381,8 @@ def _select(nodes, strategy):
             # Look deeper, because a matched chapter can sit under an unmatched one.
             inside(child, owner)
 
+    # Strategy 'outermost': selects a matching chapter whole and does not select anything inside it; descends into non-matching ones.
+    # Input: a list of nodes for one level. Appends to the enclosing `selected` and `skipped` lists.
     def outermost(level):
         # Go through one level: select matches, descend into non-matches.
         for node in level:
@@ -375,6 +401,8 @@ def _select(nodes, strategy):
                 # Recurse into the next level.
                 outermost(node.children)
 
+    # Strategy 'innermost': a matching chapter that has a match inside it hands over to the inner one. Input: a list of nodes for one level.
+    # Appends to the enclosing `selected` list, and to `skipped` for an outer match that is passed over.
     def innermost(level):
         # Go through one level: a match with a match inside it hands over to the inner one.
         for node in level:
@@ -435,6 +463,8 @@ def _end_for(node, duration, allowed):
     return None, 'has no end time and none could be worked out'
 
 
+# Subtracts ranges from a range. Inputs: start and end (the range [start, end)) and a list of cuts (low, high) in any order.
+# Output: the list of remaining (start, end) parts, in order, with empty parts left out. Exact integer arithmetic.
 def _subtract(start, end, cuts):
     # The parts of [start, end) that remain after removing every [a, b) in cuts (cuts need not be sorted or inside).
     parts, cursor = [], start
@@ -458,6 +488,8 @@ def _subtract(start, end, cuts):
     return parts
 
 
+# Finds the ranges to cut out of a kept chapter. Inputs: the node, the file duration and the allowed set used to find a chapter's end.
+# Output: a list of (start, end) ranges: nested chapters that hold no match, and excluded ones.
 def _cuts(node, duration, allowed):
     # The ranges to cut out of a kept chapter: nested chapters that do not match and hold no match, and excluded ones.
     found = []
@@ -491,6 +523,8 @@ def _cuts(node, duration, allowed):
 
 # ---------------------------------------------------------------- building the result
 
+# The extra XML lines that keep a chapter's skip type in the new set. Input: a chapter dictionary. Output: a list with one
+# <ChapterSkipType> text, or an empty list for type 0 (the default).
 def _skip_extra(chapter):
     # The ChapterSkipType element to copy to the new chapter, as the model keeps unknown XML (text); nothing for 0.
     value = skip_type(chapter)
@@ -498,6 +532,8 @@ def _skip_extra(chapter):
     return [f'<ChapterSkipType>{value}</ChapterSkipType>'] if value else []
 
 
+# Checks and copies the names for the new set. Input: None or a list of {'name', 'language'} dictionaries. Output: a list (a copy).
+# None gives the default name. Raises ValueError for anything that is not such a list.
 def _check_names(names):
     # The new set's names: a list of {'name', 'language'}; none given uses the default "Songs Only".
     if names is None:
@@ -512,6 +548,8 @@ def _check_names(names):
     return [{'name': entry['name'], 'language': entry.get('language') or 'und'} for entry in names if entry['name']]
 
 
+# Converts the per-chapter overrides sent as JSON into a dictionary keyed by whole-number UIDs. Input: the raw dictionary or None.
+# Output: {uid: value}. Raises ValueError for a UID or value that is not valid.
 def _overrides(raw):
     # Overrides arrive as JSON, so UID keys are text; turn them into whole numbers and check the two values.
     result = {}
@@ -519,7 +557,9 @@ def _overrides(raw):
     for key, value in (raw or {}).items():
         # A UID must be a whole number.
         try:
+            # int() accepts the text key of a JSON object, for example '12345'.
             uid = int(key)
+        # The key is not a whole number.
         except (TypeError, ValueError):
             # Plain words.
             raise ValueError('An override names a chapter by its whole-number UID.') from None
@@ -533,6 +573,8 @@ def _overrides(raw):
     return result
 
 
+# Picks which set of chapters to filter. Inputs: the chapter document and the request. Output: the index of the set: the one the request
+# names, else the default set, else the first. Raises ValueError when there are no sets.
 def _source_index(document, request):
     # Which set to take chapters from: the one named in the request, else the default set, else the first.
     editions = document['editions']
@@ -727,6 +769,8 @@ def generate(document, request, duration=None, tag_targets=(), rng=None):
     return {'edition': edition, 'preview': preview, 'problems': problems}
 
 
+# Builds the preview rows shown before the filter is applied. Inputs: the kept ranges, the matches not added, the notes, the source set and
+# the file duration. Output: the preview (rows with exact source and virtual times, what was left out, merges and a totals line, D-239).
 def _preview(pieces, skipped, notes, source, duration):
     # One row per range, with source and virtual times (exact integers), the not-added matches, what was left out,
     # the merges, and the totals line (D-239).
