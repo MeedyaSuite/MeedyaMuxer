@@ -105,6 +105,7 @@ class AacPlanTests(unittest.TestCase):
         plan = self.inspect(self.ac3)['aacPlan']
         # Track 0 gets an AAC copy either way.
         self.assertEqual(plan['withoutChanges'], [0])
+        # The AAC copy is also planned when changes are allowed.
         self.assertEqual(plan['withChanges'], [0])
         # No change of rate, precision or speakers.
         self.assertEqual(plan['changing'], [])
@@ -128,7 +129,9 @@ class AacPlanTests(unittest.TestCase):
         plan = self.inspect(self.hires)['aacPlan']
         # Forbidden changes: nothing. Allowed: track 0, and it is marked as changing.
         self.assertEqual(plan['withoutChanges'], [])
+        # When changes are allowed, track 0 is planned.
         self.assertEqual(plan['withChanges'], [0])
+        # And it is marked as a track whose copy changes rate, precision or speakers.
         self.assertEqual(plan['changing'], [0])
 
     # Scenario: AAC only. The patched lookup raises if called, so a failure means the plan needlessly asks for an encoder (slow, and wrong when none exists).
@@ -171,9 +174,11 @@ class AacPlanTests(unittest.TestCase):
         info = self.inspect(self.cover)
         # The old flag still counts the cover, which is why the new one exists.
         self.assertIn('video', info['capabilities'])
+        # The old "video" flag counts the cover, but the new motion-video capability must not.
         self.assertNotIn('motion-video', info['capabilities'])
         # A real video has both.
         info = self.inspect(self.video)
+        # A real video has the motion-video capability.
         self.assertIn('motion-video', info['capabilities'])
         # A file with audio only has neither.
         self.assertNotIn('motion-video', self.inspect(self.aac_only)['capabilities'])

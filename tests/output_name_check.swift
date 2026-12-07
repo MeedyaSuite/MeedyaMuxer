@@ -9,22 +9,23 @@
 // if "FAIL" appears in the output or the exit status is not 0. The rules and the expected answers are kept in one
 // JSON table (tests/output_name_cases.json) so the cases are data, not code.
 // Foundation gives Data, URL, FileManager and JSONSerialization.
-import Foundation
+import Foundation  // Foundation supplies Data, URL, FileManager and JSONSerialization.
 
 // @main marks the program entry point (the compiler calls the static main() below); needed because several source files are compiled together.
 @main
-// Holds the whole check: a failure flag, an assertion helper and main(). It protects the output-file naming rules
-// (clash detection, extension handling, length limits, saved patterns) from silent regressions.
+/// Holds the whole check: a failure flag, an assertion helper and main(). It protects the output-file naming rules
+/// (clash detection, extension handling, length limits, saved patterns) from silent regressions.
 struct OutputNameCheck {
     // Set to true by the first wrong answer so main() can exit with status 1 at the end.
     static var failed = false
 
-    // Records one assertion: when ok is false it flags the run as failed and prints a "FAIL <what>" line the Python test searches for.
+    /// Records one assertion: when ok is false it flags the run as failed and prints a "FAIL <what>" line the Python test searches for.
     static func expect(_ ok: Bool, _ what: String) {
+        // Print the failure only when the condition is false; test_output_names.py searches the output for "FAIL".
         if !ok { failed = true; print("FAIL \(what)") }
     }
 
-    // Runs every group of checks in order. Arguments: [1] path to the JSON case table, [2] a scratch folder on a real drive. Throws if the table cannot be read.
+    /// Runs every group of checks in order. Arguments: [1] path to the JSON case table, [2] a scratch folder on a real drive. Throws if the table cannot be read.
     static func main() throws {
         // Read the whole JSON case table into memory; argument 1 is its path.
         let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))

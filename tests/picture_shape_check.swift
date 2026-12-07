@@ -8,13 +8,13 @@
 // Why Swift: PictureShapeChoice (src/TrimPlayer.swift) is Swift code. This program only prints answers; the Python test
 // (test_picture_shapes.py) holds the expected values, so a failure shows up there as a text difference, not here.
 // "Shape" here means a differently sized picture stream inside one clip, which the player must pick between.
-import AppKit
+import AppKit  // AppKit is imported because TrimPlayer.swift depends on it; no window is created.
 
 // Program entry point.
 @main
-// Prints the picture-shape setting migration and the value handed to the worker; protects the default and the old-value migration.
+/// Prints the picture-shape setting migration and the value handed to the worker; protects the default and the old-value migration.
 struct PictureShapeCheck {
-    // Mode comes from argument 1: "setting" or "worker".
+    /// Mode comes from argument 1: "setting" or "worker".
     static func main() {
         // Mode "setting": show how each possible stored preference value is interpreted.
         if CommandLine.arguments[1] == "setting" {

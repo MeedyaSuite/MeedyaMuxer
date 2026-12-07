@@ -11,19 +11,23 @@ import Foundation // exit()
 @main
 struct QueueProgressCheck {
     /// How many checks failed.
+    // Count of failed checks; the program exits non-zero when it is above zero.
     static var failures = 0
 
     /// Records a failure and prints what failed.
     static func expect(_ ok: Bool, _ what: String) {
+        // Count the failure and print what failed, only when the condition is false.
         if !ok { failures += 1; print("FAIL: \(what)") }
     }
 
     /// True when two numbers are the same to a small tolerance.
     static func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-9 }
 
+    /// Runs every case: weighted fractions (equal and size-based), clamping of a bad running value, the "N of M" label and the state words.
     static func main() {
         // Short name for the maths type under test.
         typealias M = QueueProgressMath
+        // Nothing in the queue means no progress.
         expect(M.fraction(finished: [], running: nil, runningFraction: 0, waiting: []) == 0, "no jobs gives 0")
         // Equal weights: no sizes known (zeros), 1 finished + running at half + 2 waiting = 1.5 / 4.
         expect(near(M.fraction(finished: [0], running: 0, runningFraction: 0.5, waiting: [0, 0]), 0.375), "equal weights")
@@ -33,7 +37,9 @@ struct QueueProgressCheck {
         expect(near(M.fraction(finished: [100], running: 300, runningFraction: 0.5, waiting: [100]), 0.5), "weighted by size")
         // The running fraction is clamped and a bad one counts as zero.
         expect(near(M.fraction(finished: [], running: 10, runningFraction: 7, waiting: []), 1), "clamped above")
+        // A running fraction below zero is clamped to zero.
         expect(near(M.fraction(finished: [], running: 10, runningFraction: -1, waiting: [10]), 0), "clamped below")
+        // Not-a-number counts as zero.
         expect(near(M.fraction(finished: [], running: 10, runningFraction: .nan, waiting: []), 0), "nan counts as zero")
         // All finished, none running or waiting: complete.
         expect(near(M.fraction(finished: [5, 5], running: nil, runningFraction: 0, waiting: []), 1), "all finished is 1")
@@ -41,10 +47,13 @@ struct QueueProgressCheck {
         expect(near(M.fraction(finished: [], running: nil, runningFraction: 0.9, waiting: [5, 5]), 0), "waiting only is 0")
         // position gives the "N of M" label: finished + running + waiting jobs in total.
         expect(M.position(finished: 0, waiting: 0) == "1 of 1", "single job")
+        // Two finished, one running and four waiting: the running job is the third of seven.
         expect(M.position(finished: 2, waiting: 4) == "3 of 7", "third of seven")
         // The state names shown to the user, in display order.
         expect(QueueJobState.allCases.map(\.label) == ["Waiting", "Running", "Done", "Failed", "Stopped"], "state words")
+        // Print OK or the number of failures.
         print(failures == 0 ? "OK" : "\(failures) failure(s)")
+        // Exit status 0 only when nothing failed.
         exit(failures == 0 ? 0 : 1)
     }
 }

@@ -6,22 +6,23 @@
 
 // Why Swift: the pane size rules (minimum widths, remembered sizes, what gives way first) are Swift code in src/PaneSplit.swift.
 // AppKit is imported because PaneSplit.swift uses CGFloat and other AppKit types; no window is ever created.
-import AppKit
+import AppKit  // AppKit is needed because PaneSplit.swift uses CGFloat and other AppKit types; no window is created.
 
 // Program entry point; the compiler calls main() below.
 @main
-// Protects the window split rules: defaults, remembered sizes, minimums, shrinking and Reset Layout. A failure means
-// panes could open the wrong size, overlap, or a saved size could break the layout on a small window.
+/// Protects the window split rules: defaults, remembered sizes, minimums, shrinking and Reset Layout. A failure means
+/// panes could open the wrong size, overlap, or a saved size could break the layout on a small window.
 struct PaneLayoutCheck {
     // Set by the first wrong answer; decides the exit status.
     static var failed = false
 
-    // Records one assertion and prints "FAIL <what>" (the line test_pane_layout.py looks for) when it does not hold.
+    /// Records one assertion and prints "FAIL <what>" (the line test_pane_layout.py looks for) when it does not hold.
     static func expect(_ ok: Bool, _ what: String) {
+        // Print the failure only when the condition is false; the Python test searches the output for "FAIL".
         if !ok { failed = true; print("FAIL \(what)") }
     }
 
-    // Runs every group of checks against an in-memory settings store.
+    /// Runs every group of checks against an in-memory settings store.
     static func main() {
         // In-memory settings (tests/memory_settings.swift) so nothing is written to the real preferences.
         let store = MemorySettings()
@@ -54,13 +55,16 @@ struct PaneLayoutCheck {
         expect(store.values[PaneLayout.key(list.name)] as? Double == 600, "saved rounded under paneSize.<name>")
         // A remembered size is used at every window width where it fits.
         for total in [1120.0, 1504.0, 2768.0] {
+            // Every window width must give exactly the remembered 600.
             expect(PaneLayout.shown(list, total: total, in: store) == 600, "remembered 600 at \(total)")
         }
         // An oversized saved size must be cut so the player column still keeps its 480 minimum.
         PaneLayout.remember(5000, as: list.name, in: store)
+        // A saved 5000 is cut so the player column keeps its 480 minimum: 1120 minus the divider minus 480.
         expect(PaneLayout.shown(list, total: 1120, in: store) == 1120 - PaneLayout.divider - 480, "player keeps 480")
         // An undersized saved size must be raised to the list column's 480 minimum.
         PaneLayout.remember(10, as: list.name, in: store)
+        // A saved 10 is raised to the list column's 480 minimum.
         expect(PaneLayout.shown(list, total: 1504, in: store) == 480, "list keeps 480")
 
         // Unusable stored values are ignored and unusable sizes are not saved.
@@ -68,6 +72,7 @@ struct PaneLayoutCheck {
         let bad: [Any] = [0.0, -5.0, Double.nan, Double.infinity, "700", 30_000.0, [700.0]]
         // Each junk value is written straight into the store, then read back through the public API.
         for value in bad {
+            // Write the junk value straight into the in-memory store, as a damaged preferences file would.
             store.set(value, forKey: PaneLayout.key(list.name))
             // remembered() must treat the value as unusable (nil)...
             expect(PaneLayout.remembered(list.name, in: store) == nil, "stored \(value) is ignored")
@@ -88,6 +93,7 @@ struct PaneLayoutCheck {
         expect(PaneLayout.shown(checks, total: 900, in: store) == 400, "room for the remembered checks")
         // At 600 the side pane gives way first, until the player column is down to its minimum (280 for this rule).
         let squeezed = PaneLayout.shown(checks, total: 600, in: store)
+        // At 600 wide the checks pane gives way to 600 minus the divider minus the player's 280 minimum.
         expect(squeezed == 600 - PaneLayout.divider - 280, "checks give way first, got \(squeezed)")
         // At 300 the side pane keeps its own minimum of 120.
         expect(PaneLayout.shown(checks, total: 300, in: store) == 120, "checks keep their minimum")
@@ -98,10 +104,13 @@ struct PaneLayoutCheck {
         // Minimums are never broken while the room allows, whatever is wanted.
         // Brute-force sweep: for every split rule, every window width from the smallest valid one to 3000 in steps of 37 (an odd step so no width pattern is missed)...
         for rule in PaneLayout.all {
+            // Window widths from the smallest valid one up to 3000 in steps of 37 (an odd step so no pattern of widths is skipped).
             for total in stride(from: rule.sideMinimum + rule.mainMinimum + PaneLayout.divider, to: 3000, by: 37) {
                 // ...and every wanted size, including negative and huge, neither pane may be below its minimum.
                 for wanted in [-100.0, 0, 200, 500, 5000] {
+                    // Ask the pure sizing function for the side width given a window width and a wanted size.
                     let side = PaneLayout.side(total: total, wanted: wanted, sideMinimum: rule.sideMinimum, mainMinimum: rule.mainMinimum)
+                    // Both panes must respect their minimums at every width and wanted size; the failure message names the case.
                     expect(side >= rule.sideMinimum && PaneLayout.main(total: total, side: side) >= rule.mainMinimum,
                            "\(rule.name) total \(total) wanted \(wanted) gives \(side)")
                 }
@@ -111,17 +120,25 @@ struct PaneLayoutCheck {
         // Double-click and Reset Layout.
         // Double-click on a divider: forget() must remove only that pane's saved size.
         PaneLayout.remember(700, as: list.name, in: store)
+        // Double-click on a divider forgets that one saved size.
         PaneLayout.forget(list.name, in: store)
+        // The key must be gone from the store afterwards.
         expect(store.values[PaneLayout.key(list.name)] == nil, "double-click clears the key")
         // Reset Layout: save two sizes, the hidden-checks flag and one unrelated setting...
         PaneLayout.remember(700, as: list.name, in: store)
+        // Save a second pane's size, which Reset Layout must also clear.
         PaneLayout.remember(300, as: details.name, in: store)
+        // Mark the checks pane as hidden, which is also layout state.
         store.set(true, forKey: PaneLayout.checksHiddenKey)
+        // An unrelated setting, which Reset Layout must leave alone.
         store.set(1.0, forKey: "something.else")
+        // The hidden flag is read back as true.
         expect(PaneLayout.checksHidden(in: store), "hidden checks are remembered")
         // ...then resetAll must remove only the layout keys and leave the unrelated one alone.
         PaneLayout.resetAll(in: store)
+        // Only the unrelated key may remain after a reset.
         expect(store.values.keys.sorted() == ["something.else"], "reset clears only the layout: \(store.values.keys)")
+        // The checks pane is shown again (not hidden) after a reset.
         expect(!PaneLayout.checksHidden(in: store), "checks shown after a reset")
 
         // Errors bring hidden checks back only when they appear.
