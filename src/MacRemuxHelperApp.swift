@@ -6046,45 +6046,79 @@ private struct QueueFileEditor: View {
                 Button("Use Batch Defaults") { apply(nil); dismiss() }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                // Save: apply(options) stores this file's own options, saveName keeps the typed output name,
+                // and dismiss() closes the sheet. Return (defaultAction) triggers it.
                 Button("Save for This File") { apply(options); saveName(typedName); dismiss() }
+                    // Makes Return press the Save button (the sheet's default button).
                     .keyboardShortcut(.defaultAction)
             }
         }
+        // 20 points of space around the whole sheet so controls do not touch the window edge.
         .padding(20)
+        // Copies the stored output name into the editable field each time the sheet opens, so a stale typed name is never shown.
         .onAppear { typedName = initialName }
+        // Lets the user resize the sheet; the size is remembered under 'queueFileOptions' (see ResizableSheet.swift).
         .resizableSheet(minWidth: 560, minHeight: 680, autosaveName: "queueFileOptions")
     }
 }
 
+// ---- QueueEditorSelection ----
+// Wraps the URL of the listed file whose options sheet is open. Identifiable (id = the URL itself) so SwiftUI
+// can drive a sheet(item:) from it: the sheet shows while a selection exists and closes when it is nil.
+// See https://developer.apple.com/documentation/swiftui/view
 /// Identifies which file owns the open options sheet.
 private struct QueueEditorSelection: Identifiable {
+    // The input file being edited; also the key into the per-file override dictionaries on Workflow.
     let source: URL
+    // Identity for Identifiable: the same file always gives the same id, so re-selecting it does not recreate the sheet.
     var id: URL { source }
 }
 
+// ---- AppCommands ----
+// The menu bar: File (open/save report), Edit (find in report), Help, a Go menu to switch tabs and a Jobs menu.
+// Every job item is disabled while a per-file sheet is open (see `editing`) or while the Workflow state
+// says the action would be unsafe, so a shortcut cannot start a second job or change inputs mid-run.
+// Reads Workflow only; it changes nothing itself except through Workflow methods.
+// See https://developer.apple.com/documentation/swiftui/scene
 /// Menu bar commands for opening files, moving between tabs and running jobs.
 private struct AppCommands: Commands {
+    // The shared job model; @ObservedObject re-evaluates the menus whenever a @Published value on it changes so enabled states stay current.
+    // See https://developer.apple.com/documentation/swiftui/observedobject
     @ObservedObject var workflow: Workflow
 
     // The per-file options sheet is editing a listed file, so job commands wait for it to close.
+    // True while any per-file sheet (options editor, trim, chapter editor) is open. Menu job commands use it to disable themselves.
     private var editing: Bool { workflow.editor != nil || workflow.trimming != nil || workflow.chapterTarget != nil }
 
+    // The menu structure. CommandGroup(replacing:/after:) swaps or extends a standard macOS menu section; CommandMenu adds a new menu.
     var body: some Commands {
+        // Replaces the standard File > New group with Open Files and Save Report.
         CommandGroup(replacing: .newItem) {
+            // Command-O opens the file chooser for whichever tab is showing; disabled while a sheet is open.
             Button("Open Files…") { workflow.openForCurrentTab() }.keyboardShortcut("o").disabled(editing)
+            // Command-S saves the Properties report to a file.
             Button("Save Report…") { workflow.saveReport() }.keyboardShortcut("s")
+                // Only meaningful on the Properties tab and when a report has been built.
                 .disabled(workflow.tab != .properties || !workflow.hasPropertiesReport)
         }
+        // Adds Find in Report after the standard Cut/Copy/Paste group in the Edit menu.
         CommandGroup(after: .pasteboard) {
+            // Command-F. The two branches below pick which find to run.
             Button("Find in Report") {
                 // The grouped view has its own search field; the raw views use the text find bar.
+                // Grouped mode: tell the grouped view (via a notification) to focus its search field.
                 if workflow.propertiesMode == .grouped { NotificationCenter.default.post(name: .propertiesFocusSearch, object: nil) }
+                // Raw text modes: show the NSTextView find bar instead.
                 else { PropertiesTextView.find() }
             }
+            // Command-F.
             .keyboardShortcut("f")
+            // Disabled unless the Properties tab is showing a report.
             .disabled(workflow.tab != .properties || !workflow.hasPropertiesReport)
         }
+        // Replaces the standard Help menu contents with the app's own guide command (see HelpGuide.swift).
         CommandGroup(replacing: .help) { GuideCommand() }
+        // The Go menu: Command-1 to Command-5 jump to each tab (keys given in tabButton calls).
         CommandMenu("Go") {
             tabButton("Remuxing", .remuxing, "1")
             tabButton("Joining", .joining, "2")
@@ -6092,237 +6126,419 @@ private struct AppCommands: Commands {
             tabButton("Properties", .properties, "4")
             tabButton("Metadata", .metadata, "5")
         }
+        // The Jobs menu: start, queue, join, stop and housekeeping commands.
         CommandMenu("Jobs") {
+            // Run the current files now. Needs `canRemuxNow` (ready files, tools present, nothing running).
             Button("Remux Now") { workflow.remuxNow() }
                 .disabled(editing || !workflow.canRemuxNow)
+            // Queue every ready input file with its current options. Shift-Command-A avoids clashing with Select All.
             Button("Queue Ready Files") { workflow.addToQueue() }
+                // Command+Shift+A.
                 .keyboardShortcut("a", modifiers: [.command, .shift])
+                // Nothing to queue, or still inspecting, means disabled.
                 .disabled(editing || workflow.runnable.isEmpty || workflow.inspecting)
+            // Run every pending job in the queue.
             Button("Run Queue") { workflow.runQueue() }
+                // Command-R.
                 .keyboardShortcut("r")
+                // Needs pending jobs and no job already running or inspection in progress.
                 .disabled(editing || workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
+            // Switches to the Joining tab first so the user sees the join progress, then starts the join.
             Button("Join Clips") { workflow.tab = .joining; workflow.joinClips() }
+                // Command-J.
                 .keyboardShortcut("j")
+                // Needs clips, a valid order (joinOrderProblem == nil) and an idle app.
                 .disabled(editing || workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
+            // Visual separator line between groups of items.
             Divider()
+            // Ask to stop the running job (the app confirms and removes the unfinished output).
             Button("Stop Job…") { workflow.stopJob() }
+                // Command-period is the long-standing macOS shortcut for cancel.
                 .keyboardShortcut(".")
+                // canStop is true only while a job is running.
                 .disabled(editing || !workflow.canStop)
             Divider()
+            // Empty the input file list.
             Button("Clear Input Files") { workflow.clear() }
+                // Nothing to clear, or inspecting in progress, disables it.
                 .disabled(editing || workflow.sources.isEmpty || workflow.inspecting)
+            // Open the tool set-up flow (finding/installing ffmpeg and friends).
             Button("Set Up Tools…") { workflow.setupTools() }
+                // Not while a job runs or files are being inspected.
                 .disabled(editing || workflow.running || workflow.inspecting)
+            // Reveal the log folder; always allowed.
             Button("Open Logs") { workflow.openLogs() }
         }
     }
 
+    /// Builds one Go-menu item that selects a tab.
+    /// - Parameters:
+    ///   - title: the menu text.
+    ///   - tab: the tab to show.
+    ///   - key: the Command-key shortcut (a digit).
     private func tabButton(_ title: String, _ tab: WorkflowTab, _ key: KeyEquivalent) -> some View {
+        // Setting workflow.tab switches the visible tab; the key becomes Command-<key>.
         Button(title) { workflow.tab = tab }.keyboardShortcut(key)
     }
 }
 
+// ---- RemuxLogPane ----
+// The Run Log panel shown beside the remux controls: a scrolling monospaced transcript of the worker's output
+// plus a Follow Output checkbox. When Follow is on the view scrolls to the newest line as text arrives.
+// See https://developer.apple.com/documentation/swiftui/view
 private struct RemuxLogPane: View {
+    // The full log text so far; empty before a run starts.
     let transcript: String
+    // Two-way link to the owner's Follow Output flag; @Binding means this view edits the parent's value.
+    // See https://developer.apple.com/documentation/swiftui/binding
     @Binding var follow: Bool
 
+    // Layout: a header row (title and checkbox) above a scrolling text area.
     var body: some View {
+        // Vertical stack, left-aligned, 8 points between rows.
         VStack(alignment: .leading, spacing: 8) {
+            // Header row.
             HStack {
+                // Panel title, styled as a heading.
                 Text("Run Log").font(.headline)
+                // Pushes the checkbox to the right edge.
                 Spacer()
+                // Checkbox bound to `follow`.
                 Toggle("Follow Output", isOn: $follow).toggleStyle(.checkbox)
             }
+            // ScrollViewReader gives a proxy ('reader') that can scroll to an item by id.
             ScrollViewReader { reader in
+                // The scrolling area.
                 ScrollView {
+                    // Zero spacing so the text and the end marker stack tightly.
                     VStack(alignment: .leading, spacing: 0) {
+                        // Shows a hint while empty, otherwise the transcript.
                         Text(transcript.isEmpty ? "Output will appear here when a remux starts." : transcript)
+                            // Monospaced so columns in tool output line up.
                             .font(.system(.caption, design: .monospaced))
+                            // Lets the user select and copy log text.
                             .textSelection(.enabled)
+                            // Fill the width and left-align.
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        // An invisible 1-point marker at the very end; its id 'log-end' is the scroll target.
                         Color.clear.frame(height: 1).id("log-end")
                     }
                 }
+                // Every time the transcript grows, scroll down if Follow is on. The underscore ignores the new value.
                 .onChange(of: transcript) { _ in
+                    // anchor .bottom puts the end marker at the bottom edge of the view.
                     if follow { reader.scrollTo("log-end", anchor: .bottom) }
                 }
+                // Turning Follow on jumps to the end at once rather than waiting for the next line.
                 .onChange(of: follow) { enabled in
+                    // Only scroll when it was just switched on, not off.
                     if enabled { reader.scrollTo("log-end", anchor: .bottom) }
                 }
+                // VoiceOver reads this name for the log area.
                 .accessibilityLabel("Run log output")
             }
         }
+        // 12 points of padding around the pane.
         .padding(12)
+        // Expand to fill the available space, pinning content to the top left.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 
+// ---- MacRemuxHelperApp ----
+// The program entry point (@main). Declares the main window group, the commands and the Settings scene.
+// The type keeps a few app-wide @AppStorage values here so the window re-renders when they change.
+// See https://developer.apple.com/documentation/swiftui/app
 /// Defines the main workflow window and macOS Settings scene.
+// Marks this type as where the program starts (no main.swift needed because the build uses -parse-as-library).
 @main
 struct MacRemuxHelperApp: App {
+    // How long lines in the Properties report are shown (wrap or scroll). Same UserDefaults key as the Settings choice.
     /// Shared with the Settings choice of the same name (D-197).
+    // @AppStorage reads and writes UserDefaults and refreshes the view when the value changes.
+    // See https://developer.apple.com/documentation/swiftui/appstorage
     @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
+    // Tracks whether macOS lets the app control System Events (needed for Sleep, Restart, Shut down).
     @ObservedObject private var automation = AutomationModel.shared
+    // Connects the AppKit AppDelegate (quit handling, open-file events) to this SwiftUI app.
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    // Owns the one shared Workflow for the app's lifetime; @StateObject creates it once.
+    // See https://developer.apple.com/documentation/swiftui/stateobject
     @StateObject private var workflow = Workflow.shared
+    // Whether joining looks up catalogue titles online; off by default.
     @AppStorage(JoinLookup.key) private var joinLookup = false
     // Read here so that the Auro-3D lines follow the setting as soon as it changes.
+    // Whether unchecked Auro-3D audio is protected (kept untouched); on by default.
     @AppStorage(AudioSettings.protectUncheckedKey) private var protectUnchecked = true
 
+    // Runs once at launch.
     init() {
+        // Moves preferences from the old app name's settings into the current ones, so users keep their choices.
         AppIdentity.migratePreferences()
     }
 
+    // The one-line status text under the queue: 'Inspecting files...' while looking at inputs, otherwise the Workflow status.
     private var queueStatus: some View {
+        // Inspection text is shown only when no job is running, so a running job's own status is not hidden.
         Text(workflow.inspecting && !workflow.running ? "Inspecting files…" : workflow.status)
     }
 
+    // The Stop button shown only while a job is active.
     private var stopButton: some View {
+        // role .destructive gives the red/warning look; the label changes to 'Stopping...' once a stop is under way.
         Button(workflow.stopping ? "Stopping…" : "Stop", role: .destructive, action: workflow.stopJob)
+            // Disabled when nothing can be stopped (already stopping or idle).
             .disabled(!workflow.canStop)
+            // Tooltip: stopping also deletes the partly written output file.
             .help("Stop the running job and remove its unfinished output")
     }
 
+    // The row of buttons under the file list: retry, open output, stop, run actions and the When-finished choice.
     private var queueActions: some View {
+        // Horizontal row.
         HStack {
+            // Only offered when some files failed to inspect.
             if !workflow.inspectionFailures.isEmpty {
+                // Re-runs inspection of the failed files.
                 Button("Retry Inspection", action: workflow.retryInspection)
+                    // Not while inspection is already running.
                     .disabled(workflow.inspecting)
             }
+            // Opens the folder(s) holding the last job's output; the label is plural when more than one folder was used.
             Button(workflow.lastOutputFolders.count > 1 ? "Open Output Folders" : "Open Output Folder",
                    action: workflow.openOutput)
+                // Nothing to open, or a job is still writing, disables it.
                 .disabled(workflow.lastOutputFolders.isEmpty || workflow.running)
+            // Show the Stop button only while there is an active job.
             if workflow.activeJob != nil { stopButton }
+            // Remux Now: primaryWorkflowButton marks which button is the highlighted main action.
             primaryWorkflowButton(Button("Remux Now", action: workflow.remuxNow))
+                // Return key triggers Remux Now when it is possible; otherwise nil gives Return to another button.
                 .keyboardShortcut(workflow.canRemuxNow ? .defaultAction : nil)
+                // Disabled when nothing is ready to remux.
                 .disabled(!workflow.canRemuxNow)
+            // Queue Ready Files adds the current files to the queue instead of running them.
             Button("Queue Ready Files", action: workflow.addToQueue)
+                // Tooltip text.
                 .help("Queue all ready input files with their current options and destination.")
+                // Nothing runnable or still inspecting disables it.
                 .disabled(workflow.runnable.isEmpty || workflow.inspecting)
+            // Per-run choice of what the Mac does after the queue: nil means use the Settings choice.
             Picker("When finished", selection: $workflow.finishOverride) {
+                // First entry shows the current Settings choice in brackets and has the tag 'nil' (no override).
                 Text("Use setting (\(CompletionAvailability.label(CompletionChoice.setting(in: UserDefaults.standard), automation.status)))").tag(CompletionChoice?.none)
+                // One entry per completion choice (do nothing, sleep, restart, shut down...).
                 ForEach(CompletionChoice.allCases) { choice in
+                    // Label may mark choices that macOS has not allowed (see automation.status).
                     Text(CompletionAvailability.label(choice, automation.status)).tag(CompletionChoice?.some(choice))
+                        // An unavailable choice is greyed out unless it is already selected, so a saved override stays visible and changeable.
                         .disabled(!CompletionAvailability.isAvailable(choice, automation.status) && workflow.finishOverride != choice)
                 }
             }
+            // Size the picker to its content instead of stretching.
             .fixedSize()
+            // Tooltip: this choice applies to this run only.
             .help("What the Mac does when every queued job has finished, for this run only. Settings, General, sets the usual choice.")
+            // For VoiceOver: explains why Sleep/Restart/Shut down are missing when permission was refused.
             .accessibilityHint(automation.status == .denied ? "Sleep, Restart and Shut down are not available. " + CompletionAvailability.help : "")
+            // Re-checks the System Events permission each time the row appears, so a change made in System Settings shows up.
             .onAppear { automation.refresh() }
+            // Only when macOS has denied control of System Events.
             if automation.status == .denied {
+                // Button that jumps to the Automation page of System Settings.
                 Button("Allow in System Settings…") {
+                    // URL(string:) returns nil for a bad address, so if-let opens it only when valid. NSWorkspace opens it in System Settings.
                     if let address = URL(string: AutomationStatus.settingsAddress) { NSWorkspace.shared.open(address) }
                 }
+                // Tooltip explaining what is unavailable and why.
                 .help("Sleep, Restart and Shut down are not available: macOS has not allowed MeedyaMuxer to control System Events. " + CompletionAvailability.help)
+                // Longer spoken label for VoiceOver users.
                 .accessibilityLabel("Open Automation settings. Sleep, Restart and Shut down are not available until you allow it.")
             }
+            // Run Queue starts all pending jobs.
             primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
+                // Return key goes to Run Queue only when Remux Now is not possible (the opposite of the Remux Now rule).
                 .keyboardShortcut(workflow.canRemuxNow ? nil : .defaultAction)
+                // Needs pending jobs and nothing running.
                 .disabled(workflow.pendingJobs.isEmpty || workflow.running)
         }
     }
 
+    // The toolbar above the file list: add/clear files on the left, tools and logs on the right.
     private var queueToolbar: some View {
+        // Horizontal row.
         HStack {
+            // Opens the file chooser.
             Button("Add Files…", action: workflow.addFiles)
+                // Not while inspection is running.
                 .disabled(workflow.inspecting)
+            // Empties the input list; nothing to clear or inspecting disables it.
             Button("Clear Input Files", action: workflow.clear).disabled(workflow.sources.isEmpty || workflow.inspecting)
+            // Flexible gap that pushes the following buttons right.
             Spacer()
+            // Opens the advanced options.
             Button("Advanced…", action: workflow.advanced)
+                // Locked during a run or inspection so settings cannot change under a running job.
                 .disabled(workflow.running || workflow.inspecting)
+            // Opens tool set-up.
             Button("Set Up Tools…", action: workflow.setupTools)
+                // Same lock as Advanced.
                 .disabled(workflow.running || workflow.inspecting)
+            // Opens the log folder; always available.
             Button("Open Logs", action: workflow.openLogs)
         }
     }
 
     /// Right-click actions for a listed file.
+    /// Builds that file's context menu: properties, chapters, trim, metadata and Show in Finder.
+    /// - Parameter source: the listed input file that was right-clicked.
+    // @ViewBuilder lets the function body list several views without wrapping them (they become the context menu items).
+    // See https://developer.apple.com/documentation/swiftui/view
     @ViewBuilder
     private func fileMenu(_ source: URL) -> some View {
+        // Switches to the Properties tab for this file.
         Button("Show Properties") { workflow.showProperties(of: source) }
+        // Label gains '(edited)' once the user has changed this file's chapters.
         Button(workflow.editedChapters[source] == nil ? "Chapters…" : "Chapters… (edited)") {
+            // forRemux: true edits the chapters that will be used in the remux output, not just viewed.
             workflow.showChapters(of: source, forRemux: true)
         }
+        // Needs idle app and a finished inspection of this file (the chapter list comes from it).
         .disabled(workflow.running || workflow.inspecting || workflow.inspections[source] == nil)
+        // Offer a way back only if the user has edited the chapters.
         if workflow.editedChapters[source] != nil {
+            // Removing the stored edit makes the remux use the file's own chapters again.
             Button("Use the File's Own Chapters Again") { workflow.editedChapters[source] = nil }
         }
+        // Label gains '(set)' once a trim range exists for this file.
         Button(workflow.trimRange(source) == nil ? "Trim…" : "Trim… (set)") {
+            // Opens the trim sheet for this file (RemuxTrimTarget wraps it as a JoinClip, the same type Joining uses).
             workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source))
         }
+        // Needs idle app and a finished inspection (duration and frame rate are needed to trim).
         .disabled(workflow.running || workflow.inspecting || workflow.inspections[source] == nil)
+        // Offer Clear Trim only when a trim is set.
         if workflow.trimRange(source) != nil {
+            // Removes this file's stored trim range so the whole file is remuxed.
             Button("Clear Trim") { workflow.remuxRanges[source] = nil }
         }
+        // Opens the file in the Metadata tab (read-only view unless the user edits).
         Button("View Metadata") { workflow.showMetadata(of: source) }
+            // Disabled while a metadata draft is being edited, or when the file type has no metadata tab.
             .disabled(workflow.metadataDraft.editing || !MediaTypes.fileTabs.contains(source.pathExtension.lowercased()))
+        // Selects the file in a Finder window (no file is opened or changed).
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([source]) }
     }
 
+    // Shows the heading row above the input rows (see the doc comment below).
     /// Above the rows: the drop target when there are no files, and the heading with the Trim by choice (D-185).
+    // Reads Workflow state only.
     private var inputHeader: some View {
+        // Vertical stack of the drop prompt and the heading row.
         VStack(alignment: .leading, spacing: 10) {
+            // Show the prompt when the list is empty, or while a drag is hovering over the window (drop feedback).
             if workflow.sources.isEmpty || workflow.dropTargeted {
+                // Prompt with a download-arrow icon.
                 Label("Drop video or audio files here", systemImage: "arrow.down.to.line")
+                    // Smaller text.
                     .font(.callout)
+                    // Grey, so it reads as a hint.
                     .foregroundStyle(.secondary)
+                    // Full width, centred.
                     .frame(maxWidth: .infinity)
+                    // Inner space.
                     .padding(8)
+                    // Tinted background while a drag hovers; clear otherwise.
                     .background(workflow.dropTargeted ? Color.accentColor.opacity(0.15) : Color.clear)
+                    // Dashed outline drawn on top to show a drop area.
                     .overlay {
+                        // Rounded rectangle with 8 point corners.
                         RoundedRectangle(cornerRadius: 8)
+                            // Draws the line inside the shape (strokeBorder) so it is not clipped.
                             .strokeBorder(Color.secondary.opacity(0.4),
+                                          // 1 point wide dashes 4 points long.
                                           style: StrokeStyle(lineWidth: 1, dash: [4]))
                     }
             }
+            // Once there are files, show the count and the Trim by choice.
             if !workflow.sources.isEmpty {
+                // Horizontal row.
                 HStack {
+                    // Heading with file count.
                     Text("Input Files · \(workflow.sources.count)").font(.headline)
+                    // Pushes the picker right.
                     Spacer()
                     // Shared with Joining. Changing it clears the typed sections, which mean something else in the other unit.
+                    // Time/Frame picker. The Binding wraps the shared joinUnit: its setter clears both the remux and join trim ranges when the unit really changes (a section typed in seconds is meaningless as frame numbers), then stores the new unit.
                     Picker("Trim by", selection: Binding(get: { workflow.joinUnit },
                                                          set: { if $0 != workflow.joinUnit { workflow.remuxRanges = [:]; workflow.joinRanges = [:] }
                                                                 workflow.joinUnit = $0 })) {
+                        // Choice stored as 'time'.
                         Text("Time").tag("time")
+                        // Choice stored as 'frames'.
                         Text("Frame").tag("frames")
                     }
+                    // Shown as a segmented control.
                     .pickerStyle(.segmented)
+                    // Keeps the control compact.
                     .frame(maxWidth: 200)
+                    // Tooltip.
                     .help("Whether a trim's Start and End are times or picture numbers.")
                 }
             }
         }
+        // Spacing at left and right.
         .padding(.horizontal, 16)
+        // Small gap above.
         .padding(.top, 4)
+        // More room below when empty, so the drop prompt is not squashed.
         .padding(.bottom, workflow.sources.isEmpty ? 10 : 4)
+        // Locked while inspecting so the unit cannot change under a running inspection.
         .disabled(workflow.inspecting)
     }
 
     /// One block for every listed file. The first reports its height, so that the list never shows less than a whole row.
     @ViewBuilder private var inputRows: some View {
+        // Planned output file names for every runnable source, computed once per refresh and looked up per row.
         let names = workflow.plannedOutputs(workflow.runnable)
+        // One block per input file; id: \.self uses the URL itself as identity.
         ForEach(workflow.sources, id: \.self) { source in
+            // Stack of the name line, summary line and options.
             VStack(alignment: .leading, spacing: 4) {
+                // Top aligned so buttons stay level with the name.
                 HStack(alignment: .top) {
+                    // Name and summary column.
                     VStack(alignment: .leading, spacing: 2) {
+                        // Name plus the Batch Defaults / Custom badge.
                         HStack(spacing: 6) {
+                            // The file's own name, not the full path.
                             Text(source.lastPathComponent)
+                                // Medium weight to stand out from the summary.
                                 .fontWeight(.medium)
+                                // A single line; long names do not push the layout.
                                 .lineLimit(1)
+                                // Shorten in the middle so the extension stays visible.
                                 .truncationMode(.middle)
+                                // Hover shows the full path.
                                 .help(source.path)
+                            // Badge text says whether this file uses batch defaults or its own custom options.
                             Text(workflow.overrides[source] == nil ? "Batch Defaults" : "Custom")
+                                // Very small text for the badge.
                                 .font(.caption2)
+                                // Inner space left and right.
                                 .padding(.horizontal, 5)
+                                // Inner space above and below.
                                 .padding(.vertical, 2)
+                                // Background: grey for defaults, accent colour for custom, in a pill shape.
                                 .background(
                                     workflow.overrides[source] == nil ? .secondary.opacity(0.12)
                                         : Color.accentColor.opacity(0.2),
                                     in: Capsule()
                                 )
+                                // Keep the badge at its natural size.
                                 .fixedSize()
                         }
+                        // One-line summary of the options this file will use.
                         Text(workflow.queueSummary(for: source))
                             .font(.caption)
                             .foregroundStyle(.secondary)
