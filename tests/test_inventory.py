@@ -124,7 +124,6 @@ class InventoryRules(unittest.TestCase):
         self.assertEqual(inventory.unit_losses(('MD5=1', {'a', 'b'}), ('MD5=1', {'a'})),
                          ['1 parameter set(s) inside the video'])
         # A source with no messages has none to lose.
-        # A source with no messages has none to lose.
         self.assertEqual(inventory.unit_losses((empty, set()), ('MD5=2', set())), [])
 
     # Scenario: raw H.264 data is split at the 00 00 01 start codes (the first unit follows a four byte code). A failure means units are cut in the wrong places.

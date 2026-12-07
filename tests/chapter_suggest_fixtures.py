@@ -127,7 +127,6 @@ def _video_graph(fps):
         cut(7, 25, 299, 'i'),
     ]
     # The flash: one picture of the run is drawn white (a one-picture-long white box over the whole picture).
-    # The flash: one picture of the run is drawn white (a one-picture-long white box over the whole picture).
     parts.append(f"[e0]drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='eq(n,{FLASH - 850})'[e]")
     # Cross-fade: blend mixes the two inputs, moving from all A to all B across 25 pictures (N counts from 0 to 24).
     parts.append('[h1][h2]blend=all_expr=\'A*(1-N/24)+B*(N/24)\',format=yuv420p[h]')

@@ -28996,7 +28996,6 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     # Chapter ids kept from each clip, so chapters can be matched later.
     source_ids = [[chapter.get('id', 0) for chapter in movie.get('chapters', [])] for movie in movies]
     # The source track each output track takes its description from.
-    # The source track each output track takes its description from.
     templates = [(0, track['index']) for track in movies[0]['streams']]
     # Files fed to the later stages, starting as the sources themselves and replaced by cut or converted copies.
     staged = list(sources)

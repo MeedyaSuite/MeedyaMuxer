@@ -176,7 +176,6 @@ class TrackTests(unittest.TestCase):
         # The result is sure and picks the recording on The Wall.
         self.assertEqual((status, chosen['id']), ('sure', 'r1'))
         # Without the album tag the two are equal and the person is asked.
-        # Without the album tag the two are equal and the person is asked.
         # Same candidates, no album: 'ask'.
         self.assertEqual(rules.decide('track', self.wanted, [on_wall, other])[0], 'ask')
 
@@ -240,7 +239,6 @@ class EditionTests(unittest.TestCase):
         # Album 'The Wall' picks e1.
         self.assertEqual(rules.select_edition('track', {'album': 'The Wall'}, candidate)[0]['id'], 'e1')
         # With no album named, two releases are not certain; a single release is.
-        # With no album named, two releases are not certain; a single release is.
         # No album, two releases: no edition.
         self.assertIsNone(rules.select_edition('track', {}, candidate)[0])
         # No album, one release: that one.
@@ -266,7 +264,6 @@ class EditionTests(unittest.TestCase):
         self.assertEqual(rules.select_edition('track', {'album': 'The Wall', 'barcode': '222'}, candidate)[0]['id'], 'e2')
         # Catalogue number 'pfrd25' matches 'PFRD 25' (case and spaces ignored).
         self.assertEqual(rules.select_edition('track', {'album': 'The Wall', 'catalog_number': 'pfrd25'}, candidate)[0]['id'], 'e1')
-        # A barcode that matches nothing leaves the doubt in place.
         # A barcode that matches nothing leaves the doubt in place.
         # Barcode 999 matches none: no edition.
         self.assertIsNone(rules.select_edition('track', {'album': 'The Wall', 'barcode': '999'}, candidate)[0])
@@ -326,7 +323,6 @@ class AlbumTests(unittest.TestCase):
     # Scenario: change the last track's length by exactly and just over 10 seconds. A failure means the total-length boundary moved.
     def test_total_length_boundary_is_the_larger_of_ten_seconds_and_one_percent(self):
         # 822 s file: 1 % is 8.22 s, so the ten-second floor applies and the boundary passes exactly.
-        # 822 s file: 1 % is 8.22 s, so the ten-second floor applies and the boundary passes exactly.
         # Four cases: 10 s more or less is allowed, 10.1 s more or less is not.
         for extra, expected in ((10000, rules.SURE), (10100, rules.POSSIBLE), (-10000, rules.SURE), (-10100, rules.POSSIBLE)):
             # Track lengths with the last one changed.
@@ -348,14 +344,12 @@ class AlbumTests(unittest.TestCase):
     # Scenario: move a few seconds from one chapter to the next so the total stays the same. A failure means the per-chapter boundary (2 s or 2 %) moved.
     def test_chapter_length_boundary_is_the_larger_of_two_seconds_and_two_percent(self):
         # The file's chapter 2 is about 390 s: 2 % of it is about 7.8 s. Move seconds from chapter 3 to chapter 2 so the total stays exact.
-        # The file's chapter 2 is about 390 s: 2 % of it is about 7.8 s. Move seconds from chapter 3 to chapter 2 so the total stays exact.
         # 7.7 s is inside, 7.9 s is outside.
         for shift, expected in ((7.7, rules.SURE), (7.9, rules.POSSIBLE)):
             # Chapter 2 gets longer by the shift, chapter 3 shorter.
             wanted = self.wanted(chapters=[30.0, 382.0 + shift, 410.0 - shift])
             # Level must be as expected; the shift names the failing case.
             self.assertEqual(self.level(wanted, self.candidate(release('a', 'Live Set', self.lengths))), expected, shift)
-        # Chapter 1 is 30 s: 2 % is 0.6 s, so the two-second floor is the boundary and it passes exactly.
         # Chapter 1 is 30 s: 2 % is 0.6 s, so the two-second floor is the boundary and it passes exactly.
         # Chapter 1 is 2.0 s off (chapter 2 takes the difference so the total is unchanged): exactly the floor, so SURE.
         self.assertEqual(self.level(self.wanted(chapters=[32.0, 380.0, 410.0]), self.candidate(release('a', 'Live Set', self.lengths))), rules.SURE)
@@ -374,7 +368,6 @@ class AlbumTests(unittest.TestCase):
         wanted = self.wanted(seconds=500.0, chapters=[200.0, 300.0])
         # It matches: SURE.
         self.assertEqual(self.level(wanted, self.candidate(two)), rules.SURE)
-        # The whole release (five tracks) also fits a five-chapter, whole-length file.
         # The whole release (five tracks) also fits a five-chapter, whole-length file.
         # A file of 1322 s with five chapters.
         whole = self.wanted(seconds=1322.0, chapters=[30.0, 382.0, 410.0, 200.0, 300.0])

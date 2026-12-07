@@ -221,7 +221,6 @@ class Releases(unittest.TestCase):
             # And checked without the joined video, tail or setup copy.
             self.assertIn(('check', False, False, False), seen)
             # No section was written a second time to give it its chapters.
-            # No section was written a second time to give it its chapters.
             self.assertEqual([entry for entry in seen if entry[0] == 'rewrite' and entry[1].startswith('cut-')], [])
             # A cut section that was copied for MKVToolNix was gone before the append; the re-compressed one is there.
             # At the append only the re-compressed section remains; the copied one was already released.
@@ -315,7 +314,6 @@ class Estimator(unittest.TestCase):
         self.near(size, 60)
         # The finished file is 30 GB.
         self.assertEqual(finished, 30)
-        # Nothing to add: FFmpeg's append (its clip copies and the joined file) is the larger stage.
         # Nothing to add: FFmpeg's append (its clip copies and the joined file) is the larger stage.
         size, stage, _ = busiest([section(10, 'copy', cut=False, needs_copy=False)] * 3)
         # Still about 60 GB.

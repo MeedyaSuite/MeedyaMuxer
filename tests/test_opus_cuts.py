@@ -481,7 +481,6 @@ class DelimiterTests(Base):
         # The match is at least 35 dB.
         self.assertGreaterEqual(snr(original[2 * RATE + 4800:2 * RATE + 5280], heard[best + 4800:best + 5280]), 35)
         # The video packets are the source's own, with their delimiters (trim_join_clip compares every hash).
-        # The video packets are the source's own, with their delimiters (trim_join_clip compares every hash).
         # The cut section still has delimiters.
         self.assertTrue(worker.non_picture_unit_bytes(section, 0, 'h264', 'delimiters'))
 

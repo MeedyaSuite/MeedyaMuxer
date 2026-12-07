@@ -107,7 +107,6 @@ REFUSE_SOUND = 'The sound of this file could not be read, so silence cannot be s
 REFUSE_BOTH = 'This file could not be analysed, so no chapters can be suggested from it.'
 
 # Set by a stop request (SIGTERM, SIGINT); the analysis loops look at it every few hundredths of a second.
-# Set by a stop request (SIGTERM, SIGINT); the analysis loops look at it every few hundredths of a second.
 stop_requested = threading.Event()
 
 

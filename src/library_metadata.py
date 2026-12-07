@@ -2303,7 +2303,6 @@ def write_mp4(path, record, resolution, cover=None, *, edited_fields=()):
             # Growth does not fit, or shrinking leaves a gap too small for a box header (below 8 bytes).
             if (delta > 0 and reserve[0] < delta) or -8 < delta < 0:
                 # Preserve absolute media offsets by leaving the old box's space in place.
-                # Preserve absolute media offsets by leaving the old box's space in place.
                 # Compressed or fragmented indexes cannot be moved.
                 if any(k in {b'cmov', b'mvex'} for k, _ in entries):
                     # Refuse: a compressed or fragmented index cannot safely be written again at the end of the file.
@@ -2404,7 +2403,6 @@ MATROSKA_FIELDS = {
 def from_matroska(path, probe, extract=None):
     # All tag names upper case.
     tags = {key.upper(): value for key, value in probe(path)['format'].get('tags', {}).items()}
-    # FFprobe prefixes tags with the Matroska target type when one is present.
     # FFprobe prefixes tags with the Matroska target type when one is present.
     # Walk the tags.
     for key, value in list(tags.items()):
@@ -2878,7 +2876,6 @@ def from_embedded(path, probe=None, matroska_extract=None):
     if path.suffix.lower() == '.mkv':
         # Return its record.
         return from_matroska(path, probe, matroska_extract)
-    # A television recording (transport stream) has no Apple tags: what its stream tags say is all there is (P37).
     # A television recording (transport stream) has no Apple tags: what its stream tags say is all there is (P37).
     # Read Apple tags unless this is a television recording.
     tags = {} if path.suffix.lower() in TELEVISION_SUFFIXES else read_apple_tags(path)
@@ -3908,7 +3905,6 @@ def search_apple_episode(show, season, episode):
                                                showName=match[1], seasonArtwork=item.get('artworkUrl100'))
     # When the season search found nothing.
     if not found:
-        # Some storefront results omit the season collection from season search.
         # Some storefront results omit the season collection from season search.
         # A direct episode query still needs exact series and episode evidence.
         # Search episodes directly.

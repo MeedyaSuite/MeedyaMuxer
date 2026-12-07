@@ -136,7 +136,6 @@ LOSSLESS_CODECS = {'flac', 'alac', 'truehd', 'ape', 'wavpack', 'tta', 'mlp'}
 LOSSY_CODECS = {'aac', 'ac3', 'eac3', 'mp3', 'mp2', 'opus', 'vorbis', 'dts', 'wmav2', 'amr_nb'}   # 'dts' is lossy unless its profile says MA
 
 # Flag names, in the order they are shown.
-# Flag names, in the order they are shown.
 # The flag names as shown, in display order (the order a joined flag string uses).
 FLAGS = ('default', 'forced', 'original', 'commentary', 'dub', 'audio description', 'hearing impaired')
 # MediaInfo's ServiceKind letters (the ATSC/ETSI audio service type) -> flag names: C commentary, O original, HI hearing
@@ -1197,7 +1196,6 @@ KIND_NAMES = {'video': 'Video', 'audio': 'Audio', 'subtitle': 'Subtitle', 'pictu
 GROUP_ORDER = ['Overview', 'Spatial and immersive', 'Stereoscopic', 'Container details', 'Recording details', 'Structure',
                'Picture shape', 'Colour and HDR', 'Captions inside the picture', 'Content', 'Coding', 'Dolby settings']
 
-# Keys that are bookkeeping, or spellings of another key, and never "other details".
 # Keys that are bookkeeping, or spellings of another key, and never "other details".
 # Regex of MediaInfo field names to hide from 'Other details': _String variants (a text copy of another field), names
 # starting '@', counts, StreamKind fields, the 'extra' object, source/URL/info/local helpers, Menu and chapter position
@@ -2351,7 +2349,6 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
         # Streams follow the file section in stream order.
         sections.append(section)
     # MediaInfo entries that matched no stream and no chapter list are kept, never dropped.
-    # MediaInfo entries that matched no stream and no chapter list are kept, never dropped.
     # Facts from tracks that matched nothing.
     odd = []
     # Number the leftovers from 1.
@@ -2372,7 +2369,6 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
     if chapters:
         # The Chapters section follows the streams.
         sections.append(chapters)
-    # Tags, not shown elsewhere.
     # Tags, not shown elsewhere.
     # File tags not already shown by catalogue facts.
     tag_facts = []
@@ -2395,7 +2391,6 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
         # The Tags section: one group of file tags.
         sections.append({'id': 'tags', 'kind': 'tags', 'title': 'Tags', 'badges': [],
                          'groups': [{'id': 'file-tags', 'title': 'File tags', 'level': S, 'facts': tag_facts[:2000]}]})
-    # Sources are always listed, so that a failure is never silent.
     # Sources are always listed, so that a failure is never silent.
     # The Sources section: one fact per source with version, state, time and message.
     sections.append({'id': 'sources', 'kind': 'sources', 'title': 'Sources', 'badges': [], 'groups': [

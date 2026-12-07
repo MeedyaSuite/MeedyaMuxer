@@ -473,7 +473,6 @@ class Refusals(Base):
                     {'endNs': 'x'}, {'soundTrack': 99}, {'soundTrack': -1}, {'threads': 0}, {'threads': 'many'},
                     {'stallSeconds': 0}, {'source': 'a\x00b'}):
             # Report each bad job separately.
-            # Report each bad job separately.
             with self.subTest(job):
                 # It must be refused.
                 # The job must raise ValueError.
@@ -771,7 +770,6 @@ class StopAndStall(Base):
     # Failure means closing the app leaves FFmpeg running or temporary files behind.
     def test_a_sigterm_to_the_worker_ends_it_and_its_program_and_leaves_no_temporary_files(self):
         # Fake FFmpeg that only sleeps.
-        # Fake FFmpeg that only sleeps.
         fake = fake_ffmpeg(self.folder, 'time.sleep(60)\n')
         # The child program as text with %r placeholders for the source folder, tools and job paths; it calls analyse_job as the worker does.
         # Child program text: it puts the source folder on the path, then calls analyse_job as the worker does.
@@ -838,11 +836,9 @@ class StopAndStall(Base):
                 "s.analyse_job({'source': %r, 'cache': %r, 'tools': tools})\n"
                 % (str(ROOT / 'src'), fx.FFMPEG, fx.FFPROBE, str(path), str(self.cache)))
         # Run it for at most two minutes.
-        # Run it for at most two minutes.
         done = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=120)
         # It must exit cleanly.
         self.assertEqual(done.returncode, 0, done.stderr[-500:])
-        # The number after = on each progress line.
         # The number after = on each progress line.
         values = [float(line.split('=')[1]) for line in done.stdout.splitlines() if line.startswith('MEEDYA_PROGRESS=')]
         # There must be at least one progress line.
@@ -890,16 +886,13 @@ class Memory(unittest.TestCase):
         # Three numbers: pictures, FFmpeg's peak size and the worker's peak size.
         pictures, children, own = done.stdout.split()
         # 3 s at 25 pictures a second.
-        # 3 s at 25 pictures a second.
         self.assertEqual(int(pictures), 75)
         # macOS reports the largest size in bytes; Linux in kilobytes.
         # Bytes per reported unit.
         # macOS reports bytes, Linux kilobytes, so scale to bytes.
         scale = 1 if sys.platform == 'darwin' else 1024
         # FFmpeg stayed under 1 GiB.
-        # FFmpeg stayed under 1 GiB.
         self.assertLess(int(children) * scale, 1024 ** 3)
-        # The worker stayed under 1 GiB.
         # The worker stayed under 1 GiB.
         self.assertLess(int(own) * scale, 1024 ** 3)
 

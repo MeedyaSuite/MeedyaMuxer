@@ -52,10 +52,8 @@ MKVPROPEDIT = shutil.which('mkvpropedit') or '/opt/homebrew/bin/mkvpropedit'
 HAVE_MKV = Path(MKVEXTRACT).exists() and Path(MKVPROPEDIT).exists()
 
 # The names the Matroska tagging page defines, and the level each is written at.
-# The names the Matroska tagging page defines, and the level each is written at.
 STANDARD = {'30': {'TITLE', 'ARTIST', 'PART_NUMBER', 'ISRC', 'GENRE'},
             '50': {'TITLE', 'ARTIST', 'TOTAL_PARTS', 'DATE_RELEASED', 'LABEL', 'CATALOG_NUMBER', 'BARCODE'}}
-# Names Matroska does not define: Picard's Vorbis-style names, as MeedyaSuite uses them.
 # Names Matroska does not define: Picard's Vorbis-style names, as MeedyaSuite uses them.
 EXTENSION = {'30': {'MUSICBRAINZ_TRACKID', 'MUSICBRAINZ_RELEASETRACKID', 'MUSICBRAINZ_ARTISTID'},
              '50': {'DISCNUMBER', 'TOTALDISCS', 'ORIGINALDATE', 'MUSICBRAINZ_ALBUMID', 'MUSICBRAINZ_RELEASEGROUPID',

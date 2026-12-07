@@ -349,7 +349,6 @@ class UidTests(unittest.TestCase):
         # A stand-in random source.
         class Stub:
             # Offers the tag target first, then fresh numbers: the first offer must be refused.
-            # Offers the tag target first, then fresh numbers: the first offer must be refused.
             # The numbers it will return, in order.
             numbers = iter([7777, 8888, 9999, 1234, 2345, 3456, 4567])
 

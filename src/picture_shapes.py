@@ -390,7 +390,6 @@ OPEN_GOP_HINT = ('This is usual for H.264 whose key pictures lean on the picture
 
 
 # The hint is only true of H.264 (R20): it says nothing useful for HEVC or MPEG-2, and a join cannot be helped by MKV.
-# The hint is only true of H.264 (R20): it says nothing useful for HEVC or MPEG-2, and a join cannot be helped by MKV.
 # Return the hint for H.264 and nothing for other codecs.
 def open_gop_hint(codec):
     # Conditional expression picks the hint or an empty string.
@@ -628,7 +627,6 @@ def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stre
             # Go on to the next run.
             continue
         # A join lifts each shape from the staged clip that has it (run['source'], run['stream']).
-        # A join lifts each shape from the staged clip that has it (run['source'], run['stream']).
         lifted = lift_entry(ffmpeg, ffprobe, run.get('source', source), run.get('stream', source_stream), codec_name,
                             extension, run, work)
         # Make the new shape's entry from the first one and the lifted one.
@@ -668,7 +666,6 @@ def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stre
     movie = list(movie)
     # Put the rebuilt track back in the movie list at the same position.
     movie[position] = (b'trak', library.encode_boxes(new_track))
-    # Chunk offsets that point behind the movie index move with it, as in a join's edits.
     # Chunk offsets that point behind the movie index move with it, as in a join's edits.
     # Build the new moov: offsets after the old index are shifted by the size change.
     index = mp4_edits.new_index(movie, start + length, length)

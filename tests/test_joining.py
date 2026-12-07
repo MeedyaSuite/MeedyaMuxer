@@ -807,28 +807,20 @@ class TrimTests(unittest.TestCase):
     # A failure means a damaged or altered fill would pass as a valid copy of the source.
     def test_filled_samples_must_be_source_plus_silence(self):
         # Shorthand for the verifier under test.
-        # Shorthand for the verifier under test.
         check = worker.verify_filled_samples
-        # Valid: two bytes of silence then the source 'abcd' split across two written chunks (the sample size is 2).
         # Valid: two bytes of silence then the source 'abcd' split across two written chunks (the sample size is 2).
         check([b'abcd'], [b'\0\0ab', b'cd\0'], 2)
         # Invalid cases: too short, wrong tail, changed byte in the lead, extra byte, and silence in the wrong place.
-        # Invalid cases: too short, wrong tail, changed byte in the lead, extra byte, and silence in the wrong place.
         for written in ([b'\0\0abc'], [b'\0\0abcX\0'], [b'\0Xabcd'], [b'\0\0abcdX'], [b'cd\0\0']):
             # Each must raise ValueError; msg shows which case slipped through.
-            # Each must raise ValueError; msg shows which case slipped through.
             with self.assertRaises(ValueError, msg=written):
-                # Run the check on the bad data.
                 # Run the check on the bad data.
                 check([b'abcd'], written, 2)
 
     # Scenario: the FFmpeg 'select' expression that drops frames not kept. A failure means the wrong frames would be removed.
-    # Scenario: the FFmpeg 'select' expression that drops frames not kept. A failure means the wrong frames would be removed.
     def test_drop_expression_names_gaps(self):
         # No dropped packets: the expression is '1' (keep everything).
-        # No dropped packets: the expression is '1' (keep everything).
         self.assertEqual(worker.packet_drop_expression([]), '1')
-        # Kept 3, 5, 6: drop below 3 and above 6, and the gap at 4 (commas are escaped for FFmpeg).
         # Kept 3, 5, 6: drop below 3 and above 6, and the gap at 4 (commas are escaped for FFmpeg).
         self.assertEqual(worker.packet_drop_expression([3, 5, 6]),
                          'lt(n\\,3)+gt(n\\,6)+eq(n\\,4)')
@@ -840,304 +832,212 @@ class TrimTests(unittest.TestCase):
 # rates are never converted. A failure means the join offers a conversion that damages quality or misses a real mismatch.
 class MatchingTests(unittest.TestCase):
     # Scenario: two MPEG-2 headers differing only in bit rate count as the same setup; a different quantiser matrix does not; junk gives None.
-    # Scenario: two MPEG-2 headers differing only in bit rate count as the same setup; a different quantiser matrix does not; junk gives None.
     def test_mpeg2_bit_rate_alone_is_ignored(self):
-        # The function that blanks the bit-rate field so it can be compared.
         # The function that blanks the bit-rate field so it can be compared.
         blank = worker.mpeg2_setup_without_bit_rate
         # Different bit rates give equal blanked headers.
-        # Different bit rates give equal blanked headers.
         self.assertEqual(blank(setup(15000)), blank(setup(18750)))
         # A different matrix byte must still show as a difference.
-        # A different matrix byte must still show as a difference.
         self.assertNotEqual(blank(setup(15000)), blank(setup(15000, matrix=0x11)))
-        # Data that is not a sequence header gives None (cannot be compared).
         # Data that is not a sequence header gives None (cannot be compared).
         self.assertIsNone(blank(b'not a header'))
 
     # Scenario: a stereo track whose layout name is missing is treated as stereo. A failure would raise false mismatches between clips.
-    # Scenario: a stereo track whose layout name is missing is treated as stereo. A failure would raise false mismatches between clips.
     def test_unknown_stereo_layout_matches_stereo(self):
-        # The signatures of the unknown-layout and stereo tracks must be equal.
         # The signatures of the unknown-layout and stereo tracks must be equal.
         self.assertEqual(worker.join_track_signature(audio('ac3', None)),
                          worker.join_track_signature(audio('ac3')))
 
     # Test helper: run check_join_clips on two clips with the given sound tracks and durations; returns the check result.
-    # Test helper: run check_join_clips on two clips with the given sound tracks and durations; returns the check result.
     def check(self, first, second, lengths=(35, 5000), names=('a.mkv', 'b.mkv')):
-        # Names become Paths, clips are built with the helper, lengths become Fractions.
         # Names become Paths, clips are built with the helper, lengths become Fractions.
         return worker.check_join_clips([Path(n) for n in names], [clip(first), clip(second)],
                                        [Fraction(v) for v in lengths])
 
     # Scenario: a lossless PCM clip (35 s) and a lossy ac3 clip (5000 s). The majority by duration is ac3, so it is the recommended conversion target.
-    # Scenario: a lossless PCM clip (35 s) and a lossy ac3 clip (5000 s). The majority by duration is ac3, so it is the recommended conversion target.
     def test_recommends_the_majority_format_for_a_lossless_clip(self):
-        # Run the check.
         # Run the check.
         result = self.check(audio('pcm_s16le', None), audio('ac3', bit_rate='224000'))
         # The first option points at clip 1 (the ac3 one) as the format to match.
-        # The first option points at clip 1 (the ac3 one) as the format to match.
         self.assertEqual([option['reference'] for option in result['options']][0], 1)
         # Only the first option is marked recommended.
-        # Only the first option is marked recommended.
         self.assertEqual([option['recommended'] for option in result['options']], [True, False])
-        # The detail text mentions 640 kbit/s (the bit rate of the converted sound; see the worker for how it is chosen).
         # The detail text mentions 640 kbit/s (the bit rate of the converted sound; see the worker for how it is chosen).
         self.assertIn('640 kbit/s', result['options'][0]['detail'])
 
     # Scenario: two lossy clips (aac and ac3). The recommended choice is lossless; matching the other clip is offered only as 'Convert anyway'.
-    # Scenario: two lossy clips (aac and ac3). The recommended choice is lossless; matching the other clip is offered only as 'Convert anyway'.
     def test_lossy_conversion_is_offered_only_as_convert_anyway(self):
-        # Run the check.
         # Run the check.
         result = self.check(audio('aac'), audio('ac3'))
         # First option is the lossless conversion.
-        # First option is the lossless conversion.
         self.assertEqual(result['options'][0]['reference'], worker.LOSSLESS_AUDIO)
         # And it is the recommended one.
-        # And it is the recommended one.
         self.assertTrue(result['options'][0]['recommended'])
-        # The lossy option carries the warning label.
         # The lossy option carries the warning label.
         self.assertIn('Convert anyway: match b.mkv', [option['label'] for option in result['options']])
 
     # Scenario: ac3 vs truehd, where the worker cannot write truehd. Lossless PCM is the default and the other clip is offered.
-    # Scenario: ac3 vs truehd, where the worker cannot write truehd. Lossless PCM is the default and the other clip is offered.
     def test_unproducible_majority_defaults_to_pcm_and_offers_the_other_clip(self):
         # Run the check.
-        # Run the check.
         result = self.check(audio('ac3'), audio('truehd'))
-        # Options: lossless, then match clip 0.
         # Options: lossless, then match clip 0.
         self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_AUDIO, 0])
 
     # Scenario: three clips, two PCM and one ac3. The PCM format wins because two clips use it.
-    # Scenario: three clips, two PCM and one ac3. The PCM format wins because two clips use it.
     def test_majority_counts_all_clips_in_a_format(self):
-        # Three file names.
         # Three file names.
         names = [Path(n) for n in ('a.mkv', 'b.mkv', 'c.mkv')]
         # Two clips with 24-bit PCM, one with ac3.
-        # Two clips with 24-bit PCM, one with ac3.
         movies = [clip(audio('pcm_s24le')), clip(audio('ac3')), clip(audio('pcm_s24le'))]
         # Check with durations 60, 100 and 60 s.
-        # Check with durations 60, 100 and 60 s.
         result = worker.check_join_clips(names, movies, [Fraction(60), Fraction(100), Fraction(60)])
-        # The first option refers to one of the PCM clips (0 or 2).
         # The first option refers to one of the PCM clips (0 or 2).
         self.assertIn(result['options'][0]['reference'], (0, 2))
 
     # Scenario: a clip with an Auro-3D track (by title, then by the 'auro' mark) may be converted only to lossless 24-bit PCM, never lossy.
-    # Scenario: a clip with an Auro-3D track (by title, then by the 'auro' mark) may be converted only to lossless 24-bit PCM, never lossy.
     def test_auro_audio_only_becomes_24_bit_pcm(self):
-        # A flac track titled Auro-3D 9.1.
         # A flac track titled Auro-3D 9.1.
         marked = audio('flac', tags={'language': 'eng', 'title': 'Auro-3D 9.1'})
         # Set the tags again explicitly so the title is certainly present.
-        # Set the tags again explicitly so the title is certainly present.
         marked['tags'] = {'language': 'eng', 'title': 'Auro-3D 9.1'}
-        # Check against an ac3 clip.
         # Check against an ac3 clip.
         result = self.check(marked, audio('ac3'))
         # Only the lossless option is offered.
-        # Only the lossless option is offered.
         self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_AUDIO])
-        # A flac track protected by the explicit choice instead.
         # A flac track protected by the explicit choice instead.
         chosen = audio('flac')
         # Mark it protected as the job would.
-        # Mark it protected as the job would.
         chosen['auro'] = True
-        # The same single lossless option.
         # The same single lossless option.
         self.assertEqual([o['reference'] for o in self.check(chosen, audio('ac3'))['options']],
                          [worker.LOSSLESS_AUDIO])
 
     # Scenario: plan_lossless_audio converts both clips to 24-bit PCM; a lossy source is decoded into 24 bits so no quality is thrown away.
-    # Scenario: plan_lossless_audio converts both clips to 24-bit PCM; a lossy source is decoded into 24 bits so no quality is thrown away.
     def test_lossless_plan_keeps_lossy_decodes_in_24_bits(self):
-        # Two file names.
         # Two file names.
         sources = [Path('a.mkv'), Path('b.mkv')]
         # A 16-bit PCM clip and an ac3 clip.
-        # A 16-bit PCM clip and an ac3 clip.
         movies = [clip(audio('pcm_s16le', None)), clip(audio('ac3'))]
-        # Ask for the plan towards the lossless target.
         # Ask for the plan towards the lossless target.
         plans, blocked = worker.plan_lossless_audio(sources, movies, 1)
         # Nothing is blocked.
-        # Nothing is blocked.
         self.assertEqual(blocked, [])
-        # Each clip's target codec is pcm_s24le.
         # Each clip's target codec is pcm_s24le.
         self.assertEqual([[target['codec_name'] for _, target in plan] for plan in plans],
                          [['pcm_s24le'], ['pcm_s24le']])
 
     # Scenario: two ac3 tracks with different bit rates already match, so the join is ready and nothing is converted.
-    # Scenario: two ac3 tracks with different bit rates already match, so the join is ready and nothing is converted.
     def test_matching_tracks_are_never_converted(self):
-        # Two file names.
         # Two file names.
         sources = [Path('a.mkv'), Path('b.mkv')]
         # Same codec, bit rates 224 and 448 kbit/s.
-        # Same codec, bit rates 224 and 448 kbit/s.
         movies = [clip(audio('ac3', bit_rate='224000')), clip(audio('ac3', bit_rate='448000'))]
-        # The check says ready.
         # The check says ready.
         self.assertTrue(worker.check_join_clips(sources, movies, [Fraction(1), Fraction(2)])['ready'])
         # Even if a conversion were requested, matching tracks are left alone.
         # No differences and no conversions are reported.
-        # No differences and no conversions are reported.
         self.assertEqual(worker.compare_join_clip(sources[0], movies[0], movies[1]), ([], []))
-        # The lossless plan is empty for both clips.
         # The lossless plan is empty for both clips.
         self.assertEqual(worker.plan_lossless_audio(sources, movies, 1), ([[], []], []))
 
     # Scenario: clips with different sample rates (44.1 and 48 kHz) are never resampled, so no conversion option is offered.
-    # Scenario: clips with different sample rates (44.1 and 48 kHz) are never resampled, so no conversion option is offered.
     def test_never_resamples(self):
         # Two file names.
-        # Two file names.
         sources = [Path('a.mkv'), Path('b.mkv')]
-        # 44.1 kHz ac3 and 48 kHz PCM.
         # 44.1 kHz ac3 and 48 kHz PCM.
         movies = [clip(audio('ac3', sample_rate='44100')), clip(audio('pcm_s16le'))]
         # No options at all.
-        # No options at all.
         self.assertEqual(worker.check_join_clips(sources, movies, [Fraction(1), Fraction(2)])['options'], [])
 
-    # Scenario: Dolby Atmos (object audio) cannot be converted without losing the objects, so no option is offered.
     # Scenario: Dolby Atmos (object audio) cannot be converted without losing the objects, so no option is offered.
     def test_object_audio_is_never_converted(self):
         # Two file names.
-        # Two file names.
         sources = [Path('a.mkv'), Path('b.mkv')]
-        # An eac3 Atmos clip and a plain ac3 clip.
         # An eac3 Atmos clip and a plain ac3 clip.
         movies = [clip(audio('eac3', profile='Dolby Digital Plus + Dolby Atmos')), clip(audio('ac3'))]
         # No options.
-        # No options.
         self.assertEqual(worker.check_join_clips(sources, movies, [Fraction(1), Fraction(2)])['options'], [])
 
-    # Scenario: a file name that happens to look like a hint ('My audio clip') changes nothing; the picture size differs, so no audio conversion.
     # Scenario: a file name that happens to look like a hint ('My audio clip') changes nothing; the picture size differs, so no audio conversion.
     def test_file_names_do_not_unlock_a_conversion(self):
         # File names, one with spaces.
-        # File names, one with spaces.
         sources = [Path('My audio clip.mkv'), Path('b.mkv')]
         # Different video widths.
-        # Different video widths.
         movies = [clip(audio('pcm_s16le'), width=1920), clip(audio('ac3'))]
-        # No options.
         # No options.
         self.assertEqual(worker.check_join_clips(sources, movies, [Fraction(1), Fraction(2)])['options'], [])
 
     # Scenario: clips whose pictures differ in width are never converted; the differences are reported instead.
-    # Scenario: clips whose pictures differ in width are never converted; the differences are reported instead.
     def test_never_offers_a_video_conversion(self):
-        # Two file names.
         # Two file names.
         sources = [Path('a.mkv'), Path('b.mkv')]
         # 1920 wide versus the default 720.
-        # 1920 wide versus the default 720.
         movies = [clip(audio('ac3'), width=1920), clip(audio('pcm_s16le'))]
-        # Run the check.
         # Run the check.
         result = worker.check_join_clips(sources, movies, [Fraction(1), Fraction(2)])
         # No conversion options.
-        # No conversion options.
         self.assertEqual(result['options'], [])
-        # The mismatch is listed as a difference.
         # The mismatch is listed as a difference.
         self.assertTrue(result['differences'])
 
     # Scenario: a 5.1 clip with a stereo clip. Speakers are kept (stereo grows to 5.1) unless the user chooses 'mix'.
-    # Scenario: a 5.1 clip with a stereo clip. Speakers are kept (stereo grows to 5.1) unless the user chooses 'mix'.
     def test_surround_is_squeezed_only_when_mixing_is_chosen(self):
-        # Two file names.
         # Two file names.
         sources = [Path('a.mkv'), Path('b.mkv')]
         # A 5.1 ac3 clip and a stereo ac3 clip.
-        # A 5.1 ac3 clip and a stereo ac3 clip.
         movies = [clip(audio('ac3', '5.1', 6)), clip(audio('ac3'))]
         # Their lengths.
-        # Their lengths.
         durations = [Fraction(1), Fraction(2)]
-        # Default (keep speakers) check.
         # Default (keep speakers) check.
         kept = worker.check_join_clips(sources, movies, durations)
         # Keeping speakers can only enlarge: the stereo clip goes into 5.1, never the reverse.
         # Only clip 0 (the 5.1) is offered as the match.
-        # Only clip 0 (the 5.1) is offered as the match.
         self.assertEqual([option['reference'] for option in kept['options'] if option['reference'] >= 0], [0])
-        # The app is told to ask the user about speakers.
         # The app is told to ask the user about speakers.
         self.assertTrue(kept['askSpeakers'])
         # Check again with 'mix' chosen.
-        # Check again with 'mix' chosen.
         mixed = worker.check_join_clips(sources, movies, durations, 'mix')
-        # Now matching clip 1 (the stereo one) is offered.
         # Now matching clip 1 (the stereo one) is offered.
         self.assertIn(1, [option['reference'] for option in mixed['options']])
 
     # Scenario: the FFmpeg audio filters for changing speaker layout. A failure means wrong channels would be written.
-    # Scenario: the FFmpeg audio filters for changing speaker layout. A failure means wrong channels would be written.
     def test_speaker_filters(self):
-        # Three sample tracks.
         # Three sample tracks.
         mono, stereo, surround = audio('ac3', 'mono', 1), audio('ac3'), audio('ac3', '5.1', 6)
         # Same layout needs no filter.
-        # Same layout needs no filter.
         self.assertIsNone(worker.speaker_filter(stereo, audio('pcm_s16le'), 'keep'))
-        # Stereo into 5.1: left and right only, other speakers silent.
         # Stereo into 5.1: left and right only, other speakers silent.
         self.assertEqual(worker.speaker_filter(stereo, surround, 'keep'), 'pan=5.1|FL=FL|FR=FR')
         # Mono into 5.1: the centre speaker only.
-        # Mono into 5.1: the centre speaker only.
         self.assertEqual(worker.speaker_filter(mono, surround, 'keep'), 'pan=5.1|FC=c0')
-        # Mono into stereo: the same sound in both.
         # Mono into stereo: the same sound in both.
         self.assertEqual(worker.speaker_filter(mono, stereo, 'keep'), 'pan=stereo|FL=c0|FR=c0')
         # Squeezing surround down while keeping speakers is refused.
-        # Squeezing surround down while keeping speakers is refused.
         with self.assertRaises(ValueError):
-            # The refused call.
             # The refused call.
             worker.speaker_filter(surround, stereo, 'keep')
         # With 'mix' the surround is down-mixed to stereo.
-        # With 'mix' the surround is down-mixed to stereo.
         self.assertIn('aresample=ochl=stereo', worker.speaker_filter(surround, stereo, 'mix'))
-        # The mixing filter also trims the first 2048 samples; the reason is not recorded in this test.
         # The mixing filter also trims the first 2048 samples; the reason is not recorded in this test.
         self.assertIn('atrim=start_sample=2048', worker.speaker_filter(stereo, surround, 'mix'))
 
     # Scenario: dolby_settings reads dialnorm and other fixed fields from the start of an AC-3 frame. Failure means wrong loudness settings would be copied.
-    # Scenario: dolby_settings reads dialnorm and other fixed fields from the start of an AC-3 frame. Failure means wrong loudness settings would be copied.
     def test_reads_fixed_dolby_settings(self):
         # AC-3, stereo: sync, CRC, rate, bsid 8, bsmod 0, acmod 2, dsurmod 0, lfe 0, dialnorm 27.
         # Bit string of an AC-3 frame header: syncword and fields, ending with dialnorm 27 (5 bits 11011).
-        # Bit string of an AC-3 frame header: syncword and fields, ending with dialnorm 27 (5 bits 11011).
         bits = '0000101101110111' + '0' * 16 + '00010100' + '01000' + '000' + '010' + '00' + '0' + '11011'
-        # Pad to 64 bits and convert to 8 bytes, big-endian.
         # Pad to 64 bits and convert to 8 bytes, big-endian.
         frame = int(bits.ljust(64, '0'), 2).to_bytes(8, 'big')
         # Dialnorm is reported as -27 dB.
-        # Dialnorm is reported as -27 dB.
         self.assertEqual(worker.dolby_settings(frame + bytes(8), 'ac3')['dialnorm'], -27)
-        # The same header continued with the optional fields (mixing level, room type, copyright, original).
         # The same header continued with the optional fields (mixing level, room type, copyright, original).
         full = ('0000101101110111' + '0' * 16 + '00010100' + '01000' + '000' + '010' + '00' + '0' + '11011'
                 + '0' + '0' + '1' + '11001' + '10' + '0' + '1')
         # Parse the longer 16 byte frame.
-        # Parse the longer 16 byte frame.
         found = worker.dolby_settings(int(full.ljust(128, '0'), 2).to_bytes(16, 'big'), 'ac3')
-        # All optional fields are decoded.
         # All optional fields are decoded.
         self.assertEqual(found, {'dsur_mode': 0, 'dialnorm': -27, 'mixing_level': 105, 'room_type': 2,
                                  'copyright': 0, 'original': 1})
-        # All zeros is not a valid frame, so an empty result.
         # All zeros is not a valid frame, so an empty result.
         self.assertEqual(worker.dolby_settings(b'\x00' * 16, 'ac3'), {})
 
@@ -1148,146 +1048,101 @@ class MatchingTests(unittest.TestCase):
 # A failure means a clip's tracks end up in the wrong place or are lost.
 class PairingTests(unittest.TestCase):
     # Test helper: build a clip with a video stream and tracks given as (kind, language, roles).
-    # Test helper: build a clip with a video stream and tracks given as (kind, language, roles).
     def movie(self, *tracks):
-        # The video stream.
         # The video stream.
         streams = [{'index': 0, 'codec_type': 'video', 'codec_name': 'mpeg2video', 'disposition': {}}]
         # Number the tracks from 1.
-        # Number the tracks from 1.
         for number, (kind, language, roles) in enumerate(tracks, 1):
             # An ac3 audio stream or a subrip subtitle stream.
-            # An ac3 audio stream or a subrip subtitle stream.
             track = audio('ac3') if kind == 'audio' else {'codec_type': 'subtitle', 'codec_name': 'subrip'}
-            # Add the track with its number, language and role flags.
             # Add the track with its number, language and role flags.
             streams.append(dict(track, index=number, tags={'language': language},
                                 disposition={role: 1 for role in roles}))
         # Return the probe-style movie.
-        # Return the probe-style movie.
         return {'streams': streams}
 
     # Scenario: both clips have English and French audio, in a different order. No pairing step is needed.
-    # Scenario: both clips have English and French audio, in a different order. No pairing step is needed.
     def test_matching_clips_need_no_pairing(self):
-        # Clip with eng then fre.
         # Clip with eng then fre.
         one = self.movie(('audio', 'eng', ()), ('audio', 'fre', ()))
         # Clip with fre then eng.
-        # Clip with fre then eng.
         other = self.movie(('audio', 'fre', ()), ('audio', 'eng', ()))
-        # Pairing is not needed.
         # Pairing is not needed.
         self.assertFalse(worker.needs_pairing([one, other]))
 
     # Scenario: a short clip has one English track, a full clip has 3 audio and a subtitle. Missing sound is generated from a same-language track; subtitles stay empty.
-    # Scenario: a short clip has one English track, a full clip has 3 audio and a subtitle. Missing sound is generated from a same-language track; subtitles stay empty.
     def test_missing_tracks_copy_same_language_and_leave_subtitles_empty(self):
         # The short clip: one default English track.
-        # The short clip: one default English track.
         short = self.movie(('audio', 'eng', ('default',)))
-        # The full clip: two English (one a commentary), a French track and an English subtitle.
         # The full clip: two English (one a commentary), a French track and an English subtitle.
         full = self.movie(('audio', 'eng', ('default',)), ('audio', 'eng', ('comment',)),
                           ('audio', 'fre', ()), ('subtitle', 'eng', ()))
         # Both clips.
-        # Both clips.
         movies = [short, full]
-        # Pairing is required.
         # Pairing is required.
         self.assertTrue(worker.needs_pairing(movies))
         # Ask for the suggested layout, with the clip lengths.
-        # Ask for the suggested layout, with the clip lengths.
         rows = worker.suggest_layout(movies, [Fraction(1), Fraction(9)])
-        # Each row lists which track each clip uses; the short clip reuses track 1 until the subtitle row, which is empty (None).
         # Each row lists which track each clip uses; the short clip reuses track 1 until the subtitle row, which is empty (None).
         self.assertEqual([row['cells'] for row in rows], [[1, 1], [1, 2], [1, 3], [None, 4]])
         # The short clip as it will look after pairing.
-        # The short clip as it will look after pairing.
         planned = worker.planned_clip(movies, rows, 0)['streams']
-        # Languages of the planned tracks.
         # Languages of the planned tracks.
         self.assertEqual([t['tags']['language'] for t in planned[1:]], ['eng', 'eng', 'fre', 'eng'])
         # The commentary role is copied to the matching track.
-        # The commentary role is copied to the matching track.
         self.assertTrue(planned[2]['disposition'].get('comment'))
         # The subtitle slot is marked as generated (empty).
-        # The subtitle slot is marked as generated (empty).
         self.assertTrue(planned[4]['generated'])
-        # No tracks are left unpaired.
         # No tracks are left unpaired.
         self.assertEqual(worker.unpaired_tracks([Path('a'), Path('b')], movies, rows), [])
 
     # Scenario: the short clip has a German track the full clip lacks. It is kept, not dropped.
-    # Scenario: the short clip has a German track the full clip lacks. It is kept, not dropped.
     def test_a_track_only_the_short_clip_has_is_kept(self):
-        # Short clip: German.
         # Short clip: German.
         short = self.movie(('audio', 'ger', ()))
         # Full clip: English and French.
-        # Full clip: English and French.
         full = self.movie(('audio', 'eng', ('default',)), ('audio', 'fre', ()))
         # Suggest the layout.
-        # Suggest the layout.
         rows = worker.suggest_layout([short, full], [Fraction(1), Fraction(9)])
-        # Three rows: the German track stays as its own row.
         # Three rows: the German track stays as its own row.
         self.assertEqual([row['cells'] for row in rows], [[1, 1], [1, 2], [1, 1]])
 
     # Scenario: six-channel PCM with an unknown layout name is treated as 5.1.
-    # Scenario: six-channel PCM with an unknown layout name is treated as 5.1.
     def test_unnamed_surround_pcm_counts_as_the_standard_layout(self):
-        # Six channels, layout 'unknown'.
         # Six channels, layout 'unknown'.
         surround = audio('pcm_s24le', 'unknown', 6)
         # Stereo into it is a 5.1 filter.
-        # Stereo into it is a 5.1 filter.
         self.assertEqual(worker.speaker_filter(audio('pcm_s16le'), surround, 'keep'), 'pan=5.1|FL=FL|FR=FR')
-        # Mixing down names 5.1 as the source layout.
         # Mixing down names 5.1 as the source layout.
         self.assertIn('channelmap=channel_layout=5.1', worker.speaker_filter(surround, audio('ac3'), 'mix'))
 
     # Scenario: the same two tracks have swapped titles in the two clips, so the clips need pairing by title.
-    # Scenario: the same two tracks have swapped titles in the two clips, so the clips need pairing by title.
     def test_swapped_titles_ask_for_pairing(self):
-        # Helper: a clip with one English track for each title.
         # Helper: a clip with one English track for each title.
         def movie(*titles):
             # Build the base clip.
-            # Build the base clip.
             result = self.movie(*[('audio', 'eng', ())] * len(titles))
-            # Give each track its title.
             # Give each track its title.
             for track, title in zip(result['streams'][1:], titles):
                 # Set the title tag.
-                # Set the title tag.
                 track['tags']['title'] = title
-            # Return the clip.
             # Return the clip.
             return result
         # Titles in opposite order.
-        # Titles in opposite order.
         movies = [movie('Main', 'Alternate'), movie('Alternate', 'Main')]
-        # Pairing is required.
         # Pairing is required.
         self.assertTrue(worker.needs_pairing(movies))
         # Suggest the layout.
-        # Suggest the layout.
         rows = worker.suggest_layout(movies, [Fraction(9), Fraction(1)])
-        # Each row matches the same title, so the second clip's tracks are swapped.
         # Each row matches the same title, so the second clip's tracks are swapped.
         self.assertEqual([row['cells'] for row in rows], [[1, 2], [2, 1]])
 
     # Scenario: each clip has two chapter sets (editions) and a different one is the default. The joined main set takes each clip's own default.
-    # Scenario: each clip has two chapter sets (editions) and a different one is the default. The joined main set takes each clip's own default.
     def test_each_clips_main_chapter_set_joins_the_main_set(self):
-        # Shorthand for parsing XML text.
         # Shorthand for parsing XML text.
         parse = worker.ElementTree.fromstring
         # Helper: an XML chapter list with editions A and B, where `default` is the default one.
-        # Helper: an XML chapter list with editions A and B, where `default` is the default one.
         def tree(default):
-            # One edition entry for each name, with a 4 second chapter named after the edition.
             # One edition entry for each name, with a 4 second chapter named after the edition.
             return parse('<Chapters>' + ''.join(
                 f'<EditionEntry><EditionFlagDefault>{int(name == default)}</EditionFlagDefault><ChapterAtom>'
@@ -1295,440 +1150,312 @@ class PairingTests(unittest.TestCase):
                 f'<ChapterDisplay><ChapterString>{name}</ChapterString></ChapterDisplay></ChapterAtom></EditionEntry>'
                 for name in ('A', 'B')) + '</Chapters>')
         # Join the two clips' chapters (clip 2 starts at 4 s).
-        # Join the two clips' chapters (clip 2 starts at 4 s).
         document = worker.joined_edition_document(
             [tree('A'), tree('B')], [(Fraction(0), None)] * 2, [Fraction(0), Fraction(4)],
             [(Fraction(0), Fraction(4)), (Fraction(4), Fraction(8))])
         # Reduce the joined chapters to one plain list.
-        # Reduce the joined chapters to one plain list.
         main = worker.plain_chapter_document(document)
-        # The main list holds A (clip 1's default) then B (clip 2's).
         # The main list holds A (clip 1's default) then B (clip 2's).
         self.assertEqual([node.text for node in main.iter('ChapterString')], ['A', 'B'])
 
     # Scenario: generated silence never counts as a second lossy conversion, and is written as 24-bit PCM.
-    # Scenario: generated silence never counts as a second lossy conversion, and is written as 24-bit PCM.
     def test_silence_is_not_a_second_lossy_round(self):
-        # A generated (silent) ac3 track.
         # A generated (silent) ac3 track.
         silent = dict(audio('ac3'), generated=True)
         # Using it adds no second loss.
-        # Using it adds no second loss.
         self.assertFalse(worker.adds_second_loss(silent, audio('ac3')))
-        # The silence for dts audio is pcm_s24le.
         # The silence for dts audio is pcm_s24le.
         self.assertEqual(worker.silence_format(audio('dts'))['codec_name'], 'pcm_s24le')
 
     # Scenario: pairings that name a track that does not exist, a negative track, or too few cells are refused.
-    # Scenario: pairings that name a track that does not exist, a negative track, or too few cells are refused.
     def test_rejects_a_pairing_that_names_a_missing_track(self):
         # Two clips with one track each.
-        # Two clips with one track each.
         movies = [self.movie(('audio', 'eng', ())), self.movie(('audio', 'eng', ()))]
-        # Three bad layouts: track 7 missing, negative numbers, too few cells.
         # Three bad layouts: track 7 missing, negative numbers, too few cells.
         for layout in ([{'type': 'audio', 'template': [0, 1], 'cells': [1, 7]}],
                        [{'type': 'audio', 'template': [0, 1], 'cells': [-1, -1]}],
                        [{'type': 'audio', 'template': [0, 1], 'cells': [1]}]):
             # Each must raise ValueError.
-            # Each must raise ValueError.
             with self.assertRaises(ValueError):
-                # Read the layout.
                 # Read the layout.
                 worker.read_layout(layout, movies)
 
 
 # Tests of cutting by frame number instead of seconds. A failure means a cut lands on the wrong picture.
-# Tests of cutting by frame number instead of seconds. A failure means a cut lands on the wrong picture.
 class FrameTests(unittest.TestCase):
-    # Scenario: frame numbers count shown pictures starting at 1, not stored order.
     # Scenario: frame numbers count shown pictures starting at 1, not stored order.
     def test_frame_numbers_count_displayed_pictures_from_one(self):
         # Frames 5 to 7.
-        # Frames 5 to 7.
         start, end = worker.frame_range_times(video(), worker.FrameNumber(5), worker.FrameNumber(7))
-        # Times of the picture 5 start and the end of picture 7 (4/25 s and 7/25 s).
         # Times of the picture 5 start and the end of picture 7 (4/25 s and 7/25 s).
         self.assertEqual((start, end), (Fraction(4, 25), Fraction(7, 25)))
         # Picture 10 is the last, so no end cut is needed.
-        # Picture 10 is the last, so no end cut is needed.
         self.assertEqual(worker.frame_range_times(video(), None, worker.FrameNumber(10)), (None, None))
         # A frame past the last picture is refused.
-        # A frame past the last picture is refused.
         with self.assertRaises(ValueError):
-            # Picture 11 does not exist.
             # Picture 11 does not exist.
             worker.frame_range_times(video(), None, worker.FrameNumber(11))
 
     # Scenario: a job with unit 'frames' keeps the frame numbers; frame 0 is invalid.
-    # Scenario: a job with unit 'frames' keeps the frame numbers; frame 0 is invalid.
     def test_job_reads_frames_and_rejects_zero(self):
-        # Read a job with start frame 1 and end frame 9.
         # Read a job with start frame 1 and end frame 9.
         [(start, end)] = worker.join_job_trims({'trims': [{'unit': 'frames', 'start': '1', 'end': '9'}]}, 1)
         # Start frame 1 is the first picture so means no cut; the end is frame 9.
-        # Start frame 1 is the first picture so means no cut; the end is frame 9.
         self.assertEqual((start, end), (None, 9))
         # Frame 0 must raise.
-        # Frame 0 must raise.
         with self.assertRaises(ValueError):
-            # The call with start 0.
             # The call with start 0.
             worker.join_job_trims({'trims': [{'unit': 'frames', 'start': '0'}]}, 1)
 
 
 # Tests of how the joined file's chapters and tags are built. A failure means chapters are missing, misplaced or named wrongly.
-# Tests of how the joined file's chapters and tags are built. A failure means chapters are missing, misplaced or named wrongly.
 class OutputTests(unittest.TestCase):
-    # Scenario: clips with no chapters get a generated chapter named by position (Opening, Part 3, Closing); a clip that has one keeps its title.
     # Scenario: clips with no chapters get a generated chapter named by position (Opening, Part 3, Closing); a clip that has one keeps its title.
     def test_clips_without_chapters_are_named_by_position(self):
         # A clip with one chapter titled 'One'.
-        # A clip with one chapter titled 'One'.
         chaptered = {'chapters': [{'start_time': '0', 'end_time': '10', 'tags': {'title': 'One'}}]}
-        # Four clips, only the second has chapters.
         # Four clips, only the second has chapters.
         movies = [{}, chaptered, {}, {}]
         # Where each clip starts in the joined file.
-        # Where each clip starts in the joined file.
         shifts = {0: Fraction(0), 1: Fraction(5), 2: Fraction(15), 3: Fraction(20)}
-        # Each clip's start and end time in the joined file.
         # Each clip's start and end time in the joined file.
         bounds = {i: (shifts[i], shifts[i] + size) for i, size in enumerate((5, 10, 5, 5))}
         # Plan the chapters.
-        # Plan the chapters.
         plan = worker.join_chapter_plan(movies, shifts, bounds)
         # First clip is Opening, last is Closing, middle ones Part N.
-        # First clip is Opening, last is Closing, middle ones Part N.
         self.assertEqual([c['tags']['title'] for c, _ in plan], ['Opening', 'One', 'Part 3', 'Closing'])
-        # With no chapters in any clip the plan is empty.
         # With no chapters in any clip the plan is empty.
         self.assertEqual(worker.join_chapter_plan([{}, {}], shifts, bounds), [])
 
     # Scenario: a negative shift (-21 ms) must not put a chapter before time 0.
-    # Scenario: a negative shift (-21 ms) must not put a chapter before time 0.
     def test_no_chapter_is_planned_before_the_file_starts(self):
-        # Two clips each with one chapter of 0 to 2 s.
         # Two clips each with one chapter of 0 to 2 s.
         movies = [{'chapters': [{'start_time': '0', 'end_time': '2', 'tags': {'title': 'One'}}]}] * 2
         # The first clip starts 21 ms early, the second at 2 s.
-        # The first clip starts 21 ms early, the second at 2 s.
         shifts = {0: Fraction(-21, 1000), 1: Fraction(2)}
         # Plan with no bounds.
-        # Plan with no bounds.
         plan = worker.join_chapter_plan(movies, shifts, {})
-        # Shifted start and end of each planned chapter.
         # Shifted start and end of each planned chapter.
         self.assertEqual([(Fraction(chapter['start_time']) + shift, Fraction(chapter['end_time']) + shift)
                           for chapter, shift in plan],
                          [(0, Fraction(1979, 1000)), (2, 4)])
         # The clip's own chapter list is not changed.
         # The input data was not changed by planning.
-        # The input data was not changed by planning.
         self.assertEqual(movies[0]['chapters'][0]['start_time'], '0')
 
     # Scenario: the chapter writer adds an IETF language code; that must not be seen as an edit of the user's chapters.
-    # Scenario: the chapter writer adds an IETF language code; that must not be seen as an edit of the user's chapters.
     def test_added_language_code_is_not_treated_as_a_change(self):
-        # Shorthand for parsing XML.
         # Shorthand for parsing XML.
         parse = worker.ElementTree.fromstring
         # The chapters as intended: language 'eng'.
-        # The chapters as intended: language 'eng'.
         intended = parse('<C><ChapterLanguage>eng</ChapterLanguage></C>')
         # The chapters as read back, with an added ChapLanguageIETF 'en'.
-        # The chapters as read back, with an added ChapLanguageIETF 'en'.
         written = parse('<C><ChapterLanguage>eng</ChapterLanguage><ChapLanguageIETF>en</ChapLanguageIETF></C>')
-        # The added code is ignored: the values equal the intended ones.
         # The added code is ignored: the values equal the intended ones.
         self.assertEqual(worker.chapter_text_values(written, intended),
                          worker.chapter_text_values(intended, intended))
         # A real change: language 'und'.
-        # A real change: language 'und'.
         changed = parse('<C><ChapterLanguage>und</ChapterLanguage></C>')
-        # A real change must still show.
         # A real change must still show.
         self.assertNotEqual(worker.chapter_text_values(changed, intended),
                             worker.chapter_text_values(intended, intended))
 
     # Scenario: multiple editions and nested chapters can be joined, but ordered editions and segment links cannot (they refer to one file).
-    # Scenario: multiple editions and nested chapters can be joined, but ordered editions and segment links cannot (they refer to one file).
     def test_refuses_only_chapters_tied_to_one_file(self):
         # Shorthand for parsing XML.
-        # Shorthand for parsing XML.
         parse = worker.ElementTree.fromstring
-        # Joinable cases.
         # Joinable cases.
         for document in (
                 '<Chapters><EditionEntry/><EditionEntry/></Chapters>',
                 '<Chapters><EditionEntry><ChapterAtom><ChapterAtom/></ChapterAtom></EditionEntry></Chapters>'):
             # Nothing blocks the join.
-            # Nothing blocks the join.
             self.assertEqual(worker.unjoinable_chapters(parse(document)), [])
-            # They do carry structure that a plain list would lose...
             # They do carry structure that a plain list would lose...
             self.assertTrue(worker.has_chapter_structure(parse(document)))
             # ...which is therefore reported as left out of the plain list.
-            # ...which is therefore reported as left out of the plain list.
             self.assertTrue(worker.left_out_of_plain_list(parse(document)))
-        # Unjoinable cases: an ordered edition, and a segment UID link to another file.
         # Unjoinable cases: an ordered edition, and a segment UID link to another file.
         for document in (
                 '<Chapters><EditionEntry><EditionFlagOrdered>1</EditionFlagOrdered></EditionEntry></Chapters>',
                 '<Chapters><EditionEntry><ChapterAtom><ChapterSegmentUID/></ChapterAtom></EditionEntry></Chapters>'):
             # Each must report a blocking problem.
-            # Each must report a blocking problem.
             self.assertTrue(worker.unjoinable_chapters(parse(document)), document)
 
     # Scenario: three clips, the first with two editions (one with a nested chapter), the second with one, the third with none. Editions combine by position and the main one fills gaps.
-    # Scenario: three clips, the first with two editions (one with a nested chapter), the second with one, the third with none. Editions combine by position and the main one fills gaps.
     def test_chapter_sets_combine_by_position_with_the_main_set_as_fallback(self):
         # Helper: XML text of one chapter with an ID, start and end seconds, and optional nested chapters.
-        # Helper: XML text of one chapter with an ID, start and end seconds, and optional nested chapters.
         def atom(uid, start, end, inner=''):
-            # Build the chapter element text.
             # Build the chapter element text.
             return (f'<ChapterAtom><ChapterUID>{uid}</ChapterUID><ChapterTimeStart>00:00:{start:02}</ChapterTimeStart>'
                     f'<ChapterTimeEnd>00:00:{end:02}</ChapterTimeEnd>{inner}</ChapterAtom>')
         # Shorthand for parsing XML.
-        # Shorthand for parsing XML.
         parse = worker.ElementTree.fromstring
-        # Clip 1: edition 1 (default, with a nested chapter) and edition 2.
         # Clip 1: edition 1 (default, with a nested chapter) and edition 2.
         two = parse('<Chapters><EditionEntry><EditionUID>1</EditionUID><EditionFlagDefault>1</EditionFlagDefault>'
                     + atom(10, 0, 8, atom(11, 2, 6)) + '</EditionEntry><EditionEntry><EditionUID>2</EditionUID>'
                     + atom(20, 0, 8) + '</EditionEntry></Chapters>')
         # Clip 2: just edition 1.
-        # Clip 2: just edition 1.
         one = parse('<Chapters><EditionEntry><EditionUID>1</EditionUID>' + atom(10, 0, 8) + '</EditionEntry></Chapters>')
-        # Join them: clip 3 has no chapters; offsets give each clip's start and end.
         # Join them: clip 3 has no chapters; offsets give each clip's start and end.
         document = worker.joined_edition_document(
             [two, one, None], [(Fraction(0), None), (Fraction(4), Fraction(4)), (Fraction(0), None)],
             [Fraction(0), Fraction(8), Fraction(12)],
             [(Fraction(0), Fraction(8)), (Fraction(8), Fraction(12)), (Fraction(12), Fraction(15))])
         # The joined editions.
-        # The joined editions.
         editions = document.findall('EditionEntry')
-        # Two editions: the maximum of any clip.
         # Two editions: the maximum of any clip.
         self.assertEqual(len(editions), 2)
         # Check each edition.
-        # Check each edition.
         for edition in editions:
-            # Seconds digits of each chapter's start and end.
             # Seconds digits of each chapter's start and end.
             times = [(a.findtext('ChapterTimeStart')[6:8], a.findtext('ChapterTimeEnd')[6:8])
                      for a in edition.findall('ChapterAtom')]
             # Three chapters per edition: one for each clip, back to back, with the main edition standing in where a clip lacks that one.
-            # Three chapters per edition: one for each clip, back to back, with the main edition standing in where a clip lacks that one.
             self.assertEqual(times, [('00', '08'), ('08', '12'), ('12', '15')])
-        # The nested chapter of the first edition.
         # The nested chapter of the first edition.
         nested = editions[0].find('ChapterAtom/ChapterAtom')
         # It keeps its start of 2 s.
-        # It keeps its start of 2 s.
         self.assertEqual(nested.findtext('ChapterTimeStart')[6:8], '02')
-        # All chapter IDs.
         # All chapter IDs.
         identifiers = [node.text for node in document.iter('ChapterUID')]
         # No ID is used twice (they must be unique in a file).
-        # No ID is used twice (they must be unique in a file).
         self.assertEqual(len(identifiers), len(set(identifiers)))
-        # Flatten to a plain chapter list.
         # Flatten to a plain chapter list.
         plain = worker.plain_chapter_document(document)
         # One edition only.
-        # One edition only.
         self.assertEqual(len(plain.findall('EditionEntry')), 1)
-        # Nested chapters are flattened away.
         # Nested chapters are flattened away.
         self.assertIsNone(plain.find('EditionEntry/ChapterAtom/ChapterAtom'))
 
     # Scenario: a chapter shifted by -21 ms is clamped to 0 in the joined set.
-    # Scenario: a chapter shifted by -21 ms is clamped to 0 in the joined set.
     def test_a_chapter_set_does_not_start_before_the_file(self):
-        # One chapter from 0 to 2 s.
         # One chapter from 0 to 2 s.
         tree = worker.ElementTree.fromstring(
             '<Chapters><EditionEntry><ChapterAtom><ChapterTimeStart>00:00:00</ChapterTimeStart>'
             '<ChapterTimeEnd>00:00:02</ChapterTimeEnd></ChapterAtom></EditionEntry></Chapters>')
         # Join with a -21 ms shift.
-        # Join with a -21 ms shift.
         document = worker.joined_edition_document([tree], [(Fraction(0), Fraction(2))], {0: Fraction(-21, 1000)},
                                                   {0: (0, 2)})
         # The resulting chapter.
-        # The resulting chapter.
         atom = document.find('EditionEntry/ChapterAtom')
-        # Start is 0 (not negative) and the end is 1.979 s.
         # Start is 0 (not negative) and the end is 1.979 s.
         self.assertEqual([worker.chapter_seconds(atom.findtext(tag))
                           for tag in ('ChapterTimeStart', 'ChapterTimeEnd')], [0, Fraction(1979, 1000)])
 
     # Scenario: MKVToolNix statistic tags (bit rate, duration) are dropped, but a disc source id is kept.
-    # Scenario: MKVToolNix statistic tags (bit rate, duration) are dropped, but a disc source id is kept.
     def test_statistics_are_ignored_and_disc_identifier_kept(self):
         # Read the tags of a stream.
-        # Read the tags of a stream.
         tags = worker.user_tags({'tags': {'BPS-eng': '1', 'DURATION-eng': '2', 'SOURCE_ID-eng': 'x', 'title': 't'}})
-        # Only the title and source id remain, with lower-case names.
         # Only the title and source id remain, with lower-case names.
         self.assertEqual(tags, {'source_id': 'x', 'title': 't'})
 
 
 # Tests of repairing a delayed start of Dolby audio explained by its lead-in samples (the decoder priming). A failure means an unrelated offset is 'repaired'.
-# Tests of repairing a delayed start of Dolby audio explained by its lead-in samples (the decoder priming). A failure means an unrelated offset is 'repaired'.
 class DolbyLeadInTests(unittest.TestCase):
-    # Test helper: run delayed_dolby_start with a fake ffprobe reply giving the first packet's time and skipped samples.
     # Test helper: run delayed_dolby_start with a fake ffprobe reply giving the first packet's time and skipped samples.
     def found(self, start, pts, skip):
         # The fake reply.
-        # The fake reply.
         reply = {'packets': [{'pts_time': pts, 'side_data_list': [{'skip_samples': skip}] if skip else []}]}
-        # Pretend a tool path and the command output.
         # Pretend a tool path and the command output.
         with patch.object(worker, 'tool', return_value='ffprobe'), \
                 patch.object(worker, 'run', return_value=worker.json.dumps(reply)):
             # Ask whether the start is explained by the lead-in.
-            # Ask whether the start is explained by the lead-in.
             return worker.delayed_dolby_start(Path('a.mkv'), {'index': 1, 'start_time': start, 'sample_rate': '48000'})
 
     # Scenario: only a 5 ms start that matches 256 skipped samples at 48 kHz is repaired; others give None.
-    # Scenario: only a 5 ms start that matches 256 skipped samples at 48 kHz is repaired; others give None.
     def test_only_an_offset_explained_by_the_lead_in_is_repaired(self):
-        # 5 ms offset and 256 samples (5.33 ms): repaired, returning both numbers.
         # 5 ms offset and 256 samples (5.33 ms): repaired, returning both numbers.
         self.assertEqual(self.found('0.005000', '0.000', 256), (Fraction('0.005'), Fraction(256, 48000)))
         # No offset: nothing to repair.
-        # No offset: nothing to repair.
         self.assertIsNone(self.found('0.000000', '0.000', 256))
         # A 0.5 s offset is not explained by the lead-in.
-        # A 0.5 s offset is not explained by the lead-in.
         self.assertIsNone(self.found('0.500000', '0.000', 256))
-        # No skipped samples: not explained.
         # No skipped samples: not explained.
         self.assertIsNone(self.found('0.005000', '0.000', 0))
 
 
 # Tests of checking that a converted file's first picture time matches the source, allowing for different time units.
-# Tests of checking that a converted file's first picture time matches the source, allowing for different time units.
 class StartOffsetTests(unittest.TestCase):
-    # Test helper: run verify_video_offset with fake earliest times (source first, output second).
     # Test helper: run verify_video_offset with fake earliest times (source first, output second).
     def check(self, earliest):
         # Source: starts at 0.04 s, time base 1/1000.
-        # Source: starts at 0.04 s, time base 1/1000.
         source = {'index': 0, 'codec_type': 'video', 'start_time': '0.040000', 'time_base': '1/1000'}
-        # Output: starts at 0 s, time base 1/90000 (the MP4 style).
         # Output: starts at 0 s, time base 1/90000 (the MP4 style).
         output = dict(source, start_time='0.000000', time_base='1/90000')
         # Return the given times in order.
-        # Return the given times in order.
         with patch.object(worker, 'earliest_presentation_time', side_effect=earliest):
-            # Run the verification.
             # Run the verification.
             worker.verify_video_offset('in.mkv', source, 'out.mp4', output)
 
     # Scenario: both files show the first picture at 0, so it passes.
-    # Scenario: both files show the first picture at 0, so it passes.
     def test_accepts_same_earliest_picture(self):
-        # No exception expected.
         # No exception expected.
         self.check(['0.000000', '0.000000'])
 
     # Scenario: the source's first picture is at 0.04 s but the output's is at 0; that shift is an error.
-    # Scenario: the source's first picture is at 0.04 s but the output's is at 0; that shift is an error.
     def test_rejects_a_real_shift(self):
         # It must raise.
-        # It must raise.
         with self.assertRaises(RuntimeError):
-            # The shifted case.
             # The shifted case.
             self.check(['0.040000', '0.000000'])
 
 
 # Tests of comparing H.265 (HEVC) setup data while ignoring the 'array completeness' bit.
-# Tests of comparing H.265 (HEVC) setup data while ignoring the 'array completeness' bit.
 class HevcSetupTests(unittest.TestCase):
-    # Test helper: build minimal HEVC decoder setup bytes with a completeness mark and one parameter set.
     # Test helper: build minimal HEVC decoder setup bytes with a completeness mark and one parameter set.
     def setup_data(self, mark, parameter=b'abc'):
         # Fixed header: version 1, 21 bytes of fields, then a length-size byte.
-        # Fixed header: version 1, 21 bytes of fields, then a length-size byte.
         header = bytes([1]) + bytes(21) + bytes([1])
-        # Array byte (mark bit plus type 32), count 1, length, and the parameter bytes.
         # Array byte (mark bit plus type 32), count 1, length, and the parameter bytes.
         return header + bytes([mark | 32]) + b'\x00\x01' + len(parameter).to_bytes(2, 'big') + parameter
 
     # Scenario: setup data differing only in the completeness bit compares equal; different parameter bytes do not.
-    # Scenario: setup data differing only in the completeness bit compares equal; different parameter bytes do not.
     def test_completeness_mark_does_not_count(self):
-        # The cleaning function.
         # The cleaning function.
         clean = worker.hevc_setup_without_completeness
         # Mark set or clear gives the same result.
-        # Mark set or clear gives the same result.
         self.assertEqual(clean(self.setup_data(0x80)), clean(self.setup_data(0)))
-        # A different parameter byte must differ.
         # A different parameter byte must differ.
         self.assertNotEqual(clean(self.setup_data(0)), clean(self.setup_data(0, b'abd')))
 
     # Scenario: truncated or empty setup data gives None, which makes the caller compare exact bytes.
-    # Scenario: truncated or empty setup data gives None, which makes the caller compare exact bytes.
     def test_unreadable_setup_data_is_left_to_the_exact_comparison(self):
         # Cut the last byte.
-        # Cut the last byte.
         self.assertIsNone(worker.hevc_setup_without_completeness(self.setup_data(0)[:-1]))
-        # Empty data.
         # Empty data.
         self.assertIsNone(worker.hevc_setup_without_completeness(b''))
 
 
 # Tests of picture rotation (the display matrix). Clips turned differently must not be joined as if alike.
-# Tests of picture rotation (the display matrix). Clips turned differently must not be joined as if alike.
 class OrientationTests(unittest.TestCase):
-    # Test helper: a video stream with a display matrix built from the four numbers a, b, c, d of a 2x2 turn.
     # Test helper: a video stream with a display matrix built from the four numbers a, b, c, d of a 2x2 turn.
     def track(self, *turn):
         # The first two matrix rows, each padded with 0.
-        # The first two matrix rows, each padded with 0.
         rows = (turn[:2] + (0,), turn[2:] + (0,))
-        # Format as ffprobe prints it: fixed-point (65536 = 1.0) numbers on lines.
         # Format as ffprobe prints it: fixed-point (65536 = 1.0) numbers on lines.
         text = ''.join(f'\n0000000{n}: ' + ' '.join(str(round(v * 65536)) for v in row) for n, row in enumerate(rows))
         # The last row (0 0 1073741824 is 2^30, the 1.0 of 2.30 format).
-        # The last row (0 0 1073741824 is 2^30, the 1.0 of 2.30 format).
         text += '\n00000002: 0 0 1073741824\n'
-        # The stream dictionary with the matrix as side data.
         # The stream dictionary with the matrix as side data.
         return {'codec_type': 'video', 'side_data_list': [{'side_data_type': 'Display Matrix', 'displaymatrix': text}]}
 
     # Scenario: a stream turned 90 degrees anticlockwise has a different signature from an upright one.
-    # Scenario: a stream turned 90 degrees anticlockwise has a different signature from an upright one.
     def test_turned_clips_do_not_match_upright_ones(self):
-        # A video with no matrix: upright.
         # A video with no matrix: upright.
         upright = worker.join_track_signature({'codec_type': 'video'})
         # A 90 degree turn.
-        # A 90 degree turn.
         turned = worker.join_track_signature(self.track(0, -1, 1, 0))
-        # Upright by name.
         # Upright by name.
         self.assertEqual(upright['orientation'], 'upright')
         # The turn is named.
-        # The turn is named.
         self.assertEqual(turned['orientation'], 'turned 90° anticlockwise')
         # The identity matrix is the same as no matrix.
-        # The identity matrix is the same as no matrix.
         self.assertEqual(upright, worker.join_track_signature(self.track(1, 0, 0, 1)))
-        # Turned and upright differ.
         # Turned and upright differ.
         self.assertNotEqual(upright, turned)
 
     # Scenario: a 10 degree tilt is not called upright.
-    # Scenario: a 10 degree tilt is not called upright.
     def test_a_slight_tilt_is_not_upright(self):
-        # The orientation is not 'upright'.
         # The orientation is not 'upright'.
         self.assertNotEqual(worker.video_orientation(self.track(0.98, -0.174, 0.174, 0.98)), 'upright')
 

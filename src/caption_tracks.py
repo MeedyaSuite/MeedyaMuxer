@@ -149,7 +149,6 @@ def lrc_subrip(source, limit_ms):
         # A match means this line is the offset tag and not a lyric.
         if delay:
             # Positive LRC offsets bring lyrics forward, matching FFmpeg's LRC demuxer.
-            # Positive LRC offsets bring lyrics forward, matching FFmpeg's LRC demuxer.
             # Keep the offset as an integer number of milliseconds (delay[1] is group 1, the signed number).
             offset = int(delay[1])
             # Nothing else to do for an offset line.

@@ -289,13 +289,11 @@ class JoinDateTests(GeneratedFileTests):
     # Returns the joined file's creation_time (or None).
     def join(self, extension, dated, merge=True):
         # An MP4 join of several clips is saved only with AAC sound: drift cannot yet be measured for other sound.
-        # An MP4 join of several clips is saved only with AAC sound: drift cannot yet be measured for other sound.
         # Make a one second MKV draft, with AAC for MP4 and AC-3 otherwise.
         draft = self.make(f'draft-{extension[1:]}-{dated}-{merge}.mkv', *VIDEO, *SOUND, *PICTURE, '-c:a',
                           'aac' if extension == '.mp4' else 'ac3')
         # Two clip names derived from the draft.
         clips = [draft.with_name(f'{name}-{draft.name}') for name in ('one', 'two')]
-        # Clips written by MKVToolNix join with it again, which is the route that dated the file.
         # Clips written by MKVToolNix join with it again, which is the route that dated the file.
         # Make each clip with mkvmerge.
         for clip in clips:
@@ -462,7 +460,6 @@ class CoverPackageTests(GeneratedFileTests):
         # Return the MP4 and the first count picture byte strings.
         return source, [front.read_bytes(), small.read_bytes()][:count]
 
-    # The steps the queue takes for a library package.
     # The steps the queue takes for a library package.
     # Builds a package for source in the given extension and returns the packaged file. artwork maps poster names to bytes.
     def package(self, source, extension, artwork=None):
@@ -694,7 +691,6 @@ class CoverPackageTests(GeneratedFileTests):
             # Label the case.
             with self.subTest(name=name):
                 # A plain copy leaves the movie index at the end, where the pictures can be rewritten.
-                # A plain copy leaves the movie index at the end, where the pictures can be rewritten.
                 output = self.make(f'{name}.mp4', '-i', source, '-map', '0:v:0', '-map', '0:a', '-c', 'copy')
                 # Write the broken cover list.
                 worker.library.write_mp4_covers(output, written, kept)
@@ -725,7 +721,6 @@ class CoverPackageTests(GeneratedFileTests):
         worker.library.write_mp4(tagged, record, worker.library.dimensions(movie))
         # Shorthand for the module.
         details = worker.recording_details
-        # Extra tags in the output are not losses, and the cover names are still found beside them.
         # Extra tags in the output are not losses, and the cover names are still found beside them.
         # No cover names are lost.
         self.assertNotIn('cover picture names', details.lost(source, tagged))
@@ -1023,7 +1018,6 @@ class ChapterGapTests(unittest.TestCase):
     # Scenario: gap, meeting ends, overlap, a small gap within allowance, and the last chapter. Failure means ends move when they should not.
     def test_only_an_end_before_the_next_start_moves(self):
         # A gap, ends that meet, an overlap, a gap within the checks' allowance, and the last chapter.
-        # A gap, ends that meet, an overlap, a gap within the checks' allowance, and the last chapter.
         # Make the chapters.
         chapters = self.chapters((0, 1), (2, 3), (3, 5), (4, '5.999'), (6, 7))
         # Close the gaps; returns what changed.
@@ -1117,7 +1111,6 @@ class ChapterGapRemuxTests(GeneratedFileTests):
                 f'[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={end}\ntitle={title}\n'
                 for start, end, title in chapters), encoding='utf-8')
 
-            # Make the export write these chapters instead of the source's.
             # Make the export write these chapters instead of the source's.
             # Wrapper around the command runner.
             def tampered(*command):
@@ -1349,16 +1342,13 @@ class OrdinaryTagTests(GeneratedFileTests):
                 # Not for MKV.
                 if extension != '.mkv':
                     # The package record holds the day alone, but the file keeps its own full date.
-                    # The package record holds the day alone, but the file keeps its own full date.
                     # The full date is kept.
                     self.assertEqual(tags['date'], self.TAGS['date'])
-                    # A package that lost a tag it did not set would still be stopped.
                     # A package that lost a tag it did not set would still be stopped.
                     # A copy with the date changed to 1999 is reported as losing the release date.
                     self.assertIn('release date', worker.recording_details.lost(
                         source, self.make(f'undated-{extension[1:]}{extension}', '-i', packaged, '-c', 'copy',
                                           '-metadata', 'date=1999'), packaged=(chosen, resolution)))
-                # A file already tagged by a library package is copied like any other.
                 # A file already tagged by a library package is copied like any other.
                 # Each target container.
                 for second in extensions:
@@ -1450,7 +1440,6 @@ class CreationDateTests(GeneratedFileTests):
                 draft = self.dated(f'keyed-{value[:4]}.mp4', value, '-movflags', 'use_metadata_tags')
                 # Read its bytes.
                 data = bytearray(draft.read_bytes())
-                # Give the movie header the first moment, leaving the keyed date as written.
                 # Give the movie header the first moment, leaving the keyed date as written.
                 # Find the date field after the 'mvhd' name.
                 at = data.index(b'mvhd') + 8

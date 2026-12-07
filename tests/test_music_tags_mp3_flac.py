@@ -145,7 +145,6 @@ class Mp3Tests(Base):
         # Raw bytes of every written frame.
         raw_after = [raw for _, raw in after]
         # Frames this writer does not write are copied byte for byte, in order.
-        # Frames this writer does not write are copied byte for byte, in order.
         # Walk the frames of the original.
         for identifier, raw in before:
             # Composer, rating, picture, unique id and KEEP custom field are all untouched kinds.
@@ -153,14 +152,12 @@ class Mp3Tests(Base):
                 # Their exact bytes must still be in the new tag.
                 self.assertIn(raw, raw_after, identifier)
         # One title, one album ID: the old copies are gone.
-        # One title, one album ID: the old copies are gone.
         # Exactly one title frame.
         self.assertEqual([i for i, _ in after].count('TIT2'), 1)
         # Exactly one custom frame for the plain album id (not the release or artist ids).
         self.assertEqual(sum(1 for i, r in after if i == 'TXXX' and b'Album Id' in r and b'Release' not in r and b'Artist' not in r), 1)
         # The sound after the tag is the same.
         self.assertEqual(self.sound_of(target), self.sound_of(source))
-        # The old picture stays, the new front cover is type 3.
         # The old picture stays, the new front cover is type 3.
         # The picture type of each picture frame.
         types = [chapter_sound._apic_type(raw) for i, raw in after if i == 'APIC']
@@ -326,7 +323,6 @@ class FlacTests(Base):
         # Blocks of the target.
         _, after, _ = chapter_sound.flac_blocks(target)
         # The seek table, the other picture and the padding are the same bytes; the old front cover is replaced.
-        # The seek table, the other picture and the padding are the same bytes; the old front cover is replaced.
         # For each source block.
         for kind, data in before:
             # Stream info, seek table, padding or the other picture.
@@ -343,7 +339,6 @@ class FlacTests(Base):
         self.assertTrue(any(d.startswith(struct.pack('>I', 3)) and cover in d for d in pictures))
         # The replay gain comment, which this writer does not write, is kept.
         self.assertIn(b'REPLAYGAIN_TRACK_GAIN=-1.0 dB', target.read_bytes())
-        # The same name in another case is replaced, not duplicated.
         # The same name in another case is replaced, not duplicated.
         # The old Album line is gone.
         self.assertNotIn(b'Album=Old Album', target.read_bytes())
