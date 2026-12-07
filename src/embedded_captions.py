@@ -14,6 +14,7 @@
 
 """Write in-band CEA to copied AVC/HEVC and verify the video access units."""
 # defaultdict creates a list on first use of a key, used to gather caption bytes per service.
+# defaultdict(list) creates an empty list the first time a key is used (https://docs.python.org/3/library/collections.html).
 from collections import defaultdict
 # Fraction does exact rational arithmetic, so frame rates and times (for example 30000/1001) never pick up
 # floating-point rounding errors.
@@ -89,9 +90,11 @@ def split_sei(unit, header):
     while offset < len(rbsp) and rbsp[offset:] != b'\x80':
         # Message type (4 means ITU-T T.35 user data, which carries captions), then its size in bytes.
         kind, offset = number(rbsp, offset)
+        # The message size, read the same way as the type.
         size, offset = number(rbsp, offset)
         # The declared size must fit in what is left.
         if offset + size > len(rbsp):
+            # The SEI message claims more bytes than the packet has: damaged data is refused.
             raise ValueError('Incomplete video SEI message.')
         # Hand the caller this message's type and bytes.
         yield kind, rbsp[offset:offset + size]
@@ -121,6 +124,7 @@ def split_access_unit(packet, codec, length_size):
         offset += length_size
         # A zero size or one running past the packet means the data is not a valid access unit.
         if size == 0 or offset + size > len(packet):
+            # Refuse the access unit rather than guess where units end.
             raise ValueError('Invalid length-prefixed video access unit.')
         # The NAL unit itself, header included.
         unit = packet[offset:offset + size]
@@ -132,6 +136,7 @@ def split_access_unit(packet, codec, length_size):
         kind = unit[0] & 31 if codec == 'h264' else (unit[0] >> 1) & 63
         # A parameter set: keep it separately.
         if kind in parameter_types:
+            # Keep the unit in the parameter-set list.
             parameter_sets.append(unit)
         # An SEI unit: look at each message inside it.
         elif kind in sei_types:
@@ -143,17 +148,21 @@ def split_access_unit(packet, codec, length_size):
                     count = content[8] & 31 if len(content) >= 11 else 0
                     # Each triple is 3 bytes, starting at byte 10 (after the flags and one reserved byte).
                     if not count or len(content) < 11 + 3 * count:
+                        # Too short for the triples it claims.
                         raise ValueError('Invalid A/53 caption payload.')
                     # Keep just the cc_data triples.
                     caption_data.append(content[10:10 + 3 * count])
                 # DirecTV-style captions cannot be merged safely with new ones, so refuse.
                 elif message == 4 and content.startswith(DIRECTV_CAPTION):
+                    # Refuse: merging with these captions could damage them.
                     raise ValueError('Existing DirecTV caption data prevents safe CEA insertion.')
                 # Any other SEI message is picture data that must survive unchanged; keep its NAL header too.
                 else:
+                    # Keep this message untouched: NAL header, SEI message type and payload.
                     retained.append((unit[:header], message, content))
         # Any other unit (slices, delimiters) is kept whole for the comparison.
         else:
+            # Keep the whole unit.
             retained.append(unit)
     # The three groups the caller compares or hashes.
     return parameter_sets, retained, caption_data
@@ -171,6 +180,7 @@ def read_block(file, position, size, digest):
     first = file.read(1)
     # No byte, or a zero byte (not a valid length marker), means the position is wrong.
     if not first or not first[0]:
+        # No valid size marker where a block should start.
         raise ValueError('Could not locate a Matroska video block.')
     # The leading zero bits of the first byte give the integer's length: 0x80..0xFF is 1 byte, 0x40.. is 2, etc.
     track_width = 9 - first[0].bit_length()
@@ -179,11 +189,13 @@ def read_block(file, position, size, digest):
     # Short read, or the lacing bits (0x06 of the flags byte) set: several frames share the block, and this code
     # only handles one frame per block.
     if len(header) != track_width + 2 or header[-1] & 6:
+        # Lacing packs several frames in one block; only unlaced blocks are supported.
         raise ValueError('Embedded CEA requires unlaced Matroska video blocks.')
     # The frame data that follows the block header.
     packet = file.read(size)
     # Reject a truncated file, or any difference from the hash ffprobe computed (guards against a wrong offset).
     if len(packet) != size or hashlib.sha256(packet).hexdigest() != digest.removeprefix('SHA256:').lower():
+        # The bytes read do not match what ffprobe hashed: the offset is wrong.
         raise ValueError('Could not verify the Matroska video packet payload.')
     # The verified frame data.
     return packet
@@ -207,9 +219,11 @@ def configuration_parameter_sets(codec, extradata):
             offset += 2
             # Zero size, or a unit that runs past the record, is invalid.
             if not size or offset + size > len(extradata):
+                # A unit that does not fit in the configuration record.
                 raise ValueError('Incomplete video decoder configuration.')
             # Only some groups (HEVC parameter-set arrays) are wanted.
             if selected:
+                # Remember the unit (a set removes duplicates).
                 output.add(extradata[offset:offset + size])
             # Step past the unit.
             offset += size
@@ -252,6 +266,7 @@ def video_signature(ffprobe, path, index, codec, extradata):
     offset = 4 if codec == 'h264' else 21
     # The record must be long enough and begin with configurationVersion 1.
     if len(extradata) <= offset + 1 or extradata[0] != 1:
+        # Not an AVC or HEVC configuration record.
         raise ValueError('Embedded CEA requires an AVC or HEVC configuration record.')
     # The low 2 bits hold (length size minus 1), so add one.
     length_size = (extradata[offset] & 3) + 1
@@ -281,6 +296,7 @@ def video_signature(ffprobe, path, index, codec, extradata):
                 packet = dict(field.split('=', 1) for field in line.strip().split('|') if '=' in field)
                 # Lines without a hash (such as side-data summaries) are not packets to check.
                 if 'data_hash' not in packet:
+                    # Skip lines that are not packets.
                     continue
                 # Read the real bytes from the file and check them against ffprobe's hash.
                 raw = read_block(media, int(packet['pos']), int(packet['size']), packet['data_hash'])
@@ -300,6 +316,7 @@ def video_signature(ffprobe, path, index, codec, extradata):
                     caption_timing.update(repr((timing, cc)).encode('ascii'))
                     # Captions need a presentation time to be ordered.
                     if timing[0] in (None, 'N/A'):
+                        # Refuse: without a time the caption cannot be placed.
                         raise ValueError('An embedded caption packet is missing its presentation time.')
                     # Keep the time as an exact fraction with the joined cc_data triples.
                     caption_packets.append((Fraction(timing[0]), b''.join(cc)))
@@ -309,9 +326,11 @@ def video_signature(ffprobe, path, index, codec, extradata):
             if process.wait():
                 # Rewind the error file to read what ffprobe said.
                 errors.seek(0)
+                # Include what ffprobe printed so the person sees why.
                 raise RuntimeError(f'Could not inspect embedded video captions. {errors.read().strip()}')
     # An empty stream cannot be verified.
     if not count:
+        # No packets were seen at all.
         raise ValueError('No video packets could be checked for embedded captions.')
     # Caption encoders run in display order. Video packets with B frames are
     # read in decode order, so assemble DTVCC services by their PTS.
@@ -337,6 +356,7 @@ def caption_events(buffers):
     for time, data in buffers:
         # A cc_data buffer is whole triples only.
         if len(data) % 3:
+            # A cc_data buffer must be whole 3-byte triples.
             raise ValueError('Incomplete CEA caption data.')
         # Step through the triples.
         for offset in range(0, len(data), 3):
@@ -344,6 +364,7 @@ def caption_events(buffers):
             header, first, second = data[offset:offset + 3]
             # cc_valid not set: filler, ignore.
             if not header & 4:
+                # Ignore invalid triples.
                 continue
             # cc_type: 0 and 1 are CEA-608 field 1 and 2, 2 is a DTVCC continuation, 3 starts a DTVCC packet.
             kind = header & 3
@@ -351,12 +372,15 @@ def caption_events(buffers):
             if kind < 2:
                 # Skip the idle pairs (0x80 0x80 is parity-marked null; 0 0 is empty) so only real text counts.
                 if (first, second) not in {(0x80, 0x80), (0, 0)}:
+                    # Record both bytes of the CEA-608 pair with their time, under (608, field).
                     events[608, kind].extend(((time, first), (time, second)))
+                # A 608 triple is complete; go to the next one.
                 continue
             # Start of a CEA-708 packet.
             if kind == 3:
                 # A new packet while the old is unfinished means the old was cut short.
                 if pending:
+                    # The earlier CEA-708 packet never finished.
                     raise ValueError('An embedded CEA-708 packet was truncated.')
                 # The packet header byte's low 6 bits give the size in 2-byte units (0 means 64), and the
                 # header byte itself is not counted; so the data after it is 2*size - 1 bytes.
@@ -365,25 +389,32 @@ def caption_events(buffers):
                 pending.append(second)
             # A continuation triple, valid only inside a started packet.
             elif pending:
+                # Add the two bytes to the open packet.
                 pending.extend((first, second))
             # A continuation with no start: damaged stream.
             else:
+                # No packet is open for this continuation.
                 raise ValueError('An embedded CEA-708 packet has no start.')
             # The packet is complete once its declared length has arrived.
             if len(pending) == expected:
                 # Read the service blocks inside the packet.
                 index = 0
+                # Read the service blocks in order until the packet is used up.
                 while index < len(pending):
                     # Block header: service number in the top 3 bits, block size in the low 5.
                     block = pending[index]
+                    # Step past the block header byte.
                     index += 1
+                    # Split the header: top 3 bits are the service number, low 5 bits the block size.
                     service, size = block >> 5, block & 31
                     # Service 7 would be an extended header (not supported here); also reject a block that
                     # overruns the packet.
                     if service == 7 or index + size > len(pending):
+                        # Service 7 is reserved here (an extended header), or the block overruns the packet.
                         raise ValueError('Unexpected CEA-708 service block.')
                     # Service 0 or an empty block is padding; real ones keep every byte with its time.
                     if service and size:
+                        # Record every byte of the block with its time under (708, service).
                         events[708, service].extend((time, value) for value in pending[index:index + size])
                     # Skip this block's data.
                     index += size
@@ -391,6 +422,7 @@ def caption_events(buffers):
                 pending.clear()
     # A packet still open at the end was truncated.
     if pending:
+        # The stream ended with an unfinished packet.
         raise ValueError('An embedded CEA-708 packet was truncated.')
     # Everything by stream.
     return events
@@ -417,11 +449,13 @@ def reference_packets(reference):
                 payload = data.read(int(size))
                 # Too few bytes: the log and buffers disagree.
                 if len(payload) != int(size):
+                    # The caption clock log and the caption buffers disagree.
                     raise ValueError('The generated caption clock does not match the caption buffers.')
                 # Seconds go through Fraction from text so there is no float rounding.
                 yield int(hours) * 3600 + int(minutes) * 60 + Fraction(seconds), payload
         # Bytes left over with no log line means timestamps are missing.
         if data.read(1):
+            # There are bytes with no log line.
             raise ValueError('The generated caption buffers are missing timestamps.')
 
 
@@ -439,6 +473,7 @@ def verify_captions(reference, inserted, rate, expected):
     actual = caption_events(inserted)
     # Both sides must hold exactly the services that were asked for.
     if set(generated) != expected or set(actual) != expected:
+        # A requested caption service is missing from one side.
         raise ValueError('One or more requested CEA services could not be verified.')
     # The combiner and parser can realign captions across reordered
     # pictures. Bound the insertion shift independently of text encoding.
@@ -452,6 +487,7 @@ def verify_captions(reference, inserted, rate, expected):
         old, new = generated[key], actual[key]
         # The text bytes must be identical; only their timing may move.
         if bytes(value for _, value in old) != bytes(value for _, value in new):
+            # Report which caption standard (608 or 708) changed.
             raise ValueError(f'CEA-{key[0]} service data changed during insertion.')
         # The biggest difference between matching bytes' times (zip pairs them in order).
         drift = max(abs(before - after) for (before, _), (after, _) in zip(old, new))
@@ -459,6 +495,7 @@ def verify_captions(reference, inserted, rate, expected):
         maximum = max(maximum, drift)
         # Beyond the limit, captions would visibly appear early or late.
         if drift > tolerance:
+            # Report which standard drifted too far in time.
             raise ValueError(f'CEA-{key[0]} service timing changed during insertion '
                              f'(maximum {float(drift):.3f}s, limit {float(tolerance):.3f}s).')
     # Largest drift, for the caller to report.
@@ -496,6 +533,7 @@ def encode(launcher, video, inputs, output, reference, codec, rate, formats, ext
                'cea708mux', 'name=mux', '!', caps]
     # If 708 was not asked for, convert the stream down to CEA-608 (S334-1A) and back so only 608 data remains.
     if 708 not in formats:
+        # Append a down-conversion to CEA-608 and back to cc_data (GStreamer ccconverter elements).
         command += ['!', 'ccconverter', '!', f'closedcaption/x-cea-608,format=s334-1a,framerate={rate}',
                     '!', 'ccconverter', '!', caps]
     # Name the stream with `identity` so its log lines (buffer sizes and times) can be read back; tee sends the
@@ -517,4 +555,5 @@ def encode(launcher, video, inputs, output, reference, codec, rate, formats, ext
         result = subprocess.run(command, stdout=clock, stderr=subprocess.PIPE, text=True, timeout=900)
     # Failure if the process failed or either output file is missing.
     if result.returncode or not output.is_file() or not reference.is_file():
+        # Include the error text of the failed process.
         raise RuntimeError(f'Embedded CEA encoding failed. {result.stderr.strip()}')

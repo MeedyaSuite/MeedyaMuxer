@@ -60,6 +60,7 @@ class CheckFailed(ValueError):
 
 # Runs a command and returns the finished process (its returncode, stdout and stderr as text). command is a list or tuple whose items are turned into text by map(str, ...), so numbers and paths can be mixed in. limit is the time allowed in seconds; subprocess.run raises TimeoutExpired when it is exceeded. No shell is used, so file names need no quoting.
 def _run(command, limit=None):
+    # Run the command and wait; capture_output keeps stdout and stderr as text (text=True); a timeout raises subprocess.TimeoutExpired, which callers handle.
     return subprocess.run(list(map(str, command)), capture_output=True, text=True, timeout=limit)
 
 
@@ -72,6 +73,7 @@ def decoded(ffmpeg, path, seek, first, last):
                    '-fps_mode', 'passthrough', '-enc_time_base', 'demux', '-f', 'framemd5', '-'))
     # A non-zero exit means FFmpeg could not decode.
     if result.returncode:
+        # Report the failure as a CheckFailed carrying the time of the first picture, so the person sees which section failed.
         raise CheckFailed(f'FFmpeg could not decode the pictures at {float(first):.3f} s')
     # base: the time base (seconds per tick) of the stream, from the '#tb 0:' header line; found: the hashes collected.
     base, found = None, []
@@ -87,6 +89,7 @@ def decoded(ffmpeg, path, seek, first, last):
             fields = [field.strip() for field in line.split(',')]
             # A picture line before any time base: the times cannot be worked out.
             if base is None:
+                # Refuse rather than guess the times.
                 raise CheckFailed('The times FFmpeg gives the pictures could not be read')
             # Keep the picture if its time (pts x time base) is within the wanted range, give or take NEAR.
             if float(first) - NEAR <= int(fields[2]) * base <= float(last) + NEAR:
@@ -113,10 +116,12 @@ def check_seams(ffmpeg, parts, after, plan):
     sections, pictures = plan['sections'], plan['pictures']
     # Each part must offer exactly as many pictures as the plan says the section shows.
     if [len(times) for _, times in parts] != [len(times) for times in pictures]:
+        # A different picture count means the join dropped or added pictures.
         raise CheckFailed('The sections do not hold the planned number of pictures')
 
     # Local helper: hashes of the expected pictures, decoded from the file the section was joined from.
     def expected(path, times):
+        # Decode the expected pictures from the original file, starting a little early (SEEK_EARLY) so the seek lands on a keyframe.
         return decoded(ffmpeg, path, times[0] - SEEK_EARLY, times[0], times[-1])
 
     # For each section: its new start and hidden length (the old start and length are not needed) and the times of its shown pictures.
@@ -147,6 +152,7 @@ def check_seams(ffmpeg, parts, after, plan):
         found = decoded(ffmpeg, after, max(seek - SEEK_EARLY, 0), first, new + times[-1])
         # The pictures and their order must match exactly.
         if len(wanted) != count or found != wanted:
+            # Name the 1-based section whose pictures differ.
             raise CheckFailed(f'FFmpeg shows other pictures than planned where section {number + 1} starts')
 
 
@@ -162,6 +168,7 @@ def apple_helper():
 # The time allowed rises by APPLE_PER_PICTURE for each picture past APPLE_PICTURES and never exceeds APPLE_CEILING.
 def apple_limit(count):
     """Seconds Apple's decoder is given for count pictures."""
+    # Limit grows with the picture count but never above APPLE_CEILING, so a very long run cannot stall the job for ever.
     return min(APPLE_CEILING, APPLE_LIMIT + max(0, count - APPLE_PICTURES) * APPLE_PER_PICTURE)
 
 
@@ -176,11 +183,13 @@ def apple_pictures(helper, path, start, count):
         result = _run((helper, path, f'{float(start):.6f}', count), limit)
     # A run that stalled counts as a failure (E17 h).
     except subprocess.TimeoutExpired as error:
+        # Chain the original TimeoutExpired as the cause (raise ... from error).
         raise CheckFailed(f'Apple\'s decoder did not finish within {limit:g} seconds') from error
     # The helper failed: report the last line it wrote on standard error.
     if result.returncode:
         # The last line of the error text, or a stand-in.
         reason = (result.stderr.strip().splitlines() or ['no reason given'])[-1]
+        # Name the last line of the decoder's own error text.
         raise CheckFailed(f'Apple\'s decoder could not read the pictures ({reason.rstrip(".")})')
     # Parse each line into (time as a number, hash text); an unreadable line would raise ValueError here.
     return [(float(time), digest) for time, digest in (line.split() for line in result.stdout.splitlines())]
@@ -203,9 +212,11 @@ def check_apple(helper, before, after, plan, numbers):
         found = apple_pictures(helper, after, new, len(times))
         # Counts and hashes must match.
         if len(wanted) != len(times) or len(found) != len(times) or [d for _, d in found] != [d for _, d in wanted]:
+            # Name the section where the decoder's pictures differ.
             raise CheckFailed(f'Apple\'s decoder shows other pictures than planned where section {number + 1} starts')
         # And each picture must appear at its planned time, within NEAR.
         if any(abs(time - float(new + planned)) > NEAR for (time, _), planned in zip(found, times)):
+            # Name the section whose pictures appear at the wrong times.
             raise CheckFailed(f'Apple\'s decoder shows the pictures of section {number + 1} at other times than '
                               'planned')
 
@@ -221,11 +232,13 @@ def check_runs(ffmpeg, parts, after, plan, runs):
     from the new file, and they are the pictures of the section it was joined from, which was itself compared with
     the source (4.3.7).
     """
+    # Two lists from the plan: the section list and the expected pictures of each.
     sections, pictures = plan['sections'], plan['pictures']
     # For each section; a None entry means no re-compressed run there.
     for number, run in enumerate(runs):
         # Nothing to check for this section.
         if not run:
+            # Skip this section.
             continue
         # The expected times: the run's pictures plus the copied ones after it.
         times = parts[number][1][:len(run['times']) + AFTER_RUN]
@@ -239,6 +252,7 @@ def check_runs(ffmpeg, parts, after, plan, runs):
         found = decoded(ffmpeg, after, max(new - SEEK_EARLY, 0), new + planned[0], new + planned[-1])
         # They must be identical.
         if len(wanted) != len(times) or found != wanted:
+            # Name the section whose re-compressed pictures differ.
             raise CheckFailed(f'FFmpeg shows other pictures than the re-compressed ones where section {number + 1} '
                               'starts')
 
@@ -248,6 +262,7 @@ def _first_key_time(ffprobe, path):
     # Print one line per packet: its time and its flags, as CSV without headers.
     result = _run((ffprobe, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags',
                    '-of', 'csv=p=0', path), APPLE_LIMIT)
+    # Look through the packet lines for the first keyframe.
     for line in result.stdout.splitlines():
         # Split at the first comma.
         time, _, flags = line.partition(',')
@@ -255,6 +270,7 @@ def _first_key_time(ffprobe, path):
         if 'K' in flags and time not in ('', 'N/A'):
             # Exact.
             return Fraction(time)
+    # No keyframe line found: the check cannot continue.
     raise CheckFailed('The pictures copied from the source for the Apple check could not be read')
 
 
@@ -279,6 +295,7 @@ def apple_reference(ffmpeg, ffprobe, run, folder, number):
                    path))
     # FFmpeg failed or wrote nothing.
     if result.returncode or not path.is_file():
+        # The copy step failed; the check cannot continue.
         raise CheckFailed('The pictures of the source could not be copied for the Apple check')
     # The path, and how far the reference's own times are from the source's (the shift).
     return path, _first_key_time(ffprobe, path) - run['first_key']
@@ -288,8 +305,11 @@ def apple_reference(ffmpeg, ffprobe, run, folder, number):
 def check_apple_runs(helper, ffmpeg, ffprobe, after, plan, runs, folder):
     """Check 3 of 4.11: Apple's decoder shows the pictures of each run, and the ones copied after it, as it shows
     the same pictures from the source's own packets. A stall counts as a failure (E17 h)."""
+    # Check each run in turn (enumerate gives the section number).
     for number, run in enumerate(runs):
+        # A None entry means no run in this section.
         if not run:
+            # Skip the section.
             continue
         # Pictures to compare: the run and the first copied ones after it.
         count = len(run['times']) + AFTER_RUN
@@ -308,5 +328,6 @@ def check_apple_runs(helper, ffmpeg, ffprobe, after, plan, runs, folder):
         found = apple_pictures(helper, after, new + plan['pictures'][number][0], count)
         # Counts and hashes must match.
         if len(wanted) != count or len(found) != count or [d for _, d in found] != [d for _, d in wanted]:
+            # Name the section whose pictures differ.
             raise CheckFailed(f'Apple\'s decoder shows other pictures than the source\'s where section {number + 1} '
                               'starts')
