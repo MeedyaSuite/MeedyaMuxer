@@ -38,8 +38,7 @@ enum SettingsLayout {
 enum SettingsSection: String, CaseIterable, Identifiable {
     case general, remuxing, outputNames, joining, trackTitles, chapters, pictures, subtitles, audio, catalogs, credits
 
-    // The stable identity of each section: its name as text.
-    var id: String { rawValue }
+    var id: String { rawValue }  // The stable identity of each section: its name as text.
 
     /// The name shown in the sidebar and on the page, the same as in the User Guide.
     var title: String {
