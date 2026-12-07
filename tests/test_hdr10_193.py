@@ -59,6 +59,10 @@ _checker = []
 # Builds (once) and returns the path of the Swift helper that asks AVFoundation for a file's HDR boxes.
 def checker():
     """Apple's reader of the details, built once from tests/hdr_box_check.swift."""
+    # Without the Swift compiler the helper cannot be built: skip the test that asked for it, with the reason, instead of erroring.
+    if not SWIFTC:
+        # unittest turns SkipTest raised inside a test into a skip.
+        raise unittest.SkipTest('swiftc is needed to build the HDR box reader')
     # Empty cache means not built yet.
     if not _checker:
         # Temp folder kept alive in the cache so it is not deleted while the binary is in use.
@@ -428,9 +432,18 @@ class Hdr10Tests(unittest.TestCase):
                 self.assertIsNone(failed, text)
                 # Both clips' frames are present.
                 self.assertEqual(frames(output), 2 * frames(self.a))
-                # Stated in the file's tags or inside its video, the details are the clips' own.
-                self.assertEqual(worker.hdr_key(held(output).values()) or worker.hdr_key(
-                    worker.in_stream_hdr(output, video_of(output))), worker.hdr_key(self.items))
+                # Stated in the file's tags or inside its video, the details are the clips' own: whichever place holds them
+                # holds exactly the clips' details (one place being right must not hide the other being wrong), and one does.
+                in_tags = worker.hdr_key(held(output).values())
+                # What the video itself says.
+                in_video = worker.hdr_key(worker.in_stream_hdr(output, video_of(output)))
+                # At least one place states them.
+                self.assertTrue(in_tags or in_video)
+                # Each place that states anything states the clips' own details.
+                for stated in (in_tags, in_video):
+                    # An empty place says nothing; a filled one must match.
+                    if stated:
+                        self.assertEqual(stated, worker.hdr_key(self.items))
 
     # Scenario (#206): a tagged clip and an untagged clip with different details. Failure means the join
     # begins (wasting time) before the conflict is noticed, or the check path misses it.

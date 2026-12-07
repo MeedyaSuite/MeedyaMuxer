@@ -8,6 +8,9 @@ the app's own code. Skipped without swiftc or where this Mac cannot encode APAC.
 # Swift code (src/AppleAudioCopy.swift), the language tag, the regional language (en-GB) and the chapters must survive;
 # the worker's loss check (apple_copy_losses) must name anything that does not. The test builds a small generator and the
 # copier with swiftc, makes real APAC files and compares before and after. Standard-library imports below: os (environment), pathlib, shutil, subprocess, sys, tempfile, unittest (+ mock.patch to set an environment variable for one test).
+# copy.deepcopy makes an independent changed copy of a probe result.
+import copy
+# os reads the environment.
 import os
 # Path builds file paths.
 from pathlib import Path
@@ -147,7 +150,7 @@ class AppleCopyDetailTests(unittest.TestCase):
                     # Run the shared checks on the result.
                     self.check(output)
 
-    # Scenario: compare a file with itself (no loss reported) and with a copy whose chapters were removed (the loss list must name "the chapters"). A failure means a real loss would go unreported. NOTE: despite the name, only the missing-chapters case is tested here; a missing language is not.
+    # Scenario: compare a file with itself (no loss reported) and with a copy whose chapters were removed (the loss list must name "the chapters"). A failure means a real loss would go unreported. A copy whose sound track carries another language code must name that track's language.
     def test_a_missing_language_or_chapter_is_named(self):
         # The MOV source.
         source = self.sources['mov']
@@ -161,6 +164,12 @@ class AppleCopyDetailTests(unittest.TestCase):
         self.assertEqual(worker.apple_copy_losses(source, before, source, before), [])
         # A copy without chapters must name the chapters as lost.
         self.assertEqual(worker.apple_copy_losses(source, before, source, bare), ['the chapters'])
+        # A copy whose first sound track has another language code must name that language as lost (and nothing else).
+        changed = copy.deepcopy(before)
+        # The first sound track of the copy is tagged French instead of English.
+        next(stream for stream in changed['streams'] if stream['codec_type'] == 'audio').setdefault('tags', {})['language'] = 'fra'
+        # Only the language of audio track 1 is reported.
+        self.assertEqual(worker.apple_copy_losses(source, before, source, changed), ['the language of audio track 1'])
 
 
 # Run the tests when the file is started directly.

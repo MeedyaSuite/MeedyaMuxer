@@ -118,10 +118,15 @@ class AccessUnitDelimiterTests(unittest.TestCase):
             # Delimiters are back, one per picture.
             self.assertEqual((pictures, found), (50, 50), source.name)
 
-    # Scenario: the HEVC equivalent. NOTE: unlike the H.264 test, the MKV leg is not asserted to hold no delimiters; only the transport stream result is checked.
+    # Scenario: the HEVC equivalent: the source and the MKV both hold delimiters (mkvmerge keeps them for HEVC), and a transport stream has one per picture.
     def test_the_same_for_hevc(self):
+        # Counts for the HEVC source: it carries delimiters (49 for its 50 pictures when measured; the count is not pinned).
+        pictures, found, filler = counts(self.hevc, 'hevc')
+        self.assertGreater(found, 0)
         # Put the HEVC source in MKV.
         made = self.mkv(self.hevc, 'audh.mkv')
+        # Measured here: unlike H.264, mkvmerge keeps the HEVC delimiters (49 stay), so there is no "removed" step to assert.
+        self.assertGreater(counts(made, 'hevc')[1], 0)
         # Write each of the two files to a transport stream.
         for source in (self.hevc, made):
             # Output name.

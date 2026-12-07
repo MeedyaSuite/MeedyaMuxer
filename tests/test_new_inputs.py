@@ -61,6 +61,10 @@ class NewInputTests(unittest.TestCase):
     @classmethod
     # Build all the sample media once for the whole class, because generating them costs several seconds each.
     def setUpClass(cls):
+        # Every sample is made with FFmpeg; without it say so and skip the class instead of erroring in make().
+        if not FFMPEG:
+            # SkipTest raised in setUpClass skips every test of the class.
+            raise unittest.SkipTest('FFmpeg and FFprobe are needed')
         # A temporary folder object, kept so tearDownClass can delete it.
         cls.holder = tempfile.TemporaryDirectory()
         # The same folder as a Path for building file names.
