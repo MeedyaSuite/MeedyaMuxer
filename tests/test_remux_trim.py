@@ -936,14 +936,22 @@ class FlacLengthTests(unittest.TestCase):
         self.assertEqual(total, flac_streaminfo.counted_samples(media.FFMPEG, folder / 'out_trimmed.mkv', 1, 1))
         # And no checksum is stated.
         self.assertEqual(md5, bytes(16))
-        # A path that is never created; see the NOTE below.
+        # The same source remuxed whole, with no trim at all.
         whole = folder / 'whole.mkv'
+        # Run the remux without a trim.
+        printed, failed = run_job(remux_job(self.clips['mkv'], whole))
+        # It finished.
+        self.assertFalse(failed, printed[-2000:])
         # Running the correction on the uncut source finds nothing to change.
         self.assertEqual(flac_streaminfo.correct(media.FFMPEG, media.shutil.which('ffprobe'), self.clips['mkv']), [])
         # The source still states its whole length.
         self.assertEqual(self.stated(self.clips['mkv'])[0], 4 * 48000)
-        # NOTE: nothing in this test ever creates `whole`, so this assertion can never fail; it checks nothing.
-        self.assertFalse(whole.exists())
+        # The whole-file remux was made, states its whole length and needs no correction either.
+        self.assertTrue(whole.exists())
+        # Its stated length is the whole 4 seconds.
+        self.assertEqual(self.stated(whole)[0], 4 * 48000)
+        # Nothing to correct in it.
+        self.assertEqual(flac_streaminfo.correct(media.FFMPEG, media.shutil.which('ffprobe'), whole), [])
 
 
 # Class: package T3. It protects the promise that an MKV's attached files (fonts, notes) come through a trim into an
@@ -1347,13 +1355,14 @@ class PictureSubtitleTests(unittest.TestCase):
         self.assertFalse(destination.exists())
 
     # Scenario: the same file cut into MP4. Expects a refusal and no file (picture subtitles can be cut only from MKV
-    # into MKV). NOTE: the name says "other picture subtitles" but only the MP4 output case is tested, and the
-    # message text is not asserted, so the stated reason is not checked.
+    # into MKV), and the printed text gives the reason. Only the MP4 output case is covered here.
     def test_other_picture_subtitles_and_mp4_output_are_still_refused_with_the_reason(self):
         # Try the cut into MP4.
         destination, printed, failed = self.cut('1', '4', 'mp4')
         # Refused.
         self.assertTrue(failed)
+        # The reason is stated in plain words: picture subtitles can be cut only from one MKV into an MKV.
+        self.assertIn('Only PGS pictures can be cut, from one MKV into an MKV.', printed)
         # No output.
         self.assertFalse(destination.exists())
 
