@@ -26,7 +26,7 @@ SWIFTC = shutil.which('swiftc')
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'LanguageSuggestionField.swift',
-         'ChapterPictures.swift', 'TrimPlayer.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift')
+         'ChapterPictures.swift', 'TrimPlayer.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift')
 
 
 class WorkerLists(unittest.TestCase):
