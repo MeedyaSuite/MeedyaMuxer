@@ -1,118 +1,199 @@
 # Checks the automatic catalog lookup (D-213 to D-217): the ': ' retry, sure and possible matches, the margin, the
 # 'When a lookup is not sure' choices, a batch of several files, each file decided on its own (D-230), and "Always Use These".
 # Copyright © 2026 MWBM Partners. All rights reserved.
+#
+# Purpose: guards the automatic catalog lookup, the feature that fills in a
+# film, episode or song's details (title, ids, year) from online catalogs
+# (Apple TV/iTunes, TMDb, TheTVDB, MusicBrainz) while a job runs. The pure
+# decision rules live in src/catalog_lookup.py; the worker glue (dialogs, run
+# log, batch handling) lives in src/remux_helper.py. This file tests both,
+# with every catalog reply faked, so it runs offline.
 
 """No network and no dialogs. Provider replies are the hand-written samples in tests/catalog_responses (each in its
 catalog's documented shape); `catalog_json` is replaced by a router that answers from them."""
+# contextlib.redirect_stdout captures what the worker prints.
 import contextlib
+# io.StringIO is the in-memory text buffer used for captured output.
 import io
+# json reads the stored sample replies and the review lines the worker prints.
 import json
+# Path for file locations and the file names handed to the lookup.
 from pathlib import Path
+# re.fullmatch recognises the TMDb episode route in the fake router.
 import re
+# sys.path is edited below so src/ modules import.
 import sys
+# Standard-library test runner.
 import unittest
+# patch/patch.object replace functions for the length of a test.
 from unittest.mock import patch
 
+# Repository src/ on the import path (parents[1] of tests/x.py is the repo root).
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+# The pure decision rules (scoring, sure/ask/none, settings).
 import catalog_lookup as rules
+# The catalog clients; its catalog_json function is what the tests replace.
 import library_metadata as library
+# The worker with the lookup glue.
 import remux_helper as worker
 
+# Folder of hand-written sample replies, one JSON file per catalog request shape.
 RESPONSES = Path(__file__).resolve().parent / 'catalog_responses'
 
 
+# Load one stored provider reply by file name (without .json). Raises
+# FileNotFoundError if the sample does not exist.
 def stored(name):
     return json.loads((RESPONSES / f'{name}.json').read_text())
 
 
+# Test double for the network: answers catalog requests from the stored samples
+# and remembers every request so tests can check what was searched. Any request
+# it does not know raises AssertionError, so an unexpected network call fails
+# the test instead of being ignored.
 class Router:
     """Stands in for library.catalog_json and records every request."""
+    # Start with an empty request log.
     def __init__(self):
         self.requests = []
 
+    # Called in place of library.catalog_json. 'root' is the catalog's base URL,
+    # 'route' the path. Returns a sample reply (dict), or raises AssertionError
+    # for a request no test expects.
     def __call__(self, root, route, params=None, payload=None, token=None):
+        # Log (catalog, path, copy of the query parameters).
         self.requests.append((root, route, dict(params or {})))
+        # Normalise None to an empty dict.
         params = params or {}
+        # Apple's iTunes catalog.
         if 'itunes' in root:
+            # Season search: only 'The Chosen' is known; rules.identity folds case and punctuation so spelling variants match.
             if route == '/search' and params.get('entity') == 'tvSeason':
                 term = rules.identity(params['term'])
                 return stored('itunes_search_tvseason_chosen') if term == rules.identity('The Chosen') else {'results': []}
+            # Episode lookup always answers with The Chosen's episodes.
             if route == '/lookup':
                 return stored('itunes_lookup_tvepisode_chosen')
+            # Anything else on iTunes: no results.
             return {'results': []}
+        # TMDb (The Movie Database).
         if root == library.TMDB_API:
+            # Series search: only 'ghosts' is known, and its sample holds two different shows of that name.
             if route == '/search/tv':
                 query = rules.identity(params['query'])
                 return stored('tmdb_search_tv_ghosts') if query == 'ghosts' else {'results': []}
+            # Episode details route: /tv/<series id>/season/<n>/episode/<n>.
             episode = re.fullmatch(r'/tv/(\d+)/season/(\d+)/episode/(\d+)', route)
             if episode:
+                # Capture groups as integers.
                 series, season, number = map(int, episode.groups())
+                # The two Ghosts series have stored replies; others get a generated generic episode below.
                 if (series, season, number) in ((100, 1, 1), (200, 1, 1)):
                     return stored(f'tmdb_episode_ghosts_{series}_s01e01')
                 return {'id': series * 100 + number, 'show_id': series, 'season_number': season,
                         'episode_number': number, 'name': f'Episode {number}', 'air_date': '2021-10-14'}
+            # Film search: only 'Example Film' is known.
             if route == '/search/movie':
                 return (stored('tmdb_search_movie_example')
                         if rules.identity(params['query']) == rules.identity('Example Film') else {'results': []})
+            # Film details for TMDb id 28, with an overview added to the stored search hit.
             if route == '/movie/28':
                 return dict(stored('tmdb_search_movie_example')['results'][0], overview='A film.')
+        # TheTVDB.
         if root == library.TVDB_API:
+            # Series search.
             if route == '/search' and params.get('type') == 'series':
+                # Known show: The Chosen (id 555).
                 if rules.identity(params['query']) == rules.identity('The Chosen'):
                     return {'data': [{'tvdb_id': '555', 'name': 'The Chosen', 'year': '2019', 'aliases': []}]}
                 if params['query'] == 'Law & Order: Special Victims Unit':   # the catalog's own spelling, exactly
                     return stored('tvdb_search_law_and_order_svu')
                 return {'data': []}
+            # Episode list of a series in official order.
             if route.endswith('/episodes/official'):
                 return stored('tvdb_series_episode_official')
+        # Fail loudly on anything unplanned.
         raise AssertionError(f'unexpected request {root}{route} {params}')
 
 
+# Shared fixture for the tests that drive the worker: installs the fake network
+# and fake dialogs, and restores the worker's global state afterwards so tests
+# cannot affect each other. A failure to restore would show up as odd results
+# in later tests.
 class Base(unittest.TestCase):
+    # Save the worker's module-level settings, then set a known clean state and start the patches.
     def setUp(self):
+        # Fresh fake network per test.
         self.router = Router()
+        # Everything setUp changes is saved here for tearDown.
         self.saved = (worker.tvdb_credentials, worker.tmdb_credential, worker.imdb_directory, worker.RUN_TOKEN,
                       dict(worker.catalog_settings), worker.catalog_skip_all)
+        # No credentials and no IMDb data folder, so only the catalogs a test enables are available.
         worker.tvdb_credentials, worker.tmdb_credential, worker.imdb_directory = ('', ''), '', '/nonexistent'
+        # RUN_TOKEN authenticates the machine-readable lines the app parses; 'TOKEN' is a test value. skip_all starts off.
         worker.RUN_TOKEN, worker.catalog_skip_all = 'TOKEN', False
+        # Default settings (automatic mode, ask when unsure, all catalogs).
         worker.catalog_settings.update(rules.parse_settings(None))
+        # Run Log lines the worker shows.
         self.lines = []
+        # Every dialog the worker would show: (script, values).
         self.dialogs = []
+        # What the fake dialog answers; None means 'skip / cancel'. Tests replace it.
         self.answer = lambda *args: None
+        # Replace the network, the TVDB login, the run-log writer and the dialog function.
         self.patches = [patch.object(library, 'catalog_json', self.router),
                         patch.object(library, 'tvdb_login', return_value='token'),
                         patch.object(worker, 'progress', self.lines.append),
                         patch.object(worker, 'dialog', self.dialog)]
+        # Activate each patch.
         for item in self.patches:
             item.start()
 
+    # Undo the patches and put back the saved worker state.
     def tearDown(self):
+        # Deactivate each patch.
         for item in self.patches:
             item.stop()
+        # Tuple unpacking restores each saved global in one statement.
         (worker.tvdb_credentials, worker.tmdb_credential, worker.imdb_directory, worker.RUN_TOKEN, settings,
          worker.catalog_skip_all) = self.saved
+        # catalog_settings is a shared dict, so it is emptied and refilled in place.
         worker.catalog_settings.clear()
         worker.catalog_settings.update(settings)
 
+    # Fake dialog: record the request, then return the scripted answer.
     def dialog(self, script, *values):
         self.dialogs.append((script, values))
         return self.answer(script, *values)
 
+    # Build the minimal job record of a TV episode (title 'x' is a placeholder to be replaced by the lookup).
     def episode(self, show, season, number):
         return {'type': 'episode', 'show': show, 'season': season, 'episode': number, 'title': 'x', 'ids': {}}
 
+    # Call function(*args) with stdout captured. Returns (result, printed text).
     def run_quiet(self, function, *args):
+        # Buffer that receives anything printed.
         output = io.StringIO()
+        # Restores stdout at the end of the with-block even if the call raises.
         with contextlib.redirect_stdout(output):
             result = function(*args)
         return result, output.getvalue()
 
 
+# Protects the pure decision rules in catalog_lookup: name variants, scoring,
+# the sure / ask / none outcome and the settings parser. No worker state is
+# involved. A failure means files could be tagged from the wrong show or film,
+# or the user asked when a match was clear (or not asked when it was not).
 class RulesTests(unittest.TestCase):
+    # Helper: a fake TV-episode candidate as a catalog search would return it.
     def candidate(self, identifier, names=('Ghosts',), year='', title='Pilot', season=1, episode=1):
         return {'provider': 'tmdb', 'id': identifier, 'names': list(names), 'year': year, 'season': season,
                 'episode': episode, 'title': title}
 
+    # Scenario: search_name_variants turns ' - ' and dashes into the catalog's
+    # ': ' spelling as a second try (never the reverse), leaves hyphens inside
+    # words alone, and drops a trailing '(US)'-style note as another try. A
+    # failure means shows named with a dash are not found in catalogs that use a colon.
     def test_variants(self):
         self.assertEqual(rules.search_name_variants('Law & Order - Special Victims Unit'),
                          ['Law & Order - Special Victims Unit', 'Law & Order: Special Victims Unit'])
@@ -123,15 +204,22 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(rules.search_name_variants(' - '), [' - '])
         self.assertEqual(rules.search_name_variants('Ghosts (US)'), ['Ghosts (US)', 'Ghosts'])
 
+    # Scenario: search_with_variants tries the name, then the variant only if
+    # the first gave nothing usable; with nothing usable anywhere it keeps the
+    # first results. A failure means wasted catalog requests or lost results.
     def test_wrapper_stops_at_first_usable_and_only_retries_once_each(self):
+        # Names the fake search was called with.
         calls = []
 
+        # Fake search: only the colon spelling 'finds' something.
         def search(name):
             calls.append(name)
             return ['hit'] if ':' in name else []
+        # Dash name fails, colon variant hits: both are tried, in that order.
         found, used = rules.search_with_variants(search, 'A - B')
         self.assertEqual((found, used, calls), (['hit'], 'A: B', ['A - B', 'A: B']))
         calls.clear()
+        # 'append(...) or [...]' records the call then returns the list (append gives None).
         found, used = rules.search_with_variants(lambda n: calls.append(n) or ['x'], 'Name - Two')
         self.assertEqual(calls, ['Name - Two'])      # found the first time: never retried
         calls.clear()
@@ -140,8 +228,16 @@ class RulesTests(unittest.TestCase):
         self.assertEqual((found, used), (['junk'], 'A - B'))      # nothing usable: the first results are kept
         self.assertEqual(calls, ['A - B', 'A: B'])
 
+    # Scenario: decide('episode', ...) on hand-made candidates covers each
+    # outcome: sure (one clean match), none (wrong season), ask (name differs
+    # slightly, title or year disagrees, several candidates), and that a year
+    # picks between two shows, an alias counts as the name and the same id
+    # listed twice is one entry. A failure means wrong auto-applied matches or
+    # needless questions.
     def test_episode_levels(self):
+        # What the file says: Ghosts S01E01, no title or year.
         wanted = {'show': 'Ghosts', 'season': 1, 'episode': 1, 'title': None, 'year': ''}
+        # A single exact candidate.
         one = [self.candidate('1')]
         self.assertEqual(rules.decide('episode', wanted, one)[0], 'sure')
         self.assertEqual(rules.decide('episode', wanted, [self.candidate('1', season=2)])[0], 'none')
@@ -149,6 +245,7 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(rules.decide('episode', wanted, [self.candidate('1', names=('The Ghosts',))])[0], 'ask')
         self.assertEqual(rules.decide('episode', dict(wanted, title='Other'), one)[0], 'ask')
         self.assertEqual(rules.decide('episode', dict(wanted, year='2021'), [self.candidate('1', year='2019')])[0], 'ask')
+        # Two shows of the same name, different years.
         both = [self.candidate('1', year='2019'), self.candidate('2', year='2021')]
         status, _, options = rules.decide('episode', wanted, both)
         self.assertEqual((status, len(options)), ('ask', 2))
@@ -158,8 +255,14 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(rules.decide('episode', wanted, [self.candidate('1', names=('Spooks', 'Ghosts')),
                                                            self.candidate('1')])[0], 'sure')
 
+    # Scenario: the same levels for films: matching title and year is sure; a
+    # year one off asks; three years off gives none; a different title asks; a
+    # file with no year is never sure; two equal candidates ask. A failure means
+    # films are matched to the wrong release.
     def test_film_levels(self):
+        # The file says Example Film, 2022.
         wanted = {'title': 'Example Film', 'year': '2022'}
+        # Builds a TMDb-style candidate; the trailing noqa tells the linter a lambda assignment is intended.
         film = lambda year, title='Example Film', i='1': {'provider': 'tmdb', 'id': i, 'names': [title], 'year': year}  # noqa
         self.assertEqual(rules.decide('movie', wanted, [film('2022')])[0], 'sure')
         self.assertEqual(rules.decide('movie', wanted, [film('2021')])[0], 'ask')
@@ -168,9 +271,17 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(rules.decide('movie', dict(wanted, year=''), [film('2022')])[0], 'ask')   # no year: never sure
         self.assertEqual(rules.decide('movie', wanted, [film('2022', i='1'), film('2022', i='2')])[0], 'ask')
 
+    # Scenario: scoring margins. Equal names are decided only by list order and
+    # that is below MARGIN, so ask; a primary-name entry listed first leads an
+    # alias-only rival by 10 + 15 and is chosen; listed second it does not;
+    # and the margin edge is exact (a lead of MARGIN applies, one point less asks).
+    # A failure means the confidence threshold moved.
     def test_margin_boundaries(self):
+        # S01E01 of Ghosts.
         wanted = {'show': 'Ghosts', 'season': 1, 'episode': 1, 'title': None, 'year': ''}
+        # Entry whose own name is Ghosts.
         primary = self.candidate('1')
+        # Entry that only has Ghosts as an alias.
         alias = self.candidate('2', names=('Spooks', 'Ghosts'))
         # equal names: the first result alone leads by SCORE_FIRST_RESULT, below MARGIN, so the person is asked
         self.assertEqual(rules.decide('episode', wanted, [self.candidate('1'), self.candidate('2')])[0], 'ask')
@@ -179,22 +290,35 @@ class RulesTests(unittest.TestCase):
         # the same entries the other way round: the rival is listed first, the lead is 10 - 15, so ask
         self.assertEqual(rules.decide('episode', wanted, [alias, primary])[0], 'ask')
         # a lead of exactly MARGIN applies; one point less asks
+        # MARGIN is 20 and the name lead is 10, so a first-result bonus of 10 gives a lead of exactly 20.
         with patch.object(rules, 'SCORE_FIRST_RESULT', 20 - 10):
             self.assertEqual(rules.decide('episode', wanted, [primary, alias])[0], 'sure')
         with patch.object(rules, 'SCORE_FIRST_RESULT', 20 - 10 - 1):
             self.assertEqual(rules.decide('episode', wanted, [primary, alias])[0], 'ask')
 
+    # Scenario: a MusicBrainz-style song candidate. Title, artist and length
+    # match: sure. A near-identical rival (1 s longer) makes it ask. A file with
+    # no artist: none. A failure means music lookups use different rules from
+    # video (#391).
     def test_music_uses_the_same_levels_and_the_same_ask_path(self):
         # Music (#391) shares sure / possible / no, the margin and decide(); the detailed cases are in test_music_matching.
+        # A recording with no extra releases.
         song = {'provider': 'musicbrainz', 'id': 'r1', 'names': ['Money'], 'artists': ['Pink Floyd'], 'year': '1973',
                 'length_ms': 382000, 'releases': []}
+        # What the file says: title, artist and a length in seconds.
         wanted = {'title': 'Money', 'artist': 'Pink Floyd', 'seconds': 382.0}
         self.assertEqual(rules.decide('track', wanted, [song])[0], 'sure')
         self.assertEqual(rules.decide('track', wanted, [dict(song, id='r2', length_ms=383000), song])[0], 'ask')
         self.assertEqual(rules.decide('track', dict(wanted, artist=''), [song])[0], 'none')
 
+    # Scenario: parse_settings fills defaults for missing values, keeps only
+    # known providers in the fixed catalog order, treats an empty list as 'no
+    # catalog', and falls back to 'ask' for an unknown 'when not sure' value.
+    # A failure means saved or malformed settings could enable the wrong catalogs.
     def test_settings(self):
+        # No settings at all: automatic mode, ask when unsure, providers not restricted (None).
         self.assertEqual(rules.parse_settings(None), {'mode': 'automatic', 'uncertain': 'ask', 'episode': None, 'movie': None, 'music': None})
+        # Explicit values; 'bogus' is dropped and the rest are reordered.
         parsed = rules.parse_settings({'mode': 'ask', 'uncertain': 'hold', 'episode': ['tmdb', 'apple', 'bogus'],
                                        'movie': []})
         self.assertEqual(parsed, {'mode': 'ask', 'uncertain': 'hold', 'episode': ['apple', 'tmdb'], 'movie': [], 'music': None})
@@ -204,23 +328,40 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(rules.parse_settings({'uncertain': 'whatever'})['uncertain'], 'ask')
 
 
+# Protects lookup_automatic, the worker routine that searches the ticked
+# catalogs for one file and applies, asks or skips. Uses the fake network and
+# fake dialogs from Base. A failure means files are tagged wrongly, users are
+# asked when they need not be, or questions are skipped when they are needed.
 class AutomaticTests(Base):
+    # Scenario: The Chosen S06E04 with Apple's catalog; one clear match. It must
+    # be applied with no dialog, set the Apple id and the episode title, and log it.
     def test_sure_episode_applies_with_no_dialog(self):
+        # Job record before lookup.
         record = self.episode('The Chosen', 6, 4)
         result, _ = self.run_quiet(worker.lookup_automatic, record, Path('The Chosen S06E04.mkv'),
                                    {'title': 'S06E04'})
+        # Outcome word.
         self.assertEqual(result, 'applied')
+        # Apple episode id from the stored sample, and its episode title.
         self.assertEqual(record['ids']['apple'], '9004')
         self.assertEqual(record['title'], 'Thunder')
+        # No question was shown.
         self.assertEqual(self.dialogs, [])
+        # The Run Log says what was applied.
         self.assertTrue(any('applied Apple TV 9004' in line for line in self.lines))
 
+    # Scenario: a show named with ' - ' searched on TheTVDB. The dash name is
+    # tried first, then the colon spelling the catalog uses; no dialog, and the
+    # Run Log shows both searches. A failure means such shows are not found.
     def test_dash_retry_reaches_every_catalog_without_a_dialog(self):
+        # A fake key makes TheTVDB usable; only it is ticked.
         worker.tvdb_credentials = ('key', '')
         worker.catalog_settings['episode'] = ['tvdb']
         record = self.episode('Law & Order - Special Victims Unit', 6, 4)
+        # NOTE: 'shows' is computed before the lookup runs (so always empty) and then deleted; dead code.
         shows = [row for row in self.router.requests if row[1] == '/search']
         self.run_quiet(worker.lookup_automatic, record, Path('Law & Order - Special Victims Unit S06E04.mkv'), None)
+        # Search texts actually sent, in order.
         queries = [row[2]['query'] for row in self.router.requests if row[1] == '/search']
         self.assertEqual(queries, ['Law & Order - Special Victims Unit', 'Law & Order: Special Victims Unit'])
         self.assertEqual(self.dialogs, [])
@@ -228,35 +369,60 @@ class AutomaticTests(Base):
                             for line in self.lines))
         del shows
 
+    # Scenario: 'Ghosts - US' with nothing found anywhere. Apple and TMDb must
+    # each be searched with the dash name and then the colon name. A failure
+    # means the retry is missing for those two catalogs.
     def test_dash_retry_tmdb_and_apple(self):
+        # A fake token makes TMDb usable.
         worker.tmdb_credential = 'token'
+        # Replace Apple's search with one that finds nothing, and keep the mock to inspect its calls.
         with patch.object(library, 'search_apple_episode', side_effect=lambda n, s, e: []) as apple:
             self.run_quiet(worker.lookup_automatic, self.episode('Ghosts - US', 1, 1), Path('Ghosts - US S01E01.mkv'), None)
+        # First positional argument of each Apple search is the show name.
         self.assertEqual([call.args[0] for call in apple.call_args_list], ['Ghosts - US', 'Ghosts: US'])
+        # TMDb series searches.
         queries = [row[2]['query'] for row in self.router.requests if row[1] == '/search/tv']
         self.assertEqual(queries, ['Ghosts - US', 'Ghosts: US'])
 
+    # Scenario: two different shows are called Ghosts. The lookup must pause
+    # and ask once; the question names the file, says '2 close matches', has
+    # the first option preselected and ends with the three standard rows
+    # (search another name, enter an id, skip all). Picking the first option
+    # applies it. A failure means the user cannot tell which file is being asked
+    # about, or is not asked at all.
     def test_two_ghosts_pause_and_ask_with_the_file_named(self):
         worker.tmdb_credential = 'token'
         worker.catalog_settings['episode'] = ['tmdb']
+        # Pick the first listed option (rows[0]).
         self.answer = lambda script, prompt, ok, *rows: rows[0]
         record = self.episode('Ghosts', 1, 1)
         result, output = self.run_quiet(worker.lookup_automatic, record, Path('Ghosts S01E01.mkv'), None)
         self.assertEqual(result, 'applied')
+        # Exactly one question.
         self.assertEqual(len(self.dialogs), 1)
+        # Split the recorded dialog into AppleScript text, prompt, OK label and option rows.
         script, (prompt, ok, *rows) = self.dialogs[0]
         self.assertIn('Ghosts S01E01.mkv', prompt)
         self.assertIn('2 close matches', prompt)
+        # The first option is preselected (AppleScript 'default items', argv item 3).
         self.assertIn('default items {item 3 of argv}', script)
+        # Two real candidates (their row text starts with a number).
         self.assertEqual(len([row for row in rows if row[0].isdigit()]), 2)
+        # The three fixed choices come last.
         self.assertEqual(rows[-3:], [worker.NAME_ROW, worker.ID_ROW, worker.ALL_ROW])
+        # TMDb episode id 5100, from the stored sample for the first Ghosts series (id 100), which was the first option.
         self.assertEqual(record['ids']['tmdb'], '5100')
         self.assertTrue(any('2 close matches: ' in line for line in self.lines))     # the Run Log says why it paused
         self.assertNotIn('MEEDYA_CATALOG_SHOW', output)      # no show is announced for other files (D-230)
 
+    # Scenario: three episodes of the same show asked in turn (D-230). Each file
+    # is asked about separately, no 'remembered show' line is printed and the
+    # worker keeps no per-show memory; the third answer (the other show) is
+    # honoured. A failure means one answer silently decides later files.
     def test_each_file_of_the_same_show_is_matched_on_its_own_and_nothing_is_stored(self):
         worker.tmdb_credential = 'token'
         worker.catalog_settings['episode'] = ['tmdb']
+        # Always pick the first option.
         self.answer = lambda script, prompt, ok, *rows: rows[0]
         first = self.episode('Ghosts', 1, 1)
         _, output = self.run_quiet(worker.lookup_automatic, first, Path('Ghosts S01E01.mkv'), None)
@@ -275,6 +441,10 @@ class AutomaticTests(Base):
         self.assertEqual(len(self.dialogs), 1)
         self.assertNotEqual(third['ids'].get('tmdb_series'), second['ids'].get('tmdb_series'))
 
+    # Scenario: look up Ghosts S01E01 with no show memory of any kind. It must
+    # still ask, because two shows share the name. NOTE: despite the test name,
+    # no remembered show from an old app is passed in, so it does not itself
+    # exercise the old-app message. A failure means the worker answered for the user.
     def test_the_worker_ignores_a_remembered_show_sent_by_an_old_app(self):
         worker.tmdb_credential = 'token'
         worker.catalog_settings['episode'] = ['tmdb']
@@ -282,6 +452,8 @@ class AutomaticTests(Base):
         self.run_quiet(worker.lookup_automatic, record, Path('Ghosts S01E01.mkv'), None)
         self.assertEqual(len(self.dialogs), 1)      # still asks: two shows are called Ghosts
 
+    # Scenario: the file name has '(2021)'. The year picks the 2021 Ghosts (TMDb
+    # series 200) with no dialog. A failure means a year in the name stops being used.
     def test_a_year_in_the_file_settles_it(self):
         worker.tmdb_credential = 'token'
         worker.catalog_settings['episode'] = ['tmdb']
@@ -289,6 +461,10 @@ class AutomaticTests(Base):
         result, _ = self.run_quiet(worker.lookup_automatic, record, Path('Ghosts (2021) S01E01.mkv'), None)
         self.assertEqual((result, record['ids']['tmdb_series'], self.dialogs), ('applied', '200', []))
 
+    # Scenario: a film with a year in its name is applied silently (TMDb id 28);
+    # the same film with no year is never sure, so it asks and, with the
+    # default answer None, is skipped with nothing applied. A failure means
+    # films without a year are tagged without confirmation.
     def test_film_with_a_year_is_silent_and_without_a_year_asks(self):
         worker.tmdb_credential = 'token'
         worker.catalog_settings['movie'] = ['tmdb']
@@ -300,6 +476,10 @@ class AutomaticTests(Base):
         self.assertEqual(len(self.dialogs), 1)      # skipped by the default answer (None): nothing applied
         self.assertEqual((result, record['ids']), ('skipped', {}))
 
+    # Scenario: Apple finds the episode (title 'Thunder'); TheTVDB's episode
+    # title differs. Apple's id is kept, TheTVDB's is left out, and the Run Log
+    # says why. A failure means two catalogs that disagree are both merged
+    # into the file.
     def test_disagreeing_titles_leave_thetvdb_out_and_say_so(self):
         worker.tvdb_credentials = ('key', '')
         worker.catalog_settings['episode'] = ['apple', 'tvdb']
@@ -309,6 +489,8 @@ class AutomaticTests(Base):
         self.assertNotIn('tvdb', record['ids'])
         self.assertTrue(any("episode title differs from Apple TV's" in line for line in self.lines))
 
+    # Scenario: only Apple is ticked while a TMDb token exists. No TMDb request
+    # may be made. A failure means the user's catalog choices are ignored.
     def test_unticked_catalog_is_not_searched(self):
         worker.tmdb_credential = 'token'
         worker.catalog_settings['episode'] = ['apple']
@@ -316,46 +498,73 @@ class AutomaticTests(Base):
         self.assertFalse([row for row in self.router.requests if row[0] == library.TMDB_API])
 
 
+# Protects lookup_for_job over a batch of three files (one sure, one with two
+# close matches, one unknown) under each 'When a lookup is not sure' choice
+# (ask, hold, skip) and the 'skip all' answer. A failure means batch runs
+# interrupt the user at the wrong files, lose files that need review, or keep
+# asking after 'skip all'.
 class BatchTests(Base):
+    # The batch: (show, season, episode, file name).
     FILES = (('The Chosen', 6, 4, 'The Chosen S06E04.mkv'), ('Ghosts', 1, 1, 'Ghosts S01E01.mkv'),
              ('Nobody Knows This', 1, 1, 'Nobody Knows This S01E01.mkv'))
 
+    # Helper: run lookup_for_job on every file in FILES as one batch. Returns (list of outcomes, printed text).
     def run_batch(self):
         results, output = [], io.StringIO()
         with contextlib.redirect_stdout(output):
             for show, season, number, name in self.FILES:
                 record = self.episode(show, season, number)
+                # Episode hint in S01E01 form, as the worker derives it from the file.
                 hint = {'title': f'S{season:02}E{number:02}'}
+                # Last argument True = batch mode (no provider question).
                 results.append(worker.lookup_for_job(record, Path(name), hint, Path('/out') / name, True))
         return results, output.getvalue()
 
+    # Base setUp plus a usable TMDb token for every test in this class.
     def setUp(self):
         super().setUp()
         worker.tmdb_credential = 'token'
 
+    # Scenario: default 'ask' setting. The sure file (The Chosen) is applied
+    # silently, Ghosts pauses and is answered with its first option, the unknown
+    # show pauses and is skipped (default None). Exactly two dialogs, naming
+    # their files, the second saying 'nothing found'. A failure means a sure
+    # file interrupts the user or an unsure one does not.
     def test_default_pauses_only_for_the_two_unsure_files(self):
+        # Pick Ghosts' first real candidate; anything else gets None (skip).
         self.answer = lambda script, prompt, ok, *rows: rows[0] if 'Ghosts' in prompt and rows[0][0].isdigit() else None
         results, _ = self.run_batch()
+        # One outcome per file, in order.
         self.assertEqual(results, ['applied', 'applied', 'skipped'])
         self.assertEqual(len(self.dialogs), 2)       # not one for the sure file
+        # Prompt text of each dialog.
         prompts = [values[0] for _, values in self.dialogs]
         self.assertIn('Ghosts S01E01.mkv', prompts[0])
         self.assertIn('Nobody Knows This S01E01.mkv', prompts[1])
         self.assertNotIn('The Chosen', ' '.join(prompts))
         self.assertIn('nothing found', prompts[1])
 
+    # Scenario: setting 'hold'. No dialog; the two unsure files come back as
+    # 'held' and the worker prints one MEEDYA_CATALOG_REVIEW line each (JSON
+    # after the run token) with file, reason and output path, and logs it.
+    # A failure means held files would not reach the app's review list.
     def test_hold_never_asks_and_lists_the_two_files(self):
         worker.catalog_settings['uncertain'] = 'hold'
         results, output = self.run_batch()
         self.assertEqual(results, ['applied', 'held', 'held'])
         self.assertEqual(self.dialogs, [])
+        # Parse the JSON part after the first ':' of each review line carrying our token.
         reviews = [json.loads(line.split(':', 1)[1]) for line in output.splitlines()
                    if line.startswith('MEEDYA_CATALOG_REVIEW=TOKEN:')]
+        # Files appear in batch order.
         self.assertEqual([item['file'] for item in reviews], ['Ghosts S01E01.mkv', 'Nobody Knows This S01E01.mkv'])
         self.assertIn('close matches', reviews[0]['reason'])
         self.assertEqual(reviews[0]['path'], '/out/Ghosts S01E01.mkv')
         self.assertTrue(any('held for review at the end' in line for line in self.lines))
 
+    # Scenario: setting 'skip'. No dialog, the two unsure files are 'skipped'
+    # and no review line is printed. A failure means skipped files would
+    # still be queued for review or asked about.
     def test_skip_option_never_asks_and_lists_nothing(self):
         worker.catalog_settings['uncertain'] = 'skip'
         results, output = self.run_batch()
@@ -363,6 +572,10 @@ class BatchTests(Base):
         self.assertEqual(self.dialogs, [])
         self.assertNotIn('MEEDYA_CATALOG_REVIEW', output)
 
+    # Scenario: the user answers the first question with 'Skip all uncertain
+    # files'. Only one dialog is shown, the other unsure file is skipped, and
+    # MEEDYA_CATALOG_SKIP_ALL is printed so the app can stop asking for the
+    # rest of the run. A failure means the user keeps getting questions.
     def test_skip_all_stops_further_questions_and_tells_the_app(self):
         self.answer = lambda script, prompt, ok, *rows: worker.ALL_ROW
         results, output = self.run_batch()
@@ -370,86 +583,147 @@ class BatchTests(Base):
         self.assertEqual(len(self.dialogs), 1)
         self.assertIn('MEEDYA_CATALOG_SKIP_ALL=TOKEN:true', output)
 
+    # Scenario: the first answer is 'search another name' (Ghosts (2021)). The
+    # new results are judged against that new name; two close matches remain,
+    # so the user is asked again (two asks in total, the second reply being
+    # skip). A failure means a re-search is auto-applied or loops wrongly.
     def test_a_search_again_answer_is_ranked_against_the_new_name(self):
+        # Scripted replies: first 'search this name', then (default) skip.
         replies = iter([{'action': 'name', 'text': 'Ghosts (2021)'}])
+        # The dialog is not used because ask_uncertain is replaced below.
         self.answer = lambda *args: None
+        # next(replies, default) yields the scripted reply, then the default once the list is used up.
         with patch.object(worker, 'ask_uncertain', side_effect=lambda *a: next(replies, {'action': 'skip'})) as ask:
             record = self.episode('Ghosts', 1, 1)
             self.run_quiet(worker.lookup_automatic, record, Path('Ghosts S01E01.mkv'), None)
         self.assertEqual(ask.call_count, 2)       # the new name still leaves two close matches, so it asks again
 
 
+# Regression tests for four faults an independent review found (S1 to S4):
+# near-identical show names hiding a rival, another catalog's doubt stopping a
+# silent apply, 'skip all' wrongly skipping a sure file, a failed apply
+# crashing a finished remux, and an earlier file's answer carrying over.
+# A failure means one of those fixed faults is back.
 class ReviewFixTests(Base):
     """The faults an independent review found (S1 to S4)."""
+    # Helper: a TV candidate with a provider, id, names and a series key (to tell shows apart).
     def cand(self, provider, identifier, names, series, title='Pilot', year=''):
         return {'provider': provider, 'id': identifier, 'names': names, 'year': year, 'season': 2, 'episode': 1,
                 'title': title, 'series': series}
 
+    # Helper: build a fake provider that always returns 'candidates' from a search and whose apply step records the id in the job record and in 'applied' (or raises when fail=True).
     def fake(self, key, candidates, applied=None, fail=False):
+        # What 'applying' a candidate does.
         def apply(record, candidate):
+            # Simulates a catalog whose details cannot be fetched.
             if fail:
                 raise ValueError('details could not be fetched')
+            # Store the id under the provider's key.
             record.setdefault('ids', {})[key] = candidate['id']
+            # Log the application (to a throw-away list when none is given).
             (applied if applied is not None else []).append(candidate['id'])
         return rules.Provider(key, lambda name: candidates, apply)
 
+    # What the file asks for in most tests here: The Office S02E01.
     WANTED = {'show': 'The Office', 'season': 2, 'episode': 1, 'title': None, 'year': ''}
 
+    # Scenario (S1): 'The Office' and 'The Office (US)' are different shows with
+    # nearly the same name; decide must ask and show both. The same show
+    # written two ways (same series key) is not a rival and stays sure. A
+    # failure means the wrong Office could be applied silently.
     def test_s1_a_sure_show_with_a_different_show_of_nearly_the_same_name_asks(self):
+        # Two entries for different series ('uk' and 'us').
         uk = self.cand('tvdb', '1', ['The Office'], 'uk')
         us = self.cand('tvdb', '2', ['The Office (US)'], 'us')
+        # Returns (status, chosen entry or None, options to show).
         status, chosen, options = rules.decide('episode', self.WANTED, [uk, us])
         self.assertEqual((status, chosen, len(options)), ('ask', None, 2))
         # the same show written two ways is not a rival
         self.assertEqual(rules.decide('episode', self.WANTED, [uk, dict(uk, names=['The Office (UK)'])])[0], 'sure')
 
+    # Scenario (S1): TheTVDB is sure (one 'The Office') but TMDb is unsure
+    # between two other Offices. With 'hold' nothing is applied and the record
+    # stays empty; with 'ask' one question lists all three options and a skip
+    # answer applies nothing. A failure means a sure catalog overrides another
+    # catalog's doubt.
     def test_s1_another_catalog_unsure_between_shows_stops_a_silent_apply(self):
+        # record: job record; applied: ids applied; asked: option lists shown to the user.
         record, applied, asked = {}, [], []
+        # Two fake catalogs sharing one 'applied' log.
         providers = [self.fake('tvdb', [self.cand('tvdb', '1', ['The Office'], 'uk')], applied),
                      self.fake('tmdb', [self.cand('tmdb', '3', ['The Office (US)'], 'us'),
                                         self.cand('tmdb', '4', ['The Office (UK)'], 'uk2')], applied)]
+        # Run Log messages from resolve.
         notes = []
+        # 'hold' mode: no question, nothing applied, outcome marked held.
         outcome = rules.resolve('episode', self.WANTED, providers, 'hold', None, notes.append, record)
         self.assertEqual((outcome.held is not None, applied, record), (True, [], {}))
+        # 'ask' mode: the ask callback records the options and answers skip ('append(...) or {...}' returns the dict).
         outcome = rules.resolve('episode', self.WANTED, providers, 'ask',
                                 lambda options, why, tried: asked.append(options) or {'action': 'skip'}, notes.append, record)
         self.assertEqual(len(asked), 1)
         self.assertEqual(len(asked[0]), 3)       # the sure one and the two close ones are all shown
         self.assertEqual(applied, [])
 
+    # Scenario (S1): five shows whose names merely contain 'The Office' plus
+    # the exact one at the end. _nearest must keep all six, exact one included
+    # (it must not be cut off by a short list). A failure means the right
+    # show can be missing from the choices.
     def test_s1_more_than_three_shows_do_not_hide_the_exact_one(self):
+        # Five look-alikes then the exact title.
         rows = [{'name': f'Show {i} The Office'} for i in range(5)] + [{'name': 'The Office'}]
+        # The names function tells _nearest which strings of a row to compare.
         picked = worker._nearest('The Office', rows, lambda r: [r['name']])
         self.assertEqual(picked[0], {'name': 'The Office'})
         self.assertEqual(len(picked), 6)
 
+    # Scenario (S2): 'Skip all' answered for an unsure Ghosts file, then a sure
+    # The Chosen file. The sure file must still be applied and asked nothing.
+    # A failure means 'skip all' discards files that needed no question.
     def test_s2_skip_all_does_not_skip_a_sure_file_that_comes_later(self):
         worker.tmdb_credential = 'token'
         worker.catalog_settings['episode'] = ['tmdb', 'apple']
         self.answer = lambda script, prompt, ok, *rows: worker.ALL_ROW
         first, _ = self.run_quiet(worker.lookup_automatic, self.episode('Ghosts', 1, 1), Path('Ghosts S01E01.mkv'), None)
+        # First file skipped and the skip-all flag raised.
         self.assertEqual((first, worker.catalog_skip_all), ('skipped', True))
         record = self.episode('The Chosen', 6, 4)
         second, _ = self.run_quiet(worker.lookup_automatic, record, Path('The Chosen S06E04.mkv'), {'title': 'S06E04'})
         self.assertEqual((second, record['ids'].get('apple')), ('applied', '9004'))
+        # Only the first file produced a dialog.
         self.assertEqual(len(self.dialogs), 1)
 
+    # Scenario (S3): the only provider's apply step raises ValueError. resolve
+    # must not raise; it reports the file as skipped, applies nothing and notes
+    # 'could not be applied'. A failure means a catalog hiccup could crash a job.
     def test_s3_a_failed_apply_is_logged_and_does_not_raise(self):
         record, notes = {}, []
+        # A single sure candidate whose apply step fails.
         providers = [self.fake('tmdb', [self.cand('tmdb', '3', ['The Office'], 'x')], fail=True)]
         outcome = rules.resolve('episode', self.WANTED, providers, 'hold', None, notes.append, record)
         self.assertEqual((outcome.applied, outcome.skipped is not None), ([], True))
         self.assertTrue(any('could not be applied' in note for note in notes))
 
+    # Scenario (S3): lookup_for_job_safely swallows an ordinary error (returns
+    # None) but lets a user Cancel pass through. A failure means a catalog
+    # error could fail an already finished remux, or Stop could be ignored.
     def test_s3_a_lookup_failure_never_fails_a_finished_remux_but_a_stop_passes(self):
+        # An ordinary error is swallowed.
         with patch.object(worker, 'lookup_for_job', side_effect=ValueError('boom')):
             self.assertIsNone(worker.lookup_for_job_safely({}, Path('a.mkv'), None, None, False))
+        # A cancel request must propagate.
         with patch.object(worker, 'lookup_for_job', side_effect=worker.job_control.Cancelled()):
             with self.assertRaises(worker.job_control.Cancelled):
                 worker.lookup_for_job_safely({}, Path('a.mkv'), None, None, False)
 
+    # Scenario (S4): a catalog entry named 'Ghosts (US)' for a file saying
+    # 'Ghosts' is only 'ask', and stays so for every file; Outcome has no
+    # 'remember' attribute and resolve takes no memory argument. A failure
+    # means answers carry over from one file to the next (against D-230).
     def test_s4_a_loose_catalog_name_is_never_made_sure_by_an_earlier_file(self):
+        # Entry whose name only loosely matches.
         entry = self.cand('tmdb', '9', ['Ghosts (US)'], '200')
+        # The file says plain 'Ghosts'.
         wanted = dict(self.WANTED, show='Ghosts')
         self.assertEqual(rules.decide('episode', wanted, [entry])[0], 'ask')
         for _ in range(2):      # the same answer for every file: nothing carries over
@@ -457,11 +731,17 @@ class ReviewFixTests(Base):
             outcome = rules.resolve('episode', wanted, [self.fake('tmdb', [entry], applied)], 'hold', None,
                                     lambda t: None, record)
             self.assertEqual((applied, outcome.held is not None), ([], True))
+        # No memory feature exists on the result object.
         self.assertFalse(hasattr(rules.Outcome(), 'remember'))
+        # And resolve has no parameter named like one (argcount limits the check to real parameters).
         self.assertNotIn('memory', rules.resolve.__code__.co_varnames[:rules.resolve.__code__.co_argcount])
 
+    # Scenario (S4): an Apple episode lookup must print no MEEDYA_CATALOG_SHOW
+    # line and leave no 'catalog_shows' memory on the worker. A failure means
+    # the retired remember-the-show feature has come back.
     def test_s4_an_apple_episode_announces_no_show_to_remember(self):
         worker.catalog_settings['episode'] = ['apple']
+        # Second result of the stored lookup, with show details added.
         entry = dict(stored('itunes_lookup_tvepisode_chosen')['results'][1], artistId=777, showName='The Chosen',
                      season=6, episode=4)
         with patch.object(library, 'search_apple_episode', return_value=[entry]):
@@ -471,34 +751,53 @@ class ReviewFixTests(Base):
         self.assertFalse(hasattr(worker, 'catalog_shows'))
 
 
+# Protects the 'Always Use These' answer, which asks the app to remember the
+# user's catalog choice: the worker's message carries the run token, is not
+# printed without one, and the Swift app reads it only with its token. A
+# failure means the choice is lost, forged, or asked in batches.
 class AlwaysUseTests(Base):
+    # Scenario: mode 'ask' and the user answers 'Always Use These'. The worker
+    # prints MEEDYA_REMEMBER_CATALOGS=TOKEN:{...} and has shown the catalog
+    # chooser; in a batch the chooser is never shown.
     def test_remember_message_carries_the_run_token_and_batches_never_ask_which_catalogs(self):
         worker.catalog_settings['mode'] = 'ask'
+        # Answer the 'remember' dialog with Always Use These; everything else with ''.
         self.answer = lambda script, *values: 'Always Use These' if 'Always Use' in script else ''
+        # Parenthesised multi-item with-statement: the chooser returns 0, the search phrase is empty and Apple finds nothing.
         with (patch.object(worker, 'choose_catalog_result', return_value=0) as chooser,
               patch.object(worker, 'catalog_search_phrase', return_value=''),
               patch.object(library, 'search_apple_episode', return_value=[])):
             _, output = self.run_quiet(worker.lookup_for_job, self.episode('The Chosen', 6, 4),
                                        Path('The Chosen S06E04.mkv'), None, Path('/out/x.mkv'), False)
+        # The machine line the app parses, with the token and the chosen catalogs.
         self.assertIn('MEEDYA_REMEMBER_CATALOGS=TOKEN:{"episode": ["apple"]}', output)
+        # A single (non-batch) job did show the chooser.
         self.assertTrue(chooser.called)
+        # Same lookup as part of a batch: the chooser must not be called.
         with (patch.object(worker, 'choose_catalog_result') as chooser,
               patch.object(library, 'search_apple_episode', return_value=[])):
             self.run_quiet(worker.lookup_for_job, self.episode('The Chosen', 6, 4), Path('The Chosen S06E04.mkv'),
                            None, Path('/out/x.mkv'), True)
         chooser.assert_not_called()      # a queue or batch never shows the provider question
 
+    # Scenario: with no run token the offer prints nothing and shows no
+    # dialog. A failure means unauthenticated lines could reach the app.
     def test_no_message_without_a_run_token(self):
         worker.RUN_TOKEN = None
         self.answer = lambda *args: 'Always Use These'
         _, output = self.run_quiet(worker.offer_always_use, 'episode', ['apple'])
         self.assertEqual((output, self.dialogs), ('', []))
 
+    # Scenario: a source-text check (not a run): the Swift app must call
+    # CatalogChoices.remember and .held with the run token. The pinned snippets
+    # are single-line, so comments must not be placed inside those Swift calls.
+    # A failure means the app was changed to accept these lines without a token.
     def test_the_app_reads_the_message_only_with_its_token(self):
         # The Swift rules are run for real in test_catalog_choices.py; here, that the app routes the lines through them.
         app = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
         self.assertIn('CatalogChoices.remember(line: line, token: runToken', app)
         self.assertIn('CatalogChoices.held(from: line, token: runToken)', app)
 
+# Allow running this file directly.
 if __name__ == '__main__':
     unittest.main()
