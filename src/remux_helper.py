@@ -23426,13 +23426,24 @@ def dolby_settings(frame, codec):
         found['mixing_level'] = 80 + take(5)
         # ...and the room type.
         found['room_type'] = take(2)
-    # Dual mono repeats these fields for its second channel. Leave its other settings at their defaults.
-    # Not for dual mono (mode 0).
-    if mode:
-        # Copyright flag.
-        found['copyright'] = take(1)
-        # Original bitstream flag.
-        found['original'] = take(1)
+    # Dual mono (mode 0) repeats the dialogue level, compression, language and production fields for its second channel.
+    # They sit before the copyright flag, so they are read past (not stored) to keep D-044: no flag is lost on conversion.
+    if mode == 0:
+        # Second channel dialogue level (5 bits).
+        take(5)
+        # Second channel compression value: a present flag, then 8 bits.
+        if take(1):
+            take(8)
+        # Second channel language code: a present flag, then 8 bits.
+        if take(1):
+            take(8)
+        # Second channel production information: a present flag, then 7 bits (mixing level 5, room type 2).
+        if take(1):
+            take(7)
+    # Copyright flag.
+    found['copyright'] = take(1)
+    # Original bitstream flag.
+    found['original'] = take(1)
     # Return the settings.
     return found
 
