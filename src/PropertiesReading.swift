@@ -88,19 +88,19 @@ enum PropertiesWorker {
     /// - Parameter handle: the read end of the pipe the worker writes to.
     /// - Returns: a stream of lines that ends when the pipe closes, or fails if reading fails. Cancelling the stream stops the reader.
     static func lines(_ handle: FileHandle) -> AsyncThrowingStream<String, Error> {
-        // An AsyncThrowingStream is the bridge from a background reading Task to `for try await` in the caller (https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/).
+        // Bridge from a background Task to `for try await` in the caller (https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/).
         AsyncThrowingStream { continuation in
-            // Read in a separate Task so the caller is never blocked; it is cancelled when the stream is dropped (see onTermination).
+            // Separate Task: the caller is never blocked (cancelled via onTermination).
             let reader = Task {
-                // Any reading error is caught below and passed on to the stream.
+                // Read errors are caught below.
                 do {
                     // Bytes of the line being built.
                     var pending = Data()
-                    // `handle.bytes` is an async sequence of single bytes; try await waits for each.
+                    // Async sequence of single bytes.
                     for try await byte in handle.bytes {
                         // 10 is the line feed that ends a line.
                         if byte == 10 {
-                            // A carriage return (13) before it belongs to a Windows-style line ending: remove it.
+                            // Drop a carriage return (13) of a CRLF ending.
                             if pending.last == 13 { pending.removeLast() }
                             // Decode through WorkerText (invalid UTF-8 is counted, control characters are shown) and hand the line out.
                             continuation.yield(WorkerText.text(pending))
