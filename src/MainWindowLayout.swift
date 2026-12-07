@@ -26,13 +26,13 @@ enum MainLayout {
     // In points (1/72 inch on screen).
     static let batchMinimum: CGFloat = 120
     /// The Run Log's smallest height, and the one it has when nothing was dragged.
-    static let logMinimum: CGFloat = 80
+    static let logMinimum: CGFloat = 80 // points. NOTE: the doc above says this is also the starting height, but the standard height is logStandard (130)
     /// The Run Log's height when the person has not dragged its divider.
-    static let logStandard: CGFloat = 130
+    static let logStandard: CGFloat = 130 // points; the standard Run Log height
     /// Space above and below the list's rows, inside its scroll area.
-    static let listPadding: CGFloat = 8
+    static let listPadding: CGFloat = 8 // points of space, split half above and half below the rows
     /// The names under which the two divider positions are remembered in settings (see PaneLayout.remembered).
-    static let inputName = "mainWindow.input"
+    static let inputName = "mainWindow.input" // saved under "paneSize." plus this name (see PaneLayout.key)
     // Same idea for the bottom block's divider.
     static let bottomName = "mainWindow.bottom"
 
@@ -52,6 +52,7 @@ enum MainLayout {
         let natural = chrome + list
         // The least the part may be dragged to: the heading plus one whole row and its padding, or less if the whole list is smaller.
         let minimum = min(natural, chrome + row + listPadding)
+        // The rule: side minimum is the least height, main minimum is what Batch Defaults, a divider and the bottom block need, and `standard` works out the automatic height.
         return PaneRule(name: inputName, sideMinimum: minimum,
                         mainMinimum: batchMinimum + PaneLayout.divider + bottomMinimum(controls: controls),
                         standard: { total in
@@ -68,6 +69,7 @@ enum MainLayout {
     /// - Parameter controls: the measured height of the controls.
     /// - Returns: a rule whose standard height is the controls, a 1 point line and the standard Run Log; the closure ignores the column height (`_`).
     static func bottomRule(controls: CGFloat) -> PaneRule {
+        // The bottom block's rule: its smallest size, the room Batch Defaults needs, and a standard height of controls plus the line plus the standard Run Log.
         PaneRule(name: bottomName, sideMinimum: bottomMinimum(controls: controls), mainMinimum: batchMinimum,
                  standard: { _ in controls + 1 + logStandard })
     }
@@ -77,13 +79,13 @@ enum MainLayout {
 /// Equatable so SwiftUI can tell when a measurement actually changed and avoid needless redraws.
 struct MainHeights: Equatable {
     /// The heading above the rows.
-    var chrome: CGFloat = 0
+    var chrome: CGFloat = 0 // height of the heading above the rows, in points
     /// All rows together, with padding.
-    var list: CGFloat = 0
+    var list: CGFloat = 0 // height of all rows together including padding
     /// One whole row, the least the list may shrink to.
-    var firstRow: CGFloat = 0
+    var firstRow: CGFloat = 0 // height of one whole row
     /// The bottom block's controls (destination and buttons).
-    var controls: CGFloat = 0
+    var controls: CGFloat = 0 // height of the destination controls and buttons
 }
 
 /// A SwiftUI PreferenceKey: how a child view passes its measured size up to a parent. Several children report; reduce() merges the reports.
@@ -104,21 +106,23 @@ struct MainHeightsKey: PreferenceKey {
 /// Equatable so tests can compare it; filled by .onPreferenceChange in ThreePartColumn.
 struct MainFrames: Equatable {
     /// The Input Files part.
-    var input = CGRect.zero
+    var input = CGRect.zero // the Input Files rectangle, zero until it is measured
     /// The Batch Defaults part.
-    var batch = CGRect.zero
+    var batch = CGRect.zero // the Batch Defaults rectangle
     /// The bottom block.
-    var bottom = CGRect.zero
+    var bottom = CGRect.zero // the bottom block's rectangle
     /// The measurements the sizes were worked out from.
-    var heights = MainHeights()
+    var heights = MainHeights() // the measured heights those rectangles came from
 }
 
 // Adds measured() to every SwiftUI view.
+/// Adds `measured(_:if:)`, which reports a view's height up the tree through MainHeightsKey.
 extension View {
     /// Reports this view's height under one of the fields of `MainHeights`.
     /// - Parameter field: which MainHeights field to fill, as a key path (for example \.list); `condition`: false to report nothing (for example while the part is hidden).
     /// - Returns: the same view with an invisible background that measures it. The background is the usual way to read a view's size without changing its layout.
     func measured(_ field: WritableKeyPath<MainHeights, CGFloat>, if condition: Bool = true) -> some View {
+        // `background { ... }` puts the invisible measuring view behind the content, so it never changes the layout.
         background {
             // Only measure when asked to.
             if condition {
@@ -143,6 +147,7 @@ extension View {
 private struct FrameKey: PreferenceKey {
     // No rectangles until a part reports.
     static let defaultValue: [String: CGRect] = [:]
+    /// Merges the reports of two children; a name that repeats is replaced by the newer one.
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
         // Add the next child's rectangles; if a name repeats, the newer one wins ($1 is the second closure argument).
         value.merge(nextValue()) { $1 }
@@ -150,6 +155,7 @@ private struct FrameKey: PreferenceKey {
 }
 
 // File-private helper, visible only in this file.
+/// A file-private helper extension; only this file can call reportFrame.
 private extension View {
     /// - Parameter name: the key under which this view's rectangle is reported.
     /// - Returns: the view with an invisible background that reports its frame in the column's own coordinates (the named space "mainColumn", set in ThreePartColumn.body).
@@ -158,6 +164,7 @@ private extension View {
         background {
             // Measure this view's frame in the named column space and report it up the tree under `name`.
             GeometryReader { box in
+                // Report this view's rectangle in the "mainColumn" coordinate space, as a one-entry dictionary keyed by the part's name.
                 Color.clear.preference(key: FrameKey.self, value: [name: box.frame(in: .named("mainColumn"))])
             }
         }
@@ -168,19 +175,19 @@ private extension View {
 /// A generic view: each of the five parts is a type parameter (Header, Rows, ...), so SwiftUI keeps their exact types and no AnyView wrapping is needed.
 struct ThreePartColumn<Header: View, Rows: View, Batch: View, Controls: View, Log: View>: View {
     /// The heading above the Input Files rows.
-    let header: Header
+    let header: Header // the heading view
     /// The Input Files rows.
-    let rows: Rows
+    let rows: Rows // the Input Files rows view
     /// The Batch Defaults and waiting jobs.
-    let batch: Batch
+    let batch: Batch // the Batch Defaults view
     /// The destination and buttons at the bottom.
-    let controls: Controls
+    let controls: Controls // the destination and buttons view
     /// The Run Log.
-    let log: Log
+    let log: Log // the Run Log view
     /// Changed when the remembered sizes were changed from outside, so that they are read again.
-    let generation: Int
+    let generation: Int // a counter used only to make the dividers re-read the remembered sizes
     /// Called with the parts' frames after each layout, so a test can read them; nil in the app.
-    let report: ((MainFrames) -> Void)?
+    let report: ((MainFrames) -> Void)? // optional closure; only a test passes one
 
     // The remembered divider sizes, taken from the SwiftUI environment.
     @Environment(\.paneStore) private var store
@@ -190,6 +197,7 @@ struct ThreePartColumn<Header: View, Rows: View, Batch: View, Controls: View, Lo
     @State private var frames = MainFrames()
 
     // - Parameter generation: change it to make the dividers re-read the remembered sizes; `report`: the test hook; the others are @ViewBuilder closures that build each part. @ViewBuilder lets callers write several views in a closure; each closure is run once here and the result stored.
+    /// Creates the column from five @ViewBuilder closures (header, rows, batch, controls, log) plus the test hook and the reset counter.
     init(generation: Int = 0, report: ((MainFrames) -> Void)? = nil, @ViewBuilder header: () -> Header,
          @ViewBuilder rows: () -> Rows, @ViewBuilder batch: () -> Batch, @ViewBuilder controls: () -> Controls,
          @ViewBuilder log: () -> Log) {
@@ -210,7 +218,9 @@ struct ThreePartColumn<Header: View, Rows: View, Batch: View, Controls: View, Lo
     }
 
     // The layout is two nested splits. The outer one puts Input Files (side, first) above everything else; its main part is a second split with Batch Defaults (main) above the bottom block (side, last). Each split's rule comes from MainLayout. In the closures below: Batch Defaults scrolls; the bottom block is the controls at their natural height, a divider line and the Run Log; the list is the heading plus a scrolling list of rows. .measured() reports each part's height, .reportFrame() each part's rectangle, and .accessibilityLabel names the scroll areas for VoiceOver.
+    /// The layout: two nested PaneSplits (see the comment above) with each part reporting its height or frame.
     var body: some View {
+        // The outer split: Input Files on top (the side pane), everything else below (the main pane).
         PaneSplit(.stacked, rule: MainLayout.inputRule(chrome: heights.chrome, row: heights.firstRow, list: heights.list,
                                                        controls: heights.controls,
                                                        bottomWanted: PaneLayout.remembered(MainLayout.bottomName, in: store)),
@@ -256,7 +266,8 @@ struct ThreePartColumn<Header: View, Rows: View, Batch: View, Controls: View, Lo
         })
         // Name the column's coordinate space, which reportFrame uses. Next, store each part's measured heights and pass the reported frames to the test hook.
         .coordinateSpace(name: "mainColumn")
-        .onPreferenceChange(MainHeightsKey.self) { heights = $0 }
+        .onPreferenceChange(MainHeightsKey.self) { heights = $0 } // store each child's measured heights; the preference system calls this when they change
+        // Receive the frames the three parts reported.
         .onPreferenceChange(FrameKey.self) { found in
             // No hook (the normal app case): nothing to report.
             guard let report else { return }
@@ -272,10 +283,11 @@ struct ThreePartColumn<Header: View, Rows: View, Batch: View, Controls: View, Lo
 /// A generic wrapper so any tab's content can be placed inside without changing its type.
 struct ScrollsWhenCramped<Content: View>: View {
     /// The height below which the tab scrolls instead of shrinking.
-    let minimumHeight: CGFloat
+    let minimumHeight: CGFloat // a number of points; the tab never gets less height than this
     /// The tab's content.
-    let content: Content
+    let content: Content // the tab's own views
     // - Parameter minimumHeight: the least height the tab is given; `content`: the tab's views.
+    /// Stores the minimum height and builds the content once.
     init(minimumHeight: CGFloat, @ViewBuilder content: () -> Content) {
         // Store the height and run the content closure once.
         self.minimumHeight = minimumHeight
@@ -284,11 +296,13 @@ struct ScrollsWhenCramped<Content: View>: View {
     }
 
     // The wrapper's layout: see the comments in the body.
+    /// The wrapper's layout: a vertical ScrollView whose content is at least minimumHeight tall.
     var body: some View {
         // The space this wrapper is given, read as `box`: the content gets the larger of that height and minimumHeight, so a short window scrolls and a tall one fills.
         GeometryReader { box in
             // A vertical scroll area, which only has anything to scroll when the content is taller than the space.
             ScrollView(.vertical) {
+                // The content fills the width and at least minimumHeight in height (more when the window is taller), pinned to the top left.
                 content.frame(width: box.size.width, height: max(box.size.height, minimumHeight), alignment: .topLeading)
             }
         }

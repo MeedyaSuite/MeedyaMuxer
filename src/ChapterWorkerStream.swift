@@ -57,7 +57,7 @@ struct ChapterLineSplitter {
 /// decide the outcome, so a long analysis does not fill the app's memory with log lines.
 struct ChapterReplyReader {
     /// The one line that carries an answer.
-    static let prefix = "MEEDYA_CHAPTERS="
+    static let prefix = "MEEDYA_CHAPTERS=" // the same prefix the helper prints; it must match ChapterWorker.prefix in ChapterEditor.swift
     // The last answer line, the last failure line, the last stop line and the last other non-empty line.
     // The latest line starting with the answer prefix (the whole line, prefix included).
     private var answer: String?
@@ -71,9 +71,9 @@ struct ChapterReplyReader {
     /// How a run ended.
     enum Outcome: Equatable {
         /// The JSON that followed `MEEDYA_CHAPTERS=`.
-        case answer(Data)
+        case answer(Data) // the associated Data is the JSON bytes that followed the prefix
         /// A plain sentence for the person.
-        case failure(String)
+        case failure(String) // the associated String is the plain sentence to show
     }
 
     /// Note one line of the helper's output.

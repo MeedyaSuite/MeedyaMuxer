@@ -28,10 +28,10 @@ enum CompletionChoice: String, CaseIterable, Identifiable {
     var title: String {
         // A switch over an enum must cover every case, so adding a case forces this text to be written.
         switch self {
-        case .nothing: return "Do nothing"
-        case .sleep: return "Sleep"
-        case .restart: return "Restart"
-        case .shutDown: return "Shut down"
+        case .nothing: return "Do nothing" // menu text for taking no action
+        case .sleep: return "Sleep" // menu text for sleep
+        case .restart: return "Restart" // menu text for restart
+        case .shutDown: return "Shut down" // menu text for shut down
         }
     }
 
@@ -39,17 +39,17 @@ enum CompletionChoice: String, CaseIterable, Identifiable {
     var verb: String {
         // The phrase that completes a sentence about what the Mac will do.
         switch self {
-        case .nothing: return "do nothing"
-        case .sleep: return "go to sleep"
-        case .restart: return "restart"
-        case .shutDown: return "shut down"
+        case .nothing: return "do nothing" // used in the countdown sentence
+        case .sleep: return "go to sleep" // "go to sleep" so the sentence reads "The Mac will go to sleep"
+        case .restart: return "restart" // "restart"
+        case .shutDown: return "shut down" // "shut down"
         }
     }
 
     /// The settings key that holds the chosen action.
-    static let key = "completion.action"
+    static let key = "completion.action" // the settings key; renaming it would lose every saved choice
     /// The settings key for "also act if some jobs failed" (a Bool).
-    static let alsoIfFailedKey = "completion.alsoIfFailed"
+    static let alsoIfFailedKey = "completion.alsoIfFailed" // a Bool setting: also act when some jobs failed
 
     /// The setting. Anything unknown is "do nothing": an action is never taken from a damaged value.
     /// - Parameter store: the settings store to read from.
@@ -69,13 +69,13 @@ enum CompletionChoice: String, CaseIterable, Identifiable {
 /// How a run of the queue ended, in separate counts, so that no one count can be read as another (D-152).
 struct QueueOutcome: Equatable {
     /// Jobs that finished and saved their file.
-    var succeeded = 0
+    var succeeded = 0 // a count; successes are what remain after failures and reviews
     /// Jobs that failed.
-    var failures = 0
+    var failures = 0 // a count of jobs that ended in an error
     /// Jobs that stopped for details the person has to look at; they saved nothing.
-    var reviews = 0
+    var reviews = 0 // a count of jobs that stopped for the person's review
     /// The queue was stopped by the person.
-    var stopped = false
+    var stopped = false // true when the person pressed Stop
 
     /// From the totals the queue keeps: `processed` is every job that ran to its end, successful or not.
     /// - Parameters:
@@ -98,9 +98,9 @@ struct QueueOutcome: Equatable {
     init(succeeded: Int = 0, failures: Int = 0, reviews: Int = 0, stopped: Bool = false) {
         // Store each argument as given.
         self.succeeded = succeeded
-        self.failures = failures
-        self.reviews = reviews
-        self.stopped = stopped
+        self.failures = failures // store the success count as given
+        self.reviews = reviews // store the failure count as given
+        self.stopped = stopped // store the review count as given
     }
 }
 
@@ -108,14 +108,14 @@ struct QueueOutcome: Equatable {
 /// without asking the person: asking happens only when they first choose such an action (D-151).
 enum AutomationStatus: Equatable {
     /// Not asked yet (or System Events is not running yet): the choices stay available, and the first use asks.
-    case notDetermined
+    case notDetermined // permission not asked yet; choices stay available
     /// macOS has allowed it.
-    case granted
+    case granted // macOS allowed it
     /// The person refused it in Privacy & Security, Automation.
-    case denied
+    case denied // macOS refused it; real actions are blocked
 
     /// The System Settings address that opens the Automation privacy page, so the app can link to it.
-    static let settingsAddress = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+    static let settingsAddress = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation" // a URL for System Settings that opens the Automation privacy page
 }
 
 /// Which choices can be made, and why not, given what macOS allows.
@@ -134,6 +134,7 @@ enum CompletionAvailability {
         // nil when it is available; otherwise a sentence. "go to " is removed from the verb so it reads
         // "asks the Mac to sleep" rather than "to go to sleep".
         isAvailable(choice, status) ? nil
+            // The false branch of the ternary: the sentence explaining why the choice is blocked (the true branch above is nil).
             : "macOS has not allowed MeedyaMuxer to control System Events, which is how it asks the Mac to \(choice.verb.replacingOccurrences(of: "go to ", with: ""))."
     }
 
@@ -144,21 +145,21 @@ enum CompletionAvailability {
     }
 
     /// Where to go to fix a refusal, shown beside the reason.
-    static let help = "Allow it in System Settings, Privacy & Security, Automation: turn on System Events under MeedyaMuxer."
+    static let help = "Allow it in System Settings, Privacy & Security, Automation: turn on System Events under MeedyaMuxer." // the fix shown beside the reason
 }
 
 /// The answer to "should the Mac count down to its action?": skip with a log message, or start the countdown.
 enum CompletionDecision: Equatable {
     /// Do nothing; the text is the reason for the log (empty when the person chose "do nothing").
-    case skip(String)
+    case skip(String) // skip, with the reason for the Run Log (empty for a silent skip)
     /// Start a countdown for this action.
-    case countdown(CompletionChoice)
+    case countdown(CompletionChoice) // go ahead and count down to this action
 }
 
 /// The rules that decide whether the Mac acts after the queue (D-149, D-152).
 enum CompletionRules {
     /// How long the cancellable countdown lasts, in seconds.
-    static let seconds = 60
+    static let seconds = 60 // sixty seconds, the cancellable wait of D-149
 
     /// Whether to count down to an action. `blocker` says what still holds work in the app (a running job, unsaved
     /// chapters, an open editor), or is nil.
@@ -175,6 +176,7 @@ enum CompletionRules {
         guard choice != .nothing else { return .skip("") }
         // A choice that macOS no longer allows is never swapped for another: nothing is done, and the log says why.
         if let reason = CompletionAvailability.reason(choice, permission) {
+            // The skip message names the choice, the reason macOS gave and how to fix it.
             return .skip("Nothing was done after the queue, although \(choice.title) was chosen: \(reason) \(CompletionAvailability.help)")
         }
         // A queue the person stopped is never followed by a shut down.
@@ -188,6 +190,7 @@ enum CompletionRules {
         if outcome.reviews > 0 { return .skip("A job needs your review, so the Mac was left as it is.") }
         // Failures hold it back unless the setting allows acting anyway.
         if outcome.failures > 0 && !alsoIfFailed {
+            // Tell the person why, and that a setting can allow it.
             return .skip("Some jobs failed, so the Mac was left as it is. (Settings can allow it.)")
         }
         // Every rule passed: count down (the person can still cancel).
@@ -200,21 +203,21 @@ struct Countdown: Equatable {
     /// Where the countdown is.
     enum State: Equatable {
         /// Still waiting; the number is whole seconds left.
-        case counting(Int)
+        case counting(Int) // whole seconds left
         /// Time ran out (or "Do It Now"): the action may be carried out.
-        case due
+        case due // the action may now be carried out
         /// The person cancelled.
-        case cancelled
+        case cancelled // the person cancelled; nothing will be done
     }
 
     /// The action this countdown will lead to.
-    let choice: CompletionChoice
+    let choice: CompletionChoice // the action chosen when the queue was set up
     /// The clock reading (seconds) when it began.
-    private let started: Double
+    private let started: Double // the clock reading, in seconds, when the countdown began
     /// The total wait in seconds.
-    private let length: Int
+    private let length: Int // the total wait in seconds
     /// Current state; only this type can change it (`private(set)`).
-    private(set) var state: State
+    private(set) var state: State // counting, due or cancelled; only this type changes it
 
     /// Starts a countdown.
     /// - Parameters:
@@ -264,11 +267,11 @@ struct Countdown: Equatable {
 /// What the system said when asked.
 enum SystemActionResult: Equatable {
     /// The request was sent.
-    case done
+    case done // the request to macOS was sent
     /// The person has not allowed MeedyaMuxer to control System Events (Privacy, Automation).
-    case notAllowed
+    case notAllowed // macOS refused permission
     /// macOS declined or something stopped it, in plain words.
-    case failed(String)
+    case failed(String) // the String is the reason in plain words
 }
 
 /// The plain-English messages for the countdown and for what happened after it.
@@ -289,15 +292,18 @@ enum CompletionWords {
     static func result(_ choice: CompletionChoice, _ result: SystemActionResult) -> String {
         // One message per outcome; each ends with what state things were left in.
         switch result {
-        case .done:
+        case .done: // the request went through
             // "go to " is removed so it reads "Asked macOS to sleep".
             return "Asked macOS to \(choice.verb.replacingOccurrences(of: "go to ", with: "")). macOS asks other apps to save first."
-        case .notAllowed:
+        case .notAllowed: // permission refused
             // Tells the person exactly where to grant permission and that nothing happened.
+            // The message names the action and tells the person where to allow it.
             return "macOS did not allow MeedyaMuxer to \(choice.verb.replacingOccurrences(of: "go to ", with: "")) the Mac. "
+                // Where to grant the permission (System Settings, Privacy and Security, Automation).
                 + "Allow it in System Settings, Privacy & Security, Automation (MeedyaMuxer, System Events), then try again. "
+                // The last sentence makes clear that the Mac was not touched.
                 + "Nothing was done."
-        case .failed(let reason):
+        case .failed(let reason): // the system gave a reason
             // Includes the system's own reason text.
             return "The Mac did not \(choice.verb.replacingOccurrences(of: "go to ", with: "")): \(reason). Nothing else was changed."
         }
@@ -309,7 +315,7 @@ enum CompletionWords {
 enum CountdownEnding: Equatable {
     /// `noWindow` and `busy` are not cancels by the person: the countdown could not be shown, so nothing was asked and
     /// nothing is done, and the log must not say anybody cancelled.
-    case go, cancelled, noWindow, busy
+    case go, cancelled, noWindow, busy // four endings: go ahead, cancelled, no window to show it on, or another question was open
 
     /// Turns the sheet's answer code into an ending.
     /// - Parameters:
@@ -349,10 +355,10 @@ enum CountdownWindow {
     static func words(_ ending: CountdownEnding) -> String {
         // One message per ending; "go" needs none.
         switch ending {
-        case .go: return ""
-        case .cancelled: return "Cancelled: the Mac was left as it is."
-        case .noWindow: return "No window could be shown for the countdown, so the Mac was left as it is."
-        case .busy: return "Another question was open, so the countdown was not shown and the Mac was left as it is."
+        case .go: return "" // go needs no log line
+        case .cancelled: return "Cancelled: the Mac was left as it is." // the person (or a closed window) cancelled
+        case .noWindow: return "No window could be shown for the countdown, so the Mac was left as it is." // no window could show the countdown
+        case .busy: return "Another question was open, so the countdown was not shown and the Mac was left as it is." // another question was open, so the countdown was skipped
         }
     }
 }
@@ -361,7 +367,7 @@ enum CountdownWindow {
 /// that arrives meanwhile waits, so no question can be answered by the countdown or the other way round.
 final class PromptGate {
     /// The name of whoever is asking now, or nil when nobody is. Readable outside, changeable only here.
-    private(set) var active: String?
+    private(set) var active: String? // the asker's name, or nil when the gate is free
 
     /// True when the caller may now ask; false when something else is being asked.
     /// - Parameter name: who is asking (kept so `end` can check the same asker closes it).
@@ -385,9 +391,9 @@ final class PromptGate {
 /// What a question that deletes anything may be answered by: only a person, through the offer's own answer.
 struct LeftoverOffer {
     /// The person's answer. Nothing but an explicit "Move to Trash" returns true.
-    let ask: () -> Bool
+    let ask: () -> Bool // returns true only for an explicit "Move to Trash"
     /// Moves the leftovers to the Trash (injected, so tests do not touch files).
-    let trash: () -> Void
+    let trash: () -> Void // moves the leftovers to the Trash
 
     /// Asks, and trashes only on a clear yes.
     func run() {

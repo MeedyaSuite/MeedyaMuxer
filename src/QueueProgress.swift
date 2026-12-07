@@ -9,15 +9,15 @@ import Foundation // only for Double formatting helpers; nothing is read or writ
 /// Where a job in the queue stands. Each row in the Queue tab carries one of these words.
 enum QueueJobState: String, CaseIterable {
     /// In the list, not started.
-    case waiting
+    case waiting // raw value "waiting", shown as the badge text "Waiting"
     /// The worker is making it now.
-    case running
+    case running // raw value "running"
     /// Finished and saved.
-    case done
+    case done // raw value "done"
     /// Ended with an error; the log has the reason.
-    case failed
+    case failed // raw value "failed"
     /// Cut short by Stop, or stopped for a detail to review; nothing was saved.
-    case stopped
+    case stopped // raw value "stopped"
 
     /// The word shown on the row, capitalised for a badge.
     // rawValue is the case name (for example "running"); capitalized turns it into "Running".
@@ -31,11 +31,11 @@ struct FinishedJob: Identifiable, Equatable {
     // NOTE: because id is random, two FinishedJob values with identical fields are still not Equatable-equal.
     let id = UUID()
     /// The input file's name.
-    let name: String
+    let name: String // the file name only, not the whole path
     /// How it ended: done, failed or stopped.
-    let state: QueueJobState
+    let state: QueueJobState // done, failed or stopped; shown as a badge
     /// One plain sentence about the result, for example where to look next.
-    let note: String
+    let note: String // a plain sentence for the Queue tab row
 }
 
 /// The arithmetic behind the overall bar and the "N of M" line.
@@ -59,6 +59,7 @@ enum QueueProgressMath {
         // allSatisfy is true only when every size is a real number above zero; one bad size switches to equal weights.
         let bySize = all.allSatisfy { $0.isFinite && $0 > 0 } // sizes are used only when all are usable
         // Local function: the weight of one job is its byte size, or 1 when sizes cannot be trusted.
+        /// Local function: the weight of one job in the overall share, its size in bytes or 1 when sizes cannot be trusted.
         func weight(_ size: Double) -> Double { bySize ? size : 1 } // equal weights otherwise
         // reduce sums the weights of every job; this is the denominator and is above zero because `all` is not empty.
         let total = all.reduce(0) { $0 + weight($1) } // the whole run
