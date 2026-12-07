@@ -139,14 +139,14 @@ struct AppleAudioCopy {
 
     /// Copies the chosen tracks, with their settings, links and groups, sample by sample (no re-encoding).
     /// - Parameter source: the file to read; `destination`: the file to write, QuickTime if it ends in .mov and MPEG-4 otherwise; `everything`: copy every track, not only audio.
-    /// - Throws: Failure with a plain message, or an AVFoundation error, if there is no audio, a track cannot be read or added, or reading or writing stops early. Prints how many tracks were copied and any links that could not be kept.
+    /// - Throws: Failure with a plain message, or an AVFoundation error, if there is no audio (only when `everything` is false), a track cannot be read or added, or reading or writing stops early. Prints how many tracks were copied and any links that could not be kept.
     static func copy(_ source: URL, to destination: URL, everything: Bool) async throws {
         // The source opened through the helper above.
         let movie = asset(source)
         // The tracks to copy, chosen from all the source's tracks.
         let tracks = try await chosen(try await movie.load(.tracks), everything: everything)
-        // A copy with no audio would be pointless: refuse.
-        guard tracks.contains(where: { $0.mediaType == .audio }) else {
+        // A sound-only copy with no audio would be pointless: refuse. A copy of every track needs no sound (3D video can come without any).
+        guard everything || tracks.contains(where: { $0.mediaType == .audio }) else {
             // The helper cannot copy audio that is not there, so say so.
             throw Failure(message: "The file has no audio that macOS can read.")
         }

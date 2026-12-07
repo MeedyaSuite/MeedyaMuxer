@@ -128,6 +128,19 @@ def mp4_video_signals(path):
     return signals
 
 
+# True when an MP4 or MOV file has a video track with a second view (an 'lhvC' box in a sample description: Apple spatial video, MV-HEVC).
+# Input: path. Output: bool; False when the file is not an MP4 or MOV or cannot be read (such a file is handled as before). Read-only.
+def has_two_views(path):
+    # Reading the box structure may fail for other containers or damaged files.
+    try:
+        # Any stereo box of any description of any video track; 'lhvC' is the second-view configuration.
+        return any(tag == b'lhvC' for boxes, _ in mp4_video_signals(path).values() for entry in boxes for tag, _ in entry)
+    # Not an MP4/MOV, or damaged: not known to be two-view.
+    except (ValueError, KeyError, OSError, struct.error):
+        # Say no; the older checks decide what happens.
+        return False
+
+
 # Walk bounded EBML elements to inspect Matroska track metadata.
 # A generator: yields (element id, data start offset, data end offset) for each child element
 # found between the file's current position and `end`, leaving the reader at each element's

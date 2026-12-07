@@ -176,6 +176,8 @@ import properties_read
 import web_optimised
 # safe_xml: reads XML from a media file without letting the file define its own entities.
 import safe_xml
+# two_view_copy puts back and checks the picture descriptions of 3D video with two views in a whole copy by macOS (D-287, #444).
+import two_view_copy
 # ts_segments: finds places where one transport stream file holds two recordings and cuts it there.
 import ts_segments
 # recording_details: keeps a recording's device, place, camera and date details when its tracks are copied.
@@ -2904,15 +2906,19 @@ def verify_matroska_details(source, output, plan, left_out, report, renamed=None
     agree_to_losses(lost, report, advice)
 
 
-# Files that only a complete copy keeps whole: Apple spatial audio, or data recorded moment by moment.
+# Files that only a complete copy keeps whole: Apple spatial audio, 3D video with two views, or data recorded moment by moment.
 def needs_whole_copy(source, movie):
     # APAC (Apple spatial audio) must be copied whole.
     if audio_export.has_apac(movie):
         # The file needs a whole copy.
         return True
-    # Files from Apple sources with a 'mebx' track (timed metadata recorded moment by moment) also need a whole copy.
-    return Path(source).suffix.lower() in audio_export.APPLE_SOURCES and any(
-        stream.get('codec_tag_string') == 'mebx' for stream in movie['streams'])
+    # Only files from Apple sources (MP4, MOV, M4V...) are copied whole by macOS; anything else is handled elsewhere.
+    if Path(source).suffix.lower() not in audio_export.APPLE_SOURCES:
+        # Not a whole-copy file.
+        return False
+    # Files with a 'mebx' track (timed metadata recorded moment by moment) also need a whole copy, and so does video with
+    # a second view (3D, one picture for each eye), which only this route keeps whole (D-287, #444).
+    return any(stream.get('codec_tag_string') == 'mebx' for stream in movie['streams']) or stereo_video.has_two_views(source)
 
 
 # Stored pieces per track, including any that fall outside the played range.
@@ -3407,6 +3413,20 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
             report('Copying every track with macOS, which keeps Apple spatial audio and timed data…')
             # Run it with the 'copy' action on all tracks ('all'); run() raises if the tool fails.
             run(apple_audio_copy(), 'copy', str(source), str(partial), 'all')
+            # 3D video with two views: macOS rewrites the picture descriptions (MOV loses the eye boxes, colour boxes
+            # change, metadata descriptions are rewritten), so the original's are written back before anything else
+            # touches the file (D-287, #444). A copy that cannot be matched with the original is refused.
+            if stereo_video.has_two_views(source):
+                # Tell the user.
+                report('Putting back the 3D picture descriptions from the original…')
+                # Write the source's description boxes over the copy's.
+                try:
+                    # The copy's index is at the end of the file when macOS has just written it.
+                    two_view_copy.carry_descriptions(source, partial)
+                # A copy that cannot be matched with the original is never kept.
+                except ValueError as error:
+                    # Plain words, ending as every refusal does.
+                    raise RuntimeError(f'{error} Nothing was saved.') from error
         # Carry over the recording details (such as date and device tags) that a plain copy does not keep.
         keep_recording_details(source, partial, report)
         # Compare the two files, and ask the user to agree to anything lost (agree_to_losses raises if they do not).
@@ -3420,8 +3440,11 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
             update_progress(0.6)
         # Tell the user the proof step has begun.
         report('Verifying every track, link and packet…')
-        # Ask macOS to decode every packet; a damaged file fails here.
-        run(apple_audio_copy(), 'decode', str(partial))
+        # Ask macOS to decode every sound packet; a damaged file fails here. A file with no sound (3D video can come
+        # without any) has nothing to decode, and the decode step refuses such a file.
+        if any(stream['codec_type'] == 'audio' for stream in before['streams']):
+            # Decode the sound.
+            run(apple_audio_copy(), 'decode', str(partial))
         # Probe the copy again for the track comparison.
         written = probe(partial)
         # For each file list (codec kind, codec tag) per stream; compare the original with the copy.
@@ -3439,6 +3462,10 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
         if library.track_links(source) != library.track_links(partial):
             # Refuse if links or enabled flags changed.
             raise RuntimeError('The copy changed how the tracks are linked or which ones play.')
+        # 3D video with two views: prove the descriptions, which description each picture uses, the sample counts and
+        # sizes, each sample's time, the metadata link and the metadata bytes match the original. Any difference stops
+        # the job and nothing is saved. It does nothing for a file without a second view.
+        two_view_copy.verify_two_view_copy(source, partial)
         # Check hidden (not shown by default) pictures stayed hidden, by track number.
         check_hidden_output(pictures, partial, [track['track'] for track in pictures or ()])
         # Check the uneven edit lists survived in the copy.
@@ -18699,7 +18726,7 @@ def queue_inspection(movie, path=None):
             'leftOut': left_out,
             # Replacing the original is offered only for the video containers it can really replace.
             # Note shown with the file.
-            'copyNote': ('This recording has Apple spatial audio or timed data, so every track is copied as it is.'
+            'copyNote': ('This recording has Apple spatial audio, 3D video with two views or timed data, so every track is copied as it is.'
                          if apple_copy
                          else 'WebM is written as a plain copy of the tracks.'),
             # WebM is a plain copy when it has no errors.
@@ -19951,7 +19978,7 @@ def run_native_job(job, batch=False):
             # Tell the app.
             statistics(stage_name)
             # Explain what is skipped.
-            progress('This recording has Apple spatial audio or timed data, so every track is copied as it is. '
+            progress('This recording has Apple spatial audio, 3D video with two views or timed data, so every track is copied as it is. '
                      'Renaming, subtitle, companion, HDR and sidecar options do not apply, and the original is kept.')
             # In-place replace is not possible.
             if overwrite:
