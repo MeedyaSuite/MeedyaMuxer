@@ -21,7 +21,9 @@ let replace = CommandLine.arguments[3] == "replace"
 
 /// Report why signed app publication could not continue and exit unsuccessfully.
 func fail(_ message: String) -> Never {
+    // Write the message and a newline to standard error, where BuildApp.command shows it.
     FileHandle.standardError.write(Data((message + "\n").utf8))
+    // Exit status 1 makes the build script stop.
     exit(1)
 }
 
@@ -37,12 +39,19 @@ var flags = UInt32(RENAME_EXCL)
 if replace && FileManager.default.fileExists(atPath: destination.path) {
     // Read whether the destination is a folder and not a symbolic link (a link could point anywhere); try? turns an error into nil.
     guard let values = try? destination.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+          // It must be a real folder (a bundle is a folder) and not a symbolic link, so nothing outside is ever swapped.
           values.isDirectory == true, values.isSymbolicLink == false,
+          // It must open as a bundle (an app package) ...
           let existing = Bundle(url: destination),
+          // ... with a bundle identifier ...
           let identifier = existing.bundleIdentifier,
+          // ... that is this app's current identifier or one of its earlier ones ...
           ([AppIdentity.bundleID] + AppIdentity.previousBundleIDs).contains(identifier),
+          // ... and whose program file has one of the two names the app has used.
           let executable = existing.executableURL?.lastPathComponent,
+          // MeedyaRemuxHelper is the older program name; anything else means the folder is not ours, so it is never replaced.
           ["MeedyaMuxer", "MeedyaRemuxHelper"].contains(executable) else {
+        // Refuse: replacing something that is not an earlier MeedyaMuxer could destroy another app or file.
         fail("The build destination is occupied by something other than MeedyaMuxer.")
     }
 
@@ -50,7 +59,9 @@ if replace && FileManager.default.fileExists(atPath: destination.path) {
     let path = destination.resolvingSymlinksInPath().path
     // Ask macOS for running programs with the same identifier; refuse if any of them is the copy about to be replaced.
     if NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+        // True when any running copy lives at exactly this location.
         .contains(where: { $0.bundleURL?.resolvingSymlinksInPath().path == path }) {
+        // Refuse: swapping the files under a running app would confuse it, so the person must quit it first.
         fail("Quit MeedyaMuxer before rebuilding this copy.")
     }
     // Swap the two folders atomically (RENAME_SWAP); the old copy ends up at the staged path for the build script to delete.
@@ -62,5 +73,6 @@ if replace && FileManager.default.fileExists(atPath: destination.path) {
 // the old bundle at the temporary path once the swap succeeds.
 // renamex_np returns 0 on success; on failure report the system's own error text (strerror of errno).
 guard renamex_np(source.path, destination.path, flags) == 0 else {
+    // Refuse with the operating system's own explanation (for example a different volume or no permission).
     fail("Could not install the built app: \(String(cString: strerror(errno)))")
 }

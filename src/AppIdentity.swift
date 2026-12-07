@@ -44,6 +44,7 @@ enum AppIdentity {
         var preferences = defaults.persistentDomain(forName: newID) ?? [:]
         // An already migrated domain is authoritative.
         guard preferences[migrationKey] as? Bool != true else { return }
+        // Go through the older domains from highest to lowest priority.
         for previousID in previousIDs {
             // Read each historical preference domain without modifying it.
             let previous = defaults.persistentDomain(forName: previousID) ?? [:]

@@ -1,5 +1,6 @@
 #!/bin/zsh
 # Run test modules against one chosen FFmpeg, with a scratch HOME and TMPDIR (D-200).
+# Copyright © 2026 MWBM Partners. All rights reserved.
 #   tools/test-with-ffmpeg.zsh /path/to/ffmpeg/bin test_joining test_mp4_edits
 # With no modules the whole suite runs. The folder must hold ffmpeg and ffprobe. It is named to the app through
 # MEEDYA_FFMPEG_DIR and put first on PATH, so the test files are made by the same FFmpeg that the app then runs.

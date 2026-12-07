@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Check that a bundled MKVToolNix program does not import Qt JSON, CBOR, XML or DOM reader code (D-118).
+# Copyright © 2026 MWBM Partners. All rights reserved.
 """Fail if a bundled MKVToolNix program imports Qt's JSON, CBOR, XML or DOM reader code (D-118).
 
 Path: tools/audit-checks/check_mkvtoolnix_qt_imports.py
