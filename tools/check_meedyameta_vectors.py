@@ -3,7 +3,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Check docs/specs/meedyameta.schema.json against tests/vectors/meedyameta/index.json.
 
-Why this exists: the schema and the vectors are the shared ground for every MeedyaSuite reader (D-246). If they
+Why this exists: the schema and the vectors are the shared ground for every MeedyaSuite reader (D-252). If they
 disagree, every reader built against them inherits the disagreement. This check is NOT the reader: it applies the
 strict JSON rules of spec section 3 and the schema (a small validator for the JSON Schema keywords the schema uses,
 because the worker's Python has no third-party packages), and checks that
@@ -73,6 +73,7 @@ def strict_load(raw):
         raise Refused('too-deep')
 
     def pairs(items):
+        # object_pairs_hook sees every member in order, so a repeated name can be caught (json.loads keeps the last).
         out = {}
         for key, value in items:
             if key in out:
@@ -81,12 +82,15 @@ def strict_load(raw):
         return out
 
     def constant(_):
+        # parse_constant is called only for NaN, Infinity and -Infinity, which RFC 8259 does not allow.
         raise Refused('non-finite-number')
 
     def fraction(_):
+        # parse_float is called for any number with a point or an exponent; the format has integers only.
         raise Refused('fraction-number')
 
     def integer(digits):
+        # parse_int gets the digits as text, so the length is checked before int() converts a huge number.
         if len(digits.lstrip('-')) > 16 or abs(int(digits)) > MAX_SAFE:
             raise Refused('integer-too-large')
         return int(digits)
@@ -100,6 +104,7 @@ def strict_load(raw):
         raise Refused('bad-json')
 
     def surrogates(value):
+        # json.loads accepts a lone \\ud800 escape; encoding every string to UTF-8 finds it (no recursion: a stack).
         stack = [value]
         while stack:
             item = stack.pop()
@@ -144,6 +149,7 @@ class Validator:
                     self.check_keywords(value)
 
     def resolve(self, ref):
+        """The schema node a local reference such as '#/$defs/uid' points at."""
         node = self.root
         for part in ref.lstrip('#/').split('/'):
             node = node[part]
@@ -151,6 +157,7 @@ class Validator:
 
     @staticmethod
     def type_ok(value, kind):
+        """True when `value` is of JSON Schema type `kind`; bool is not an integer here, unlike in Python."""
         if kind == 'object':
             return isinstance(value, dict)
         if kind == 'array':
@@ -242,6 +249,7 @@ def check_assets(raw, doc):
 
 
 def main():
+    """Check every stored case and print one line per disagreement; exit 1 if there is any."""
     validator = Validator(json.loads(SCHEMA.read_text(encoding='utf-8')))
     index = json.loads((VECTORS / 'index.json').read_text(encoding='utf-8'))
     failures = []

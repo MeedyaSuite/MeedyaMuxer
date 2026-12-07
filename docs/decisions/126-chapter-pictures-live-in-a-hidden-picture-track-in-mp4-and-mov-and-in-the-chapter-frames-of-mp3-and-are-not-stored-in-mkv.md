@@ -8,5 +8,6 @@
 **Rules out:** storing chapter pictures as attached files in MKV; a chapter picture track that is enabled; dropping chapter pictures without a loss item; treating the picture track as cover art.
 **Where:** `src/chapter_mp4.py` (`image_track`, `plan_all`, `is_image_track`, `build_movie`, `write_chapters`), `src/chapter_files.py` (`mp4_chapter_pictures`, `read_mp4`), `src/chapter_save.py` (`verify_pictures`, `packet_digest`), `src/chapters.py` (checks, `losses_for`), `src/loss_items.py`, `src/remux_helper.py` (`probe`, `carry_chapter_pictures`, `chapter_picture_losses`); tests `tests/test_chapter_pictures_mp4.py`, `tests/test_chapter_pictures_outputs.py`. Plan: `docs/plans/chapter-pictures-and-language-tags.md`.
 **Supersedes:** nothing.
+**Superseded in part by:** [D-251](251-chapter-pictures-may-also-be-kept-inside-mkv-files-as-custom-binary-tags-as-a-setting-that-is-off-by-default.md) (part (3), for MKV only: chapter pictures may be kept as custom tags when a setting that is off by default is on).
 
 **Issue:** [#268](https://github.com/MeedyaSuite/MacRemuxHelper/issues/268)

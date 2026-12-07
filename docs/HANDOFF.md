@@ -12,6 +12,8 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 7 Decem
 - **Build 72 (v0.24.0)** was published as the pre-release `v0.24.0-build72`; `main` and `alpha` were at `9f72232` before
   this merge. `main`, `beta` and `release-candidate` are not touched by build 73.
 - **Not yet done:** an Opus review of the whole 0.24 line; the app has not been launched with the new label.
+- **`.meedyameta` sidecar:** draft spec, schema and vectors in [specs/README.md](specs/README.md) (D-248 to D-263);
+  next is the reader and writer, #408; umbrella #406.
 - **Known failing test:** `join_speed` aud (#364).
 - **Waits on the owner:** the click-throughs and deletions listed in the tracker (#299, #302, #303, #295, #253, #275,
   #286, #196, #283); whether FFmpeg should later be bundled; any move to `beta`, `release-candidate` or `main`, any tag.

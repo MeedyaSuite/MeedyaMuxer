@@ -232,6 +232,14 @@ Vetted links for explanatory comments in the code (owner's comment standard B1).
 - <https://www.w3.org/TR/xml/> - XML 1.0 (verified 2026-12-07)
 - <https://www.rfc-editor.org/rfc/rfc8259.html> - RFC 8259: JSON (verified 2026-12-07)
 - <https://www.rfc-editor.org/rfc/rfc3986.html> - RFC 3986: URI syntax (verified 2026-12-07)
+- <https://www.rfc-editor.org/rfc/rfc8785.html> - RFC 8785: JSON Canonicalization Scheme (JCS), used for the .meedyameta document digest (verified 2026-12-07)
+- <https://www.rfc-editor.org/rfc/rfc4648.html> - RFC 4648: Base16, Base32 and Base64 encodings (verified 2026-12-07)
+- <https://www.rfc-editor.org/rfc/rfc3629.html> - RFC 3629: UTF-8 (verified 2026-12-07)
+- <https://www.rfc-editor.org/rfc/rfc6838.html> - RFC 6838: media type specifications and registration (verified 2026-12-07)
+- <https://www.rfc-editor.org/rfc/rfc7515.html> - RFC 7515: JSON Web Signature (the `crit` header idea behind `mustUnderstand`) (verified 2026-12-07)
+- <https://json-schema.org/draft/2020-12> - JSON Schema draft 2020-12 (verified 2026-12-07)
+- <https://json-schema.org/draft/2020-12/json-schema-core> - JSON Schema 2020-12 core specification (verified 2026-12-07)
+- <https://unicode.org/reports/tr15/> - Unicode Standard Annex #15: normalization forms (NFC) (verified 2026-12-07)
 - <https://www.itu.int/rec/T-REC-H.265> - ITU-T H.265 (HEVC) recommendation page (verified 2026-12-07)
 
 ## MediaInfo

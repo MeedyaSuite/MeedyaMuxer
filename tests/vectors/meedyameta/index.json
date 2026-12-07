@@ -27,7 +27,7 @@
       "outcome": "valid",
       "reason": null,
       "schemaValid": true,
-      "note": "Concert.mkv and Concert.mp4 share one file (D-242). Shared pictures are stored once. The TITLE differs between the entries, so a reader shows a visible note (matching cases m01, m02)."
+      "note": "Concert.mkv and Concert.mp4 share one file (D-248). Shared pictures are stored once. The TITLE differs between the entries, so a reader shows a visible note (matching cases m01, m02)."
     },
     {
       "file": "valid/v04-future-minor.meedyameta",
@@ -402,7 +402,11 @@
       "notes": [
         "entries-differ"
       ],
-      "note": "Uses the MKV entry and shows that the MP4 entry differs (TITLE)."
+      "note": "Uses the MKV entry and shows that the MP4 entry differs (TITLE).",
+      "folder": [
+        "Concert.mkv",
+        "Concert.mp4"
+      ]
     },
     {
       "id": "m02-same-mp4",
@@ -422,7 +426,11 @@
       "notes": [
         "entries-differ"
       ],
-      "note": "Uses the MP4 entry; the MKV entry is never changed by an MP4 save."
+      "note": "Uses the MP4 entry; the MKV entry is never changed by an MP4 save.",
+      "folder": [
+        "Concert.mkv",
+        "Concert.mp4"
+      ]
     },
     {
       "id": "m03-mkv-changed",
@@ -440,7 +448,11 @@
       "result": "stale",
       "entryId": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
       "notes": [],
-      "note": "Same name and container, other bytes: shown as describing another version, nothing applied."
+      "note": "Same name and container, other bytes: shown as describing another version, nothing applied.",
+      "folder": [
+        "Concert.mkv",
+        "Concert.mp4"
+      ]
     },
     {
       "id": "m04-other-media",
@@ -458,7 +470,12 @@
       "result": "none",
       "entryId": null,
       "notes": [],
-      "note": "No entry describes this file; a writer adds a new entry and changes no other."
+      "note": "No entry describes this file; a writer adds a new entry and changes no other.",
+      "folder": [
+        "Concert.mkv",
+        "Concert.mp4",
+        "Concert.mov"
+      ]
     },
     {
       "id": "m05-duration-within-1ms",
@@ -478,7 +495,11 @@
       "notes": [
         "entries-differ"
       ],
-      "note": "Durations from different probes may differ by up to 1 ms."
+      "note": "Durations from different probes may differ by up to 1 ms.",
+      "folder": [
+        "Concert.mkv",
+        "Concert.mp4"
+      ]
     },
     {
       "id": "m06-duration-off-2ms",
@@ -496,7 +517,11 @@
       "result": "stale",
       "entryId": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
       "notes": [],
-      "note": "More than 1 ms apart: not a match."
+      "note": "More than 1 ms apart: not a match.",
+      "folder": [
+        "Concert.mkv",
+        "Concert.mp4"
+      ]
     },
     {
       "id": "m07-renamed-file",
@@ -517,7 +542,11 @@
         "entries-differ",
         "name-differs"
       ],
-      "note": "The bytes match although the name differs (a copy, or a numbered name): used, and the name difference is shown. A writer updates fileName."
+      "note": "The bytes match although the name differs (a copy, or a numbered name): used, and the name difference is shown. A writer updates fileName.",
+      "folder": [
+        "Concert (2).mkv",
+        "Concert.mp4"
+      ]
     },
     {
       "id": "m08-two-entries-match",
@@ -537,7 +566,11 @@
       "notes": [
         "entries-conflict"
       ],
-      "note": "Two entries claim the same file: neither is used and nothing is written until the person chooses."
+      "note": "Two entries claim the same file: neither is used and nothing is written until the person chooses.",
+      "folder": [
+        "Concert.mkv",
+        "Concert.mp4"
+      ]
     }
   ],
   "fingerprints": [
