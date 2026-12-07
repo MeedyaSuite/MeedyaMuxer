@@ -1202,14 +1202,19 @@ struct ChapterDocument: Codable, Equatable {
         }
         // For a chapter, find the holder and its position in that holder's list.
         guard let parent = path.parent, let position = path.chapter.last else { return false }
-        // Top-level chapter: remove from the set's list. NOTE: a position past the end of the list traps (crashes); only the set is range-checked, not the chapter position.
+        // Top-level chapter: remove from the set's list.
         if parent.isEdition {
+            // A position outside the list is not a valid path: refuse it rather than crash.
+            guard editions[path.edition].chapters.indices.contains(position) else { return false }
             // Remove the chapter at that position.
             editions[path.edition].chapters.remove(at: position)
             return true // report that the removal happened
         }
         // Sub-chapter: remove from the parent chapter's children, via `update` (returns false when the parent cannot be found).
-        return update(parent) { $0.children.remove(at: position) }
+        // `removed` stays false when the position is outside the parent's list, so the caller is told nothing was removed.
+        var removed = false
+        update(parent) { if $0.children.indices.contains(position) { $0.children.remove(at: position); removed = true } }
+        return removed
     }
 
     /// Move a set up or down among the sets. Returns its new place.
