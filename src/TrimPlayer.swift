@@ -1126,10 +1126,10 @@ enum PictureDecoder {
         let skip = counted ? timeline.pictures[..<frame].filter { !$0.hidden }.count : 0
         // The select filter drops the first `skip` decoded pictures (n counts from 0); no filter when nothing is skipped.
         let select = skip > 0 ? "select='gte(n,\(skip))'," : ""
-        // Filters: widen non-square pixels to square (sar is the sample aspect ratio), then shrink to at most `width` wide with an even height (-2).
-        // NOTE: `max(sar,1)` only widens, so pictures whose pixels are taller than wide (sar below 1) are not squared; reason not recorded.
+        // Filters: make non-square pixels square (sar is the sample aspect ratio), then shrink to at most `width` wide with an even height (-2).
+        // Wide pixels (sar above 1) widen the picture; tall pixels (sar below 1, for example NTSC DVD at 8:9) make it taller. Both sizes stay even.
         // Then encode each picture as JPEG (quality 4, lower is better) and write them back to back to standard output.
-        arguments += ["-vf", select + "scale='trunc(iw*max(sar,1))':ih,scale='min(\(width),iw)':-2", "-c:v", "mjpeg", "-q:v", "4",
+        arguments += ["-vf", select + "scale='trunc(iw*max(sar,1)/2)*2':'trunc(ih/min(sar,1)/2)*2',scale='min(\(width),iw)':-2", "-c:v", "mjpeg", "-q:v", "4",
                       "-f", "image2pipe", "pipe:1"]
         // Return the finished list.
         return arguments
