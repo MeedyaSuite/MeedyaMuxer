@@ -22,6 +22,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 7 Decem
   default, sent as `music`), the per-file **Look Up Music (MusicBrainz)** tick for audio exports (ticked by default, to turn it off; greyed when
   Settings is unticked and for OGG, #395; sent as `lookup`), the credit links, and the User Guide section. Not yet done: the Metadata tab "Look Up & Tag…" for music,
   concert-video tagging in joins (both listed in #435), an Opus review, and launching the app.
+- **3D 4K support (#442, D-280):** planned, not built. Work packages #443 to #448 (detect and show; keep on MP4/MOV; MKV and frame-packed tagging; joins; per-file Stereoscopic choice; tests). Next is #443, then #444 (Opus review after #444 and #448). Future options #449 to #451.
 - **Known failing test:** `join_speed` aud (#364).
 - **Waits on the owner:** the click-throughs and deletions listed in the tracker (#299, #302, #303, #295, #253, #275,
   #286, #196, #283); whether FFmpeg should later be bundled; any move to `beta`, `release-candidate` or `main`, any tag.
