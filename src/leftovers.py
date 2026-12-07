@@ -147,13 +147,18 @@ def sweep(items, report):
                 report(f'Removed the working folder of an interrupted job: {words(item)}. It held only copies.')
                 # Done with this one.
                 continue
-        # Explain why nothing was removed: the marker names what it may hold, or the contents are unknown.
-        # NOTE: if the marker says "only copies" but remove_folder failed, this falls to "What it holds is not known."
-        why = (f'It may hold {item["holds"]}.' if item['marked'] and item['holds'] != job_control.COPIES
-               else 'What it holds is not known.')
-        # Say where it is and that nothing was removed.
-        report(f'Found a working folder of an interrupted job: {words(item)} in {Path(item["path"]).parent}. {why} '
-               'Nothing was removed; the app offers to move it to the Trash.')
+        # A folder marked as holding only copies whose removal failed: the marker does say what it holds, and part of it may already be gone (#440).
+        if item['marked'] and item['holds'] == job_control.COPIES:
+            # Say what happened and what the app does next.
+            report(f'Could not remove the working folder of an interrupted job: {words(item)} in {Path(item["path"]).parent}. '
+                   'It holds only copies; part of it may already be gone. The app offers to move the rest to the Trash.')
+        # Every other folder was never touched: say why, then that nothing was removed.
+        else:
+            # The marker names what it may hold, or the contents are unknown.
+            why = (f'It may hold {item["holds"]}.' if item['marked'] else 'What it holds is not known.')
+            # Say where it is and that nothing was removed.
+            report(f'Found a working folder of an interrupted job: {words(item)} in {Path(item["path"]).parent}. {why} '
+                   'Nothing was removed; the app offers to move it to the Trash.')
         # Pass it up so the app can offer to move it to the Trash.
         offers.append(item)
     # The folders still waiting for the person's decision.
