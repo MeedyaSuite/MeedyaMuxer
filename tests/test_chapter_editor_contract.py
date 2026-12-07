@@ -125,6 +125,10 @@ class FromTheWorker(unittest.TestCase):
     def test_the_fixed_rules_of_the_model(self):
         self.swift('rules')
 
+    def test_the_shared_chapter_time_cases_give_the_same_answers_in_swift_as_in_the_worker(self):
+        # #390 (D-235): one case file read by the worker's test and by the app's ChapterClock, so they cannot drift apart.
+        self.swift('times', ROOT / 'tests' / 'chapter_time_cases.json')
+
     def test_the_generate_edition_rules_run_in_swift(self):
         # Rule tree round trip, the Songs preset, and the clock of an ordered set (#392).
         self.swift('editionrules')

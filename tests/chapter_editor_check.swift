@@ -10,6 +10,7 @@
 //   edit REPLY.json OUTPUT    a --check-chapters job made from the reply after the changes the editor would make
 //   checked CHECK.json        what the app reads from a --check-chapters reply
 //   savejob CHECK.json SOURCE REVISIONFROM.json   the --save-chapters job the editor sends after the checks
+//   times CASES.json          the shared chapter time cases (tests/chapter_time_cases.json): what the editor shows, what is saved (#390)
 //   editionrules              fixed checks of the Generate Edition rule tree, its preset and the ordered set's clock (#392)
 //   presets FILE.json         the built-in preset as the app writes it, and the worker's presets read and written back
 //   filterjob DOC.json        the --generate-edition job the sheet sends for the Songs preset on a document, as JSON
@@ -53,6 +54,7 @@ struct ChapterEditorCheck {
         case "savejob": savejob(arguments[2], arguments[3], arguments[4])
         case "languages": languages(arguments[2])
         case "pictures": pictures()
+        case "times": times(arguments[2])
         case "editionrules": editionRules()
         case "presets": presets(arguments[2])
         case "filterjob": filterJob(arguments[2])
@@ -210,6 +212,38 @@ struct ChapterEditorCheck {
             let problem = try! JSONDecoder().decode(ChapterProblem.self, from: Data(#"{"level": "error", "code": "x", "message": "m", "path": [], "fix": "\#(fix)"}"#.utf8))
             expect(problem.fixTitle == title, "the fix button words for \(fix)")
         }
+    }
+
+    /// The shared time cases of the worker (#390, D-235): the same input must mean the same nanoseconds, the output must
+    /// save the same nanoseconds, and the editor must show the same text, as the worker's `chapters` functions do.
+    static func times(_ path: String) {
+        let file = try! JSONSerialization.jsonObject(with: read(path)) as! [String: Any]
+        let cases = file["cases"] as! [[String: Any]]
+        for entry in cases {
+            let name = entry["name"] as! String, input = entry["input"] as! String, output = entry["output"] as! String
+            let ns = (entry["ns"] as! NSNumber).int64Value, saved = (entry["savedNs"] as! NSNumber).int64Value
+            let nine = entry["alwaysNine"] as! Bool, shown = entry["shown"] as! String
+            expect(ChapterClock.parse(input) == ns, "\(name): \(input) means \(ns) ns, got \(String(describing: ChapterClock.parse(input)))")
+            expect(ChapterClock.saved(ns, output: output) == saved, "\(name): saved \(ChapterClock.saved(ns, output: output)), wanted \(saved)")
+            expect(ChapterClock.shown(ns, output: output, alwaysNine: nine) == shown,
+                   "\(name): shown \(ChapterClock.shown(ns, output: output, alwaysNine: nine)), wanted \(shown)")
+        }
+        expect(cases.count >= 13, "the shared case file has its cases")
+        // Places, and the typing rules of D-235 point 3: fewer digits fill from the left, a point or a comma both work.
+        expect(ChapterClock.places(for: "mkv", alwaysNine: false) == 9 && ChapterClock.places(for: "m4a", alwaysNine: false) == 9, "nine places for MKV and MP4 family")
+        expect(ChapterClock.places(for: "mp3", alwaysNine: false) == 3 && ChapterClock.places(for: "flac", alwaysNine: false) == 3
+               && ChapterClock.places(for: "ogg", alwaysNine: false) == 3, "three places for MP3, FLAC and Ogg")
+        expect(ChapterClock.places(for: "mp3", alwaysNine: true) == 9, "the setting shows nine places for every format")
+        expect(ChapterClock.parse("0:41.5") == 41_500_000_000 && ChapterClock.parse("0:41,1745") == 41_174_500_000, "fewer digits fill from the left")
+        // The rounding note says what is saved, and says nothing when nothing moves.
+        expect(ChapterClock.roundingNote(41_174_500_000, output: "mp3")
+               == "MP3 files keep thousandths of a second, so this is saved as 0:00:41.175 (exactly 0:00:41.174500000).", "the MP3 note")
+        expect(ChapterClock.roundingNote(41_708_041_666, output: "mp4")
+               == "MP4 files keep 1/90,000 of a second, so this is saved as 0:00:41.708044444 (exactly 0:00:41.708041666).", "the MP4 note")
+        expect(ChapterClock.roundingNote(41_174_000_000, output: "mp3") == nil && ChapterClock.roundingNote(41_174_000_123, output: "mkv") == nil, "no note when nothing moves")
+        // A long time must not overflow: 30 hours in the MP4 family is a whole number of ticks.
+        expect(ChapterClock.saved(108_000_000_000_000, output: "mp4") == 108_000_000_000_000, "30 hours does not overflow")
+        expect(ChapterClock.label(41_174_000_123, places: 9) == "0:00:41.174000123" && ChapterClock.label(41_174_000_123, places: 0) == "0:00:41", "label places")
     }
 
     static func rules() {

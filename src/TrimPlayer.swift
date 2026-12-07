@@ -425,6 +425,122 @@ struct ClipTimeline {
         /// Position in the stored (decoding) order.
         // The picture's position in stored (decoding) order.
         let stored: Int
+        /// When the picture is shown, in whole nanoseconds on the file's own clock, worked out from the file's integer
+        /// timestamp and the stream's time base (D-235, #390). Nil when the file gave no whole-number time.
+        // Exact where `time` (FFprobe's six-place text read as a Double) is within half a microsecond.
+        var exactNs: Int64? = nil
+        /// How long the picture stays on screen, in whole nanoseconds, from the same integer values. Nil when unknown.
+        var exactDurationNs: Int64? = nil
+    }
+
+    /// What `ClipTimeline.parsePackets` reads out of FFprobe's packet table (a pure function, so a check can feed it text).
+    struct PacketTable {
+        // One (time, duration, key) per packet in stored order, from FFprobe's decimal text; the same values `read` always used.
+        var stored: [(Double, Double, Bool)] = []
+        // Stored positions of packets flagged as not to be shown.
+        var hidden: Set<Int> = []
+        // For each stored packet, its exact (start, duration) in nanoseconds; nil when the file gave no whole-number time.
+        var exact: [(start: Int64, duration: Int64)?] = []
+    }
+
+    /// Whole nanoseconds for a count of ticks of a clock of num/den seconds each, to the nearest nanosecond, a tie going to
+    /// the even one as Python's `round` does in `chapters.seconds_to_ns`, so the app and the worker agree on every picture.
+    ///
+    /// - Parameters:
+    ///   - ticks: the integer timestamp (may be negative).
+    ///   - num: the time base's top number (1 for 1/24000).
+    ///   - den: the time base's bottom number; must be above zero.
+    /// - Returns: the nanoseconds, or nil when the arithmetic would overflow or `den` is not above zero.
+    static func nanoseconds(ticks: Int64, num: Int64, den: Int64) -> Int64? {
+        // A time base needs both numbers above zero.
+        guard num > 0, den > 0 else { return nil }
+        // Work on the size of the time and put the sign back at the end (half-even rounding is the same on both sides of zero).
+        let negative = ticks < 0
+        // `multipliedReportingOverflow` stops a silly time base from wrapping round.
+        let product = ticks.magnitude.multipliedReportingOverflow(by: UInt64(num))
+        guard !product.overflow else { return nil }
+        // Whole seconds and the leftover part (in units of 1/den second): the leftover times a billion stays small.
+        let whole = product.partialValue / UInt64(den), rest = product.partialValue % UInt64(den)
+        // The leftover as a fraction of a second, scaled to nanoseconds: rest * 1e9 / den, with the remainder deciding the tie.
+        let scaled = rest.multipliedReportingOverflow(by: 1_000_000_000)
+        guard !scaled.overflow else { return nil }
+        var nanos = scaled.partialValue / UInt64(den)
+        // Twice the remainder against den: above is round up, equal is a tie (go to the even number), below stays.
+        let twice = (scaled.partialValue % UInt64(den)) * 2
+        if twice > UInt64(den) || (twice == UInt64(den) && nanos % 2 == 1) { nanos += 1 }
+        // Whole seconds in nanoseconds, then the leftover; refuse a total that does not fit.
+        let seconds = whole.multipliedReportingOverflow(by: 1_000_000_000)
+        guard !seconds.overflow, seconds.partialValue + nanos <= UInt64(Int64.max) else { return nil }
+        let total = Int64(seconds.partialValue + nanos)
+        return negative ? -total : total
+    }
+
+    /// Reads FFprobe's packet table (the text `read` asks for) into the pictures' times, durations, flags and exact times.
+    ///
+    /// The table is `-show_entries packet=pts,pts_time,dts,dts_time,duration,duration_time,flags:stream=time_base` in
+    /// `compact=p=0` form (no section names): one `pts=0|pts_time=0.000000|...` line per packet and one `time_base=1/24000` line. FFprobe's
+    /// `_time` values are text with six decimal places, so the exact times come from the integer `pts` (or `dts` when there
+    /// is no `pts`) and `duration` times the time base. A line without the integers still gives the decimal values.
+    ///
+    /// - Parameter table: FFprobe's output.
+    /// - Returns: the packets in stored order, with `exact` filled where the file gave whole numbers.
+    static func parsePackets(_ table: String) -> PacketTable {
+        // The result being built.
+        var result = PacketTable()
+        // The stream's time base as (top, bottom), set by the stream line; nil until it is read.
+        var timeBase: (Int64, Int64)?
+        // The whole-number (start, duration) of each kept packet in ticks, turned into nanoseconds at the end.
+        var ticks: [(Int64, Int64?)?] = []
+        // One packet or stream per line.
+        for line in table.split(separator: "\n") {
+            // Name-to-value pairs of this line, using substrings to avoid copying.
+            var fields: [Substring: Substring] = [:]
+            // Fields are separated by "|".
+            for piece in line.split(separator: "|") {
+                // Split at the first "=" only; the leading word has no "=" and is skipped below.
+                let pair = piece.split(separator: "=", maxSplits: 1)
+                // Keep only 'name=value' pieces.
+                if pair.count == 2 { fields[pair[0]] = pair[1] }
+            }
+            // The stream line: "time_base=1/24000" (with `compact=p=0` FFprobe prints no section name).
+            if let text = fields["time_base"] {
+                // Two whole numbers around a slash.
+                let numbers = text.split(separator: "/").compactMap { Int64($0) }
+                // Keep the first stream's time base only.
+                if numbers.count == 2, timeBase == nil { timeBase = (numbers[0], numbers[1]) }
+                // A stream line is not a packet.
+                continue
+            }
+            // The show time, or the decode time when the file has none; a packet with neither is skipped.
+            guard let time = fields["pts_time"].flatMap({ Double($0) }) ?? fields["dts_time"].flatMap({ Double($0) }) else { continue }
+            // Flag "D" means the packet is discarded (not shown); remember its position before appending.
+            if fields["flags"]?.contains("D") ?? false { result.hidden.insert(result.stored.count) }
+            // Flag "K" means keyframe; a missing duration becomes 0 and is filled in later.
+            result.stored.append((time, fields["duration_time"].flatMap { Double($0) } ?? 0, fields["flags"]?.contains("K") ?? false))
+            // The whole-number time: pts when present (the same choice as `pts_time ?? dts_time` above), else dts.
+            let start = fields["pts"].flatMap { Int64($0) } ?? (fields["pts_time"].flatMap { Double($0) } == nil ? fields["dts"].flatMap { Int64($0) } : nil)
+            // The whole-number duration, when there is one above zero.
+            let length = fields["duration"].flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
+            // Remember it for the conversion below.
+            ticks.append(start.map { ($0, length) })
+        }
+        // Without a time base there are no exact times.
+        guard let (num, den) = timeBase else { return result }
+        // The exact start of every packet that has one.
+        let starts: [Int64?] = ticks.map { $0.flatMap { nanoseconds(ticks: $0.0, num: num, den: den) } }
+        // The usual spacing in nanoseconds (the middle gap between neighbouring shown times), for a packet with no duration.
+        let sorted = starts.compactMap { $0 }.sorted()
+        let gaps = zip(sorted.dropFirst(), sorted).map { $0 - $1 }.sorted()
+        let usual = gaps.isEmpty ? 40_000_000 : gaps[gaps.count / 2]
+        // Pair each start with its duration (or the usual one).
+        result.exact = zip(ticks, starts).map { entry, start -> (start: Int64, duration: Int64)? in
+            // No whole-number time for this packet: no exact time.
+            guard let start else { return nil }
+            // The duration in nanoseconds, or the usual spacing when the file gave none.
+            let length = entry?.1.flatMap { nanoseconds(ticks: $0, num: num, den: den) } ?? usual
+            return (start, length)
+        }
+        return result
     }
 
     /// Pictures in the order shown. Frame 1 is the first.
@@ -438,6 +554,9 @@ struct ClipTimeline {
     let fileStart: Double
     // What FFprobe said about the video and sound, set by `read` after the timeline is built.
     var video = VideoFacts()
+    /// True when every picture has an exact time in whole nanoseconds (D-235), so the chapter editor can compare times exactly.
+    // Worked out once when the timeline is built, so a search does not have to look at every picture again.
+    private(set) var hasExactTimes = false
 
     // The time of the first shown picture; all times shown to the user are measured from here.
     var origin: Double { pictures.first?.time ?? 0 }
@@ -451,11 +570,19 @@ struct ClipTimeline {
     /// - Parameter stored: (time, duration, key) for each picture in stored order.
     /// - Parameter fileStart: the file's start time, which FFmpeg's `-ss` positions are counted from.
     /// - Parameter hidden: stored-order positions of pictures the file marks as not to be shown.
-    init(stored: [(Double, Double, Bool)], fileStart: Double, hidden: Set<Int> = []) {
+    /// - Parameter exact: for each picture in stored order, its exact (start, duration) in nanoseconds (see `parsePackets`);
+    ///   empty, or of another length than `stored`, means no exact times are known.
+    init(stored: [(Double, Double, Bool)], fileStart: Double, hidden: Set<Int> = [],
+         exact: [(start: Int64, duration: Int64)?] = []) {
+        // The exact times are used only when there is one for every picture.
+        let useExact = exact.count == stored.count
         // `enumerated()` gives (offset, element) pairs, here $0 is the stored position and $1 the tuple.
-        let numbered = stored.enumerated().map {
-            // Build one `Picture`: $0 is the stored position, $1 the (time, duration, key) tuple.
-            Picture(time: $1.0, duration: $1.1, key: $1.2, hidden: hidden.contains($0), stored: $0)
+        let numbered = stored.enumerated().map { index, entry -> Picture in
+            // Build one `Picture` from the stored position and the (time, duration, key) tuple.
+            var picture = Picture(time: entry.0, duration: entry.1, key: entry.2, hidden: hidden.contains(index), stored: index)
+            // Add the exact times when the file gave them.
+            if useExact, let known = exact[index] { picture.exactNs = known.start; picture.exactDurationNs = known.duration }
+            return picture
         }
         // Keep the stored order as it is.
         storedOrder = numbered
@@ -463,6 +590,29 @@ struct ClipTimeline {
         pictures = numbered.sorted { $0.time < $1.time }
         // Remember the file's start time for seeking.
         self.fileStart = fileStart
+        // Exact times are usable only when there are pictures and every one has its own.
+        hasExactTimes = !pictures.isEmpty && pictures.allSatisfy { $0.exactNs != nil }
+    }
+
+    /// The last frame that starts at or before an exact time, found by binary search on the whole-nanosecond times.
+    ///
+    /// There is no allowance either way, so "on a picture" means exactly on it, as the worker's check does (D-235).
+    ///
+    /// - Parameter nanoseconds: a time on the file's own clock (not counted from the first picture).
+    /// - Returns: a frame number counted from 0 (0 when the time is before the first picture), or nil without exact times.
+    func frame(atOrBeforeExact nanoseconds: Int64) -> Int? {
+        // Only possible when every picture has an exact time.
+        guard hasExactTimes else { return nil }
+        // Search the range low...high, which always contains the answer.
+        var low = 0, high = count - 1
+        // Binary search: narrow the range until one frame is left.
+        while low < high {
+            // Round the middle up so `low = middle` always makes progress.
+            let middle = (low + high + 1) / 2
+            // The middle picture starts no later than the time: the answer is at or after it; otherwise before it.
+            if (pictures[middle].exactNs ?? Int64.max) <= nanoseconds { low = middle } else { high = middle - 1 }
+        }
+        return low
     }
 
     /// The first picture at or after a frame that can be shown.
@@ -779,6 +929,62 @@ struct ClipTimeline {
                       milliseconds / 1000 % 60, milliseconds % 1000)
     }
 
+    /// Formats whole nanoseconds as hours:minutes:seconds with nine decimal places, for example 0:00:41.708041666 (D-236).
+    ///
+    /// - Parameters:
+    ///   - nanoseconds: a time; negative values are shown as zero.
+    ///   - places: decimal places from 0 to 9 (cut, not rounded); nine by default.
+    /// - Returns: text in the form accepted by the Start and End boxes.
+    static func label(nanoseconds: Int64, places: Int = 9) -> String {
+        // Never negative; split into whole seconds and the leftover nanoseconds.
+        let value = max(nanoseconds, 0)
+        let seconds = Int(value / 1_000_000_000), rest = Int(value % 1_000_000_000)
+        // Hours unpadded, minutes and seconds in two digits.
+        let clock = String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        // The places kept: none to nine.
+        let kept = min(max(places, 0), 9)
+        if kept == 0 { return clock }
+        // The nanoseconds as nine digits, cut to the places wanted.
+        return clock + "." + String(String(format: "%09d", rest).prefix(kept))
+    }
+
+    /// The exact time of the first shown picture, which times in the boxes and fields are counted from. Nil when unknown.
+    var originNs: Int64? { pictures.first?.exactNs }
+
+    /// Whole nanoseconds from the first picture to the start of a frame, from the file's own integer times; nil when the
+    /// file gave none (then `time(of:)` in seconds is all there is).
+    ///
+    /// - Parameter frame: a frame number counted from 0 in shown order; must be in range.
+    func exactTime(of frame: Int) -> Int64? {
+        guard let start = pictures[frame].exactNs, let origin = originNs else { return nil }
+        return start - origin
+    }
+
+    /// Whole nanoseconds from the first picture to the end of a frame (the moment the next one starts), or nil when unknown.
+    ///
+    /// - Parameter frame: a frame number counted from 0 in shown order; must be in range.
+    func exactEnd(of frame: Int) -> Int64? {
+        guard let start = exactTime(of: frame), let length = pictures[frame].exactDurationNs else { return nil }
+        return start + length
+    }
+
+    /// The text a Start box takes for the start of a frame, to nine decimal places (D-236). Uses the exact time when the
+    /// file gave one, otherwise the Double seconds turned into nanoseconds.
+    ///
+    /// - Parameter frame: a frame number counted from 0 in shown order.
+    func exactLabel(of frame: Int) -> String {
+        ClipTimeline.label(nanoseconds: exactTime(of: frame) ?? Int64((time(of: frame) * 1e9).rounded()))
+    }
+
+    /// The text an End box takes for the end of a frame (the moment it stops being shown), to nine decimal places.
+    ///
+    /// - Parameter frame: a frame number counted from 0 in shown order.
+    func exactEndLabel(of frame: Int) -> String {
+        // The Double fallback is the frame's start plus its length, as the box always took.
+        ClipTimeline.label(nanoseconds: exactEnd(of: frame)
+                           ?? Int64(((pictures[frame].time - origin + pictures[frame].duration) * 1e9).rounded()))
+    }
+
     /// Read the clip's packet table. Nothing is decoded. Ending the group abandons the reading.
     ///
     /// Runs FFprobe three times: for the file's start time, for every video packet (time, duration and flags)
@@ -794,32 +1000,15 @@ struct ClipTimeline {
         // Ask for only the container's start time, as a bare number (csv with no key names).
         let start = try output(ffprobe, ["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", source.path],
                                in: helpers)
-        // Ask for every packet of the first non-cover video stream ("V" excludes attached pictures), as key=value text.
+        // Ask for every packet of the first non-cover video stream ("V" excludes attached pictures), as key=value text:
+        // the decimal times (six places) and the whole-number times with the stream's time base, which are exact (D-235).
         let table = try output(ffprobe, ["-v", "error", "-select_streams", "V:0", "-show_entries",
-                                         "packet=pts_time,dts_time,duration_time,flags", "-of", "compact=p=0", source.path],
+                                         "packet=pts,pts_time,dts,dts_time,duration,duration_time,flags:stream=time_base",
+                                         "-of", "compact=p=0", source.path],
                                in: helpers)
-        // One (time, duration, key) per packet, in stored order.
-        var stored: [(Double, Double, Bool)] = []
-        // Stored positions of packets flagged as not to be shown.
-        var hidden: Set<Int> = []
-        // One packet per line.
-        for line in table.split(separator: "\n") {
-            // Name-to-value pairs of this line, using substrings to avoid copying.
-            var fields: [Substring: Substring] = [:]
-            // Fields are separated by "|".
-            for piece in line.split(separator: "|") {
-                // Split at the first "=" only; the leading word "packet" has no "=" and is skipped below.
-                let pair = piece.split(separator: "=", maxSplits: 1)
-                // Keep only 'name=value' pieces.
-                if pair.count == 2 { fields[pair[0]] = pair[1] }
-            }
-            // The show time, or the decode time when the file has none; a packet with neither is skipped.
-            guard let time = fields["pts_time"].flatMap({ Double($0) }) ?? fields["dts_time"].flatMap({ Double($0) }) else { continue }
-            // Flag "D" means the packet is discarded (not shown); remember its position before appending.
-            if fields["flags"]?.contains("D") ?? false { hidden.insert(stored.count) }
-            // Flag "K" means keyframe; a missing duration becomes 0 and is filled in later.
-            stored.append((time, fields["duration_time"].flatMap { Double($0) } ?? 0, fields["flags"]?.contains("K") ?? false))
-        }
+        // The packets, in stored order, with their exact times.
+        let packets = parsePackets(table)
+        let stored = packets.stored, hidden = packets.hidden
         // A clip with no pictures cannot be shown.
         guard !stored.isEmpty else { throw TrimError("This clip has no video pictures to show.") }
         // Ask for stream facts as JSON; the colon-separated groups are stream fields, disposition and side data.
@@ -837,7 +1026,9 @@ struct ClipTimeline {
         // Build the timeline, replacing any missing (zero) duration with the usual gap.
         var timeline = ClipTimeline(stored: stored.map { ($0.0, $0.1 > 0 ? $0.1 : usual, $0.2) },
                                     fileStart: Double(start.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0,
-                                    hidden: hidden)
+                                    hidden: hidden,
+                                    // Exact times, with the usual spacing already filled in where a duration was missing.
+                                    exact: packets.exact)
         // Attach the codec and sound facts.
         timeline.video = VideoFacts(streams: streams)
         // Return the finished timeline.
@@ -1835,8 +2026,8 @@ struct TrimPlayerView: View {
         guard let timeline = model.timeline else { return }
         // In frames mode the number counted from 1; otherwise the time of the frame.
         let value = unit == "frames" ? String(model.frame + 1)
-            // Time mode: the label of the frame's start time.
-            : ClipTimeline.label(timeline.time(of: model.frame))
+            // Time mode: the frame's exact start time, to nine decimal places (D-236).
+            : timeline.exactLabel(of: model.frame)
         // Frame 0 is the beginning of the clip, so the start is cleared (empty text) rather than set; the end stays.
         apply(selected, model.frame == 0 ? "" : value, nil)
     }
@@ -1846,11 +2037,10 @@ struct TrimPlayerView: View {
         // Needs a timeline.
         guard let timeline = model.timeline else { return }
         // The chosen picture is included, so a time marks the moment it ends.
-        let picture = timeline.pictures[model.frame]
         // Frames mode: the frame number; time mode: the time at which this frame stops being shown.
         let value = unit == "frames" ? String(model.frame + 1)
-            // Time mode: the frame's start plus its duration.
-            : ClipTimeline.label(picture.time - timeline.origin + picture.duration)
+            // Time mode: the exact moment this frame stops being shown, to nine decimal places (D-236).
+            : timeline.exactEndLabel(of: model.frame)
         // The last frame is the clip's end, so the end is cleared instead; the start stays.
         apply(selected, nil, model.frame == timeline.count - 1 ? "" : value)
     }
@@ -2068,7 +2258,7 @@ struct TrimPlayerView: View {
                         Button("Start at Frame \(next + 1) Instead") {
                             // Store the keyframe as the start, in the unit the Joining tab uses, and show it.
                             apply(selected, unit == "frames" ? String(next + 1)
-                                  : ClipTimeline.label(timeline.time(of: next)), nil)
+                                  : timeline.exactLabel(of: next), nil)
                             // Jump the player to that frame.
                             model.show(next)
                         }
@@ -2142,9 +2332,9 @@ struct TrimPlayerView: View {
     /// The widest form (the last frame number and the full length) reserves the width so nothing moves.
     private func position(_ timeline: ClipTimeline) -> some View {
         // The counter shows the current frame; the second text reserves the widest width.
-        SteadyText(shown: "Frame \(model.frame + 1) of \(timeline.count) · \(ClipTimeline.label(timeline.time(of: model.frame)))"
+        SteadyText(shown: "Frame \(model.frame + 1) of \(timeline.count) · \(timeline.exactLabel(of: model.frame))"
                    + (timeline.pictures[model.frame].key ? " · keyframe" : ""),
-                   widest: "Frame \(timeline.count) of \(timeline.count) · \(ClipTimeline.label(timeline.length)) · keyframe")
+                   widest: "Frame \(timeline.count) of \(timeline.count) · \(ClipTimeline.label(nanoseconds: Int64((timeline.length * 1e9).rounded()))) · keyframe")
     }
 
     /// The Mute checkbox, bound to the model; muting applies from the next Play.

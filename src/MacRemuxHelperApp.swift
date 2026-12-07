@@ -314,9 +314,15 @@ private struct ChapterSettings: View {
     @AppStorage(ChapterPictureSettings.showKey) private var show = true
     // Apply a typed time when the box loses the keyboard (D-237, #393).
     @AppStorage(TypedValueSetting.applyOnFocusLossKey) private var applyOnFocusLoss = TypedValueSetting.applyOnFocusLossDefault
+    // Show every chapter time to nine decimal places, whatever the output keeps (D-235, #390). Off by default.
+    @AppStorage(ChapterClock.alwaysNineKey) private var alwaysNine = ChapterClock.alwaysNineDefault
 
     var body: some View {
         SettingsPage(title: SettingsSection.chapters.title) {
+            Toggle("Always show chapter times to nine decimal places", isOn: $alwaysNine)
+                .help("Off by default. The editor then shows each time the way the file you are making keeps it: nine decimal places for MKV, WebM and the MP4 family, three for MP3, FLAC and Ogg. When on, every format shows the exact time you typed or read, to the billionth of a second.")
+            SettingNote(summary: "Times show as the file will keep them; this shows the exact stored time instead.",
+                        detail: "MKV and WebM files keep every billionth of a second. MP4, M4A, M4B, M4V and MOV files keep 1/90,000 of a second, so the editor shows the time rounded to that, still to nine places. MP3, FLAC and Ogg files keep thousandths of a second. The list you edit is never rounded: the exact time you typed or read is kept, and only the saved file is rounded. Turn this on to see the exact stored time for every format; a note under the Start and End boxes still says what will be saved.")
             Toggle("Apply a typed time when you click or tab away", isOn: $applyOnFocusLoss)
                 .help("When on, a time you type in the chapter editor is applied as soon as you move to another box or chapter, as well as when you press Return. Escape always cancels the edit. On by default.")
             SettingNote(summary: "A typed time is applied when you leave the box, not only on Return.",
@@ -5969,15 +5975,15 @@ struct MacRemuxHelperApp: App {
                         .help("Play this clip and set its start and end")
                         .accessibilityLabel("Preview and trim \(clip.lastPathComponent)")
                         TextField("Start", text: joinTime(entry.id, \.start),
-                                  prompt: Text(workflow.joinUnit == "frames" ? "1" : "0:00:00.000"))
+                                  prompt: Text(workflow.joinUnit == "frames" ? "1" : "0:00:00.000000000"))
                             .labelsHidden()
-                            .frame(width: 100)
+                            .frame(width: 150)
                             .accessibilityLabel("Start for \(clip.lastPathComponent)")
                         Text("to").foregroundStyle(.secondary)
                         TextField("End", text: joinTime(entry.id, \.end),
                                   prompt: Text(workflow.joinUnit == "frames" ? "Last frame" : "End of clip"))
                             .labelsHidden()
-                            .frame(width: 100)
+                            .frame(width: 150)
                             .accessibilityLabel("End for \(clip.lastPathComponent)")
                     }
                     .disabled(workflow.joining)
@@ -6048,7 +6054,7 @@ struct MacRemuxHelperApp: App {
             }
             Text("Blank uses the very start and very end of a clip. "
                  + (workflow.joinUnit == "frames" ? "Frames count from 1, and the end frame is included. "
-                                                  : "Enter seconds, mm:ss or hh:mm:ss, to the millisecond. ")
+                                                  : "Enter seconds, mm:ss or hh:mm:ss, to the nanosecond (up to nine decimal places). ")
                  + "Video is copied, with one exception: in MKV, an HEVC start between keyframes can be exact by "
                  + "re-compressing the frames up to the next keyframe without any loss. In MP4 and MOV most starts "
                  + "between keyframes are exact, with the pictures before them hidden. Otherwise a start moves back to "

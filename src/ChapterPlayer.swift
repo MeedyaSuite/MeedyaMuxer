@@ -28,9 +28,12 @@ struct SoundTimeline: Equatable {
         }
     }
 
-    static func label(_ milliseconds: Int) -> String {
+    /// The readout of a sound position. The steps are whole milliseconds, so the thousandths are exact; when the editor
+    /// shows nine places the line is padded with zeros so it reads like the chapter times (D-235).
+    static func label(_ milliseconds: Int, places: Int = 3) -> String {
         let value = max(milliseconds, 0)
-        return String(format: "%d:%02d:%02d.%03d", value / 3_600_000, value / 60_000 % 60, value / 1000 % 60, value % 1000)
+        let clock = String(format: "%d:%02d:%02d.%03d", value / 3_600_000, value / 60_000 % 60, value / 1000 % 60, value % 1000)
+        return places > 3 ? clock + String(repeating: "0", count: min(places, 9) - 3) : clock
     }
 }
 
@@ -203,6 +206,12 @@ final class ChapterPlayerModel: ObservableObject {
     let sound = SoundModel()
     @Published private(set) var hasVideo = true
     @Published private(set) var source: URL?
+    /// The worker's name of the output the editor is working for ("mkv", "mp3" and so on); decides how many decimal
+    /// places the position readout shows (D-235). Set by the editor when it loads the file.
+    var output = "mkv"
+
+    /// Decimal places for the position readout: the same as the chapter times in the list.
+    var places: Int { ChapterClock.places(for: output, alwaysNine: ChapterClock.alwaysNine) }
 
     func load(_ url: URL, hasVideo: Bool, durationNanoseconds: Int64?) {
         close()
@@ -238,7 +247,10 @@ final class ChapterPlayerModel: ObservableObject {
             guard let timeline = video.timeline else { return nil }
             if video.frame + 1 < timeline.count { return .frame(video.frame + 1) }
             let picture = timeline.pictures[video.frame]
-            return .milliseconds(((picture.time + picture.duration) * 1000).rounded())
+            // The exact end of the last picture, from the file's own whole-number times (D-235).
+            if let start = picture.exactNs, let length = picture.exactDurationNs { return .nanoseconds(start + length) }
+            // No whole-number times: the end to the nearest nanosecond from the decimal times.
+            return .nanoseconds(Int64(((picture.time + picture.duration) * 1_000_000_000).rounded()))
         }
         return sound.timeline == nil ? nil : .milliseconds(Double(sound.positionMs))
     }
@@ -246,12 +258,16 @@ final class ChapterPlayerModel: ObservableObject {
     /// Nanoseconds of a picture number, from the file's own picture times. Nil before the table is read.
     func nanoseconds(ofFrame frame: Int) -> Int64? {
         guard let timeline = video.timeline, timeline.pictures.indices.contains(frame) else { return nil }
-        return Int64((timeline.pictures[frame].time * 1_000_000_000).rounded())
+        // The whole-number time from the file when there is one (D-235), else the decimal time to the nearest nanosecond.
+        return timeline.pictures[frame].exactNs ?? Int64((timeline.pictures[frame].time * 1_000_000_000).rounded())
     }
 
     /// The picture shown at a time, counted from 0, and whether the time falls exactly on that picture's start.
     func frame(atNanoseconds time: Int64) -> (number: Int, exact: Bool)? {
         guard let timeline = video.timeline else { return nil }
+        // With exact picture times, "on a picture" means exactly on it, the same test as the worker's `not-on-a-frame` (D-235).
+        if let number = timeline.frame(atOrBeforeExact: time) { return (number, timeline.pictures[number].exactNs == time) }
+        // Without them (an unusual file), the old test: within half a millisecond of the picture's decimal time.
         let seconds = Double(time) / 1_000_000_000
         let number = timeline.frame(atOrBefore: seconds - timeline.origin)
         let picture = timeline.pictures[number]
@@ -530,6 +546,13 @@ private struct VideoPart: View {
     let setting: AnyView
     let using: AnyView
 
+    /// The time readout of a picture, counted from the first picture, with the editor's number of decimal places (D-235).
+    private func readout(_ timeline: ClipTimeline, _ frame: Int) -> String {
+        // The exact time when the file gave one, otherwise the decimal time turned into nanoseconds.
+        let nanoseconds = timeline.exactTime(of: frame) ?? Int64((timeline.time(of: frame) * 1e9).rounded())
+        return ClipTimeline.label(nanoseconds: nanoseconds, places: player.places)
+    }
+
     var body: some View {
         ZStack {
             Color.black
@@ -555,10 +578,10 @@ private struct VideoPart: View {
                          range: 0...Double(max(timeline.count - 1, 1)),
                          fractions: marks.map { player.fraction(ofNanoseconds: $0) },
                          label: "Position in the file",
-                         valueText: "Picture \(video.frame + 1) of \(timeline.count), \(ClipTimeline.label(timeline.time(of: video.frame)))")
+                         valueText: "Picture \(video.frame + 1) of \(timeline.count), \(readout(timeline, video.frame))")
             PlayerControls(setting: setting, using: using,
-                           position: SteadyText(shown: "Picture \(video.frame + 1) of \(timeline.count) · \(ClipTimeline.label(timeline.time(of: video.frame)))",
-                                                widest: "Picture \(timeline.count) of \(timeline.count) · \(ClipTimeline.label(timeline.length))"),
+                           position: SteadyText(shown: "Picture \(video.frame + 1) of \(timeline.count) · \(readout(timeline, video.frame))",
+                                                widest: "Picture \(timeline.count) of \(timeline.count) · \(ClipTimeline.label(nanoseconds: Int64((timeline.length * 1e9).rounded()), places: player.places))"),
                            transport: Group {
                                Button { video.step(-10) } label: { Image(systemName: "gobackward.10") }
                                    .help("Back 10 pictures (Shift-left arrow)").accessibilityLabel("Back ten pictures")
@@ -594,7 +617,7 @@ private struct SoundPart: View {
                 if sound.timeline != nil {
                     VStack(spacing: 4) {
                         Image(systemName: "waveform").font(.largeTitle).foregroundStyle(.secondary).accessibilityHidden(true)
-                        Text(SoundTimeline.label(sound.positionMs)).font(.title2.monospacedDigit())
+                        Text(SoundTimeline.label(sound.positionMs, places: player.places)).font(.title2.monospacedDigit())
                     }
                 }
                 if !sound.problem.isEmpty {
@@ -613,9 +636,9 @@ private struct SoundPart: View {
                              range: 0...Double(max(timeline.lengthMs, 1)),
                              fractions: marks.map { player.fraction(ofNanoseconds: $0) },
                              label: "Position in the file",
-                             valueText: SoundTimeline.label(sound.positionMs))
+                             valueText: SoundTimeline.label(sound.positionMs, places: player.places))
                 PlayerControls(setting: setting, using: using,
-                               position: Text("\(SoundTimeline.label(sound.positionMs)) of \(SoundTimeline.label(timeline.lengthMs))").monospacedDigit(),
+                               position: Text("\(SoundTimeline.label(sound.positionMs, places: player.places)) of \(SoundTimeline.label(timeline.lengthMs, places: player.places))").monospacedDigit(),
                                transport: Group {
                                    Button { sound.step(-1000) } label: { Image(systemName: "gobackward") }
                                        .help("Back 1 second (Option-Shift-left arrow)").accessibilityLabel("Back one second")

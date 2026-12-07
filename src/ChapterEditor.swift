@@ -803,8 +803,28 @@ final class ChapterSession: ObservableObject, Identifiable {
             // Nothing known: show nothing.
             return ""
         }
-        // A known time: format it as a clock label.
-        return ChapterClock.label(value)
+        // A known time: the time the output will save, to the places it keeps (or nine when the setting is on; D-235).
+        return ChapterClock.shown(value, output: output, alwaysNine: ChapterClock.alwaysNine)
+    }
+
+    /// The width of a time column: wide enough for nine decimal places ("0:00:41.174000000") or for three.
+    var timeColumnWidth: CGFloat {
+        ChapterClock.places(for: output, alwaysNine: ChapterClock.alwaysNine) == 9 ? 148 : 104
+    }
+
+    /// Text for a length or position that is never written to the file as a chapter time (the file's length, a position on
+    /// an ordered set's own clock): cut, not rounded, to the same number of places as the chapter times (D-235).
+    /// - Parameter nanoseconds: the length or position.
+    func lengthText(_ nanoseconds: Int64) -> String {
+        ChapterClock.label(nanoseconds, places: ChapterClock.places(for: output, alwaysNine: ChapterClock.alwaysNine))
+    }
+
+    /// The note under a time box when the output would round the time, or nil when it would not (D-235 point 5).
+    /// - Parameter time: the chapter time.
+    func roundingNote(_ time: ChapterTime?) -> String? {
+        // Needs a time that is known.
+        guard let time, let value = knownNs(time) else { return nil }
+        return ChapterClock.roundingNote(value, output: output)
     }
 
     // MARK: Loading
@@ -2112,6 +2132,8 @@ final class ChapterEditorModel: ObservableObject {
         // Needs the facts and a different file.
         guard let info = session.info, player.source != session.source else { return }
         // Give the player the file, whether it has video and how long it is.
+        // The player's readout follows the output's decimal places (D-235).
+        player.output = session.output
         player.load(session.source, hasVideo: info.hasVideo, durationNanoseconds: info.duration)
     }
 
@@ -2688,6 +2710,8 @@ private struct ChapterRowView: View {
     let row: ChapterSession.Row
     // The shared "show chapter pictures" setting (stored in UserDefaults), on by default.
     @AppStorage(ChapterPictureSettings.showKey) private var showPictures = true
+    // The "nine decimal places" setting; read here so the row is drawn again when the person changes it (D-235).
+    @AppStorage(ChapterClock.alwaysNineKey) private var alwaysNine = ChapterClock.alwaysNineDefault
     // The "Plays at" column (#392): where the row plays on an ordered set's own clock, or the set's total length on its
     // own row. Nil in a set that is not ordered; `showPlays` says whether any set needs the column at all.
     var playsAt: String?
@@ -2742,11 +2766,11 @@ private struct ChapterRowView: View {
             // A thumbnail when pictures are shown.
             if showPictures { ChapterThumbnail(session: session, chapter: path.isEdition ? nil : chapter) }
             // The start time, in a fixed-width digit font so times line up.
-            Text(chapter.map { session.timeText($0.start) } ?? "").monospacedDigit().frame(width: 104, alignment: .leading)
+            Text(chapter.map { session.timeText($0.start) } ?? "").monospacedDigit().frame(width: session.timeColumnWidth, alignment: .leading)
             // The end time, empty when the chapter has no end.
-            Text(chapter?.end.map { session.timeText($0) } ?? "").monospacedDigit().frame(width: 104, alignment: .leading)
+            Text(chapter?.end.map { session.timeText($0) } ?? "").monospacedDigit().frame(width: session.timeColumnWidth, alignment: .leading)
             // The virtual time of an ordered set (#392): the chapter's place on the set's own clock, and the set's total.
-            if showPlays { Text(playsAt ?? "").monospacedDigit().frame(width: 104, alignment: .leading) }
+            if showPlays { Text(playsAt ?? "").monospacedDigit().frame(width: session.timeColumnWidth, alignment: .leading) }
             // The flags, such as Default or Hidden.
             Text(session.flags(path)).foregroundStyle(.secondary).lineLimit(1).frame(width: 130, alignment: .leading)
             // The warning column, a fixed 22 points wide.
@@ -2784,6 +2808,8 @@ private struct ChapterTreeView: View {
     let model: ChapterEditorModel
     // The shared "show chapter pictures" setting (stored in UserDefaults), on by default.
     @AppStorage(ChapterPictureSettings.showKey) private var showPictures = true
+    // The "nine decimal places" setting; read here so the header is drawn again when the person changes it (D-235).
+    @AppStorage(ChapterClock.alwaysNineKey) private var alwaysNine = ChapterClock.alwaysNineDefault
 
     // SwiftUI's List selects a set of paths; this adapter turns the session's single selection into a set and back.
     private var selection: Binding<Set<ChapterPath>> {
@@ -2803,12 +2829,13 @@ private struct ChapterTreeView: View {
     ///   - row: the row.
     ///   - clocks: the sets' clocks from `timelines`.
     private func playsAt(_ row: ChapterSession.Row, _ clocks: [OrderedTimeline?]) -> String? {
+        // Same places as the chapter times, so the columns read alike (D-235).
         // Only rows of an ordered set have a clock.
         guard clocks.indices.contains(row.path.edition), let clock = clocks[row.path.edition] else { return nil }
         // The set's own row shows its total length, marked when a chapter that plays has no usable end.
-        if row.path.isEdition { return ChapterClock.label(clock.total) + (clock.complete ? "" : " or more") }
+        if row.path.isEdition { return session.lengthText(clock.total) + (clock.complete ? "" : " or more") }
         // A chapter shows where it starts on the clock.
-        return clock.starts[row.path.chapter].map { ChapterClock.label($0) }
+        return clock.starts[row.path.chapter].map { session.lengthText($0) }
     }
 
     // SwiftUI calls `body` to get the tree's content whenever the session changes.
@@ -2824,13 +2851,13 @@ private struct ChapterTreeView: View {
                 Text("Name").frame(maxWidth: .infinity, alignment: .leading)
                 // The picture column is drawn only while pictures are shown, 44 points wide as in the rows.
                 if showPictures { Text("Picture").frame(width: 44, alignment: .leading) }
-                // Start column: 104 points, the same width as the row's start text.
-                Text("Start").frame(width: 104, alignment: .leading)
-                // End column: 104 points, the same width as the row's end text.
-                Text("End").frame(width: 104, alignment: .leading)
+                // Start column: the same width as the row's start text (104 points, or 148 for nine decimal places).
+                Text("Start").frame(width: session.timeColumnWidth, alignment: .leading)
+                // End column: the same width as the row's end text.
+                Text("End").frame(width: session.timeColumnWidth, alignment: .leading)
                 // The "Plays at" column of an ordered set, drawn only when some set is ordered (#392).
                 if showPlays {
-                    Text("Plays at").frame(width: 104, alignment: .leading)
+                    Text("Plays at").frame(width: session.timeColumnWidth, alignment: .leading)
                         .help("Where the chapter starts on an ordered set's own clock, which counts only the parts that play. The set's own row shows its total length.")
                 }
                 // Flags column: 130 points, the same width as the row's flags text.
@@ -2927,6 +2954,8 @@ private struct ChapterTimeField: View {
     var readOnly = false
     // True when an empty value is allowed (for the end time).
     var allowsNone = false
+    // The grey example shown in an empty box; it has as many decimal places as the times in the list (D-235).
+    var example = "0:00:00.000"
     // Called with the typed text; returns false when it is not a valid time.
     let commit: (String) -> Bool
     // An optional "Set from Player" action.
@@ -2943,7 +2972,13 @@ private struct ChapterTimeField: View {
 
     // The one way a typed value is applied, for Return and for losing the keyboard alike, so the two never differ:
     // commit the text; a refused value shows the message and keeps what was typed.
-    private func submit() { bad = !commit(draft) }
+    // Text identical to the shown value is not a change. This matters since the shown value of a time can be rounded for
+    // the output (D-235): pressing Return on an untouched box must not turn the exact stored time into the rounded one.
+    private func submit() {
+        // Nothing was changed, so nothing is applied and any old error goes.
+        if draft == text { bad = false; return }
+        bad = !commit(draft)
+    }
 
     // SwiftUI calls `body` to get the field's content.
     var body: some View {
@@ -2952,7 +2987,7 @@ private struct ChapterTimeField: View {
             // Field and button side by side.
             HStack {
                 // The field; the grey hint text shows the expected format.
-                TextField(title, text: $draft, prompt: Text(allowsNone ? "None" : "0:00:00.000"))
+                TextField(title, text: $draft, prompt: Text(allowsNone ? "None" : example))
                     // A bordered box so it looks like an editable field.
                     .textFieldStyle(.roundedBorder)
                     // Digits of equal width so times line up.
@@ -2977,8 +3012,8 @@ private struct ChapterTimeField: View {
             }
             // A bad entry: say how to type a time.
             if bad {
-                // Explain the expected form of a time: hours, minutes, seconds and milliseconds.
-                Label("That is not a time. Use hours:minutes:seconds.milliseconds.", systemImage: "exclamationmark.triangle.fill")
+                // Explain the expected form of a time: hours, minutes, seconds and up to nine decimal places (D-235).
+                Label("That is not a time. Use hours:minutes:seconds, with up to nine decimal places, such as 0:41.174 or 0:00:41.174000000.", systemImage: "exclamationmark.triangle.fill")
                     // Small red text, with a warning icon, so the error is not missed.
                     .font(.caption).foregroundStyle(.red)
             // Without an error, show the optional hint instead (for example that a time is not on a picture).
@@ -3409,6 +3444,8 @@ private struct ChapterDetailView: View {
     @ObservedObject var video: TrimModel
     // Show times or picture numbers (kept in the settings).
     @AppStorage("chapterTimeUnit") private var unit = "time"
+    // The "nine decimal places" setting; read here so the fields are drawn again when the person changes it (D-235).
+    @AppStorage(ChapterClock.alwaysNineKey) private var alwaysNine = ChapterClock.alwaysNineDefault
 
     // The player model of the window.
     private var player: ChapterPlayerModel { model.player }
@@ -3454,17 +3491,20 @@ private struct ChapterDetailView: View {
             // An end before the last picture is the start of the next picture.
             if number < count { return .some(.frame(number)) }
             // For the last picture the end is the end of the file.
-            return .some(player.endTime().flatMap { time -> ChapterTime? in
-                // Work out the end of the last picture from its time and duration.
-                if case .frame = time { return .milliseconds(((video.timeline!.pictures[count - 1].time + video.timeline!.pictures[count - 1].duration) * 1000).rounded()) }
-                // Not a picture time: use the player's end time as it is.
-                return time
-            })
+            // The exact end of the last picture, from `endTime` (whole nanoseconds, D-235).
+            return .some(player.endTime())
         }
         // A clock time, parsed by `ChapterClock`.
         guard let value = ChapterClock.parse(trimmed) else { return nil }
         // A clock time in exact nanoseconds.
         return .some(.nanoseconds(value))
+    }
+
+    /// Puts two notes together, in order, leaving out one that is nil; nil when both are.
+    private func joined(_ first: String?, _ second: String?) -> String? {
+        // Only the notes that exist, separated by a space.
+        let parts = [first, second].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// A note under the time field when the time is not on a picture.
@@ -3572,7 +3612,9 @@ private struct ChapterDetailView: View {
             // The start field.
             ChapterTimeField(title: usesFrames ? "Start (picture number)" : "Start", text: shown(chapter.start, end: false),
                              // The hint (not on a picture) and the read-only state.
-                             hint: hint(chapter, chapter.start), readOnly: !editable,
+                             hint: joined(hint(chapter, chapter.start), usesFrames ? nil : session.roundingNote(chapter.start)), readOnly: !editable,
+                             // The empty-box example has the same decimal places as the times shown.
+                             example: session.lengthText(0),
                              // Called when the person commits the text.
                              commit: { text in
                                  // Stop if the text is not a time.
@@ -3588,8 +3630,10 @@ private struct ChapterDetailView: View {
                 .id("start-\(usesFrames)-\(String(describing: path))")
             // The end field; an empty end is allowed and means "until the next chapter".
             ChapterTimeField(title: usesFrames ? "End (last picture)" : "End", text: shown(chapter.end, end: true),
-                             // No hint; an empty end is allowed.
-                             hint: nil, readOnly: !editable, allowsNone: true,
+                             // The note that the output rounds the end; an empty end is allowed.
+                             hint: usesFrames ? nil : session.roundingNote(chapter.end), readOnly: !editable, allowsNone: true,
+                             // The empty-box example has the same decimal places as the times shown.
+                             example: session.lengthText(0),
                              // Called when the person commits the text.
                              commit: { text in
                                  // Reject text that is not a time (an empty end is a valid answer, `.some(nil)`).
@@ -3912,7 +3956,7 @@ private struct ChapterBulkSheet: View {
                 job.factor = factor.replacingOccurrences(of: ",", with: ".")
             } else {
                 guard let wanted = ChapterClock.parse(newLength), wanted > 0, let length = session.info?.duration, length > 0 else {
-                    problem = "Enter the new length as hours:minutes:seconds.milliseconds."
+                    problem = "Enter the new length as hours:minutes:seconds, with up to nine decimal places, such as 1:30:00.000."
                     return
                 }
                 job.factor = "\(wanted)/\(length)"
@@ -3974,7 +4018,7 @@ private struct ChapterBulkSheet: View {
                     if stretchBy == "factor" {
                         TextField("Multiply every time by", text: $factor)
                     } else {
-                        TextField("New length of the file (h:mm:ss.mmm)", text: $newLength)
+                        TextField("New length of the file (h:mm:ss, up to nine decimal places)", text: $newLength)
                     }
                 case .language:
                     HStack { Text("Language of every name"); LanguageTagField(language: $language) }
@@ -4231,7 +4275,7 @@ struct ChapterEditorBody: View {
                 Spacer()
                 if let info = session.info {
                     Text("\(info.format.uppercased()) · \(session.document.chapterCount) chapters"
-                         + (info.duration.map { " · " + ChapterClock.label($0) } ?? ""))
+                         + (info.duration.map { " · " + session.lengthText($0) } ?? ""))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

@@ -234,7 +234,7 @@ enum ChapterTime: Equatable, Codable {
     }
 }
 
-/// Showing and reading times the way the worker does: hours:minutes:seconds.milliseconds.
+/// Showing and reading times the way the worker does: hours:minutes:seconds with up to nine decimal places (D-235).
 ///
 /// The text forms must match `chapters.format_time` and `chapters.parse_time` in src/chapters.py, so the app and the
 /// worker agree about what a typed time means.
@@ -246,13 +246,134 @@ enum ChapterClock {
     ///
     /// - Parameter nanoseconds: the time; a negative value is shown as zero.
     /// - Returns: the text, for example "1:02:03.456" (hours are not padded and may exceed 24).
-    static func label(_ nanoseconds: Int64) -> String {
+    static func label(_ nanoseconds: Int64) -> String { label(nanoseconds, places: 3) }
+
+    /// "h:mm:ss" with a number of decimal places, cut and not rounded, as `chapters.format_time(ns, places)` does (D-235).
+    ///
+    /// - Parameters:
+    ///   - nanoseconds: the time; a negative value is shown as zero.
+    ///   - places: decimal places from 0 to 9; a value outside that range is clamped.
+    /// - Returns: the text, for example "1:02:03.456789012" for nine places (hours are not padded and may exceed 24).
+    static func label(_ nanoseconds: Int64, places: Int) -> String {
         // A chapter cannot start before the file does, so clamp negatives to zero.
         let value = max(nanoseconds, 0)
         // Split into whole seconds and the leftover nanoseconds (integer division and remainder).
         let seconds = Int(value / second), rest = Int(value % second)
-        // %d prints hours unpadded, %02d pads minutes and seconds to two digits, %03d pads milliseconds to three; dividing the leftover nanoseconds by 1,000,000 cuts to whole milliseconds.
-        return String(format: "%d:%02d:%02d.%03d", seconds / 3600, seconds / 60 % 60, seconds % 60, rest / 1_000_000)
+        // Hours are not padded; minutes and seconds take two digits.
+        let clock = String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        // The places wanted, kept between none and nine (a nanosecond is the finest unit).
+        let kept = min(max(places, 0), 9)
+        // No decimal places: just the clock.
+        if kept == 0 { return clock }
+        // The nanoseconds as nine digits with leading zeros, cut to the places wanted (cut, never rounded).
+        return clock + "." + String(String(format: "%09d", rest).prefix(kept))
+    }
+
+    // The setting (Settings, Chapters) that shows every chapter time to nine decimal places whatever the output keeps (D-235).
+    static let alwaysNineKey = "ChapterTimesAlwaysNinePlaces"
+    // Off until the person turns it on: the editor then shows the time as the output will hold it.
+    static let alwaysNineDefault = false
+
+    /// The setting's current value, read from the app's preferences.
+    static var alwaysNine: Bool {
+        // `object(forKey:)` is nil until the person has chosen, so the default applies then.
+        (UserDefaults.standard.object(forKey: alwaysNineKey) as? Bool) ?? alwaysNineDefault
+    }
+
+    /// How many of the output's own time units make one second; mirrors `chapters.PER_SECOND` (D-235).
+    ///
+    /// - Parameter output: the worker's format name ("mkv", "webm", "mp4", "m4a", "mov", "mp3", "flac", "ogg").
+    /// - Returns: a billion for Matroska (every nanosecond kept), 90,000 for the MP4 family, 1,000 for MP3, FLAC and Ogg;
+    ///   nil for a name that is not a chapter output, so nothing is rounded for it.
+    static func perSecond(_ output: String) -> Int64? {
+        // Pick by format name.
+        switch output.lowercased() {
+        // Matroska stores whole nanoseconds.
+        case "mkv", "webm", "mka": return second
+        // The app's MP4 chapter track runs at 90,000 ticks a second (chapter_mp4.TICKS).
+        case "mp4", "m4a", "m4b", "m4v", "mov": return 90_000
+        // These keep thousandths of a second.
+        case "mp3", "flac", "ogg", "ogm": return 1000
+        // Anything else is unknown.
+        default: return nil
+        }
+    }
+
+    /// The whole units of 1/perSecond second nearest to a time; a time exactly halfway goes to the later unit, as
+    /// `chapters.units` does (D-235). Integer arithmetic only, split so that a long time cannot overflow.
+    ///
+    /// - Parameters:
+    ///   - nanoseconds: the time (not negative).
+    ///   - perSecond: units in one second.
+    static func units(_ nanoseconds: Int64, perSecond: Int64) -> Int64 {
+        // Whole seconds are exact in any unit, so only the leftover part needs rounding.
+        let whole = nanoseconds / second, rest = nanoseconds % second
+        // floor((2 * rest * perSecond + second) / (2 * second)) is "nearest, halves later" without floats.
+        return whole * perSecond + (2 * rest * perSecond + second) / (2 * second)
+    }
+
+    /// The time, in whole nanoseconds, that a file of this output holds for a chapter at `nanoseconds`; mirrors
+    /// `chapters.saved_time` (D-235). The list being edited is never changed by this (D-119 point 4).
+    ///
+    /// - Parameters:
+    ///   - nanoseconds: the exact stored time.
+    ///   - output: the worker's format name; an unknown name leaves the time as it is.
+    static func saved(_ nanoseconds: Int64, output: String) -> Int64 {
+        // A negative time or an unknown output is left alone; Matroska keeps every nanosecond.
+        guard nanoseconds > 0, let per = perSecond(output), per != second else { return nanoseconds }
+        // Round to whole units, then turn the units back into nanoseconds with the same halves-later rule.
+        let count = units(nanoseconds, perSecond: per)
+        // Whole seconds first, so 2 * leftover * second cannot overflow.
+        let whole = count / per, rest = count % per
+        return whole * second + (2 * rest * second + per) / (2 * per)
+    }
+
+    /// How many decimal places to show for this output; mirrors `chapters.places_for` (D-235).
+    ///
+    /// - Parameters:
+    ///   - output: the worker's format name.
+    ///   - alwaysNine: true when the setting asks for nine places everywhere.
+    /// - Returns: 9 for Matroska and the MP4 family or when the setting is on; 3 for MP3, FLAC and Ogg.
+    static func places(for output: String, alwaysNine: Bool) -> Int {
+        // The setting wins; an unknown output is shown in full so nothing is hidden.
+        if alwaysNine { return 9 }
+        // Three for the formats that keep thousandths, nine for the rest.
+        return (perSecond(output) ?? second) > 1000 ? 9 : 3
+    }
+
+    /// A chapter time the way the editor shows it: the time the output will save, to the places that output keeps, or the
+    /// exact stored time to nine places when the setting is on (D-235).
+    ///
+    /// - Parameters:
+    ///   - nanoseconds: the exact stored time.
+    ///   - output: the worker's format name.
+    ///   - alwaysNine: true for the setting "Always show chapter times to nine decimal places".
+    static func shown(_ nanoseconds: Int64, output: String, alwaysNine: Bool) -> String {
+        // The setting shows the stored time exactly.
+        if alwaysNine { return label(nanoseconds, places: 9) }
+        // Otherwise show what will be saved, so what is shown is what the file holds (D-113).
+        return label(saved(nanoseconds, output: output), places: places(for: output, alwaysNine: false))
+    }
+
+    /// The note under a time box when the output would round the time, or nil when it would not (D-235 point 5).
+    ///
+    /// - Parameters:
+    ///   - nanoseconds: the exact stored time.
+    ///   - output: the worker's format name.
+    /// - Returns: a sentence such as "MP3 files keep thousandths of a second, so this is saved as 0:00:41.175 (exactly 0:00:41.174500000)."
+    static func roundingNote(_ nanoseconds: Int64, output: String) -> String? {
+        // Rounding changes nothing for an exact unit, an unknown output or a negative time.
+        let kept = saved(nanoseconds, output: output)
+        guard kept != nanoseconds, let per = perSecond(output) else { return nil }
+        // The format's name as the worker prints it in messages.
+        let names = ["mp3": "MP3", "flac": "FLAC", "ogg": "Ogg", "ogm": "OGM", "mp4": "MP4", "m4a": "M4A", "m4b": "M4B",
+                     "m4v": "M4V", "mov": "MOV"]
+        let name = names[output.lowercased()] ?? output.uppercased()
+        // The unit in words.
+        let unit = per == 1000 ? "thousandths of a second" : "1/90,000 of a second"
+        // The time as saved, to the places the output shows, and the stored time in full.
+        let savedText = label(kept, places: places(for: output, alwaysNine: false))
+        return "\(name) files keep \(unit), so this is saved as \(savedText) (exactly \(label(nanoseconds, places: 9)))."
     }
 
     /// Nanoseconds from "h:mm:ss", "h:mm:ss.mmm" or "mm:ss.mmm" (a comma may stand for the point), as

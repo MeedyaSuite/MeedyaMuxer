@@ -261,7 +261,7 @@ Some cuts made with stream copy, such as FFmpeg's, leave a few pictures at the s
 
 ### Parts of clips
 
-Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, to the millisecond. Frames count from 1 and the end frame is included.
+Choose **Time** or **Frame**. A blank box means the very start or the very end. Times can be seconds, minutes and seconds, or hours, minutes and seconds, up to the nanosecond (nine decimal places, such as 0:00:41.708041666). **Set Start** and **Set End** in the player write the picture's exact time to nine places, taken from the file's own picture times. Frames count from 1 and the end frame is included.
 
 - A **start** on a keyframe is copied as it is. A start between keyframes is exact for some video: see **Starting a section on any frame** below. Otherwise the start moves back to the nearest keyframe, and the app says how many frames early the section then starts.
 - An **end** is exact where the video allows. Where the video stores pictures out of order, it moves a few frames later.
@@ -662,7 +662,19 @@ Copy to Another File works between files open in the editor: use **Open Another 
 
 ### Picking times with the player
 
-Click a chapter and the player goes to its start. For a file with pictures the player steps one picture at a time and sends the picture number to the worker, which works out the exact time from the file's own picture times. For a sound file it steps by one millisecond and sends milliseconds. The editor shows the time the worker will write. The buttons are **Set Start Here**, **Set End Here**, **Add Chapter Here** and **Go to Start**, also on the Chapters menu. A file that cannot be previewed says so, and you can still type the times. A time that is not on a picture is marked, and **Snap to Picture** in the checks moves it; nothing is moved silently.
+Click a chapter and the player goes to its start. For a file with pictures the player steps one picture at a time and sends the picture number to the worker, which works out the exact time from the file's own picture times. The player reads those times as whole numbers from the file (not from rounded text), so a time counts as "on a picture" only when it is exactly on it, the same test the worker makes when it checks your chapters, and the end of the last picture is exact. For a sound file it steps by one millisecond and sends milliseconds. The editor shows the time the worker will write, to the number of decimal places the file you are making keeps (see **Chapter time precision**). The buttons are **Set Start Here**, **Set End Here**, **Add Chapter Here** and **Go to Start**, also on the Chapters menu. A file that cannot be previewed says so, and you can still type the times. A time that is not on a picture is marked, and **Snap to Picture** in the checks moves it; nothing is moved silently.
+
+### Chapter time precision
+
+The chapter list you edit always keeps the exact time you typed or the file gave, to the nanosecond. Only the saved file is rounded, and the editor shows each time the way the file you are making will hold it, so what you see is what is saved.
+
+- **MKV, WebM and MKA** keep every nanosecond, and show nine decimal places.
+- **MP4, M4A, M4B, M4V and MOV** keep 1/90,000 of a second (a whole thousandth of a second is exact), and show nine decimal places after rounding to that.
+- **MP3, FLAC and Ogg** keep thousandths of a second, and show three decimal places after rounding.
+
+Rounding goes to the nearest unit, and a time exactly halfway goes to the later one. You can type fewer digits: `41.5` means 41.500000000 seconds and `41.1745` means 41.174500000 seconds; a comma works as well as a point. Typing more digits than the file keeps is allowed: the exact time is stored, the box then shows what will be saved, and a note under the box says so, for example "MP3 files keep thousandths of a second, so this is saved as 0:00:41.175 (exactly 0:00:41.174500000)." The checks pane carries one line for the whole list ("3 chapter times are rounded to ...") and never asks you to agree. If two chapters would start at the same moment once rounded, that is an error that blocks saving; move one of them by at least one unit.
+
+In **Settings, Chapters**, **Always show chapter times to nine decimal places** (off by default) shows the exact stored time for every format instead. It changes the list, the Start and End boxes, the file length and the player's readout, and nothing that is saved. A typed time is applied when you leave the box (see the setting above it), and pressing Return in a box you did not change leaves the exact stored time alone.
 
 ### Names in several languages
 
