@@ -7,6 +7,7 @@ the script's source to check the Apple steps, their order and their flags. The D
 scratch folder."""
 import hashlib
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -129,7 +130,7 @@ class StandInDmgTests(unittest.TestCase):
                              ['Applications', 'MeedyaMuxer.app'])
             read = subprocess.run(['/usr/bin/python3', '-I', '-B', '-c', READ_WINDOW, str(mount / '.DS_Store'),
                                    str(ROOT / 'third_party' / 'dmgbuild')], capture_output=True, text=True)
-            self.assertEqual(read.stdout.split(), ['170', '200', '490', '200', '2'], read.stderr)
+            self.assertEqual(read.stdout.split(), ['170', '150', '490', '150', '2'], read.stderr)
             details = subprocess.run(['/usr/sbin/diskutil', 'info', str(mount)], capture_output=True, text=True).stdout
             self.assertRegex(details, r'Volume Name:\s+MeedyaMuxer 9\.9\.9')
             self.assertRegex(details, r'Volume Read-Only:\s+Yes')
@@ -180,6 +181,23 @@ class DmgSourceTests(unittest.TestCase):
         self.assertIn("symlinks = {'Applications': '/Applications'}", settings)
         self.assertIn("format = 'UDZO'", settings)
         self.assertIn('MeedyaMuxer-$version-build$build-macOS-$arch.dmg', SOURCE)
+
+    def test_the_instruction_text_fits_inside_the_visible_window(self):
+        """D-170: the window frame includes the title bar, so the old text (306 to 380 down a 400 frame) was cut off."""
+        settings = (ROOT / 'tools' / 'dmg_settings.py').read_text(encoding='utf-8')
+        art = (ROOT / 'tools' / 'dmg_background.swift').read_text(encoding='utf-8')
+        frame_height = int(re.search(r'window_rect = \(\(\d+, \d+\), \(660, (\d+)\)\)', settings).group(1))
+        icon_row = int(re.search(r"'Applications': \(\d+, (\d+)\)", settings).group(1))
+        text_top = int(re.search(r'let textTop: CGFloat = (\d+)', art).group(1))
+        text_height = int(re.search(r'let textHeight: CGFloat = (\d+)', art).group(1))
+        self.assertEqual(int(re.search(r'let iconRow: CGFloat = (\d+)', art).group(1)), icon_row)
+        title_bar = 28
+        # The text must end inside the visible area even if the chrome were twice the title bar (old geometry: 380 > 344).
+        self.assertLessEqual(text_top + text_height, frame_height - 2 * title_bar)
+        self.assertGreater(text_top, icon_row + 64 + 20)  # below the icons and their names
+        self.assertIn('show_status_bar = False', settings)
+        self.assertIn('show_pathbar = False', settings)
+        self.assertIn('show_toolbar = False', settings)
 
     def test_no_password_is_read_or_asked_for_and_no_admin_rights_are_used(self):
         for word in ('find-generic-password', 'APPLE_PASSWORD', '--password', 'read -s', 'sudo', 'osascript'):

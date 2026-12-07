@@ -125,8 +125,8 @@ background was built.** The background art itself was rendered headless with App
 
 ## 2. Design (a): the instruction in the DMG window
 
-**What the person sees** when they open the DMG: a 660 x 400 point window, no toolbar, sidebar or status bar; the
-MeedyaMuxer icon on the left (x 170, y 200), the Applications link on the right (x 490, y 200), icons 128 points, a grey
+**What the person sees** when they open the DMG: a 660 x 428 point window frame (picture 660 x 400; frame includes the title bar, D-170), no toolbar, sidebar or status bar; the
+MeedyaMuxer icon on the left (x 170, y 150), the Applications link on the right (x 490, y 150), icons 128 points, a grey
 arrow between them, and two centred lines below: "Drag MeedyaMuxer onto Applications, then open it." / "It offers to
 move into the MeedyaSuite folder in Applications. You can also open it here: it offers to install itself." The picture
 has a normal and a Retina (2x) version, combined by `tiffutil -cathidpicheck` into `.background.tiff`. The text is
