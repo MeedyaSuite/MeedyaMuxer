@@ -7798,531 +7798,910 @@ struct MacRemuxHelperApp: App {
                         }
                         // One-line summary of the options this file will use.
                         Text(workflow.queueSummary(for: source))
+                            // Small caption-size text so the summary stays secondary to the file name.
                             .font(.caption)
+                            // Grey (secondary) colour marks it as supporting detail.
                             .foregroundStyle(.secondary)
+                            // One line only, so the row height stays constant across the list.
                             .lineLimit(1)
+                            // If too long, cut the end off with an ellipsis (the head of the summary matters most).
                             .truncationMode(.tail)
+                            // Hover tooltip shows the whole summary that the one-line view had to cut.
                             .help(workflow.queueSummary(for: source))
+                        // Look up this file's planned output name in the dictionary built above; if-let skips the row when the file is not runnable yet (e.g. inspection pending or failed).
                         if let output = names[source] {
+                            // Draws the planned output name (and any clash or rename warning) using the helper below.
                             outputName(of: source, output)
                         }
+                        // Returns a short note about the audio-protection (AURO / protected tracks) decision for this file, or nil when there is nothing to say; if-let shows the line only when non-nil.
                         if let note = workflow.remuxAuroNote(source, protects: protectUnchecked) {
+                            // Show the note text.
                             Text(note)
+                                // Caption size.
                                 .font(.caption)
+                                // Grey, secondary.
                                 .foregroundStyle(.secondary)
+                                // Single line.
                                 .lineLimit(1)
+                                // The tooltip adds the explanation: protected tracks are copied bit-for-bit and never re-encoded (adjacent string literals are joined with + across lines).
                                 .help(note + ". A protected track is copied untouched, and no "
                                       + "lossy copy is made from it. See Settings, under Audio, "
                                       + "for tracks that cannot be checked.")
                         }
+                        // trimLine returns a description of the trim section (for example start and end) when this file has one set, else nil.
                         if let line = workflow.trimLine(source) {
+                            // Row holding the trim description and a link-style Clear Trim button.
                             HStack(spacing: 6) {
+                                // The trim description, small and grey, one line.
                                 Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    // Reassures the user that trimming never alters the original: output is always a new file, so Replace Original and Move to Trash are ignored for trimmed files.
                                     .help("The part you cut away is never lost: the original is kept, and Replace Original and Move to Trash do not apply.")
+                                // Clear Trim removes this file's entry from remuxRanges, so the whole file is remuxed again.
                                 Button("Clear Trim") { workflow.remuxRanges[source] = nil }
+                                    // Link style (looks like text) with caption font, so it sits next to the description unobtrusively.
                                     .buttonStyle(.link).font(.caption)
+                                    // Spoken label for VoiceOver that names the file, because several rows each have a button called Clear Trim.
                                     .accessibilityLabel("Clear the trim of \(source.lastPathComponent)")
                             }
                         }
+                        // If the user edited this file's chapters, remember the edit (a chapter list) so the count can be shown.
                         if let edited = workflow.editedChapters[source] {
+                            // Tells the user that the edited chapter list, not the file's own, will be written to the output.
                             Text("Edited chapters (\(edited.chapterCount)) will be written")
+                                // Caption size.
                                 .font(.caption)
+                                // Grey, secondary.
                                 .foregroundStyle(.secondary)
+                                // Single line.
                                 .lineLimit(1)
                         }
+                        // hdrApplicability returns a note when an HDR option in the batch settings does or does not apply to this file (e.g. no HDR video), else nil.
                         if let note = workflow.hdrApplicability(for: source) {
+                            // Show that note.
                             Text(note)
+                                // Caption size.
                                 .font(.caption)
+                                // Grey, secondary.
                                 .foregroundStyle(.secondary)
+                                // Single line.
                                 .lineLimit(1)
+                                // Hover shows the full note.
                                 .help(note)
                         }
+                        // lossWarning returns a short warning when the chosen output format cannot keep some details of the input (such as a track or tag type), else nil.
                         if let warning = workflow.lossWarning(for: source) {
+                            // Icon, text and review button in one row.
                             HStack(spacing: 4) {
+                                // Warning symbol chosen per file (for example caution versus information).
                                 Image(systemName: workflow.lossSymbol(for: source))
+                                    // Hidden from VoiceOver, because the text beside it already says the same thing.
                                     .accessibilityHidden(true)
+                                // The warning text on one line with a tooltip showing it in full.
                                 Text(warning).lineLimit(1).help(warning)
+                                // Opens the list of details the output would not keep, so the user can look before running.
                                 Button("Review…") { workflow.reviewLosses(for: source) }
+                                    // Link style button.
                                     .buttonStyle(.link)
+                                    // Spoken label naming the file, since this button repeats on every row.
                                     .accessibilityLabel("Review the details \(source.lastPathComponent) would not keep")
                             }
+                            // Caption size for the whole warning row.
                             .font(.caption)
+                            // Grey, secondary.
                             .foregroundStyle(.secondary)
                         }
                     }
+                    // Flexible gap pushing the buttons to the right edge.
                     Spacer()
+                    // Opens the trim sheet; RemuxTrimTarget wraps the file as a JoinClip, the same type Joining uses, so one trim player serves both.
                     Button("Trim…") { workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source)) }
+                        // Disabled until inspected, while running or inspecting, or when the target format copies the file whole (copiesWhole), because a section cannot be cut from a whole-file copy.
                         .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting
                                   || workflow.inspections[source]?.copiesWhole(workflow.options.format) == true)
+                        // Tooltip: the trim always produces a separate file and the sound is copied unchanged (no re-encode).
                         .help("Keep only a section of this file. The new file is always a separate one, and the sound is copied exactly.")
+                        // VoiceOver label naming the file.
                         .accessibilityLabel("Trim \(source.lastPathComponent) to a section")
+                    // Opens the chapter editor for the chapters that will go into the new file (forRemux: true).
                     Button("Chapters…") { workflow.showChapters(of: source, forRemux: true) }
+                        // Needs a finished inspection (chapters come from it) and an idle app.
                         .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting)
+                        // VoiceOver label naming the file.
                         .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
+                    // Opens the per-file options sheet.
                     Button("Edit Options…") {
+                        // Start the draft from this file's own overrides if it has any, else from a copy of the batch options (?? supplies the fallback).
                         workflow.draft = workflow.overrides[source] ?? workflow.options
+                        // Showing the sheet is driven by setting editor to a selection for this file.
                         workflow.editor = QueueEditorSelection(source: source)
                     }
+                    // Needs a finished inspection so the sheet knows the file's tracks.
                     .disabled(workflow.inspections[source] == nil)
+                    // VoiceOver label naming the file.
                     .accessibilityLabel("Edit options for \(source.lastPathComponent)")
+                    // Adds this file alone to the job queue, using its current options and destination.
                     Button("Queue File") {
+                        // The Workflow does the queueing.
                         workflow.addFileToQueue(source)
                     }
+                    // Only files that are ready to run (inspected, no blocking problem) can be queued.
                     .disabled(!workflow.runnable.contains(source))
+                    // VoiceOver label naming the file.
                     .accessibilityLabel("Queue \(source.lastPathComponent)")
+                    // Tooltip.
                     .help("Queue this file only")
+                    // Button using the label: closure form so the label can be an icon rather than text.
                     Button {
+                        // Removes the file from the input list (it is not deleted from disk).
                         workflow.removeSource(source)
                     } label: {
+                        // X icon.
                         Image(systemName: "xmark")
                     }
+                    // VoiceOver label, because an icon alone has no spoken name.
                     .accessibilityLabel("Remove \(source.lastPathComponent) from Remuxing")
+                    // Tooltip.
                     .help("Remove this file from the list")
                 }
+                // For each group of ALAC-capable audio tracks in this file (alacGroups), offer a choice of which source track feeds the ALAC output; ForEach needs the group to be Identifiable.
                 ForEach(workflow.alacGroups(for: source)) { group in
+                    // Take the group's first choice as the default; if-let skips groups with no choices.
                     if let preferred = group.choices.first {
+                        // Pop-up menu titled with the group label; its selection is a hand-made Binding so reading and writing go to the per-file override dictionary.
                         Picker("ALAC source · \(group.label)", selection: Binding(
                             get: {
+                                // Getter: the track id the user picked for this group on this file, or nil.
                                 let selected = workflow.alacOverrides[source]?[group.id]
+                                // Returns the picked id if it is one of the group's choices, else falls back to the preferred (first) choice, so a stale id never leaves the menu blank.
                                 return group.choices.first { $0.id == selected }?.id ?? preferred.id
                             },
+                            // Setter: stores the pick in alacOverrides[file][group]; 'default: [:]' creates the inner dictionary on first use.
                             set: { workflow.alacOverrides[source, default: [:]][group.id] = $0 }
                         )) {
+                            // One menu entry per candidate track.
                             ForEach(group.choices) { track in
+                                // Entry text is the track label; tag(track.id) is the value stored in the selection.
                                 Text(track.label).tag(track.id)
                             }
                         }
+                        // Shown as a drop-down menu.
                         .pickerStyle(.menu)
+                        // Compact size so it fits under the row.
                         .controlSize(.small)
                     }
                 }
             }
+            // Inner space around the whole row.
             .padding(6)
+            // Faint rounded panel background (.quaternary is a system hierarchy colour) separating one file's block from the next.
             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+            // Makes the entire rectangle respond to right-click, not just its drawn content.
             .contentShape(Rectangle())
+            // Right-click shows the per-file menu built by fileMenu.
             .contextMenu { fileMenu(source) }
+            // Reports the first row's measured height up to ThreePartColumn (custom modifier), only for the first source, so the list never shrinks below one whole row.
             .measured(\.firstRow, if: source == workflow.sources.first)
         }
     }
 
     /// The shared options, and the jobs that stopped or are waiting, in the middle part that takes the remaining room.
+    // Middle part of the Remuxing column; the result builder (@ViewBuilder) lets it list several sibling views. Reads Workflow only.
     @ViewBuilder private var batchContent: some View {
+        // Show the Batch Defaults box only when there are input files.
         if !workflow.sources.isEmpty {
+            // GroupBox draws a titled panel (title comes from the label: closure at the end).
             GroupBox {
+                // How many files have no personal override and so follow the batch defaults.
                 let count = workflow.sources.count - workflow.overrides.count
+                // Vertical stack inside the box.
                 VStack(alignment: .leading, spacing: 8) {
+                    // Plain count sentence for the user.
                     Text("\(count) of \(workflow.sources.count) input files use these defaults.")
+                        // Caption size.
                         .font(.caption)
+                        // Grey, secondary.
                         .foregroundStyle(.secondary)
+                    // When either Dolby Vision conversion option is on (from HDR10+ or from HDR10)...
                     if workflow.options.hdr.dolbyVisionFromHDR10Plus || workflow.options.hdr.dolbyVisionFromHDR10 {
+                        // ...explain that only suitable video tracks are converted.
                         Text("Dolby Vision is only added to eligible video tracks.")
+                            // Caption size.
                             .font(.caption)
+                            // Grey, secondary.
                             .foregroundStyle(.secondary)
                     }
+                    // The shared option controls, bound two-way ($) to the batch options; the next lines pass what they need to explain what is possible.
                     QueueOptionControls(options: $workflow.options, mediaTypes: workflow.mediaTypes,
+                                        // judge: decides which options are allowed for the whole batch; formats: output formats the batch can offer.
                                         judge: workflow.batchJudge(), formats: workflow.batchFormats,
+                                        // Collect the HDR video tracks of every file that uses the batch defaults (files with overrides are skipped)...
                                         hdrVideos: workflow.sources.filter { workflow.overrides[$0] == nil }
+                                            // ...flatMap joins the per-file arrays into one list; '?? []' treats a file with no inspection as having none.
                                             .flatMap { workflow.inspections[$0]?.videoHdr ?? [] })
                 }
+                // Stretch to the full width, left aligned.
                 .frame(maxWidth: .infinity, alignment: .leading)
             } label: {
+                // Box title in headline font.
                 Text("Batch Defaults").font(.headline)
             }
+            // Side margins.
             .padding(.horizontal, 16)
+            // Small vertical margin.
             .padding(.vertical, 6)
         }
+        // Jobs that stopped for review get their own section.
         if !workflow.stoppedReviews.isEmpty {
+            // Thin separator line.
             Divider()
+            // The list of stopped jobs (defined below).
             stoppedJobs
         }
+        // Lookups that are being held (waiting on the user) get a section too.
         if !workflow.heldLookups.isEmpty {
+            // Separator.
             Divider()
+            // The held lookups list.
             heldLookups
         }
+        // Show the queue of waiting jobs when there are any.
         if !workflow.pendingJobs.isEmpty {
+            // Separator.
             Divider()
             // The middle part already scrolls, so the list takes the height of all its rows (#387, D-231) and the person
             // can drag the dividers to give it more room, instead of a fixed two-row window.
+            // Expanded: list shows every row at full height instead of a short scrolling window.
             pendingQueue(expanded: true)
         }
     }
 
+    // The whole left column: header, rows, batch box, controls and log, laid out by ThreePartColumn (a custom three-section split with draggable dividers).
     private var queueColumn: some View {
+        // header and rows are closures that build the sections; rows is disabled while inspecting so nothing is edited mid-scan.
         ThreePartColumn(header: { inputHeader }, rows: { inputRows.disabled(workflow.inspecting) },
+                        // batch part is likewise disabled while inspecting.
                         batch: { batchContent.disabled(workflow.inspecting) },
+                        // The destination chooser and action buttons.
                         controls: { destinationAndActions },
+                        // The log pane follows the newest output when followLog is on (two-way binding).
                         log: { RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog) })
+        // Presents the trim sheet when trimmingRemux holds a target; the closure receives that target.
         .sheet(item: $workflow.trimmingRemux) { target in
             // The same player and start methods as Joining, with one clip; the output's own format decides
             // which exact starts are possible (D-154).
+            // The file being trimmed.
             let source = target.clip.url
+            // The trim player, the same view Joining uses.
             TrimPlayerView(
+                // One clip, which is selected; unit is time or frames (shared setting).
                 clips: [target.clip], selected: target.id, unit: workflow.joinUnit,
+                // Output extension (lower case) decides which exact start methods are possible.
                 destinationExtension: (workflow.overrides[source] ?? workflow.options).format.lowercased(),
+                // values: closure the player calls to read the current start/end for a clip.
                 values: { _ in
+                    // Stored range for this file, or an empty ClipRange.
                     let range = workflow.remuxRanges[source] ?? ClipRange()
+                    // Hand back start and end as a tuple.
                     return (range.start, range.end)
                 },
+                // apply: closure the player calls to store edited start and/or end.
                 apply: { _, start, end in
+                    // Only overwrite start when a new one is given (if-let on the optional); 'default:' creates an empty range first.
                     if let start { workflow.remuxRanges[source, default: ClipRange()].start = start }
+                    // Same for end.
                     if let end { workflow.remuxRanges[source, default: ClipRange()].end = end }
                 },
+                // method: closure returning the chosen exact-start method, or empty text.
                 method: { _ in workflow.remuxRanges[source]?.method ?? "" },
+                // chooseMethod: stores the method the user picks.
                 chooseMethod: { _, method in workflow.remuxRanges[source, default: ClipRange()].method = method },
+                // done: closes the sheet by clearing the target.
                 done: { workflow.trimmingRemux = nil })
+            // Adds a help button for the Trim player guide page in the top right corner.
             .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
         }
     }
 
+    // Destination chooser, progress and action buttons under the file list.
     private var destinationAndActions: some View {
+        // Vertical stack with small gaps.
         VStack(alignment: .leading, spacing: 7) {
+            // Row for the destination controls.
             HStack {
+                // Label, small and grey.
                 Text("New Job Destination").font(.caption).foregroundStyle(.secondary)
+                // Switch: put output beside each source file, instead of one chosen folder.
                 Toggle("Save in Same Folder as Source", isOn: $workflow.useSourceFolder)
+                // Opens a folder chooser.
                 Button("Choose Output Folder…", action: workflow.chooseOutputFolder)
+                    // Off when saving beside the source, since the chosen folder would be ignored.
                     .disabled(workflow.useSourceFolder)
+                // If a folder has been chosen, show where.
                 if let folder = workflow.outputFolder {
+                    // Its full path.
                     Text(folder.path)
+                        // One line.
                         .lineLimit(1)
+                        // Cut the middle so the start and the folder name both stay visible.
                         .truncationMode(.middle)
+                        // Grey.
                         .foregroundStyle(.secondary)
+                        // Hover shows the whole path.
                         .help(folder.path)
                 }
             }
 
+            // ViewThatFits picks the first child that fits the width: wide layout first, stacked layout if the window is narrow.
             ViewThatFits(in: .horizontal) {
+                // Wide layout: status on the left, buttons on the right.
                 HStack {
+                    // Status text that does not shrink horizontally.
                     queueStatus.fixedSize(horizontal: true, vertical: false)
+                    // Gap.
                     Spacer()
+                    // Action buttons.
                     queueActions
                 }
+                // Narrow layout: same views stacked.
                 VStack(alignment: .leading, spacing: 7) {
+                    // Status.
                     queueStatus
+                    // Buttons.
                     queueActions
                 }
             }
+            // Overall queue progress bar, shown while a job runs or progress is left over from a run.
             if workflow.activeJob != nil || workflow.progressValue > 0 {
+                // Bar with its text label and 0 to 1 fraction.
                 QueueOverallProgressView(label: workflow.progressLabel, fraction: workflow.progressValue)
             }
+            // Per-job progress when a job is active.
             if let job = workflow.activeJob {
+                // Title names the job; fraction is its completed part.
                 JobProgressView(title: "Progress of \(job.name)", fraction: workflow.jobFraction,
+                                // estimator gives time-remaining estimates; phase is what the job is doing now (copy, verify...).
                                 estimator: workflow.estimator, phase: workflow.jobStatistics?.phase,
+                                // queue: bytes for the whole queue, used to estimate across jobs.
                                 queue: workflow.queueBytes)
             }
         }
+        // Side margins.
         .padding(.horizontal, 16)
+        // Vertical margin.
         .padding(.vertical, 9)
     }
 
     /// The jobs that have finished, each with its result, kept until Clear Finished is pressed (#404).
     private var finishedJobsList: some View {
         VStack(alignment: .leading, spacing: 4) {
+            // Heading row.
             HStack {
+                // Heading with count.
                 Text("Finished Jobs · \(workflow.finishedJobs.count)").font(.headline)
+                // Gap.
                 Spacer()
+                // Empties the finished list (does not delete any files).
                 Button("Clear Finished", action: workflow.clearFinished)
+                    // VoiceOver label.
                     .accessibilityLabel("Clear the finished jobs list")
             }
+            // One entry per finished job; entries are Identifiable.
             ForEach(workflow.finishedJobs) { finished in
+                // Top aligned row.
                 HStack(alignment: .top) {
+                    // Coloured badge for the job's result (done, failed, ...), fixed width so names line up.
                     JobStateBadge(state: finished.state).frame(width: 90, alignment: .leading)
+                    // Name and note column.
                     VStack(alignment: .leading, spacing: 1) {
+                        // Job name on one line, middle cut so the extension shows.
                         Text(finished.name).lineLimit(1).truncationMode(.middle)
+                        // The result note (for example output size or reason), small and grey.
                         Text(finished.note).font(.caption).foregroundStyle(.secondary)
                     }
+                    // Gap.
                     Spacer()
                 }
+                // VoiceOver reads each entry as one item instead of three pieces.
                 .accessibilityElement(children: .combine)
             }
         }
+        // Side margins.
         .padding(.horizontal, 16)
+        // Vertical margin.
         .padding(.vertical, 7)
     }
 
     /// Jobs that stopped after their copy for a detail that was not on the agreed list. The row offers Review….
     private var stoppedJobs: some View {
+        // Vertical stack.
         VStack(alignment: .leading, spacing: 4) {
+            // Heading with count.
             Text("Stopped for review · \(workflow.stoppedReviews.count)").font(.headline)
+            // Reassurance: stopped jobs saved no output and changed no original.
             Text("Nothing was saved and the originals are not changed. Review the details, then run the job again without them if you wish.")
+                // Caption.
                 .font(.caption)
+                // Grey.
                 .foregroundStyle(.secondary)
+            // One row per stopped review.
             ForEach(workflow.stoppedReviews) { stopped in
+                // Name on the left, buttons on the right.
                 HStack {
+                    // Job name, middle cut.
                     Text(stopped.job.name).lineLimit(1).truncationMode(.middle)
+                    // Gap.
                     Spacer()
+                    // Opens the review of the details that stopped the job.
                     Button("Review…") { workflow.review(stopped.id) }
+                        // Not while another job runs.
                         .disabled(workflow.running)
+                        // VoiceOver label naming the job.
                         .accessibilityLabel("Review the details that stopped \(stopped.job.name)")
+                    // Button with an icon label (dismiss).
                     Button {
+                        // Removes this review from the list.
                         workflow.dismissReview(stopped.id)
                     } label: {
+                        // Icon for the dismiss button.
                         Image(systemName: "xmark.circle")
                     }
+                    // Borderless so the icon looks like a plain symbol.
                     .buttonStyle(.borderless)
+                    // VoiceOver label naming the job.
                     .accessibilityLabel("Remove \(stopped.job.name) from the stopped list")
                 }
             }
         }
+        // Side margins.
         .padding(.horizontal, 16)
+        // Vertical margin.
         .padding(.vertical, 7)
     }
 
     /// Files whose catalog lookup was not sure and was held for review: pick a match, search another name, or skip.
     private var heldLookups: some View {
+        // Vertical stack: heading, explanation, then one row per held file.
         VStack(alignment: .leading, spacing: 4) {
+            // Heading with the count; the ternary picks singular or plural wording.
             Text("Needs review · \(workflow.heldLookups.count) \(workflow.heldLookups.count == 1 ? "file" : "files")")
+                // Headline font.
                 .font(.headline)
+            // Explanation: these files were finished with their existing tags because the catalog (online database) match was uncertain; adjacent literals are joined with +.
             Text("These files were finished with the tags they already had, because the catalog lookup was not sure. "
                  + "Resolve opens the file in Metadata, where you can pick a match, search another name or enter an ID.")
+                // Caption size.
                 .font(.caption)
+                // Grey, secondary.
                 .foregroundStyle(.secondary)
+            // One row per held lookup (HeldLookup is Identifiable).
             ForEach(workflow.heldLookups) { held in
+                // Row: description on the left, buttons on the right.
                 HStack {
+                    // File name and reason column.
                     VStack(alignment: .leading, spacing: 1) {
+                        // File name, one line, middle cut.
                         Text(held.file).lineLimit(1).truncationMode(.middle)
+                        // Why the lookup was held (for example several close matches), small and grey.
                         Text(held.reason).font(.caption).foregroundStyle(.secondary)
                     }
+                    // Gap pushing the buttons right.
                     Spacer()
+                    // Opens the file in the Metadata tab so the user can pick a match.
                     Button("Resolve…") { workflow.resolveHeld(held) }
+                        // Not while a job runs, because the Metadata tab would compete with it.
                         .disabled(workflow.running)
+                        // VoiceOver label naming the file.
                         .accessibilityLabel("Resolve the catalog lookup for \(held.file)")
+                    // Skip drops the entry and keeps the tags the file already has.
                     Button("Skip") { workflow.dismissHeld(held.id) }
+                        // VoiceOver label naming the file.
                         .accessibilityLabel("Skip the catalog lookup for \(held.file)")
                 }
             }
         }
+        // Side margins.
         .padding(.horizontal, 16)
+        // Vertical margin.
         .padding(.vertical, 7)
     }
 
     /// The name a file in the list will be saved under, editable unless it replaces its original.
+    // Parameters: source is the listed input file; output is its planned output (name, extension, errors, and whether it replaces the original). Shows fixed text for replacements, or an editable name field otherwise.
     @ViewBuilder private func outputName(of source: URL, _ output: PlannedOutput) -> some View {
+        // When the output replaces the original, the name cannot be edited, so show it as plain text.
         if output.replaces {
+            // States the name that will replace the original.
             Text("Replaces the original: \(output.plan.name)")
+                // Caption size.
                 .font(.caption)
+                // Grey, secondary.
                 .foregroundStyle(.secondary)
+                // One line.
                 .lineLimit(1)
+                // Middle cut so the extension shows.
                 .truncationMode(.middle)
+            // Show each planning error (such as an invalid or clashing name) with a warning icon; id: \.self uses the text as identity.
             ForEach(output.plan.errors, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").font(.caption) }
         } else {
+            // Otherwise show an editable name field.
             OutputNameField(subject: source.lastPathComponent,
+                            // typed is a hand-made Binding to the custom name stored per source (nil means use the default name).
                             typed: Binding(get: { workflow.customNames[source] },
                                            set: { workflow.customNames[source] = $0 }),
+                            // defaultStem is the default name without extension; plan validates the typed name; fileExtension is appended.
                             defaultStem: output.defaultStem, plan: output.plan, fileExtension: output.fileExtension)
+                // Not while inspecting.
                 .disabled(workflow.inspecting)
         }
     }
 
     /// Show waiting jobs with each job’s saved settings and removal action.
+    // Parameter expanded: true lets the list take the height of all rows; false shows a short window of one or two rows (see the frame below).
     private func pendingQueue(expanded: Bool = false) -> some View {
+        // Vertical stack.
         VStack(alignment: .leading, spacing: 4) {
+            // Heading with how many jobs wait.
             Text("Queued Jobs · \(workflow.pendingJobs.count) waiting")
+                // Headline font.
                 .font(.headline)
+            // Reminder that options are saved at the moment of queueing.
             Text("Each job keeps the options it had when queued.")
+                // Caption size.
                 .font(.caption)
+                // Grey, secondary.
                 .foregroundStyle(.secondary)
+            // Scrolls when there are more jobs than the window shows.
             ScrollView {
+                // Lazy: rows are only built when they scroll into view, so long queues stay fast.
                 LazyVStack(alignment: .leading, spacing: 4) {
+                    // One row per waiting job.
                     ForEach(workflow.pendingJobs) { job in
+                        // Row.
                         HStack {
+                            // Fixed-width Waiting badge, so names line up with the finished list.
                             JobStateBadge(state: .waiting).frame(width: 90, alignment: .leading)
+                            // Name and settings column.
                             VStack(alignment: .leading, spacing: 2) {
+                                // 'source name → output name', one line, middle cut.
                                 Text("\(job.name) → \(job.outputName)").lineLimit(1).truncationMode(.middle)
+                                    // VoiceOver reads it in words, since the arrow symbol is not spoken well.
                                     .accessibilityLabel("\(job.name), saved as \(job.outputName)")
+                                // Short summary of the settings stored with this job.
                                 Text(job.settingsSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
+                            // Tooltip shows the full source path, output name and settings.
                             .help(job.source.path + "\nSaved as " + job.outputName + "\n" + job.settingsSummary)
+                            // Gap.
                             Spacer()
+                            // Button with an icon label.
                             Button {
+                                // Removes the job from the queue (the source file is untouched).
                                 workflow.removePendingJob(job.id)
                             } label: {
+                                // Minus-in-circle icon.
                                 Image(systemName: "minus.circle")
                             }
+                            // Borderless so only the icon shows.
                             .buttonStyle(.borderless)
+                            // VoiceOver label naming the job.
                             .accessibilityLabel("Remove \(job.name) from queue")
+                            // Locked while a run is active so the queue cannot change under it.
                             .disabled(workflow.running)
                         }
                     }
                 }
             }
+            // Window height: nil (natural height) when expanded; otherwise 31 points for one job or 66 for several.
             .frame(height: expanded ? nil : workflow.pendingJobs.count == 1 ? 31 : 66)
+            // VoiceOver label for the scrolling list.
             .accessibilityLabel("Waiting jobs")
         }
+        // Side margins.
         .padding(.horizontal, 16)
+        // Vertical margin.
         .padding(.vertical, 7)
     }
 
+    // Gives the main action button its prominent look: the new glass style on macOS 26 and later, the bordered prominent style on earlier systems.
     /// Apply the shared appearance and sizing to the main workflow action.
+    // Parameter button: the already built button to style. Returns the styled button.
     @ViewBuilder
     private func primaryWorkflowButton(_ button: Button<Text>) -> some View {
+        // Compile-time check: only compilers from Swift 6.2 know .glassProminent, so older toolchains skip that code entirely.
         #if compiler(>=6.2)
+        // Runtime check: use the glass style only on macOS 26 or later; older macOS falls through to else.
         if #available(macOS 26.0, *) {
+            // Glass prominent style (macOS 26+).
             button.buttonStyle(.glassProminent)
         } else {
+            // Older macOS: ordinary prominent style.
             button.buttonStyle(.borderedProminent)
         }
+        // Branch used when compiled with an older toolchain.
         #else
+        // Ordinary prominent style.
         button.buttonStyle(.borderedProminent)
         #endif
     }
 
+    // Builds a two-way Binding to one text field (start or end) of a clip's trim range in the join list. Parameters: clip is the join clip's id; field is a key path naming which String property of ClipRange (start or end) to use. Returns a Binding the text field reads and writes.
     private func joinTime(_ clip: UUID, _ field: WritableKeyPath<ClipRange, String>) -> Binding<String> {
+        // Getter: reads the field from the stored range, or from a blank ClipRange when none exists yet; [keyPath: field] reads through the key path.
         Binding(get: { (workflow.joinRanges[clip] ?? ClipRange())[keyPath: field] },
+                // Setter: writes the typed text, creating an empty range first ('default:'), so a field never needs the dictionary entry to exist beforehand.
                 set: { workflow.joinRanges[clip, default: ClipRange()][keyPath: field] = $0 })
     }
 
     /// The right-click list of a clip's lossless audio tracks, to choose which are treated as Auro-3D.
+    // Parameter entry: the join clip being right-clicked. Returns a submenu whose items mark which lossless audio tracks to treat as Auro-3D (a 3D audio format carried inside ordinary tracks and easily damaged by lossy re-encoding, so it is protected).
     private func auroMenu(_ entry: JoinClip) -> some View {
+        // Submenu with this title.
         Menu("Treat as Auro-3D") {
+            // The tracks read from this clip, or nil when none have been read yet.
             if let tracks = workflow.joinAuroTracks[entry.url] {
+                // Only tracks that could carry Auro-3D (lossless ones) are offered; \.selectable is a key-path shorthand for { $0.selectable }.
                 let selectable = tracks.filter(\.selectable)
+                // If none qualify...
                 if selectable.isEmpty {
+                    // ...say why the list is empty.
                     Text("No TrueHD, DTS-HD MA, FLAC, ALAC or 24-bit PCM track")
                 }
+                // One toggle per selectable track.
                 ForEach(selectable) { track in
+                    // True when inspection detected Auro-3D in this track by itself.
                     let detected = workflow.auroDetected(entry.url).contains(track.index)
+                    // True when this clip (or this track) could not be checked, for example because decoding failed.
                     let unchecked = workflow.auroUnchecked.contains(entry.url)
                         || workflow.auroNotChecked(entry.url).contains(track.index)
+                    // Label suffix: detected, or recognised from the name, else unchecked wording that depends on the setting that protects unchecked tracks.
                     let suffix = detected ? " (detected)" : track.named ? " (recognised from its name)"
                         : !unchecked ? "" : protectUnchecked ? " (not checked, protected)" : " (not checked)"
+                    // Toggle shows the label plus suffix; its Binding is made by hand below.
                     Toggle(track.label + suffix, isOn: Binding(
+                        // On when detected, named as Auro-3D, or manually chosen.
                         get: { detected || track.named || workflow.joinAuro[entry.id]?[track.index] != nil },
+                        // Setter records the user's manual choice.
                         set: { workflow.setAuro($0, track: track, clip: entry.id) }))
+                    // Detected or named tracks are locked on: the user cannot turn off protection that was found.
                     .disabled(detected || track.named)
                 }
+                // Offer a retry when some tracks could not be checked.
                 if workflow.auroUnchecked.contains(entry.url) || !workflow.auroNotChecked(entry.url).isEmpty {
+                    // Re-runs the Auro-3D check for this clip.
                     Button("Check for Auro-3D Again") { workflow.detectAuroAgain(entry.url) }
                 }
+            // No tracks and the read failed: say so and offer a retry.
             } else if workflow.joinAuroUnread.contains(entry.url) {
+                // Message.
                 Text("The tracks could not be read")
+                // Reads the tracks again.
                 Button("Read Tracks Again") { workflow.readAuroTracks([entry.url]) }
+            // Otherwise the read is still under way.
             } else {
+                // Waiting message.
                 Text("Reading tracks…")
             }
         }
     }
 
     /// Changing between time and frame entry clears typed values, which would otherwise change meaning.
+    // Binding for the Time/Frame choice in Joining.
     private var joinUnitChoice: Binding<String> {
+        // Getter returns the stored unit.
         Binding(get: { workflow.joinUnit },
+                // Setter: when the unit really changes, clears all typed trim ranges (a value typed as seconds would mean something else as frame numbers), then saves the new unit. The semicolon separates the two statements.
                 set: { if $0 != workflow.joinUnit { workflow.joinRanges = [:] }; workflow.joinUnit = $0 })
     }
 
     /// Scrolls as a whole when the window is shorter than its controls and the list's minimum need (D-185).
+    // The Joining tab; wraps the content so it scrolls when the window is too short for the controls plus the list's minimum height of 660 points.
     private var joiningPane: some View {
+        // Builds the content inside ScrollsWhenCramped.
         ScrollsWhenCramped(minimumHeight: 660) { joiningContent }
     }
 
+    // The Joining tab body: toolbar, clip list with times, and the controls below. The next lines build the toolbar row.
     private var joiningContent: some View {
+        // Vertical stack.
         VStack(alignment: .leading, spacing: 10) {
+            // Toolbar row.
             HStack {
+                // Opens a chooser for clips to join.
                 Button("Add Clips…", action: workflow.addJoinClips)
+                // Moves the selected clip one place up; icon-only button.
                 Button { workflow.moveJoinClip(by: -1) } label: { Image(systemName: "arrow.up") }
+                    // Disabled when it cannot move (already first, or nothing selected).
                     .disabled(!workflow.canMoveJoinClip(by: -1))
+                    // Tooltip.
                     .help("Move selected clip up")
+                    // VoiceOver label.
                     .accessibilityLabel("Move selected clip up")
+                // Moves the selected clip one place down.
                 Button { workflow.moveJoinClip(by: 1) } label: { Image(systemName: "arrow.down") }
+                    // Disabled when already last or nothing selected.
                     .disabled(!workflow.canMoveJoinClip(by: 1))
+                    // Tooltip.
                     .help("Move selected clip down")
+                    // VoiceOver label.
                     .accessibilityLabel("Move selected clip down")
+                // Removes the selected clip; disabled with no selection.
                 Button("Remove", action: workflow.removeJoinClip).disabled(workflow.joinSelection == nil)
+                // Empties the clip list; disabled when it is already empty.
                 Button("Clear Clips", action: workflow.clearJoinClips).disabled(workflow.joinSources.isEmpty)
+                // Gap.
                 Spacer()
+                // Opens tool set-up.
                 Button("Set Up Tools…", action: workflow.setupTools)
+                    // Locked while running or inspecting.
                     .disabled(workflow.running || workflow.inspecting)
             }
+            // The toolbar is locked while a join is running.
             .disabled(workflow.joining)
+            // The clip list; selection is bound to the selected clip id.
             List(selection: $workflow.joinSelection) {
+                // One row per clip with its position; enumerated() supplies the index and id: \.element.id uses the clip's id for identity.
                 ForEach(Array(workflow.joinList.enumerated()), id: \.element.id) { index, entry in
+                    // URL of the clip file.
                     let clip = entry.url
+                    // Row layout.
                     HStack {
+                        // Position number (1-based) in a monospaced-digit font so numbers align.
                         Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
+                        // Name and detail column.
                         VStack(alignment: .leading) {
+                            // File name, one line.
                             Text(clip.lastPathComponent).lineLimit(1)
+                            // The folder the clip is in (path without the file name).
                             Text(clip.deletingLastPathComponent().path)
+                                // Small, grey, one line...
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                // ...middle cut.
                                 .truncationMode(.middle)
+                            // Auro-3D note for this clip (what is protected), or nil.
                             if let note = workflow.auroNote(entry) {
+                                // Lock-shield icon with the note.
                                 Label(note, systemImage: "lock.shield")
+                                    // Caption size.
                                     .font(.caption)
+                                    // Allow wrapping to several lines instead of cutting.
                                     .fixedSize(horizontal: false, vertical: true)
+                                    // Tooltip: protected tracks are copied unchanged or only converted to same-rate 24-bit PCM from a lossless source.
                                     .help("These tracks are copied untouched, or converted only to same-rate "
                                           + "24-bit PCM from a lossless source")
                             }
+                            // Note on tracks that could not be checked, or nil; protectUnchecked chooses the wording.
                             if let note = workflow.auroCheckNote(entry, protects: protectUnchecked) {
+                                // The note, small and grey.
                                 Text(note).font(.caption).foregroundStyle(.secondary)
+                                    // Allow wrapping.
                                     .fixedSize(horizontal: false, vertical: true)
+                                    // Tooltip text differs depending on the 'protect unchecked' setting.
                                     .help(protectUnchecked
                                           ? "A track that cannot be checked is copied untouched or turned into "
                                             + "24-bit PCM only. To change this, see Settings, under Audio"
                                           : "A track that cannot be checked is protected only if its name says "
                                             + "Auro-3D or you choose it by right-clicking the clip")
                             }
+                            // A note about how the join will start this clip (for example an adjusted start point), or nil.
                             if let note = workflow.joinStartNotes[entry.id] {
+                                // The note, small and grey.
                                 Text(note).font(.caption).foregroundStyle(.secondary)
+                                    // Allow wrapping.
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
+                        // Gap.
                         Spacer()
+                        // Scissors button opening the trim player for this clip.
                         Button {
+                            // Selects the clip so the player opens on it.
                             workflow.joinSelection = entry.id
+                            // Setting trimming shows the sheet (see .sheet below).
                             workflow.trimming = TrimTarget(id: entry.id)
+                        // Scissors icon.
                         } label: { Image(systemName: "scissors") }
+                        // Tooltip.
                         .help("Play this clip and set its start and end")
+                        // VoiceOver label.
                         .accessibilityLabel("Preview and trim \(clip.lastPathComponent)")
+                        // Start time (or frame) field bound by joinTime to this clip's range.
                         TextField("Start", text: joinTime(entry.id, \.start),
+                                  // Placeholder text: first frame number 1 in frame mode, zero time in time mode (hours:minutes:seconds with nine decimals).
                                   prompt: Text(workflow.joinUnit == "frames" ? "1" : "0:00:00.000000000"))
+                            // Hide the built-in label; the placeholder and VoiceOver label are enough.
                             .labelsHidden()
+                            // Fixed width.
                             .frame(width: 150)
+                            // VoiceOver label.
                             .accessibilityLabel("Start for \(clip.lastPathComponent)")
+                        // The word 'to' between the fields.
                         Text("to").foregroundStyle(.secondary)
+                        // End field bound to the clip's end value.
                         TextField("End", text: joinTime(entry.id, \.end),
+                                  // Placeholder: last frame in frame mode, end of clip in time mode (blank means no end limit).
                                   prompt: Text(workflow.joinUnit == "frames" ? "Last frame" : "End of clip"))
+                            // Hide label.
                             .labelsHidden()
+                            // Fixed width.
                             .frame(width: 150)
+                            // VoiceOver label.
                             .accessibilityLabel("End for \(clip.lastPathComponent)")
                     }
+                    // Row locked during a join.
                     .disabled(workflow.joining)
+                    // Right-click menu for this clip.
                     .contextMenu {
+                        // Appends another copy of this clip at the end of the list.
                         Button("Use Again at End of List") { workflow.repeatJoinClip(entry.id) }
+                        // Auro-3D submenu.
                         auroMenu(entry)
+                        // Separator.
                         Divider()
+                        // The same file menu used in Remuxing (properties, chapters, metadata, Finder).
                         fileMenu(clip)
                     }
+                    // Tag ties the row to the list selection.
                     .tag(entry.id)
                 }
+                // Dragging rows reorders clips; $0 is the source offsets and $1 the destination.
                 .onMove { workflow.moveJoinClips(from: $0, to: $1) }
+                // Reordering is off during a join.
                 .moveDisabled(workflow.joining)
             }
+            // List never shrinks below 120 points.
             .frame(minHeight: 120)
+            // Delete key removes the selected clip unless a join is running.
             .onDeleteCommand { if !workflow.joining { workflow.removeJoinClip() } }
+            // Presents the trim player as a sheet when a clip is being trimmed.
             .sheet(item: $workflow.trimming) { target in
+                // The same player as Remuxing, but with all clips.
                 TrimPlayerView(
+                    // clips: whole list; selected: the clip opened; unit: time or frames.
                     clips: workflow.joinList, selected: target.id, unit: workflow.joinUnit,
+                    // The join output format decides which exact start methods are possible.
                     destinationExtension: workflow.joinFormat,
+                    // values: current start/end of a clip.
                     values: { clip in
+                        // Stored range or a blank one.
                         let range = workflow.joinRanges[clip] ?? ClipRange()
+                        // Return as tuple.
                         return (range.start, range.end)
                     },
+                    // apply: stores a start and/or end the user set.
                     apply: { clip, start, end in
+                        // Only overwrite start if one was given.
                         if let start { workflow.joinRanges[clip, default: ClipRange()].start = start }
+                        // Only overwrite end if one was given.
                         if let end { workflow.joinRanges[clip, default: ClipRange()].end = end }
                     },
+                    // method: the exact-start method chosen for a clip, or empty.
                     method: { workflow.joinRanges[$0]?.method ?? "" },
+                    // chooseMethod: stores the method choice.
                     chooseMethod: { clip, method in workflow.joinRanges[clip, default: ClipRange()].method = method },
+                    // done: close the sheet.
                     done: { workflow.trimming = nil })
+                // Guide button for the Trim player page, top right.
                 .overlay(alignment: .topTrailing) { GuideButton(topic: "Trim player").padding(6) }
             }
+            // Overlay drawn on top of the list.
             .overlay {
+                // When there are no clips...
                 if workflow.joinSources.isEmpty {
+                    // ...show the hint listing the file types that can be joined.
                     Text("Drop MKV, MP4, M4V or MOV clips, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MOD, TOD), here, or click Add Clips.")
+                        // Grey.
                         .foregroundStyle(.secondary)
+                        // Lets clicks and drops pass through the hint to the list.
                         .allowsHitTesting(false)
                 }
             }
+            // Second overlay for drag feedback.
             .overlay {
+                // Only while a drag hovers and no join runs...
                 if workflow.dropTargeted && !workflow.joining {
+                    // ...draw an accent-colour outline around the list.
                     RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2)
+                        // Lets clicks pass through.
                         .allowsHitTesting(false)
                 }
             }
