@@ -322,7 +322,6 @@ def _from_little(data, code):
 # The pieces of a store in order, each with the array type code that holds it ('s' is raw bytes).
 # times: picture times (ns); scene: score scaled to 0..65535; black: per cent 0..100; signature: 144 grey bytes a picture;
 # levels: loudness in tenths of a dB.
-# The pieces of a store in order, each with the array type code that holds it ('s' is raw bytes).
 PARTS = (('times', 'q'), ('scene', 'H'), ('black', 'B'), ('signature', 's'), ('levels', 'h'))
 
 

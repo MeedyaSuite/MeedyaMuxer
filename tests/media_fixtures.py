@@ -76,8 +76,6 @@ SOUND = {'aac': ('-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0'), 'aac_at': ('-c
 
 # A 1 ms burst of 4 kHz every 250 ms, from 7 ms, whose level counts the bursts from 0 to 5, so that its place can
 # be read to a sample without matching noise (exact-starts E17).
-# A 1 ms burst of 4 kHz every 250 ms, from 7 ms, whose level counts the bursts from 0 to 5, so that its place can
-# be read to a sample without matching noise (exact-starts E17).
 # An ffmpeg expression (aevalsrc) giving the sound: sine at 4000 Hz, level 0.3 to 0.8 depending on the burst number (floor((t+0.243)/0.25) modulo 6), gated to 1 ms by lt(mod(...),0.001).
 BURSTS = "(0.3+0.1*mod(floor((t+0.243)/0.25),6))*sin(2*PI*4000*t)*lt(mod(t+0.243,0.25),0.001)"
 

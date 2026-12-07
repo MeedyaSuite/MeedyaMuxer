@@ -73,7 +73,6 @@ def tag(frames, version=3):
 
 # A text frame in Latin-1 (v2.3) or UTF-8 (v2.4); several strings are separated by a NUL.
 # The first body byte is the text-encoding marker: 0 is ISO-8859-1, 3 is UTF-8.
-# A text frame in Latin-1 (v2.3) or UTF-8 (v2.4); several strings are separated by a NUL.
 def text(identifier, *values, version=3):
     # Choose the encoding marker to match the version.
     encoding = 0 if version == 3 else 3

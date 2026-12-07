@@ -53,7 +53,6 @@ MAX_ROWS = 5000
 # Which source wins for each family of fact (D-191), and why. The order is the order of preference.
 # Each entry is: family name -> (sources from most to least trusted, the plain sentence shown to the user in the
 # "why this source" explanation). A family name is referenced by the sixth column of the catalogue tables below.
-# Which source wins for each family of fact (D-191), and why. The order is the order of preference.
 PREFERENCE = {
     # Container name: MediaInfo gives one name; FFprobe lists several names for one format, so it is second.
     'container': (('mediainfo', 'ffprobe'), 'MediaInfo names the container; FFprobe gives a list of names.'),
@@ -912,10 +911,6 @@ def ff_picture_name(stream):
 # - label and group: the words and heading shown to the user.
 # - level: key, standard or everything (K, S, E) - how much detail the user has to ask for to see it.
 # - kind: a name in KINDS (how the value is compared and shown). family: a name in PREFERENCE (which source wins).
-# An accessor is a key name, or a function of the stream (FFprobe) or track (MediaInfo), or None. A function is paired
-# with the key names it reads, so that those names are not listed again as "other details" (tuple: function, names).
-# 'ours' facts are looked up by the same id in what our own checks reported.
-# A fact in the catalogue: (id, label, group, level, kind, family, FFprobe accessor, MediaInfo accessor).
 # An accessor is a key name, or a function of the stream (FFprobe) or track (MediaInfo), or None. A function is paired
 # with the key names it reads, so that those names are not listed again as "other details" (tuple: function, names).
 # 'ours' facts are looked up by the same id in what our own checks reported.

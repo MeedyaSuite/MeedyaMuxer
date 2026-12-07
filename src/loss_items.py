@@ -148,9 +148,6 @@ KINDS = {
 # `inventory.losses` and the other checks can produce has an entry here, and tests/test_loss_items.py fails when one
 # is added without one. A loss that cannot be predicted is found by the check after the copy, and stops the job
 # with nothing saved until a person has been shown it (MEEDYA_UNAGREED_LOSSES).
-# Table: kind -> whether the loss can be predicted before the copy, and the rule or reason.
-# Predicted losses are shown for approval up front. Others are found by the check after the copy; that stops the job
-# with nothing saved until a person has been shown it (MEEDYA_UNAGREED_LOSSES).
 PREDICTION = {
     'title': ('predicted', 'never for MP4 or MOV remuxes (FFmpeg and the app write the name as the handler name and as '
                            'the name entry); the check after the copy accepts both'),

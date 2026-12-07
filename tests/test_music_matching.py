@@ -47,7 +47,6 @@ def track(identifier='r1', title='Comfortably Numb', artist='Pink Floyd', length
 
 # A release whose tracks (title, length in milliseconds) are listed on one disc.
 # The extra keyword arguments replace fields such as date, country or barcode.
-# A release whose tracks (title, length in milliseconds) are listed on one disc.
 def release(identifier, title, lengths, group='g1', **more):
     # One track entry per length, numbered from 1, with a made-up recording ID.
     tracks = [{'position': i + 1, 'title': 'T%d' % i, 'length_ms': ms, 'recording_id': 'rec%d' % i}

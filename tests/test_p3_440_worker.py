@@ -21,8 +21,9 @@ import sys
 import tempfile
 # unittest is the standard test framework.
 import unittest
-# patch temporarily replaces functions; SimpleNamespace is a stand-in for a finished process.
+# SimpleNamespace is a stand-in for a finished process.
 from types import SimpleNamespace
+# patch temporarily replaces functions.
 from unittest.mock import patch
 
 # Put src/ and tests/ first so the repository's modules and the hand-made MP4 builders import without installing.

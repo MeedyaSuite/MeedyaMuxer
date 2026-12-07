@@ -5,320 +5,182 @@
 # remux_helper.py. They cover clip trimming (picking a start and end), matching audio tracks between clips, Auro-3D
 # protection, staging and publishing. Most tests use made-up packet tables and need no media tools; the join tests at the
 # end generate small clips with FFmpeg and MKVToolNix and skip themselves when those tools are missing.
-# How this file fits: these are the regression tests for the Joining feature (appending several clips into one file) in
-# remux_helper.py. They cover clip trimming (picking a start and end), matching audio tracks between clips, Auro-3D
-# protection, staging and publishing. Most tests use made-up packet tables and need no media tools; the join tests at the
-# end generate small clips with FFmpeg and MKVToolNix and skip themselves when those tools are missing.
 """Regression tests for clip sections and audio matching in Joining.
-# array holds compact typed number arrays (used when building raw sample data).
 
-# contextlib supplies helpers for with-statements.
 Most need no media tools. The join tests at the end use small generated clips and are skipped without
-# Counter counts how often each item occurs.
 FFmpeg with x265 and MKVToolNix.
-# Fraction is exact rational arithmetic, used for times so there is no floating-point rounding.
 """
-# io.StringIO stands in for stdout so printed text can be captured.
-# array holds compact typed number arrays (used when building raw sample data).
-# json decodes the machine-readable lines the worker prints for the app.
-# math supplies numeric helpers for the signal tests.
 # contextlib supplies helpers for with-statements.
-# os gives file-system access and environment values.
 import contextlib
-# Path is the object-style file path.
-# Counter counts how often each item occurs.
-# shutil finds tools on the PATH and copies or deletes files.
-# struct packs and unpacks binary numbers when building test data.
 # Fraction is exact rational arithmetic, used for times so there is no floating-point rounding.
-# subprocess runs the worker as a separate program in one test.
 from fractions import Fraction
-# sys gives sys.path, sys.executable and the standard streams.
 # io.StringIO stands in for stdout so printed text can be captured.
-# tempfile makes throw-away folders.
 import io
-# unittest is the standard test framework.
 # json decodes the machine-readable lines the worker prints for the app.
-# patch swaps functions or objects for stand-ins for the length of a test.
 import json
 # math supplies numeric helpers for the signal tests.
-# Make the project's src folder importable so the worker can be imported directly.
 import math
-# Make this tests folder importable so media_fixtures can be imported.
 # os gives file-system access and environment values.
-# apple_check is the project's checker for what Apple software can play.
 import os
-# media_fixtures makes small test clips and runs FFmpeg.
 # Path is the object-style file path.
-# remux_helper is the worker under test, imported as `worker`.
 from pathlib import Path
 # shutil finds tools on the PATH and copies or deletes files.
 import shutil
-# Test helper: build one packet-table entry, the dictionary shape the worker uses for a compressed picture or sound chunk.
-# `pts` is the presentation time in seconds, `duration` its length, `key` marks a key picture (one that can be decoded alone).
 # struct packs and unpacks binary numbers when building test data.
-# A packet entry: exact times as Fractions, the key flag, and the time text as a stand-in for a content hash.
 import struct
 # subprocess runs the worker as a separate program in one test.
 import subprocess
-# Guard tests for Apple spatial audio (APAC): the worker must never rewrite such a track, because re-encoding it would
-# destroy the spatial data. A failure means a join or remux could silently damage spatial audio.
 # sys gives sys.path, sys.executable and the standard streams.
-# Scenario: a movie whose second stream is audio tagged 'apac' is checked for every container the app can write.
 import sys
-# A probe-style description: one video stream and one APAC audio stream (codec tag 'apac').
 # tempfile makes throw-away folders.
 import tempfile
-# Try each output container the app can write.
 # unittest is the standard test framework.
-# The check must refuse, and name track 2 (the audio, counted from 1) in its message.
 import unittest
-# Ask the compatibility check whether this movie can be written to that container.
 # patch swaps functions or objects for stand-ins for the length of a test.
 from unittest.mock import patch
 
-# Tests of the low-level QuickTime/MP4 box reader. A box is a length-prefixed block of data (see the ISO 14496-12 box
-# format). A failure means files with a harmless trailing zero word, or files with real garbage, are treated wrongly.
 # Make the project's src folder importable so the worker can be imported directly.
-# Scenario: four zero bytes after the last box (a terminator some writers add) are accepted; other trailing bytes are not.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-# Build one valid 'colr' box holding the bytes b'abcd'.
 # Make this tests folder importable so media_fixtures can be imported.
-# With four zero bytes appended, atoms() must still yield exactly the one box.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# Any other trailing bytes must make the reader raise.
 # apple_check is the project's checker for what Apple software can play.
-# Run the generator to the end so the error is raised inside the assertion.
 import apple_check
 # media_fixtures makes small test clips and runs FFmpeg.
 import media_fixtures as media
-# Tests of publishing a finished file into its final place. They protect two promises: it works on disks without hard links,
-# and a file already at the destination is never overwritten.
 # remux_helper is the worker under test, imported as `worker`.
-# Scenario: link() is made to fail (as on some network disks); the publisher must still copy, refuse to overwrite, and keep backups.
 import remux_helper as worker
-# Imports done locally; errno holds the standard error numbers.
 
-# The error a disk without hard links would raise (ENOTSUP, 'operation not supported').
 
-# A temporary folder that is deleted when the block ends.
 # Test helper: build one packet-table entry, the dictionary shape the worker uses for a compressed picture or sound chunk.
-# The staged (finished but unpublished) file and its final destination.
 # `pts` is the presentation time in seconds, `duration` its length, `key` marks a key picture (one that can be decoded alone).
-# Put the bytes b'new' in the staged file.
 def packet(pts, duration='0.04', key=False):
-    # Make os.link fail with the error above for everything inside this block.
     # A packet entry: exact times as Fractions, the key flag, and the time text as a stand-in for a content hash.
-    # Publish: with no hard links it must fall back to another way (a copy).
     return {'pts': Fraction(pts), 'duration': Fraction(duration), 'key': key, 'hash': str(pts)}
-# The destination now holds the new bytes.
 
-# Stage a different file to try to publish over the existing one.
 
-# Publishing onto an existing destination must raise FileExistsError and not replace it.
 # Guard tests for Apple spatial audio (APAC): the worker must never rewrite such a track, because re-encoding it would
-# Second publish attempt.
 # destroy the spatial data. A failure means a join or remux could silently damage spatial audio.
-# Neither file changed: destination keeps b'new' and the staged file keeps b'other'.
 class SpatialAudioGuardTests(unittest.TestCase):
-    # A path for a backup copy.
     # Scenario: a movie whose second stream is audio tagged 'apac' is checked for every container the app can write.
-    # keep_copy makes a copy of the destination at the backup path.
     def test_apac_is_never_rewritten(self):
-        # Both the backup and the original hold b'new'.
         # A probe-style description: one video stream and one APAC audio stream (codec tag 'apac').
         movie = {'streams': [{'index': 0, 'codec_type': 'video'},
                              {'index': 1, 'codec_type': 'audio', 'codec_tag_string': 'apac'}]}
-        # Tests of two small rules about a list of clips: how much disk space a trimmed section needs, and that the same clip may
-        # appear more than once but not twice in a row.
         # Try each output container the app can write.
-        # Scenario: estimate the space for the chosen section of a 1000-second, 1000-byte file.
         for extension in ('.mkv', '.mp4', '.mov'):
-            # A minimal stand-in for a Path whose stat() reports a size.
             # The check must refuse, and name track 2 (the audio, counted from 1) in its message.
-            # stat() returns a tiny object with st_size.
             with self.assertRaisesRegex(RuntimeError, 'Track 2 is Apple spatial audio'):
-                # type('S', (), {...}) builds a class on the fly holding st_size = 1000.
                 # Ask the compatibility check whether this movie can be written to that container.
                 worker.check_mux_compatibility(movie, extension)
-# A probe-style movie: a 1000 second duration and no streams.
 
-# No trim: the whole file size is needed (1000 bytes).
 
 # Tests of the low-level QuickTime/MP4 box reader. A box is a length-prefixed block of data (see the ISO 14496-12 box
-# Seconds 100 to 180 is 80 s of 1000 (8 percent) plus the extra margins, which the test pins at 90 bytes.
 # format). A failure means files with a harmless trailing zero word, or files with real garbage, are treated wrongly.
-# An end beyond the file's length is capped, so the answer is the whole file again.
 class QuickTimeBoxTests(unittest.TestCase):
     # Scenario: four zero bytes after the last box (a terminator some writers add) are accepted; other trailing bytes are not.
-    # Scenario: a clip may appear again later in the list but not directly after itself.
     def test_zero_terminator_after_boxes_is_accepted(self):
-        # a, b, a is allowed.
         # Build one valid 'colr' box holding the bytes b'abcd'.
-        # b, a, a must be refused, naming clips 2 and 3.
         data = worker.library.box(b'colr', b'abcd')
-        # The call that must raise.
         # With four zero bytes appended, atoms() must still yield exactly the one box.
         self.assertEqual(list(worker.library.atoms(data + bytes(4))), [(b'colr', b'abcd')])
         # Any other trailing bytes must make the reader raise.
-        # Test helper: packets of an open-GOP layout in decode order (the order they are stored in the file): each later key picture
-        # is followed by a picture that is shown before it. Used to test cuts that must not break such pictures.
         with self.assertRaises(Exception):
             # Run the generator to the end so the error is raised inside the assertion.
-            # Pairs of (frame number, is key picture) in stored order; frame 2 is stored before frame 1 and so on.
             list(worker.library.atoms(data + b'xyz1'))
 
-# Turn each pair into a packet with the time frame/25 seconds (25 pictures a second).
 
 # Tests of publishing a finished file into its final place. They protect two promises: it works on disks without hard links,
 # and a file already at the destination is never overwritten.
-# Test helper: build the bytes of a minimal MPEG-2 video sequence header plus sequence extension, with the given bit rate and
-# quantiser matrix byte. Used by the tests that compare video settings between clips.
 class PublishTests(unittest.TestCase):
     # Scenario: link() is made to fail (as on some network disks); the publisher must still copy, refuse to overwrite, and keep backups.
-    # Pack the header fields into one big integer and write it as 8 big-endian bytes.
     def test_publishes_without_hard_links_and_never_overwrites(self):
-        # Start code 000001B3 (sequence header), the header, the matrix bytes, then start code 000001B5 and the extension bytes.
         # Imports done locally; errno holds the standard error numbers.
         import errno, os, tempfile
         # The error a disk without hard links would raise (ENOTSUP, 'operation not supported').
-        # Test helper: build a probe-style audio stream dictionary for the codec, layout and channel count, with any extra fields
-        # (profile, bit depth and so on) merged in through **extra.
         refuse = OSError(errno.ENOTSUP, 'no hard links')
-        # Fixed fields: stream index 1, 48 kHz, English, empty disposition flags.
         # A temporary folder that is deleted when the block ends.
         with tempfile.TemporaryDirectory() as folder:
             # The staged (finished but unpublished) file and its final destination.
             staged, destination = Path(folder, 'staged'), Path(folder, 'final')
             # Put the bytes b'new' in the staged file.
-            # Test helper: build a probe-style movie with one MPEG-2 video stream (any extra picture fields) and the given sound stream.
             staged.write_bytes(b'new')
-            # A movie dictionary with a video stream followed by the sound stream.
             # Make os.link fail with the error above for everything inside this block.
             with patch.object(worker.library.os, 'link', side_effect=refuse):
                 # Publish: with no hard links it must fall back to another way (a copy).
                 worker.library.publish_file(staged, destination)
-                # Tests of choosing which audio tracks are protected as Auro-3D (D-052): a protected track is never converted to a lossy format.
                 # The destination now holds the new bytes.
                 self.assertEqual(destination.read_bytes(), b'new')
                 # Stage a different file to try to publish over the existing one.
-                # Test helper: build a movie with a video stream and the given sound streams, numbering the sounds from 1.
                 staged.write_bytes(b'other')
-                # The video stream at index 0.
                 # Publishing onto an existing destination must raise FileExistsError and not replace it.
-                # Each sound copied with its index set to its position (starting at 1).
                 with self.assertRaises(FileExistsError):
                     # Second publish attempt.
-                    # Test helper: run mark_auro_clips for the given choice over the given movies and return, per movie, the stream indexes
-                    # that ended up marked 'auro'. `chosen` None means no choice was supplied.
                     worker.library.publish_file(staged, destination)
-                # One made-up file name for each movie.
                 # Neither file changed: destination keeps b'new' and the staged file keeps b'other'.
-                # Silence the worker's printing.
                 self.assertEqual((destination.read_bytes(), staged.read_bytes()), (b'new', b'other'))
-                # No choice becomes an empty job; otherwise the choice is passed under the 'auro' key.
                 # A path for a backup copy.
-                # For each movie, the indexes of streams that carry the auro mark.
                 backup = Path(folder, 'backup')
                 # keep_copy makes a copy of the destination at the backup path.
-                # Scenario: only track 2 of the first clip is chosen, and nothing in the second.
                 worker.library.keep_copy(destination, backup)
-                # Clip 1 has three sounds, clip 2 has one.
                 # Both the backup and the original hold b'new'.
-                # Only stream 2 of clip 1 is marked.
                 self.assertEqual((backup.read_bytes(), destination.read_bytes()), (b'new', b'new'))
 
-# Scenario: a track whose title says Auro-3D is protected even when the choice is missing or says no.
 
-# A track titled 'Auro-3D 11.1'.
 # Tests of two small rules about a list of clips: how much disk space a trimmed section needs, and that the same clip may
-# The three ways of giving no choice.
 # appear more than once but not twice in a row.
-# Report each form separately.
 class RepeatedClipTests(unittest.TestCase):
-    # The titled track (stream 2) is marked either way.
     # Scenario: estimate the space for the chosen section of a 1000-second, 1000-byte file.
     def test_space_follows_the_chosen_section(self):
-        # Scenario: the older yes/no list form still marks what it marked before (stream 1 yes, stream 2 no, in the first clip).
         # A minimal stand-in for a Path whose stat() reports a size.
-        # First clip: lossless flac, a 5.1 ac3 and a mono aac; second clip: one flac.
         class File:
             # stat() returns a tiny object with st_size.
-            # The old form [True, False] protects the first clip's tracks 1 and 2 and nothing in the second.
             def stat(self):
                 # type('S', (), {...}) builds a class on the fly holding st_size = 1000.
-                # Scenario: choices that cannot be understood raise an error rather than being guessed (failure means a bad choice is taken silently).
                 return type('S', (), {'st_size': 1000})
-# Each bad choice and a name for it.
 
         # A probe-style movie: a 1000 second duration and no streams.
-        # Try each.
         movie = {'format': {'duration': '1000'}, 'streams': []}
-        # Each must raise ValueError mentioning 'Auro-3D choice'.
         # No trim: the whole file size is needed (1000 bytes).
-        # Apply the bad choice to a single clip.
         self.assertEqual(worker.section_bytes(File(), movie, (None, None)), 1000)
-        # The kept share, two seconds for where the end falls, and a tenth for a busy stretch.
-        # Scenario: after the tracks are paired with a different title, the protected track stays protected. A failure means pairing
-        # could drop the protection the track earned from its own name.
         # Seconds 100 to 180 is 80 s of 1000 (8 percent) plus the extra margins, which the test pins at 90 bytes.
+        # The kept share, two seconds for where the end falls, and a tenth for a busy stretch.
         self.assertEqual(worker.section_bytes(File(), movie, (Fraction(100), Fraction(180))), 90)
-        # First clip's track is titled 'Main'; second clip's track is titled 'Auro-3D 9.1'.
         # An end beyond the file's length is capped, so the answer is the whole file again.
         self.assertEqual(worker.section_bytes(File(), movie, (None, Fraction(2000))), 1000)
-# Mark by name (no explicit choice).
 
-    # One audio row pairing track 1 of both clips.
     # Scenario: a clip may appear again later in the list but not directly after itself.
-    # Build the planned clip for each movie and check whether its sound track is still marked.
     def test_a_file_may_repeat_but_not_in_a_row(self):
         # a, b, a is allowed.
         worker.check_clip_order([Path('a'), Path('b'), Path('a')])
-        # Scenario: the track list shows lossless tracks (which can be protected) and any track titled Auro-3D.
         # b, a, a must be refused, naming clips 2 and 3.
-        # Ten audio tracks of assorted codecs; only the lossless ones and the titled one should be listed.
         with self.assertRaisesRegex(ValueError, 'Clips 2 and 3'):
             # The call that must raise.
             worker.check_clip_order([Path('b'), Path('a'), Path('a')])
 
 
-# Ask the worker for the list.
 # Test helper: packets of an open-GOP layout in decode order (the order they are stored in the file): each later key picture
-# Each entry: (stream index, can it be chosen, is it named Auro). Lossy aac and ac3, and lossy dts, are not listed.
 # is followed by a picture that is shown before it. Used to test cuts that must not break such pictures.
 def video():
     """An open-GOP layout in decode order: each later keyframe is followed by an earlier picture."""
-    # The label shows the track number, language, codec profile and layout.
     # Pairs of (frame number, is key picture) in stored order; frame 2 is stored before frame 1 and so on.
     order = ((0, True), (2, False), (1, False), (4, True), (3, False), (6, False), (5, False),
              (8, True), (7, False), (9, False))
-    # Tests that a track chosen as Auro-3D (a lossless multi-speaker format) stays protected through every join step: listing,
-    # cutting, pairing, staging and conversion. They need FFmpeg with x264 and MKVToolNix and are skipped without them. A failure means
-    # a protected track could be converted to a lossy format, which cannot be undone.
     # Turn each pair into a packet with the time frame/25 seconds (25 pictures a second).
     return [packet(Fraction(frame, 25), key=key) for frame, key in order]
 
 
 # Test helper: build the bytes of a minimal MPEG-2 video sequence header plus sequence extension, with the given bit rate and
-# Runs once for the class: makes a temporary folder (cleaned up at the end) and two small test clips.
 # quantiser matrix byte. Used by the tests that compare video settings between clips.
 def setup(bit_rate, matrix=0x10):
-    # A temporary folder object.
     """A minimal MPEG-2 sequence header and sequence extension."""
-    # Delete it at the end of the class even if set-up fails.
     # Pack the header fields into one big integer and write it as 8 big-endian bytes.
-    # Remember its path.
     header = (720 << 52 | 576 << 40 | 2 << 36 | 3 << 32 | bit_rate << 14 | 1 << 13 | 112 << 3 | 1).to_bytes(8, 'big')
-    # A clip with two flac (lossless) sound tracks.
     # Start code 000001B3 (sequence header), the header, the matrix bytes, then start code 000001B5 and the extension bytes.
-    # A clip with two ac3 (lossy Dolby) sound tracks.
     return b'\x00\x00\x01\xb3' + header + bytes([matrix]) * 4 + b'\x00\x00\x01\xb5\x14\x82\x00\x01\x00\x00'
 
-# Test helper: make a 3 s clip with video and two sine-wave sound tracks (English then French) using the sound options in `sound`.
 
 # Test helper: build a probe-style audio stream dictionary for the codec, layout and channel count, with any extra fields
-# Where it is written.
 # (profile, bit depth and so on) merged in through **extra.
-# Run FFmpeg with three generated inputs mapped to three streams.
 def audio(codec, layout='stereo', channels=2, **extra):
     # Fixed fields: stream index 1, 48 kHz, English, empty disposition flags.
     return {'index': 1, 'codec_type': 'audio', 'codec_name': codec, 'channels': channels,
@@ -327,239 +189,137 @@ def audio(codec, layout='stereo', channels=2, **extra):
 
 
 # Test helper: build a probe-style movie with one MPEG-2 video stream (any extra picture fields) and the given sound stream.
-# Test helper: positions of streams that carry the auro mark.
 def clip(sound, **picture):
-    # A list comprehension of the stream positions that are marked.
     # A movie dictionary with a video stream followed by the sound stream.
     return {'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'mpeg2video', 'width': 720,
-                         # Scenario: the mark follows the chosen track through cutting, re-ordering, converting and staging. A failure means a step
-                         # loses track of the protected stream, so it could later be converted to lossy.
                          'disposition': {}, **picture}, sound]}
-# Probe the lossless clip.
 
-# A folder for the steps' files.
 
-# Create it.
 # Tests of choosing which audio tracks are protected as Auro-3D (D-052): a protected track is never converted to a lossy format.
-# Silence printing.
 class AuroChoiceTests(unittest.TestCase):
-    # Mark stream 2 as the protected Auro track.
     """Auro-3D is chosen for each audio track (D-052)."""
-# Cut from 1 s to the end; the mark must still be on stream 2.
 
-    # Still stream 2 after cutting.
     # Test helper: build a movie with a video stream and the given sound streams, numbering the sounds from 1.
     def movie(self, *sounds):
-        # Rows ordering the audio: stream 2 then stream 1.
         # The video stream at index 0.
-        # Arrange the tracks; the protected track has moved to position 1.
         return {'streams': [{'index': 0, 'codec_type': 'video', 'codec_name': 'mpeg2video', 'disposition': {}},
-                            # The mark is now at position 1.
                             # Each sound copied with its index set to its position (starting at 1).
-                            # A target description: the same stream but as 24-bit PCM (lossless conversion).
                             *(dict(sound, index=number) for number, sound in enumerate(sounds, 1))]}
 
-    # One conversion: from the existing stream to the target.
     # Test helper: run mark_auro_clips for the given choice over the given movies and return, per movie, the stream indexes
-    # Convert the audio; the protected track must stay marked.
     # that ended up marked 'auro'. `chosen` None means no choice was supplied.
-    # Still position 1.
     def marked(self, chosen, *movies):
-        # Stage for appending; the marks must survive it.
         # One made-up file name for each movie.
-        # The marked position is still 1 in the staged clip.
         names = [Path(f'{number}.mkv') for number in range(len(movies))]
         # Silence the worker's printing.
-        # Test helper: join the lossless and Dolby clips with the given auro choice, asking to convert audio to option 1. Returns (output path, failure reason or None).
         with patch('sys.stdout', new_callable=io.StringIO):
-            # Where the joined file goes.
             # No choice becomes an empty job; otherwise the choice is passed under the 'auro' key.
-            # The job: two sources, the choice, a cut of the first clip from 1 s, and the conversion option.
             worker.mark_auro_clips({} if chosen is None else {'auro': chosen}, names, list(movies))
         # For each movie, the indexes of streams that carry the auro mark.
-        # Stub run-log functions, silence stdout, and replace report_failure so the reason can be read back.
         return [[track['index'] for track in movie['streams'] if track.get('auro')] for movie in movies]
 
     # Scenario: only track 2 of the first clip is chosen, and nothing in the second.
-    # The worker reports failure and exits.
     def test_only_the_named_tracks_are_protected(self):
-        # Run the job.
         # Clip 1 has three sounds, clip 2 has one.
-        # The exit means failure.
         movies = [self.movie(audio('flac'), audio('flac'), audio('truehd')), self.movie(audio('flac'))]
-        # Return the reason text passed to report_failure.
         # Only stream 2 of clip 1 is marked.
-        # No failure: return the output and None.
         self.assertEqual(self.marked([[2], []], *movies), [[2], []])
 
-    # Scenario: with a choice that protects the lossless track, converting audio to a lossy format must be refused. A failure means protected audio was converted.
     # Scenario: a track whose title says Auro-3D is protected even when the choice is missing or says no.
-    # Choose track 2 of clip 1.
     def test_tracks_named_as_auro_are_protected_without_a_choice(self):
-        # The reason names the clip and says it has Auro-3D audio.
         # A track titled 'Auro-3D 11.1'.
-        # No output file may be left.
         titled = audio('flac', tags={'language': 'eng', 'title': 'Auro-3D 11.1'})
         # The three ways of giving no choice.
-        # Scenario: with nothing chosen, the lossy conversion goes ahead as before (regression guard).
         for chosen in (None, [[]], [False]):
-            # No choices.
             # Report each form separately.
-            # No failure.
             with self.subTest(chosen):
-                # All sound tracks are ac3 and the video is h264.
                 # The titled track (stream 2) is marked either way.
                 self.assertEqual(self.marked(chosen, self.movie(audio('flac'), dict(titled))), [[2]])
 
-    # Scenario: the pre-join check offers only lossless conversion options when a track is protected.
     # Scenario: the older yes/no list form still marks what it marked before (stream 1 yes, stream 2 no, in the first clip).
-    # Helper: run the check for an Auro choice and return the offered option references.
     def test_the_older_yes_or_no_still_protects_what_it_did(self):
-        # The check job: the two sources and the choice.
         # First clip: lossless flac, a 5.1 ac3 and a mono aac; second clip: one flac.
-        # Stub the run log and capture the output.
         movies = [self.movie(audio('flac'), audio('ac3', '5.1', 6), audio('aac', 'mono', 1)),
                   self.movie(audio('flac'))]
-        # Run the join check, which prints a MEEDYA_JOIN_CHECK= line of JSON for the app.
         # The old form [True, False] protects the first clip's tracks 1 and 2 and nothing in the second.
-        # Find that line.
         self.assertEqual(self.marked([True, False], *movies), [[1, 2], []])
-# Parse the JSON after the = sign and list each option's reference.
 
     # Scenario: choices that cannot be understood raise an error rather than being guessed (failure means a bad choice is taken silently).
-    # Without a choice, option 1 (lossy) is offered.
     def test_an_unclear_choice_stops_the_job(self):
-        # With track 1 protected, only the lossless option is offered.
         # Each bad choice and a name for it.
         cases = {'no such track': [[5]], 'the video track': [[0]], 'a yes among numbers': [[True]],
-                 # Scenario: the app asks the worker (run as a separate program) for a clip's track list.
                  'text': [['1']], 'nothing': [None], 'one clip too many': [[], []], 'not a list': True}
-        # Path of the worker script.
         # Try each.
-        # Run it with --auro-tracks and the clip path, in the same Python.
         for name, chosen in cases.items():
             # Each must raise ValueError mentioning 'Auro-3D choice'.
-            # The printed JSON lists two selectable tracks (both flac).
             with self.subTest(name), self.assertRaisesRegex(ValueError, 'Auro-3D choice'):
                 # Apply the bad choice to a single clip.
                 self.marked(chosen, self.movie(audio('flac')))
 
-    # Tests of reading clip times typed by the user.
     # Scenario: after the tracks are paired with a different title, the protected track stays protected. A failure means pairing
-    # Scenario: plain seconds and h:m:s forms are accepted; blank gives None.
     # could drop the protection the track earned from its own name.
-    # 90.5 seconds.
     def test_a_protected_track_stays_protected_under_another_title(self):
-        # 1 minute 30.5 seconds is the same.
         # Pairing gives a track the output track's title, which must not remove the protection its own name gave.
-        # 1 hour 0 min 1 s is 3601.
         # First clip's track is titled 'Main'; second clip's track is titled 'Auro-3D 9.1'.
-        # Blank text means no time.
         movies = [self.movie(audio('flac', tags={'language': 'eng', 'title': 'Main'})),
                   self.movie(audio('flac', tags={'language': 'eng', 'title': 'Auro-3D 9.1'}))]
-        # Scenario: unreadable forms raise ValueError (failure means a bad time is accepted).
         # Mark by name (no explicit choice).
-        # Text, negative, 75 seconds in a minute, empty part, scientific notation.
         self.marked(None, *movies)
-        # Each must raise, with the text as the failure message.
         # One audio row pairing track 1 of both clips.
-        # Parse it.
         rows = [{'type': 'audio', 'template': (0, 1), 'cells': [1, 1]}]
         # Build the planned clip for each movie and check whether its sound track is still marked.
-        # Scenario: the job's trim list must have one entry for each clip.
         self.assertEqual([bool(worker.planned_clip(movies, rows, number)['streams'][1].get('auro'))
-                          # A list with one entry for two clips must raise.
                           for number in (0, 1)], [False, True])
-# The call.
 
-    # No trims means 'no cut' for each clip.
     # Scenario: the track list shows lossless tracks (which can be protected) and any track titled Auro-3D.
     def test_lists_lossless_tracks_and_those_named_as_auro(self):
         # Ten audio tracks of assorted codecs; only the lossless ones and the titled one should be listed.
-        # Tests of planning a trim: which packets are kept for a requested start and end, with cuts moving outward to key pictures.
         movie = self.movie(
-            # Test helper: a video track in open-GOP order and a sound track of twenty 20 ms packets.
             audio('truehd'), audio('dts', '5.1', 6, profile='DTS-HD MA'), audio('dts', profile='DTS'),
-            # Track 0 video, track 1 sound.
             audio('flac'), audio('alac'), audio('pcm_s24le'), audio('pcm_s16le'),
             audio('pcm_bluray', bits_per_raw_sample='24'), audio('aac'),
-            # Scenario: no start or end keeps every packet.
             audio('ac3', tags={'language': 'eng', 'title': 'Auro-3D downmix'}))
-        # Plan with no limits.
         # Ask the worker for the list.
-        # All 10 video and all 20 sound packets are kept.
         listed = worker.auro_track_list(movie)
-        # The start is 0 and the end is 0.4 s (10 pictures at 25/s).
         # Each entry: (stream index, can it be chosen, is it named Auro). Lossy aac and ac3, and lossy dts, are not listed.
         self.assertEqual([(entry['index'], entry['selectable'], entry['named']) for entry in listed],
-                         # Scenario: a cut starting inside a picture group moves outward and drops pictures that need removed frames.
                          [(1, True, False), (2, True, False), (4, True, False), (5, True, False), (6, True, False),
-                          # Ask for 0.2 s to 0.25 s.
                           (8, True, False), (10, False, True)])
         # The label shows the track number, language, codec profile and layout.
-        # Only packets 3, 5 and 6 (stored positions) are kept.
         self.assertEqual(listed[1]['label'], 'Track 3 · eng · DTS-HD MA 5.1')
-# The cut start and end moved to the picture boundaries.
 
-# The sound packets inside the section are kept.
 
 # Tests that a track chosen as Auro-3D (a lossless multi-speaker format) stays protected through every join step: listing,
-# Scenario: an empty or out-of-range request raises ValueError.
 # cutting, pairing, staging and conversion. They need FFmpeg with x264 and MKVToolNix and are skipped without them. A failure means
-# Start beyond the end of the clip, and an end before the start.
 # a protected track could be converted to a lossy format, which cannot be undone.
-# Both must raise.
 @unittest.skipUnless(media.has_encoder('libx264') and shutil.which('mkvmerge'),
-                     # The call.
                      'FFmpeg with x264, and MKVToolNix, are needed')
 class AuroTrackJoinTests(unittest.TestCase):
-    # Scenario: the end cut keeps the requested pictures even though a later key picture is stored first.
     """A chosen track stays protected through listing, cutting, pairing, staging and conversion."""
 
-    # Ask for up to 0.3 s.
     # Runs once for the class: makes a temporary folder (cleaned up at the end) and two small test clips.
-    # The end time is at least the request.
     @classmethod
-    # The key picture at frame 8 (stored position 8) is kept so frame 7 is not lost.
     def setUpClass(cls):
         # A temporary folder object.
-        # Scenario: with no reordering, the end is exactly what was asked.
         folder = tempfile.TemporaryDirectory()
-        # Fifteen pictures in order, a key picture every 5.
         # Delete it at the end of the class even if set-up fails.
-        # Ask for 5/25 s to 8/25 s.
         cls.addClassCleanup(folder.cleanup)
-        # Exactly packets 5, 6, 7 with the exact start and end.
         # Remember its path.
         cls.folder = Path(folder.name)
-        # Scenario: a subtitle packet that straddles the cut cannot be cut; one that starts at the cut is fine.
         # A clip with two flac (lossless) sound tracks.
-        # A copy of the table.
         cls.lossless = cls.make('lossless.mkv', ('-c:a', 'flac', '-sample_fmt', 's32'))
-        # A subtitle track with a packet from 0.1 s lasting 0.1 s (crosses the 0.2 s cut).
         # A clip with two ac3 (lossy Dolby) sound tracks.
-        # Cutting through it must raise.
         cls.dolby = cls.make('dolby.mkv', ('-c:a', 'ac3', '-b:a', '192k'))
-# The call, naming track 2 as a subtitle track.
 
-    # Replace it with one that starts exactly at 0.2 s.
     # Test helper: make a 3 s clip with video and two sine-wave sound tracks (English then French) using the sound options in `sound`.
-    # Now the cut is allowed.
     @classmethod
-    # That one packet is kept.
     def make(cls, name, sound):
         # Where it is written.
-        # Scenario: the silence filled before the cut does not depend on where the clip's own clock starts.
         path = cls.folder / name
-        # Try an offset of 0 and of 10 seconds.
         # Run FFmpeg with three generated inputs mapped to three streams.
-        # Shift every picture's time by the offset.
         media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y',
-                  # Plan the sound fill (silence before the first sound) at 48000 samples a second.
                   '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=25:d=3',
-                  # 4800 samples of lead (0.1 s).
                   '-f', 'lavfi', '-i', 'sine=frequency=300:sample_rate=48000:duration=3',
-                  # The filter chain pads to a total of 19200 samples.
                   '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=48000:duration=3',
                   '-map', '0', '-map', '1', '-map', '2', '-c:v', 'libx264', '-bf', 0, '-g', 25, '-pix_fmt', 'yuv420p',
                   *sound, '-ac', 2, '-metadata:s:a:0', 'language=eng', '-metadata:s:a:1', 'language=fre', path)
@@ -801,8 +561,6 @@ class TrimTests(unittest.TestCase):
             # The filter chain pads to a total of 19200 samples.
             self.assertIn('apad=whole_len=19200', chain)
 
-    # Scenario: verify_filled_samples accepts sound that is the source with silence added in front and rest, and rejects any other change.
-    # A failure means a damaged or altered fill would pass as a valid copy of the source.
     # Scenario: verify_filled_samples accepts sound that is the source with silence added in front and rest, and rejects any other change.
     # A failure means a damaged or altered fill would pass as a valid copy of the source.
     def test_filled_samples_must_be_source_plus_silence(self):
