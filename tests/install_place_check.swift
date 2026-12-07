@@ -106,6 +106,9 @@ struct InstallPlaceCheck {
             .write(to: url.appendingPathComponent("Contents/Info.plist"))
         // Write the mark into Contents/payload so tests can tell original from copy.
         write(mark, url.appendingPathComponent("Contents/payload"))
+        // The sealed bundle's resource list, which the install check compares as the notarisation ticket: every fake app
+        // holds the same bytes, so a faithful copy matches and only a test that changes it makes the ticket differ.
+        write("sealed resources", url.appendingPathComponent("Contents/CodeResources"))
         // Return the bundle's URL for chaining.
         return url
     }
@@ -429,6 +432,10 @@ struct InstallPlaceCheck {
             ("the signature of the copy fails", { fake in fake.signed = { !$0.path.contains("/Temporary/") } }),
             // The copy turns out to be another build (999) than the source.
             ("the copy is another build", { fake in fake.afterCopy = { app($0, build: "999") } }),
+            // The copy's resource list holds other bytes than the running app's, so the notarisation ticket differs.
+            ("the copy's ticket differs", { fake in fake.afterCopy = { write("other resources", $0.appendingPathComponent("Contents/CodeResources")) } }),
+            // The copy has no resource list at all while the source has one: one side unreadable is not a match either.
+            ("the copy's ticket is missing", { fake in fake.afterCopy = { try? FileManager.default.removeItem(at: $0.appendingPathComponent("Contents/CodeResources")) } }),
             // Releasing the quarantine flag fails.
             ("the release fails", { $0.releaseFails = true }),
             // Something already exists at the destination (EEXIST).
@@ -460,6 +467,17 @@ struct InstallPlaceCheck {
             }
             // After every fault the whole Applications folder must be exactly as before and no temporary folder may remain.
             expect(snapshot(w.applications) == before && nothingLeft(fake), "\(what): something changed or was left")
+        }
+        // Both resource lists unreadable: two missing files must not count as "the same ticket" (nil == nil).
+        do {
+            // A world with a quarantined source.
+            let (w, fake, here) = downloaded()
+            // Take the resource list away from the source; the copy is made from it, so the copy has none either.
+            try? FileManager.default.removeItem(at: here.appendingPathComponent("Contents/CodeResources"))
+            // Install.
+            let got = InstallPlace.install(bundle: here, applications: w.applications, replacing: nil, system: fake.system)
+            // It must fail, not pass.
+            if case .failed = got {} else { expect(false, "both tickets missing must fail: \(got)") }
         }
         // Fourth block: replacing an older copy.
         do {
