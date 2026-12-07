@@ -652,10 +652,14 @@ def ff_level(stream):
     return f'{level / 10:g}' if codec in ('h264', 'mpeg4') else str(level)
 
 
+# Pixel formats that are 8-bit although the name carries no 'p<digits>' (FFmpeg's own names for them).
+EIGHT_BIT_FORMATS = frozenset({'nv12', 'nv21', 'rgb24', 'bgr24', 'rgba', 'bgra', 'argb', 'abgr', 'gray', 'pal8', 'yuyv422', 'uyvy422'})
+
+
 # Video bit depth from an FFprobe stream. Tries bits_per_raw_sample, then bits_per_sample, then reads the digits of the
-# pixel format name ('yuv420p10le' -> 10), then falls back to 8 for any other video pixel format. Input: a stream dict.
-# Output: an int or None. NOTE: the final fallback reports 8 even for formats that are not 8-bit and have no 'p' digits
-# in the name (for example 'gray10le' or 'rgb48le').
+# pixel format name ('yuv420p10le' -> 10), then says 8 only for a name known to be 8-bit (a planar name ending in 'p', or one
+# listed in EIGHT_BIT_FORMATS). Input: a stream dict. Output: an int or None. A name that cannot be read (for example
+# 'gray10le' or 'rgb48le') gives None rather than a wrong 8 (issue #440 A12).
 def ff_depth(stream):
     # The two explicit fields FFprobe may provide.
     for key in ('bits_per_raw_sample', 'bits_per_sample'):
@@ -665,21 +669,27 @@ def ff_depth(stream):
         if found:
             # Prefer the stored value over any guess from the pixel format name.
             return found
+    # Only video streams have a pixel format that describes the picture.
+    if stream.get('codec_type') != 'video':
+        # Anything else has no depth here.
+        return None
+    # The pixel format name, or empty text.
+    pix_fmt = str(stream.get('pix_fmt') or '')
     # Pixel names ending in p<digits> with optional le/be (endianness) carry the depth, e.g. yuv420p10le.
-    match = re.search(r'p(\d+)(?:le|be)?$', str(stream.get('pix_fmt', '')))
-    # Only for video streams, where the pixel format describes the picture.
-    if match and stream.get('codec_type') == 'video':
-        # The captured digits as an int.
+    match = re.search(r'p(\d+)(?:le|be)?$', pix_fmt)
+    # The captured digits as an int.
+    if match:
+        # The depth from the name.
         return int(match.group(1))
-    # A video stream with a pixel format that did not say otherwise is taken as 8-bit; anything else has no depth.
-    return 8 if stream.get('pix_fmt') and stream.get('codec_type') == 'video' else None
+    # A planar name ending in 'p' (yuv420p, yuvj422p, yuva444p) or a listed packed name is 8-bit; any other name is not known.
+    return 8 if pix_fmt.endswith('p') or pix_fmt in EIGHT_BIT_FORMATS else None
 
 
 # Chroma subsampling (4:2:0, 4:2:2 ...) from an FFprobe pixel-format name such as 'yuv420p10le'. Input: a stream dict.
-# Output: text or None. NOTE: names with an alpha plane ('yuva420p') do not match the pattern and show no chroma.
+# Output: text or None. Names with an alpha plane ('yuva420p') are read too (issue #440 A12).
 def ff_chroma(stream):
-    # yuv/yuvj (j = full range) or y/ya followed by three digits at the start of the name.
-    match = re.match(r'(?:yuvj?|ya?)(\d{3})', str(stream.get('pix_fmt', '')))
+    # yuv/yuvj (j = full range) or yuva (alpha plane), or y/ya, followed by three digits at the start of the name.
+    match = re.match(r'(?:yuvj?|yuva|ya?)(\d{3})', str(stream.get('pix_fmt', '')))
     # Map the three digits to the usual J:a:b notation; None if there was no match.
     return {'420': '4:2:0', '422': '4:2:2', '444': '4:4:4', '411': '4:1:1', '440': '4:4:0'}.get(match.group(1)) if match else None
 
