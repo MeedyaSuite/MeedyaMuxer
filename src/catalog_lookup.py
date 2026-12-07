@@ -25,100 +25,164 @@ answers of src/music_catalog.py, and carry:
 What a file says about itself ('wanted') is: title, artist, album, year, seconds (its length), track_total, barcode,
 catalog_number, and for an album also chapters (a list of each chapter's length in seconds).
 """
+# re: regular expressions, used for name matching and tidying (https://docs.python.org/3/library/re.html).
 import re
 
+# The three match levels a candidate can get. The strings are returned to callers and shown in logs, so keep them stable.
 SURE, POSSIBLE, NO = 'sure', 'possible', 'no'
+# Every catalog name this module knows, in the order of precedence used when answers are merged (Apple's values win).
 PROVIDERS = ('apple', 'tvdb', 'tmdb', 'imdb', 'musicbrainz')   # the fixed order of precedence: Apple's values win; music is last
+# Names a person sees for each catalog.
 PROVIDER_LABELS = {'apple': 'Apple TV', 'tvdb': 'TheTVDB', 'tmdb': 'TMDB', 'imdb': 'IMDb', 'musicbrainz': 'MusicBrainz'}
+# The two kinds of music lookup: one recording ('track') or a whole release ('album').
 MUSIC_KINDS = ('track', 'album')   # what resolve() is asked to find for music: one song, or a whole album or concert
+# What to do when a match is only possible: ask now, hold and ask at the end, or skip.
 UNCERTAIN_CHOICES = ('ask', 'hold', 'skip')
+# Pattern: a hyphen, en dash or em dash with whitespace on both sides. An unspaced hyphen (Spider-Man) does not match.
 DASHES = re.compile(r'\s[-–—]\s')
+# Pattern: a '(2021)' or '(US)' at the end of a name (a four-digit year, or a two or three letter country code).
 TRAILING = re.compile(r'\s*\((?:\d{4}|[A-Za-z]{2,3})\)\s*$')
 
 # THE THRESHOLDS, ALL IN ONE PLACE (D-214). A candidate that passes the sure test is scored; when several sure
 # candidates are different entries, the best is still applied silently only if it leads the next by MARGIN points,
 # otherwise the person is asked ("close matches"). Points: the name the entry is called (a name it is known by
 # otherwise, an alias, scores a little less), a matching first-air or release year, and a matching episode title.
+# Score points (see the block comment above): the candidate's own first name matches.
 SCORE_NAME_PRIMARY = 100   # the entry's own name equals the wanted name
 SCORE_NAME_ALIAS = 90      # an alias or original name equals it
 SCORE_YEAR_EQUAL = 25      # the year the file gave equals the entry's
 SCORE_TITLE_EQUAL = 15     # the episode title the file gave equals the entry's
 SCORE_FIRST_RESULT = 15    # the catalog listed it first (catalogs list their best match first); alone this is below MARGIN
+# Lead in points the best sure candidate must have over the next one to be applied without asking.
 MARGIN = 20                # the lead needed over the next distinct sure entry to apply the best one silently
 
 # MUSIC (#391, D-246), beside the numbers above so every threshold is in one place. A length is "within tolerance"
 # when it differs from the file's by no more than the larger of a fixed number of seconds and a percentage of the
 # file's length (the boundary itself passes). The track rule is MeedyaConverter's; the album and chapter rules are new.
+# Length tolerance for one song: the larger of 5 seconds and 3 percent of the file's length.
 TRACK_LENGTH_TOLERANCE_SECONDS, TRACK_LENGTH_TOLERANCE_PERCENT = 5, 3        # one song: max(5 s, 3 %)
+# Length tolerance for a whole album: the larger of 10 seconds and 1 percent.
 ALBUM_LENGTH_TOLERANCE_SECONDS, ALBUM_LENGTH_TOLERANCE_PERCENT = 10, 1       # a whole album or concert: max(10 s, 1 %)
+# Length tolerance for each chapter against its track: the larger of 2 seconds and 2 percent.
 CHAPTER_LENGTH_TOLERANCE_SECONDS, CHAPTER_LENGTH_TOLERANCE_PERCENT = 2, 2    # each chapter against its track: max(2 s, 2 %)
+# Score for a song whose release list includes the album the file names.
 SCORE_ALBUM_EQUAL = 25     # a song: the file's album title equals the title of a release the recording is on
 SCORE_ARTIST_EQUAL = 15    # a song: the artist matched the whole credit rather than only the first artist
 SCORE_LENGTH_CLOSE = 15    # a song: its length is within TRACK_LENGTH_CLOSE_SECONDS of the file's
+# The 'nearly exact' length window, in seconds, used for SCORE_LENGTH_CLOSE (separate from the tolerance above).
 TRACK_LENGTH_CLOSE_SECONDS = 1
 
 
+# Reduce a name to a comparison key.
+# Input: any value (non-strings give ''). Output: a lower-case string with accents, punctuation, spaces and
+# underscores removed and '&' read as 'and'. Pure.
 def identity(value):
     """Names compare equal when they differ only in case, accents, punctuation or '&' against 'and'."""
+    # Anything that is not text (None, numbers) has no name to compare.
     if not isinstance(value, str):
+        # Empty key: it never matches.
         return ''
+    # Imported inside the function (reason not recorded); unicodedata gives accent and combining-mark handling.
     import unicodedata
+    # casefold is a stronger lower-case for comparison; NFKD splits accented letters into base letter plus combining mark.
     text = unicodedata.normalize('NFKD', value.casefold().replace('&', 'and'))
+    # Drop the combining marks (accents), then remove every run of non-word characters and underscores.
     return re.sub(r'[\W_]+', '', ''.join(c for c in text if not unicodedata.combining(c)))
 
 
+# Split a name into lower-case words for the looser match.
+# Input: any value. Output: list of words with accents removed, a leading 'the' dropped (unless it is the only word)
+# and a trailing (year) or (country) removed. Pure.
 def words(value):
     """The words of a name, for the looser match: leading 'the', a trailing (year) or (country) and punctuation go."""
+    # Imported inside the function (reason not recorded).
     import unicodedata
+    # Same folding as identity, but '&' becomes ' and ' so it is its own word.
     text = unicodedata.normalize('NFKD', str(value or '').casefold().replace('&', ' and '))
+    # Remove combining marks (the accents).
     text = ''.join(c for c in text if not unicodedata.combining(c))
+    # Remove a trailing '(2021)' or '(us)'; the text is already lower-case here, so the letters are lower-case.
     text = re.sub(r'\s*\((?:\d{4}|[a-z]{2,3})\)\s*$', '', text)
+    # Words are runs of letters and digits (the class excludes underscores).
     tokens = re.findall(r'[^\W_]+', text)
+    # Drop a leading 'the' so 'The Office' compares with 'Office', but keep it when it is the whole name.
     return tokens[1:] if tokens[:1] == ['the'] and len(tokens) > 1 else tokens
 
 
+# Say whether a wanted name matches any of a candidate's names.
+# Inputs: the wanted name, a list of names, and loose (also accept one name containing the other as whole words).
+# Output: True or False. Pure.
 def name_matches(wanted, names, loose=False):
     """True when the wanted name equals one of the names; with loose, also when one holds the other as whole words."""
+    # Comparison key of the wanted name.
     wanted_id = identity(wanted)
+    # A wanted name that is empty after tidying matches nothing.
     if not wanted_id:
+        # No match possible.
         return False
+    # Ignore candidate names that are empty after tidying.
     names = [name for name in names if identity(name)]
+    # Exact match after tidying.
     if any(identity(name) == wanted_id for name in names):
+        # Exact match found.
         return True
+    # Strict mode ends here.
     if not loose:
+        # No exact match.
         return False
+    # Words of the wanted name for the loose test.
     mine = words(wanted)
+    # Try each candidate name.
     for name in names:
+        # Words of this candidate name.
         theirs = words(name)
+        # Equal word lists, or one list sits inside the other as a run of whole words.
         if mine and theirs and (mine == theirs or _inside(mine, theirs) or _inside(theirs, mine)):
+            # Loose match found.
             return True
+    # Nothing matched.
     return False
 
 
+# True when the list `small` appears as a run of consecutive items inside the list `big`. Pure helper for name_matches.
 def _inside(small, big):
+    # Slide a window the size of `small` along `big` and compare.
     return len(small) <= len(big) and any(big[i:i + len(small)] == small for i in range(len(big) - len(small) + 1))
 
 
 # ---------------------------------------------------------------- the retry with ": " (D-213)
 
+# Build the list of names to search for: the name, a ': ' version, and a version without a trailing (year). Pure; non-strings give an empty list. See D-213.
 def search_name_variants(name):
     """The name, then (only if it has a spaced hyphen, en dash or em dash) the same name with each one made ': '.
     An unspaced hyphen (Spider-Man) is never touched, and ': ' is never turned back into ' - '."""
+    # Not text: nothing to search for.
     if not isinstance(name, str):
+        # No variants.
         return []
+    # The original name is always tried first.
     variants = [name]
+    # Only names that contain a spaced dash get a ': ' variant.
     if DASHES.search(name):
+        # Replace every spaced dash with ': ' (catalogs usually write 'Title: Subtitle').
         changed = DASHES.sub(': ', name).strip()
+        # Only add it when it is not empty and really differs.
         if identity(changed) and changed != name:
+            # Second variant.
             variants.append(changed)
     # The other normalisation tried before "not found" (D-213): a trailing "(2021)" or "(US)" the catalog's own
     # name may not carry. At most two retries, and never the reverse of any change.
+    # Strip a trailing '(year)' or '(country)' from the latest variant.
     plain = TRAILING.sub('', variants[-1]).strip()
+    # Only add it when something was removed and something is left.
     if plain != variants[-1] and identity(plain):
+        # Last variant.
         variants.append(plain)
+    # At most three names: original, dash form, then the form without the year.
     return variants
 
 
+# Run a catalog search, retrying with the other name forms. Side effects: calls `search` (an adapter that may use the network) and `note` (a log writer).
 def search_with_variants(search, name, usable=None, note=None):
     """Run `search(name)` and, when it gives nothing usable and the name has a spaced dash, `search(variant)` once.
     EVERY catalog search goes through here, so a catalog added later gets the retry by calling this wrapper.
@@ -128,23 +192,38 @@ def search_with_variants(search, name, usable=None, note=None):
     Returns (results, name_used). The retries are the ': ' form and the form without a trailing year or country.
     When no variant is usable, the first variant's results are returned unchanged so a
     person asked to choose still sees what the catalog said."""
+    # The names to try, in order.
     variants = search_name_variants(name)
+    # Results of the first try, kept so they can be returned if nothing usable is found.
     first = None
+    # enumerate gives the position so a retry can be told from the first try.
     for index, variant in enumerate(variants):
+        # Ask the catalog.
         results = search(variant)
+        # Remember only the first answer.
         if first is None:
+            # Stored.
             first = results
+        # Conditional expression: use the caller's test when given, otherwise any non-empty result counts.
         if usable(results) if usable else bool(results):
+            # index is 0 for the first try; only a retry is worth a note.
             if index and note:
+                # Tell the log that a variant found the result.
                 note(f"Searched '{variants[0]}' then '{variant}'.")
+            # Stop at the first usable answer.
             return results, variant
+    # Every variant failed; say so when there was more than one.
     if len(variants) > 1 and note:
+        # Log all the names tried.
         note('Searched ' + ' then '.join(f"'{v}'" for v in variants) + ': nothing usable in any.')
+    # Return the first answer unchanged (or an empty list) with the first name tried.
     return (first if first is not None else []), (variants[0] if variants else name)
 
 
 # ---------------------------------------------------------------- settings
 
+# Clean the catalog settings sent by the app. Pure.
+# NOTE: the `configured` argument is accepted but never used.
 def parse_settings(raw, configured=None):
     """The Settings → Catalogs choices sent by the app (a dict, or nothing for the standalone launcher).
 
@@ -152,21 +231,31 @@ def parse_settings(raw, configured=None):
     uncertain  'ask' (default: pause and ask), 'hold' (carry on, ask at the end) or 'skip'
     episode / movie / music   the providers ticked; None means every configured one. For music (#391, D-243, D-246) that
                        is MusicBrainz, which needs no key, so it is ticked unless the person unticks it."""
+    # Anything that is not a dict (None, standalone launcher) counts as no settings.
     raw = raw if isinstance(raw, dict) else {}
 
+    # Read one provider list: None when the key is absent or not a list.
     def chosen(key):
+        # The raw value from the app.
         value = raw.get(key)
+        # Not a list: None means 'every configured provider'.
         if not isinstance(value, list):
+            # Use all.
             return None
+        # Keep only known providers, in the fixed order of precedence (ignores unknown names).
         return [name for name in PROVIDERS if name in value]
+    # Fall back to 'automatic' for any unknown value.
     mode = raw.get('mode') if raw.get('mode') in ('automatic', 'ask') else 'automatic'
+    # Fall back to 'ask' for any unknown value.
     uncertain = raw.get('uncertain') if raw.get('uncertain') in UNCERTAIN_CHOICES else 'ask'
+    # The cleaned settings dict handed to the rest of the worker.
     return {'mode': mode, 'uncertain': uncertain, 'episode': chosen('episode'), 'movie': chosen('movie'),
             'music': chosen('music')}
 
 
 # ---------------------------------------------------------------- what counts as sure and possible (D-214)
 
+# Give every candidate a level (SURE, POSSIBLE or NO) under the D-214 rules, then settle ties between several sure entries. Pure.
 def rank_candidates(kind, wanted, candidates):
     """Return [(candidate, SURE | POSSIBLE | NO)] in the order given.
 
@@ -178,135 +267,229 @@ def rank_candidates(kind, wanted, candidates):
     Film, sure: the title equals, the year is known and equals the entry's, and exactly one distinct id. A film with
       no known year is never sure.
     Film, possible: an equal title with a year one off or none known, or a loosened title with the same year."""
+    # One level per candidate, in the same order.
     levels = []
+    # First pass: judge each candidate on its own.
     for candidate in candidates:
+        # The names this entry goes by.
         names = candidate.get('names') or []
+        # Music has its own rules.
         if kind in MUSIC_KINDS:
+            # Delegated to music_level.
             level = music_level(kind, wanted, candidate)
+        # Episode rules.
         elif kind == 'episode':
+            # Season and episode numbers must both be equal.
             numbers = (candidate.get('season') == wanted.get('season') and candidate.get('episode') == wanted.get('episode'))
+            # Strict name match against the show's names.
             same_name = name_matches(wanted.get('show'), names)
+            # The episode title only has to match when the file gave one.
             title_ok = not wanted.get('title') or identity(wanted['title']) == identity(candidate.get('title'))
+            # Likewise the first-air year (compared as text).
             year_ok = not wanted.get('year') or str(candidate.get('year') or '') == str(wanted['year'])
+            # All four tests pass: sure (before the ambiguity check below).
             if numbers and same_name and title_ok and year_ok:
+                # Sure.
                 level = SURE
+            # Right numbers and a loosely matching show name: possible.
             elif numbers and name_matches(wanted.get('show'), names, loose=True):
+                # Possible.
                 level = POSSIBLE
+            # Anything else is not a match.
             else:
+                # No.
                 level = NO
+        # Anything else is a film.
         else:
+            # The year the file gave and the entry's year, both as text.
             year, theirs = str(wanted.get('year') or ''), str(candidate.get('year') or '')
+            # Strict title match.
             same_name = name_matches(wanted.get('title'), names)
+            # Equal title and equal known year: sure. A film with no known year is never sure.
             if same_name and year and theirs == year:
+                # Sure.
                 level = SURE
+            # Equal title but the year is missing on one side or one off: possible.
             elif same_name and (not year or not theirs or _one_off(year, theirs)):
+                # Possible.
                 level = POSSIBLE
+            # Same year with only a loose title match: possible.
             elif year and theirs == year and name_matches(wanted.get('title'), names, loose=True):
+                # Possible.
                 level = POSSIBLE
+            # Anything else is not a match.
             else:
+                # No.
                 level = NO
+        # Store this candidate's level.
         levels.append(level)
+    # Second pass: the set of distinct catalog ids that were sure (a set, so duplicates of one entry count once).
     sure_ids = {c.get('id') for c, level in zip(candidates, levels) if level == SURE}
+    # Several different entries are sure: the ambiguity rule applies.
     if len(sure_ids) > 1:
         # Several different entries pass: one far enough ahead is still sure; otherwise all are only possible.
+        # Best score per distinct catalog id.
         best = {}
+        # Position of the first sure candidate (the catalog's top sure result gets a small bonus).
         first = next(i for i, level in enumerate(levels) if level == SURE)
+        # Score every sure candidate.
         for index, (candidate, level) in enumerate(zip(candidates, levels)):
+            # Only sure candidates compete.
             if level == SURE:
+                # Keep the highest score if one entry appears more than once.
                 best[candidate.get('id')] = max(best.get(candidate.get('id'), 0),
                                                 score(kind, wanted, candidate) + (SCORE_FIRST_RESULT if index == first else 0))
+        # Sort by score, highest first (negative key).
         ordered = sorted(best.items(), key=lambda item: -item[1])
+        # The leader is clear: it leads the runner-up by at least MARGIN points.
         if ordered[0][1] - ordered[1][1] >= MARGIN:
+            # The winning catalog id.
             winner = ordered[0][0]
+            # Only the winner stays sure; the other sure entries become possible. Non-sure levels are unchanged.
             levels = [(SURE if c.get('id') == winner else POSSIBLE) if level == SURE else level
                       for c, level in zip(candidates, levels)]
+        # No clear leader.
         else:
+            # Every sure entry drops to possible, so the person is asked.
             levels = [POSSIBLE if level == SURE else level for level in levels]
+    # Pair each candidate with its level, in the order given.
     return list(zip(candidates, levels))
 
 
+# Points for one candidate, used only to separate several sure entries. Pure.
 def score(kind, wanted, candidate):
     """Points for one candidate (see the constants above); only compared between candidates that are sure."""
+    # Music has its own scoring.
     if kind in MUSIC_KINDS:
+        # Delegated.
         return music_score(kind, wanted, candidate)
+    # The candidate's names; a blank one if none so index 0 exists.
     names = candidate.get('names') or ['']
+    # Episodes are matched on the show name, films on the title.
     wanted_name = wanted.get('show') if kind == 'episode' else wanted.get('title')
+    # Full points when the first (own) name equals the wanted one; otherwise the match was through an alias.
     points = SCORE_NAME_PRIMARY if identity(names[0]) == identity(wanted_name) else SCORE_NAME_ALIAS
+    # Add points for an equal year.
     if wanted.get('year') and str(candidate.get('year') or '') == str(wanted['year']):
+        # Year bonus.
         points += SCORE_YEAR_EQUAL
+    # Add points for an equal episode title.
     if kind == 'episode' and wanted.get('title') and identity(wanted['title']) == identity(candidate.get('title')):
+        # Title bonus.
         points += SCORE_TITLE_EQUAL
+    # The total.
     return points
 
 
+# True when both years are digits and differ by exactly one (catalogs and files often disagree by a year). Pure helper.
 def _one_off(year, theirs):
+    # Compare as integers only when both are all digits.
     return year.isdigit() and theirs.isdigit() and abs(int(year) - int(theirs)) == 1
 
 
+# Turn the ranked candidates of one catalog into an answer: apply one, ask about some, or nothing (D-214). Pure.
 def decide(kind, wanted, candidates):
     """One catalog's answer: ('sure', candidate, []), ('ask', None, options best first) or ('none', None, [])."""
+    # Level for every candidate.
     ranked = rank_candidates(kind, wanted, candidates)
+    # The sure candidates, in the order given.
     sure = [c for c, level in ranked if level == SURE]
+    # At least one sure entry.
     if sure:
+        # Only episodes get the rival-series check.
         if kind == 'episode':
             # A close entry of a DIFFERENT series whose words equal the wanted name once "(year)" or "(country)" is
             # taken off ("The Office" and "The Office (US)") makes the sure one doubtful: both are shown (D-214).
+            # Words of the wanted show name.
             mine = words(wanted.get('show'))
+            # Possible entries from a different series whose words (without year/country) equal the wanted name but whose names do not match exactly.
             rivals = [c for c, level in ranked if level == POSSIBLE and _series(c) != _series(sure[0])
                       and not name_matches(wanted.get('show'), c.get('names') or [])
                       and any(words(name) == mine for name in c.get('names') or [])]
+            # A rival exists, so the sure answer is doubtful.
             if rivals:
+                # Ask, showing the sure entry first and then the rivals.
                 return 'ask', None, sure[:1] + rivals
+        # Apply the first sure candidate.
         return SURE, sure[0], []
+    # Possible entries become the options to ask about.
     options = [c for c, level in ranked if level == POSSIBLE]
+    # Ask when there are options; otherwise there is no match.
     return ('ask', None, options) if options else ('none', None, [])
 
 
 # ---------------------------------------------------------------- music: sure and possible (#391, D-246)
 
+# Check two lengths against a tolerance (the larger of a floor in seconds and a percentage). Pure.
 def length_within(wanted_seconds, theirs_seconds, floor, percent):
     """True when the two lengths (seconds) differ by no more than max(floor, percent % of the file's length). The
     boundary passes. An unknown length (None) on either side is not "within": the caller decides what unknown means."""
+    # Unknown length on either side is never 'within'.
     if wanted_seconds is None or theirs_seconds is None:
+        # Not within.
         return False
+    # Compare the difference with the larger of the fixed floor and the percentage of the file's length (percent / 100).
     return abs(wanted_seconds - theirs_seconds) <= max(floor, wanted_seconds * percent / 100)
 
 
+# Convert milliseconds to seconds, keeping None as None.
 def _seconds(milliseconds):
+    # Division gives a float.
     return None if milliseconds is None else milliseconds / 1000
 
 
+# Pick the year out of a MusicBrainz date string. Pure.
 def _year_of(date):
     """The four-digit year at the start of a MusicBrainz date ('1979-11-30', '1979'), or ''."""
+    # re.match anchors at the start: only dates that begin with four digits give a year.
     return str(date)[:4] if re.match(r'\d{4}', str(date or '')) else ''
 
 
+# Build a 'track' candidate dict (see the file header) from a parsed recording. Pure.
 def track_candidate(recording):
     """Reshape one parsed recording (music_catalog.parse_recording) into a 'track' candidate."""
+    # Artist list: the whole credit first...
     artists = [recording.get('artist_credit') or '']
+    # ...then the first individual artist, when there is one.
     if recording.get('artists'):
+        # The first artist's name.
         artists.append(recording['artists'][0].get('name') or '')
+    # Release years of every release the recording is on, earliest first (empty years left out).
     years = sorted(_year_of(r.get('date')) for r in recording.get('releases') or [] if _year_of(r.get('date')))
+    # The candidate dict; blank artists are removed and the year is the earliest release year or ''.
     return {'provider': 'musicbrainz', 'id': recording.get('id'), 'names': [recording.get('title') or ''],
             'artists': [a for a in artists if a], 'year': years[0] if years else '',
             'length_ms': recording.get('length_ms'), 'releases': recording.get('releases') or [], 'raw': recording}
 
 
+# Build 'album' candidate dicts (see the file header), one per release group. Pure.
 def album_candidates(releases):
     """Reshape parsed releases (music_catalog.parse_release) into 'album' candidates, one per release group, in the
     order MusicBrainz listed them. The editions of one album are the releases that share its release group; a release
     with no group stands alone."""
+    # Release group id -> list of releases (a dict keeps first-seen order).
     grouped = {}
+    # Put each release in its group.
     for release in releases:
+        # Group id, or the release's own id when it has no group.
         key = (release.get('group') or {}).get('id') or release.get('id')
+        # setdefault creates the list on first use.
         grouped.setdefault(key, []).append(release)
+    # The album candidates.
     found = []
+    # One candidate per group.
     for key, editions in grouped.items():
+        # The first listed edition supplies the title and artist.
         first = editions[0]
+        # Whole artist credit first...
         artists = [first.get('artist_credit') or '']
+        # ...then the first individual artist.
         if first.get('artists'):
+            # The first artist's name.
             artists.append(first['artists'][0].get('name') or '')
+        # Group details, possibly empty.
         group = first.get('group') or {}
+        # The candidate: year is the group's first release date, else this edition's date.
         found.append({'provider': 'musicbrainz', 'id': key, 'names': [first.get('title') or ''],
                       'artists': [a for a in artists if a],
                       'year': _year_of(group.get('first_release_date')) or _year_of(first.get('date')),
@@ -314,11 +497,14 @@ def album_candidates(releases):
     return found
 
 
+# Strict artist match for music. Pure.
 def _artist_equal(wanted, candidate):
     """The file's artist equals the whole credit or the first artist (no artist in the file never equals)."""
+    # Strict name match against the credit and the first artist; an empty wanted artist never matches.
     return name_matches(wanted.get('artist'), candidate.get('artists') or [])
 
 
+# Level of one music candidate under the music rules of D-246. Pure.
 def music_level(kind, wanted, candidate):
     """SURE, POSSIBLE or NO for one music candidate (D-214 applied to music; thresholds at the top of this file).
 
@@ -330,62 +516,109 @@ def music_level(kind, wanted, candidate):
       tracks as the file has chapters, a total within ALBUM_LENGTH_TOLERANCE and every chapter within
       CHAPTER_LENGTH_TOLERANCE of its track. Without chapters a matching length alone is only possible: the person is asked.
     Album, possible: title and artist equal but the chapters or lengths do not fit, or a loose title with the same artist."""
+    # Names of the track or album.
     names = candidate.get('names') or []
+    # A different artist (or none in the file) always rules a candidate out.
     if not _artist_equal(wanted, candidate):
+        # No match.
         return NO
+    # Whether the title is an exact match.
     exact = name_matches(wanted.get('title'), names)
+    # Neither exact nor loose title match: no.
     if not exact and not name_matches(wanted.get('title'), names, loose=True):
+        # No match.
         return NO
+    # Song rules.
     if kind == 'track':
+        # The recording's length in seconds, or None when MusicBrainz has none.
         theirs = _seconds(candidate.get('length_ms'))
+        # Both lengths known: the length decides.
         if wanted.get('seconds') is not None and theirs is not None:
+            # Outside the tolerance: no.
             if not length_within(wanted['seconds'], theirs, TRACK_LENGTH_TOLERANCE_SECONDS, TRACK_LENGTH_TOLERANCE_PERCENT):
+                # No match.
                 return NO
+            # Inside the tolerance: sure for an exact title, possible for a loose one.
             return SURE if exact else POSSIBLE
+        # A length is missing on one side, so only possible.
         return POSSIBLE
+    # Album rules: sure only with an exact title, chapters in the file and one edition that fits them.
     if exact and wanted.get('chapters') and any(edition_fits(wanted, e) for e in candidate.get('editions') or []):
+        # Sure.
         return SURE
+    # Everything else for an album is possible (the person is asked).
     return POSSIBLE
 
 
+# Check whether one edition's track list fits the file's chapters and length. Pure.
 def edition_fits(wanted, edition):
     """True when the file's chapters and length fit one medium of the edition, or the whole release (see music_level).
     An edition whose tracks are not listed (a search result, not a full lookup) cannot be shown to fit."""
+    # Chapter lengths (seconds) from the file.
     chapters = wanted.get('chapters') or []
+    # Total length of the file in seconds.
     seconds = wanted.get('seconds')
+    # The track list of each disc (medium) of the edition.
     media = [m.get('tracks') or [] for m in edition.get('media') or []]
+    # Groups to test: each disc alone, plus all discs together when there is more than one.
     groups = media + ([[t for tracks in media for t in tracks]] if len(media) > 1 else [])
+    # Test each group.
     for tracks in groups:
+        # Skip groups with no tracks listed or a track with no length (cannot be shown to fit).
         if not tracks or any(t.get('length_ms') is None for t in tracks):
+            # Next group.
             continue
+        # With chapters, the counts must be equal.
         if chapters and len(chapters) != len(tracks):
+            # Next group.
             continue
+        # Without chapters, use the file's track total if it has one.
         if not chapters and wanted.get('track_total') and wanted['track_total'] != len(tracks):
+            # Next group.
             continue
+        # Total length of the group in seconds.
         total = sum(t['length_ms'] for t in tracks) / 1000
+        # The whole length must be within the album tolerance.
         if not length_within(seconds, total, ALBUM_LENGTH_TOLERANCE_SECONDS, ALBUM_LENGTH_TOLERANCE_PERCENT):
+            # Next group.
             continue
+        # Every chapter must be within tolerance of its track. With no chapters the check is empty (all() of nothing is True), so the total length alone decides.
         if all(length_within(chapter, track['length_ms'] / 1000, CHAPTER_LENGTH_TOLERANCE_SECONDS,
                              CHAPTER_LENGTH_TOLERANCE_PERCENT) for chapter, track in zip(chapters, tracks)):
+            # This group fits.
             return True
+    # No group fits.
     return False
 
 
+# Points for one music candidate, used only to separate several sure entries. Pure.
 def music_score(kind, wanted, candidate):
     """Points for one sure music candidate, compared only with other sure ones (so that two recordings that both pass
     are told apart by the album the file names, the artist credit and a length that is nearly exact)."""
+    # Candidate names; a blank one if none so index 0 exists.
     names = candidate.get('names') or ['']
+    # Full name points when the title equals the first name, otherwise alias points.
     points = SCORE_NAME_PRIMARY if identity(names[0]) == identity(wanted.get('title')) else SCORE_NAME_ALIAS
+    # Add points for an equal year.
     if wanted.get('year') and str(candidate.get('year') or '') == str(wanted['year']):
+        # Year bonus.
         points += SCORE_YEAR_EQUAL
+    # Artist list (whole credit first).
     artists = candidate.get('artists') or ['']
+    # Bonus when the file's artist equals the whole credit, not only the first artist.
     if identity(artists[0]) == identity(wanted.get('artist')):
+        # Artist bonus.
         points += SCORE_ARTIST_EQUAL
+    # Songs get extra points for album and length.
     if kind == 'track':
+        # Bonus when one of the recording's releases has the album title the file names.
         if wanted.get('album') and any(identity(r.get('title')) == identity(wanted['album'])
                                        for r in candidate.get('releases') or []):
+            # Album bonus.
             points += SCORE_ALBUM_EQUAL
+        # Recording length in seconds.
         theirs = _seconds(candidate.get('length_ms'))
+        # Bonus when the lengths are nearly exact.
         if wanted.get('seconds') is not None and theirs is not None and abs(wanted['seconds'] - theirs) <= TRACK_LENGTH_CLOSE_SECONDS:
             points += SCORE_LENGTH_CLOSE
     return points

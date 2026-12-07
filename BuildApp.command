@@ -2,249 +2,416 @@
 # Build, sign and publish a local MeedyaMuxer app or Apple silicon release archive.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
+# Stop at the first failing command (-e) and treat use of an unset variable as an error (-u), so a half-made app is never published.
 set -eu
 
 # Resolve source paths relative to this script so Finder and Terminal launches agree.
+# zsh expansion: ${0:A:h} is this script's absolute path (:A) with the file name removed (:h), whatever the current folder is.
 repo=${0:A:h}
+# Folder holding the Python, Swift and C sources that are copied or compiled into the app.
 sources="$repo/src"
+# Where an ordinary local build is written.
 default_destination="$repo/build/MeedyaMuxer.app"
+# Where a release build is written before it is zipped and turned into a DMG.
 release_destination="$repo/build/release/MeedyaMuxer.app"
 # Signing with the same certificate each time lets macOS keep Keychain permission across updates.
 # Without a Developer ID certificate the app is signed ad hoc. MEEDYA_SIGN_IDENTITY overrides the choice.
+# Use MEEDYA_SIGN_IDENTITY if set; otherwise ask the keychain for valid code-signing identities and let awk print the hash of the first 'Developer ID Application' one, then stop (exit).
 sign_identity=${MEEDYA_SIGN_IDENTITY:-$(/usr/bin/security find-identity -v -p codesigning \
     | /usr/bin/awk '/"Developer ID Application:/ { print $2; exit }')}
+# No certificate found: fall back to ad hoc signing.
 if [[ -z "$sign_identity" ]]; then
+    # codesign treats the identity '-' as ad hoc (no certificate).
     sign_identity=-
+    # Warn the person, because an ad hoc app loses its Keychain permission on every update.
     print 'No Developer ID certificate found. Signing ad hoc, so Keychain permission will not carry over.'
 fi
+# zsh array holding the codesign command; extra options are added below and it is run as "${sign[@]}" ...
 sign=(/usr/bin/codesign --sign "$sign_identity")
+# Hardened runtime and timestamps only apply to real certificates, not ad hoc signing.
 if [[ "$sign_identity" != - ]]; then
     # Every program and library in the app is signed with the hardened runtime, which Apple's notarisation needs (D-095).
+    # Append the hardened runtime option (needed for notarisation).
     sign+=(--options runtime)
+    # ${1:-} is the first argument or empty; any argument other than --release means a local build.
     if [[ "${1:-}" != --release ]]; then
         # Local builds work offline. Release builds keep Apple's secure timestamp.
+        # No secure timestamp: avoids contacting Apple's timestamp server.
         sign+=(--timestamp=none)
+    # Release build: ask Apple's timestamp server for a secure timestamp, which notarisation requires.
     else
         sign+=(--timestamp)
     fi
 fi
 # Local builds can reuse a private FDK build. Release archives use external FFmpeg.
+# Flag set to true only for --release.
 release_build=false
+# Release build.
 if [[ "${1:-}" == --release ]]; then
+    # --release must be the only argument.
     if (( $# != 1 )); then
+        # Print the usage text on standard error (-u2).
         print -u2 'Usage: BuildApp.command --release'
+        # Abort with a failure status.
         exit 1
     fi
     # Stand-in tools (tests) would let a release record a notarisation that never happened (#206).
+    # MEEDYA_TOOL_DIR swaps in stand-in tools for tests, which must never happen in a release.
     if [[ -n "${MEEDYA_TOOL_DIR:-}" ]]; then
+        # Explain the refusal.
         print -u2 'MEEDYA_TOOL_DIR is set, which makes the notarisation step use stand-in tools. Unset it for a release build.'
+        # Abort.
         exit 1
     fi
     # The test switch of tools/make_dmg.zsh would let a release ship a DMG that was never notarised (D-135).
+    # Test-only switch that skips DMG notarisation; refuse it for a release.
     if [[ -n "${MEEDYA_DMG_TEST_SKIP_NOTARISATION:-}" ]]; then
+        # Explain the refusal.
         print -u2 'MEEDYA_DMG_TEST_SKIP_NOTARISATION is for tests only. Unset it for a release build.'
+        # Abort.
         exit 1
     fi
+    # From here on the script knows this is a release.
     release_build=true
     # The bundled language registry's date is printed; one over 180 days old is a reminder to run
     # tools/update_language_registry.py (the build never downloads anything).
+    # Read the date from the first line ('File-Date: ...') of the bundled IANA language registry; sed -n with 'p' prints only that line.
     registry_date=$(/usr/bin/sed -n '1s/^File-Date: //p' "$sources/language-subtag-registry.txt")
+    # Show the registry date in the build output.
     print "Language registry (IANA) File-Date: ${registry_date:-unknown}"
+    # Convert the date to seconds since 1970 with BSD date (-j: do not set the clock, -f: input format); 0 if it cannot be read.
     registry_seconds=$(/bin/date -j -f '%Y-%m-%d' "${registry_date:-1970-01-01}" +%s 2>/dev/null || print 0)
+    # Arithmetic test: is the registry more than 180 days (180 * 86400 seconds) old?
     if (( $(/bin/date +%s) - registry_seconds > 180 * 86400 )); then
+        # Only a warning: the build goes on.
         print -u2 "WARNING: the bundled language registry is over 180 days old. Run tools/update_language_registry.py."
     fi
+    # Release builds always go to the release path.
     destination="$release_destination"
+    # Create the release folder (:h is the folder part of the path).
     mkdir -p "${destination:h}"
+# Local build.
 else
+    # No destination argument given.
     if [[ -z "${1:-}" ]]; then
+        # Create the default build folder.
         mkdir -p "$repo/build"
     fi
+    # Use the argument as the destination, or the default path.
     destination=${1:-"$default_destination"}
 fi
 # Only the two conventional locations allow replacing an existing app.
+# Make the destination an absolute path (:a), so the checks below compare like with like.
 destination=${destination:a}
+# By default the destination must not exist yet.
 install_mode=new
+# The two standard paths may be replaced in place.
 if [[ "$destination" == "$default_destination" ||
       ( "$release_build" == true && "$destination" == "$release_destination" ) ]]; then
+    # Allow replacing an existing app at a standard path.
     install_mode=replace
 fi
+# Refuse a destination that is not a .app, is a symbolic link, or already exists when only new ones are allowed.
 if [[ "$destination" != *.app || -L "$destination" ||
       ( "$install_mode" == new && -e "$destination" ) ]]; then
+    # Explain the refusal.
     print -u2 "Choose an unused .app destination or use the standard build path."
+    # Abort.
     exit 1
 fi
 
 # Create the stage beside the destination so publication can use a same-volume replace.
+# Make a private working folder next to the destination (same volume, so the final replace is one atomic move).
 scratch=$(mktemp -d "${destination:h}/.mac-remux-build.XXXXXXXX")
+# Delete the working folder when the script ends, whether it succeeded or failed.
 trap 'rm -rf -- "$scratch"' EXIT
+# The app is built here first; :t is the file-name part of the destination.
 bundle="$scratch/${destination:t}"
+# Create the standard macOS app folders for programs and resources.
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+# Where licences of the bundled HDR tools go.
 hdr_notices="$bundle/Contents/Resources/HDR Tool Notices"
+# Create it.
 mkdir -p "$hdr_notices"
 # Bundle only HDR executables whose runtime libraries are supplied by macOS.
+# Bundle each HDR tool: copy it, check it, sign it.
 for hdr_tool in dovi_tool hdr10plus_tool; do
+    # Ask Homebrew where the tool is installed; fail if it is not installed or has no executable or licence file.
     if ! hdr_prefix=$(brew --prefix "$hdr_tool") ||
        [[ ! -x "$hdr_prefix/bin/$hdr_tool" || ! -s "$hdr_prefix/LICENSE" ]]; then
+        # Tell the person how to install them.
         print -u2 "Install the build dependencies with: brew install dovi_tool hdr10plus_tool"
+        # Abort.
         exit 1
     fi
+    # Path of the copy inside the app.
     hdr_binary="$bundle/Contents/MacOS/$hdr_tool"
+    # Copy the real file (-L follows Homebrew's symbolic link).
     cp -L "$hdr_prefix/bin/$hdr_tool" "$hdr_binary"
+    # Fail unless the program contains code for this Mac's CPU (uname -m).
     /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$hdr_binary"
+    # List the libraries the program loads; awk exits 1 if any is outside /usr/lib or /System/Library, because only macOS-supplied libraries can be relied on.
     if ! /usr/bin/otool -L "$hdr_binary" | /usr/bin/awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// { exit 1 }'; then
+        # Explain the refusal.
         print -u2 "$hdr_tool depends on libraries outside macOS and cannot be bundled as-is."
+        # Abort.
         exit 1
     fi
+    # Ship the licence with the program.
     cp "$hdr_prefix/LICENSE" "$hdr_notices/$hdr_tool-LICENSE.txt"
+    # -s: the file exists and is not empty. The software bill of materials is optional.
     if [[ -s "$hdr_prefix/sbom.spdx.json" ]]; then
+        # Copy it too.
         cp "$hdr_prefix/sbom.spdx.json" "$hdr_notices/$hdr_tool.spdx.json"
     fi
+    # Sign the copy, replacing any signature it had (--force).
     "${sign[@]}" --force "$hdr_binary"
+    # Run the signed program once as a smoke test and show its version.
     "$hdr_binary" --version
 done
 # Prefer the explicit staging payload, then reuse the packaged MediaInfo binary and notice.
+# Folder given by MEEDYA_MEDIAINFO_BUILD, or empty.
 mediainfo_stage=${MEEDYA_MEDIAINFO_BUILD:-}
+# Use the explicit folder when given.
 if [[ -n "$mediainfo_stage" ]]; then
+    # Program in that folder.
     mediainfo_binary="$mediainfo_stage/mediainfo"
+    # Its licence page.
     mediainfo_notice="$mediainfo_stage/License.html"
+# Otherwise reuse the copy inside the previous local build.
 else
+    # Program inside the earlier app.
     mediainfo_binary="$default_destination/Contents/MacOS/mediainfo"
+    # Licence inside the earlier app.
     mediainfo_notice="$default_destination/Contents/Resources/MediaInfo Notices/License.html"
 fi
+# Both the executable and a non-empty licence must exist.
 if [[ ! -x "$mediainfo_binary" || ! -s "$mediainfo_notice" ]]; then
+    # Explain the refusal.
     print -u2 "Prepare the official MediaInfo CLI and licence and set MEEDYA_MEDIAINFO_BUILD. See README.md."
+    # Abort.
     exit 1
 fi
+# Destination inside the app.
 mediainfo_target="$bundle/Contents/MacOS/mediainfo"
+# Copy the program.
 cp -L "$mediainfo_binary" "$mediainfo_target"
+# Fail unless it supports this CPU.
 /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$mediainfo_target"
+# Capture the list of libraries it loads.
 mediainfo_links=$(/usr/bin/otool -L "$mediainfo_target")
+# Library lines start with whitespace; fail if any is outside /usr/lib or /System/Library. <<< feeds the captured text to awk.
 if ! /usr/bin/awk '/^[[:space:]]/ && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// { exit 1 }' <<< "$mediainfo_links"; then
+    # Explain the refusal.
     print -u2 "MediaInfo must use only macOS libraries. Use the standalone MediaArea CLI."
+    # Abort.
     exit 1
 fi
+# Create the notices folder.
 mkdir -p "$bundle/Contents/Resources/MediaInfo Notices"
+# Copy the licence into it.
 cp "$mediainfo_notice" "$bundle/Contents/Resources/MediaInfo Notices/License.html"
+# Sign the copied program.
 "${sign[@]}" --force "$mediainfo_target"
+# Smoke test and version print.
 "$mediainfo_target" --version
 # Bundle the pinned MKVToolNix programs (D-059). The payload is the official macOS build of MKVToolNix, whose
 # command-line programs sit beside a libs folder holding Qt Core. MEEDYA_MKVTOOLNIX_BUILD names that folder
 # (the Contents/MacOS folder of the official MKVToolNix app); without it the installed official app is read.
 # Nothing in the payload is changed, moved or deleted: files are only read and copied.
+# Folder with the pinned MKVToolNix facts: VERSION, TEAM_ID, SHA256SUMS, NOTICE.txt, COPYING.
 mkv_notes="$sources/../third_party/mkvtoolnix"
+# Folder holding the official MKVToolNix programs (MEEDYA_MKVTOOLNIX_BUILD, or the installed app).
 mkv_stage=${MEEDYA_MKVTOOLNIX_BUILD:-/Applications/MKVToolNix.app/Contents/MacOS}
+# Read the pinned version number from the VERSION file (zsh: $(<file) reads a file without running cat).
 mkv_pin=$(<"$mkv_notes/VERSION")
+# Where the programs go inside the app.
 mkv_target="$bundle/Contents/MacOS/mkvtoolnix"
+# Create the program folder, its libs folder and the notices folder.
 mkdir -p "$mkv_target/libs" "$bundle/Contents/Resources/MKVToolNix Notices"
+# Check that each program exists and is executable.
 for mkv_file in mkvmerge mkvpropedit mkvextract; do
+    # Missing program.
     if [[ ! -x "$mkv_stage/$mkv_file" ]]; then
+        # Explain how to fix it.
         print -u2 "MKVToolNix $mkv_pin is needed: $mkv_stage/$mkv_file was not found. Install the official MKVToolNix app or set MEEDYA_MKVTOOLNIX_BUILD. See README.md."
+        # Abort.
         exit 1
     fi
 done
+# Find the Qt Core library by name (the version digits vary); ls prints matches, head keeps the first.
 mkv_core=$(/bin/ls "$mkv_stage"/libs/libQt6Core.6.*.*.dylib 2>/dev/null | /usr/bin/head -n 1)
+# Nothing found, or not a regular file.
 if [[ -z "$mkv_core" || ! -f "$mkv_core" ]]; then
+    # Explain the refusal.
     print -u2 "MKVToolNix needs libs/libQt6Core in $mkv_stage."
+    # Abort.
     exit 1
 fi
 # The programs must be the ones the project signed, and must match the pinned checksums, before they are re-signed.
 # They must also be signed by the MKVToolNix project's own Developer ID (its team identifier is recorded in
 # third_party/mkvtoolnix/TEAM_ID and NOTICE.txt), so a copy signed by anyone else stops the build (#183, D-106).
+# Read the MKVToolNix project's Apple team identifier.
 mkv_team=$(<"$mkv_notes/TEAM_ID")
+# Code-signing requirement text: signed by Apple's chain with a leaf certificate whose organisational unit is that team.
 mkv_requirement="anchor apple generic and certificate leaf[subject.OU] = \"$mkv_team\""
+# Verify each program's signature, its origin and its CPU support.
 for mkv_file in mkvmerge mkvpropedit mkvextract; do
+    # Check the signature is intact (set -e stops on failure).
     /usr/bin/codesign --verify --strict "$mkv_stage/$mkv_file"
+    # Check it satisfies the team requirement (signed by the real MKVToolNix project).
     if ! /usr/bin/codesign --verify --strict -R="$mkv_requirement" "$mkv_stage/$mkv_file"; then
+        # Explain the refusal.
         print -u2 "$mkv_file was not signed by the MKVToolNix project (team $mkv_team). Use the official $mkv_pin download."
+        # Abort (#183, D-106).
         exit 1
     fi
+    # Fail unless it supports this CPU.
     /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$mkv_stage/$mkv_file"
 done
+# Same signature check for the Qt Core library.
 /usr/bin/codesign --verify --strict "$mkv_core"
+# Same origin check for the library.
 if ! /usr/bin/codesign --verify --strict -R="$mkv_requirement" "$mkv_core"; then
+    # Explain the refusal.
     print -u2 "Qt Core was not signed by the MKVToolNix project (team $mkv_team). Use the official $mkv_pin download."
+    # Abort.
     exit 1
 fi
+# The pinned checksums, reformatted as 'hash  name' (two spaces, as shasum prints).
 mkv_sums=$(/usr/bin/awk '{ print $1 "  " $2 }' "$mkv_notes/SHA256SUMS")
+# The actual SHA-256 checksums of the staged files, in the same format; the subshell cd keeps the paths relative.
 mkv_seen=$( ( cd "$mkv_stage" && /usr/bin/shasum -a 256 mkvmerge mkvpropedit mkvextract "libs/${mkv_core:t}" ) | /usr/bin/awk '{ print $1 "  " $2 }' )
+# Any difference means the files are not the pinned release.
 if [[ "$mkv_seen" != "$mkv_sums" ]]; then
+    # Explain the refusal.
     print -u2 "The MKVToolNix files do not match third_party/mkvtoolnix/SHA256SUMS. Use the official $mkv_pin download."
+    # Abort.
     exit 1
 fi
 # Only now is a staged program run, after its signature and checksum were checked (#183).
+# Run mkvmerge (now trusted) and take the version number from its first line, removing a leading 'v'.
 mkv_version=$("$mkv_stage/mkvmerge" --version | /usr/bin/awk '{ sub(/^v/, "", $2); print $2; exit }')
+# Version must equal the pin.
 if [[ "$mkv_version" != "$mkv_pin" ]]; then
+    # Explain how to update the pin.
     print -u2 "MKVToolNix $mkv_version was found but $mkv_pin is pinned (third_party/mkvtoolnix/VERSION). Update the pin, SHA256SUMS and NOTICE.txt together."
+    # Abort.
     exit 1
 fi
 # Only macOS libraries and the Qt Core library that is copied beside the programs may be used.
+# Check the libraries each program and the Qt library load.
 for mkv_file in "$mkv_stage/mkvmerge" "$mkv_stage/mkvpropedit" "$mkv_stage/mkvextract" "$mkv_core"; do
+    # awk exits 1 for any library that is neither macOS-supplied nor the Qt Core copy.
     if ! /usr/bin/otool -L "$mkv_file" | /usr/bin/awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// && $1 !~ /^@executable_path\/libs\/libQt6Core/ && $1 !~ /^@rpath\/libQt6Core/ { exit 1 }'; then
+        # Explain the refusal.
         print -u2 "${mkv_file:t} depends on libraries that are not part of macOS or Qt Core."
+        # Abort.
         exit 1
     fi
 done
 # The programs must not import Qt's JSON, CBOR or XML reader code, which is where the Qt faults fixed after the
 # bundled Qt Core were (D-118). The check reads symbol names only and runs nothing.
+# Run the repository's symbol check (python -I ignores the environment and current folder) on the three programs.
 if ! /usr/bin/python3 -I "$sources/../tools/audit-checks/check_mkvtoolnix_qt_imports.py" "$mkv_stage/mkvmerge" "$mkv_stage/mkvpropedit" "$mkv_stage/mkvextract"; then
+    # Explain the refusal.
     print -u2 "A MKVToolNix program imports Qt JSON, CBOR or XML reader code (D-118). Use an official release that does not."
+    # Abort.
     exit 1
 fi
+# Copy the three programs into the app.
 for mkv_file in mkvmerge mkvpropedit mkvextract; do
+    # Copy one program.
     cp -L "$mkv_stage/$mkv_file" "$mkv_target/$mkv_file"
 done
 # The programs look for @executable_path/libs/libQt6Core.6.dylib, so the library takes that name.
+# Copy the library under the fixed name the programs ask for.
 cp -L "$mkv_core" "$mkv_target/libs/libQt6Core.6.dylib"
+# Sign the library and the three programs (brace expansion mkv{merge,propedit,extract}).
 for mkv_file in "$mkv_target/libs/libQt6Core.6.dylib" "$mkv_target"/mkv{merge,propedit,extract}; do
+    # Sign one file.
     "${sign[@]}" --force "$mkv_file"
 done
+# Smoke test of the signed program.
 "$mkv_target/mkvmerge" --version
+# Ship the licence and notice.
 cp "$mkv_notes/COPYING" "$mkv_notes/NOTICE.txt" "$bundle/Contents/Resources/MKVToolNix Notices/"
 # Keep the FDK-enabled binary and its licences in the local build only.
+# Local builds only. fdk_build is the folder given by MEEDYA_FDK_BUILD, or empty.
 if [[ "$release_build" == false ]]; then
     fdk_build=${MEEDYA_FDK_BUILD:-}
+    # Explicit folder given.
     if [[ -n "$fdk_build" ]]; then
+        # FFmpeg built with the FDK AAC encoder.
         fdk_binary="$fdk_build/ffmpeg-fdk"
+        # Its licences.
         fdk_licenses="$fdk_build/FDK Licenses"
+    # Reuse the earlier local build.
     else
+        # Current default app.
         fdk_app="$default_destination"
+        # Not there: try the older app name.
         if [[ ! -x "$fdk_app/Contents/MacOS/ffmpeg-fdk" ]]; then
+            # Older app name.
             fdk_app="$repo/build/Meedya Remux Helper.app"
         fi
+        # Program in the chosen app.
         fdk_binary="$fdk_app/Contents/MacOS/ffmpeg-fdk"
+        # Its licences.
         fdk_licenses="$fdk_app/Contents/Resources/FDK Licenses"
     fi
+    # Both must exist.
     if [[ ! -x "$fdk_binary" || ! -d "$fdk_licenses" ]]; then
+        # Explain the refusal.
         print -u2 'Build the FDK encoder first and set MEEDYA_FDK_BUILD. See README.md.'
+        # Abort.
         exit 1
     fi
+    # Ask the program about the libfdk_aac encoder.
     encoder_help=$("$fdk_binary" -hide_banner -h encoder=libfdk_aac)
+    # Glob test: the help text must name the encoder.
     if [[ "$encoder_help" != *'Encoder libfdk_aac ['* ]]; then
+        # Explain the refusal.
         print -u2 'The supplied FFmpeg executable does not support libfdk_aac.'
+        # Abort.
         exit 1
     fi
+    # Copy the program into the app.
     cp "$fdk_binary" "$bundle/Contents/MacOS/ffmpeg-fdk"
+    # Copy the licence folder.
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
+# Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.
 cp "$sources"/{remux_helper.py,audio_flags.py,flac_streaminfo.py,mp4_audio_boxes.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
+# Create the notices folder.
 mkdir -p "$bundle/Contents/Resources/Auro-3D Detection Notices"
+# Copy the notice.
 cp "$sources/../third_party/auro3d/NOTICE.txt" "$bundle/Contents/Resources/Auro-3D Detection Notices/"
 # The in-app guide is the repository's user guide.
+# Copy the guide.
 cp "$sources/../docs/USER_GUIDE.md" "$bundle/Contents/Resources/"
+# The icon needs rsvg-convert (from librsvg) to render the SVG.
 if ! command -v rsvg-convert >/dev/null; then
+    # Explain how to install it.
     print -u2 "Install the icon build dependency with: brew install librsvg"
+    # Abort.
     exit 1
 fi
+# The icon's source picture.
 icon_source="$sources/MeedyaMuxer.svg"
+# Build the .icns icon file from the SVG.
 /usr/bin/python3 "$sources/build_app_icon.py" "$icon_source" "$bundle/Contents/Resources/MeedyaMuxer.icns"
+# Also ship the SVG itself.
 cp "$icon_source" "$bundle/Contents/Resources/"
+# Render the TMDB logo to a 192 pixel wide PNG for the About/credits screen.
 rsvg-convert -w 192 "$sources/TMDB-Approved.svg" -o "$bundle/Contents/Resources/TMDB-Approved.png"
 # Use a UTC timestamp so the app title and logs identify the exact build.
+# UTC date and time, written into Info.plist as MacRemuxBuildID. NOTE: this is a timestamp, separate from CFBundleVersion (the build number); A18 says the shown number must be the build number, not a timestamp.
 build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
+# Write Info.plist from a here-document. It is unquoted, so $build_id is expanded. (No comments can go inside it.) CFBundleVersion and CFBundleShortVersionString are typed by hand for each release.
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -276,85 +443,132 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 # Build the Swift UI and the separately invoked system Trash helper.
+# Compile the Swift app, optimised (-O) for this CPU, with every listed source file into one program; -parse-as-library because there is no top-level code file.
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/QueueProgress.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+# Compile TrashOriginal, the separate helper that moves a file to the Trash.
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$sources/TrashOriginal.swift" -o "$bundle/Contents/MacOS/TrashOriginal"
+# Compile AppleAudioCopy, a helper that uses Apple's audio frameworks.
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$sources/AppleAudioCopy.swift" -o "$bundle/Contents/MacOS/AppleAudioCopy"
+# Compile AppleDecodeCheck, a helper that checks whether Apple can decode a file.
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$sources/apple_decode_check.swift" -o "$bundle/Contents/MacOS/AppleDecodeCheck"
 # The picture helper: reads one picture file in its own process, shrinking it while it decodes (D-131).
+# Compile ImagePrepare (the picture helper described above).
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$sources/image_prepare.swift" -o "$bundle/Contents/MacOS/ImagePrepare"
+# Sign each helper. The main program is signed with the whole bundle below.
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"
 "${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
+# Signed without --force, unlike the other helpers. Reason not recorded.
 "${sign[@]}" "$bundle/Contents/MacOS/TrashOriginal"
+# Local builds only: sign the FDK program.
 if [[ "$release_build" == false ]]; then
+    # Sign it.
     "${sign[@]}" --force "$bundle/Contents/MacOS/ffmpeg-fdk"
 fi
 # Sign the complete bundle after adding its helper executables and resources.
+# Sign the whole app with its entitlements file (the permissions it asks for).
 "${sign[@]}" --entitlements "$sources/MeedyaMuxer.entitlements" "$bundle"
+# Verify the finished bundle, including everything inside it.
 /usr/bin/codesign --verify --deep --strict "$bundle"
 if [[ "$sign_identity" != - ]]; then
+    # Only real certificates can carry the hardened runtime flag.
     # Every program and library, and the app itself, must carry the hardened runtime flag (D-095).
+    # Count of checked files.
     hardened=0
+    # Read each file name from the find output; -d '' means names end in a NUL byte, so unusual names are safe.
     while IFS= read -r -d '' item; do
+        # Only programs and libraries (Mach-O files) need the flag.
         if /usr/bin/file -b "$item" | /usr/bin/grep -q 'Mach-O'; then
+            # Show the signature details and look for 'runtime' in the flags.
             if ! /usr/bin/codesign -dv --verbose=4 "$item" 2>&1 | /usr/bin/grep -q '^CodeDirectory.*flags=.*(.*runtime'; then
+                # Name the offending file relative to the app.
                 print -u2 "${item#$bundle/} is not signed with the hardened runtime."
+                # Abort.
                 exit 1
             fi
+            # Count it.
             hardened=$((hardened + 1))
         fi
+    # Process substitution feeds the loop without a pipe, so hardened keeps its value after the loop.
     done < <(/usr/bin/find "$bundle" -type f -print0)
+    # Same check for the app itself.
     if ! /usr/bin/codesign -dv --verbose=4 "$bundle" 2>&1 | /usr/bin/grep -q '^CodeDirectory.*flags=.*(.*runtime'; then
+        # Explain the refusal.
         print -u2 "The app itself is not signed with the hardened runtime."
+        # Abort.
         exit 1
     fi
+    # Report the count.
     print "Hardened runtime confirmed on $hardened program(s) and library file(s), and on the app."
 fi
 # Notarise the signed release app and staple the ticket, when a notarytool profile is configured (D-095).
+# File that will hold the notarisation result.
 notary_record="$scratch/notarisation.txt"
+# Release builds only.
 if [[ "$release_build" == true ]]; then
+    # Ad hoc signed: cannot be notarised.
     if [[ "$sign_identity" == - ]]; then
+        # Say so plainly in the build output.
         print 'NOT NOTARISED: this build is signed ad hoc (no Developer ID certificate), which Apple cannot notarise.'
+        # Record it too, so the archive notes carry it.
         print 'MeedyaMuxer: NOT NOTARISED (signed ad hoc)' > "$notary_record"
+    # A Developer ID signature exists.
     else
+        # Submit to Apple, wait, staple the ticket, and write the result to the record file.
         "$repo/tools/notarize_release.zsh" --bundle "$bundle" --record "$notary_record"
     fi
 fi
 # Use the signed-bundle publication helper after verification succeeds.
+# Copy the installer source to main.swift (a Swift program's entry file must have that name).
 cp "$sources/InstallApp.swift" "$scratch/main.swift"
+# Compile the installer together with AppIdentity.swift.
 /usr/bin/xcrun swiftc -swift-version 5 -module-cache-path "$scratch/cache" \
     "$scratch/main.swift" "$sources/AppIdentity.swift" -o "$scratch/install-app"
+# Run it: it puts the finished app at the destination safely (replace or new).
 "$scratch/install-app" "$bundle" "$destination" "$install_mode"
+# Release only: make the archive and DMG.
 if [[ "$release_build" == true ]]; then
+    # Name of the zip archive.
     archive="${destination:h}/MeedyaMuxer-macOS-$(/usr/bin/uname -m).zip"
+    # ditto keeps macOS metadata: -c creates, -k makes a zip, --keepParent keeps the .app folder at the top.
     /usr/bin/ditto -c -k --keepParent "$destination" "$scratch/release.zip"
+    # Move the zip into place only when complete.
     /bin/mv -f -- "$scratch/release.zip" "$archive"
     # The result of the notarisation (or the fact that there was none) is kept beside the archive.
+    # Copy the notarisation record beside the archive.
     /bin/cp -f -- "$notary_record" "${archive:r}-notarisation.txt"
+    # Show the first three lines of the record.
     /usr/bin/head -n 3 "$notary_record"
+    # Print the archive path (-r: no escape handling; -- ends options). NOTE: A17 says a macOS release publishes only the DMG and its .sha256, yet a ZIP and a notarisation text file are still made here; whether they are published is decided elsewhere.
     print -r -- "$archive"
     # The DMG is what is published (D-135). It is made from the stapled app, notarised and stapled itself, and the app inside is
     # checked. An app that is not notarised (ad hoc, or no profile) gets no DMG.
+    # Make the DMG only if Apple accepted the app.
     if /usr/bin/grep -q '^Notarisation status: Accepted' "$notary_record"; then
+        # Build, sign, notarise, staple and check the DMG.
         "$repo/tools/make_dmg.zsh" "$destination" "${destination:h}" --record "${archive:r}-notarisation.txt" --release
+    # Not notarised.
     else
+        # Say why there is no DMG.
         print 'No DMG made: the app is not notarised, so there is nothing that could be published.'
     fi
+# Local build.
 else
+    # Print the app path.
     print -r -- "$destination"
 fi

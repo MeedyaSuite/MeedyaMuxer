@@ -1,30 +1,73 @@
 # Compare and restore native stereo and track relationship signals during remuxing.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # Reference: https://developer.apple.com/documentation/quicktime-file-format/track_atom
+#
+# What this file is for: when a video is remuxed (copied from one container to
+# another without re-encoding) the picture must keep its "native" 3D / multi-view
+# markings and the links between video tracks (for example a depth track that
+# depends on a base track). FFmpeg does not always carry these across, so this
+# module (1) reads them from the source and the output, (2) lets the caller compare
+# them, and (3) for MP4/QuickTime writes the stereo boxes and track references
+# back into the finished file. It also reads a few Matroska (MKV) items by hand
+# (segment title, attachments, per-track stereo and projection) because FFprobe
+# does not report them all faithfully.
+#
+# How it fits: it sits next to library_metadata.py, which supplies the low-level
+# MP4 box reader/writer helpers imported below. Callers are the remux and verify
+# code paths (see tests/test_lesser_findings.py and tests/test_tidy_195.py for
+# examples of how the functions are used).
+#
+# MP4 / MKV background:
+# - MP4/QuickTime files are a tree of "boxes" (atoms): 4-byte size, 4-byte type, payload.
+#   https://developer.apple.com/documentation/quicktime-file-format/movie_atoms
+# - Matroska files are a tree of EBML elements (an ID, a size, then data).
+#   https://www.rfc-editor.org/rfc/rfc8794.html and https://www.rfc-editor.org/rfc/rfc9559.html
 
 """Container and codec checks for copied stereoscopic video."""
+# hashlib gives SHA-256, used to fingerprint attachment contents without keeping them in memory.
 import hashlib
+# io.BytesIO lets the EBML reader walk a small in-memory byte string as if it were a file.
 import io
+# pathlib.Path is the standard object for file paths.
 from pathlib import Path
+# struct decodes big-endian floats/doubles stored in Matroska projection elements.
 import struct
 
+# Low-level MP4 box helpers shared with the rest of the project:
+# atoms() iterates (type, payload) pairs, box() builds one box, encode_boxes() builds many,
+# mp4_movie_index() finds the 'moov' box and mp4_track_header() reads a track's ID.
 from library_metadata import atoms, box, encode_boxes, mp4_movie_index, mp4_track_header
 
 
+# Values of the MP4 'st3d' (stereoscopic 3D) mode byte for the two packed layouts supported
+# in a plain MP4 output: 1 = top/bottom, 2 = left/right (side by side).
 PACKED_MP4_MODES = {'top_bottom': 1, 'left_right': 2}
+# Sample-entry child boxes that describe stereo or multi-view video and so must be
+# preserved or compared: st3d (stereo mode), vexu (Apple spatial video), sv3d (spherical
+# video), mvcC/mvcD (H.264 multiview config), lhvC/hvcE (HEVC layered / extension configuration;
+# the exact meaning of hvcE is not recorded here).
 STEREO_BOXES = {b'st3d', b'vexu', b'sv3d', b'mvcC', b'mvcD', b'lhvC', b'hvcE'}
+# Track-reference ('tref') kinds that link one video track to another: vdep (video depth),
+# dpnd (depends on), scal (scalable base layer), sbas (scalable base track).
 VIDEO_REFERENCES = {b'vdep', b'dpnd', b'scal', b'sbas'}
 
 
 # Normalize native stereo arrangement metadata from a probed stream.
 def stereo_mode(stream):
+    # Tag names differ in case between containers, so compare case-insensitively
+    # (casefold is a stronger lower()). next(..., None) returns the first match or None.
     return next((value for key, value in stream.get('tags', {}).items()
                  if key.casefold() == 'stereo_mode'), None)
 
 
 # Recognize video whose decoder configuration contains multiple views.
 def is_multiview(stream):
+    # FFprobe lists available view IDs as a comma-separated string; more than one means multi-view.
     views = str(stream.get('view_ids_available', '')).split(',')
+    # Any one of these signs marks multi-view video: several view IDs, a multi-view codec tag
+    # (mvc1/mvc2 = H.264 MVC; dva1/dvh1 are Dolby Vision tags, which this code treats as multi-view), a "multiview"
+    # profile name, or the multilayer disposition flag. The last term returns the raw flag
+    # (0 or 1), not a strict bool; callers only test truthiness.
     return (len(views) > 1 or stream.get('codec_tag_string') in {'mvc1', 'mvc2', 'dva1', 'dvh1'}
             or 'multiview' in (stream.get('profile') or '').casefold()
             or stream.get('disposition', {}).get('multilayer', 0))
@@ -32,105 +75,173 @@ def is_multiview(stream):
 
 # Collect stereoscopic side data that needs to survive the remux.
 def stereo_data(stream):
+    # FFprobe reports packed-3D info as a side-data item typed 'Stereo 3D'; return the first or None.
     return next((item for item in stream.get('side_data_list', [])
                  if item.get('side_data_type') == 'Stereo 3D'), None)
 
 
 # Read native QuickTime video boxes and relationships before copying a track.
+# Input: path of an MP4/MOV file. Output: {track_id: (boxes, references)} where boxes is,
+# per sample description, a tuple of (box type, payload) stereo boxes, and references is a
+# tuple of (kind, payload) track references. Raises ValueError (from the helpers) if the
+# file's box structure is unreadable. Read-only: the file is only opened for reading.
 def mp4_video_signals(path):
+    # Open read-only binary; the with-statement closes the file even on error.
     with Path(path).open('rb') as file:
+        # Only the movie ('moov') box contents are needed here; offset and position flags are not.
         _, _, movie = mp4_movie_index(file)
+    # Result map: track ID -> (stereo boxes per sample entry, track references).
     signals = {}
     for key, value in movie:
+        # Only 'trak' (track) boxes inside the movie box matter.
         if key != b'trak':
             continue
+        # Materialise the track's child boxes so they can be scanned more than once.
         children = list(atoms(value))
+        # Read the track ID from the 'tkhd' header; the second value is not needed.
         track_id, _ = mp4_track_header(children)
+        # dict() keeps the last box of each type; tracks have one 'mdia', 'tref' etc.
         track = dict(children)
+        # 'mdia' (media) holds the handler and sample tables; missing means an empty dict.
         media = dict(atoms(track[b'mdia'])) if b'mdia' in track else {}
+        # The 'hdlr' payload's bytes 8..12 are the handler type; 'vide' marks a video track.
+        # (Skip the 8 bytes of version/flags and pre-defined field first.)
         if media.get(b'hdlr', b'')[8:12] != b'vide':
             continue
+        # Descend minf -> stbl (sample table) and index its boxes by type.
         table = dict(atoms(dict(atoms(media[b'minf']))[b'stbl']))
+        # 'stsd' (sample descriptions): skip its 8 bytes (version/flags + entry count) to reach the entries.
         entries = list(atoms(table[b'stsd'][8:]))
+        # For each sample entry, keep only its stereo-related child boxes. A video sample
+        # entry has 78 fixed bytes (8 of box-style header fields plus 70 of video fields) before its child boxes.
         boxes = [tuple((box, data) for box, data in atoms(entry[78:]) if box in STEREO_BOXES)
                  for _, entry in entries if len(entry) >= 78]
+        # Keep only the 'tref' (track reference) kinds that link video tracks.
         references = tuple((box, data) for box, data in atoms(track.get(b'tref', b''))
                            if box in VIDEO_REFERENCES)
+        # Record both against this track's ID.
         signals[track_id] = boxes, references
     return signals
 
 
 # Walk bounded EBML elements to inspect Matroska track metadata.
+# A generator: yields (element id, data start offset, data end offset) for each child element
+# found between the file's current position and `end`, leaving the reader at each element's
+# end afterwards. Raises ValueError for a malformed header or a child that overruns its parent.
+# See the EBML rules: https://www.rfc-editor.org/rfc/rfc8794.html
 def ebml_children(file, end):
     # Read an EBML variable-width integer and return the decoded value with its length.
     def vint(first, identifier):
+        # An empty read, or a first byte of 0, cannot start a valid variable-length integer.
         if len(first) != 1 or first[0] == 0:
             raise ValueError('Invalid Matroska element header.')
+        # The count of leading zero bits in the first byte gives the total width in bytes (1 to 8).
         width = 9 - first[0].bit_length()
+        # Read the remaining width-1 bytes.
         tail = file.read(width - 1)
+        # A short read means the file ended mid-header.
         if len(tail) != width - 1:
             raise ValueError('Truncated Matroska element header.')
+        # Combine the bytes as a big-endian number.
         value = int.from_bytes(first + tail, 'big')
+        # Element IDs keep their length-marker bits (so they match the published IDs);
+        # sizes drop the marker bit by XOR with it. Returns (value, width).
         return value if identifier else value ^ (1 << (7 * width)), width
+    # Keep reading elements until the parent's end offset is reached.
     while file.tell() < end:
+        # Read the one-byte start of the ID; vint reads any further bytes. The width is not needed.
         item, _ = vint(file.read(1), True)
+        # Read the size field the same way, keeping its width.
         size, width = vint(file.read(1), False)
+        # Where this element's data begins.
         start = file.tell()
+        # An all-ones size means "unknown size": the element runs to the end of its parent.
         finish = end if size == (1 << (7 * width)) - 1 else start + size
+        # A child may not extend beyond its parent: the file is damaged.
         if finish > end:
             raise ValueError('A Matroska element extends past its parent.')
+        # Hand this element to the caller...
         yield item, start, finish
+        # ...then skip to the next sibling, whatever the caller read.
         file.seek(finish)
 
 
+# Read the segment title from a Matroska file. Input: file path. Output: the title text, or
+# None. Side effects: none (read-only). Raises ValueError for a damaged element header.
 def mkv_segment_title(path):
     """The title in the Matroska segment information, or None when there is none.
 
     FFprobe reports a TITLE tag in its place when a file has both.
     """
+    # Normalise to a Path so str and Path callers both work.
     path = Path(path)
+    # Read-only binary open; closed automatically.
     with path.open('rb') as file:
+        # Top-level elements, bounded by the file size.
         for kind, start, end in ebml_children(file, path.stat().st_size):
+            # 0x18538067 is the Segment element; skip anything else (such as the EBML header).
             if kind != 0x18538067:
                 continue
+            # Position at the Segment's data so its children can be read.
             file.seek(start)
+            # Look through the Segment's children.
             for kind, start, end in ebml_children(file, end):
+                # 0x1549a966 is Info (segment information).
                 if kind != 0x1549a966:
                     continue
                 file.seek(start)
+                # Look through Info's children.
                 for kind, start, end in ebml_children(file, end):
+                    # 0x7ba9 is Title. Strip trailing NULs some writers add; decode UTF-8, replacing bad bytes.
                     if kind == 0x7ba9:
                         return file.read(end - start).rstrip(b'\0').decode('utf-8', 'replace')
+                # Info was found but had no Title.
                 return None
+    # No Segment, or no Info element.
     return None
 
 
+# List every attachment in a Matroska file. Input: file path. Output: list of
+# (UID, file name bytes, SHA-256 hex digest of the content); each part may be None or empty
+# when the attachment lacks that field. Read-only; content is hashed in 1 MiB pieces so
+# large attachments (fonts, cover art) never need to fit in memory.
+# See https://www.matroska.org/technical/attachments.html
 def mkv_attachments(path):
     """(identifier, file name, content digest) for every Matroska attachment."""
     path = Path(path)
+    # Accumulates one tuple per attached file.
     found = []
     with path.open('rb') as file:
         for kind, start, end in ebml_children(file, path.stat().st_size):
+            # 0x18538067 = Segment.
             if kind != 0x18538067:
                 continue
             file.seek(start)
             for kind, start, end in ebml_children(file, end):
+                # 0x1941a469 = Attachments (the list of attached files).
                 if kind != 0x1941a469:
                     continue
                 file.seek(start)
                 for kind, start, end in ebml_children(file, end):
+                    # 0x61a7 = AttachedFile (one attachment).
                     if kind != 0x61a7:
                         continue
                     file.seek(start)
+                    # Defaults used if the attachment omits a field.
                     identity, name, content = None, b'', None
                     for kind, start, end in ebml_children(file, end):
+                        # 0x46ae = FileUID, an unsigned integer.
                         if kind == 0x46ae:
                             identity = int.from_bytes(file.read(end - start), 'big')
+                        # 0x466e = FileName (kept as bytes, trailing NULs removed).
                         elif kind == 0x466e:
                             name = file.read(end - start).rstrip(b'\0')
+                        # 0x465c = FileData, the attached file's bytes: hash instead of storing.
                         elif kind == 0x465c:
                             digest = hashlib.sha256()
+                            # Bytes still to read.
                             left = end - start
+                            # Walrus operator reads up to 1 MiB; an empty read (end of file) stops the loop.
                             while left and (block := file.read(min(left, 1 << 20))):
                                 digest.update(block)
                                 left -= len(block)
@@ -139,41 +250,63 @@ def mkv_attachments(path):
     return found
 
 
+# Read the stereo and relationship signals of each Matroska video track.
+# Input: file path. Output: list of (video settings dict, relationships tuple), one per
+# video track in file order; [] if no Tracks element exists. Read-only; may raise ValueError
+# on damaged headers.
 def mkv_video_signals(path):
     """Read per-track Matroska stereo mode, projection and track relationships."""
     path = Path(path)
     with path.open('rb') as file:
         for kind, start, end in ebml_children(file, path.stat().st_size):
+            # 0x18538067 = Segment.
             if kind != 0x18538067:
                 continue
             file.seek(start)
             for kind, start, end in ebml_children(file, end):
+                # 0x1654ae6b = Tracks (the list of tracks).
                 if kind != 0x1654ae6b:
                     continue
+                # One entry per video track.
                 result = []
                 file.seek(start)
                 for kind, start, end in ebml_children(file, end):
+                    # 0xae = TrackEntry (one track).
                     if kind != 0xae:
                         continue
+                    # values: track-level fields; video: fields from the Video sub-element.
                     values, video = {}, {}
                     file.seek(start)
                     for kind, start, end in ebml_children(file, end):
+                        # 0x83 = TrackType (1 = video); 0x6624 is kept as the track relationship value
+                        # (NOTE: 0x6624 is TrackTranslate in the Matroska element list, not a track join; why it is
+                        # compared as a relationship is not recorded). Raw bytes kept.
                         if kind in (0x83, 0x6624):
                             values[kind] = file.read(end - start)
+                        # 0xe0 = Video settings sub-element.
                         elif kind == 0xe0:
                             file.seek(start)
                             for kind, start, end in ebml_children(file, end):
+                                # 0x53b8 = StereoMode, 0x53b9 = OldStereoMode, 0x7670 = Projection.
                                 if kind in (0x53b8, 0x53b9, 0x7670):
                                     payload = file.read(end - start)
+                                    # Numbers are decoded to ints; the Projection element stays raw bytes for later comparison.
                                     video[kind] = int.from_bytes(payload, 'big') if kind != 0x7670 else payload
+                    # Keep only video tracks (TrackType 1).
                     if int.from_bytes(values.get(0x83, b''), 'big') == 1:
+                        # StereoMode 0 means "mono" (the default), so drop it to compare like with like.
                         if video.get(0x53b8) == 0:
                             del video[0x53b8]
+                        # Relationships: only the 0x6624 value, when present.
                         result.append((video, tuple((key, values[key]) for key in (0x6624,) if key in values)))
                 return result
     return []
 
 
+# Make one track's Matroska signals comparable between two files.
+# Input: (video settings, relationships) as returned by mkv_video_signals. Output: the same
+# shape with the projection element decoded into a sorted tuple of (id, value) pairs, with
+# default values left out. Pure function; may raise ValueError if the projection bytes are damaged.
 def comparable_signals(signal):
     """One track's Matroska video signals with the projection read as values.
 
@@ -181,74 +314,113 @@ def comparable_signals(signal):
     parts that only state the usual value (a flat picture, not turned).
     """
     video, relationships = signal
+    # 0x7670 = Projection element, as raw bytes (or absent).
     projection = video.get(0x7670)
+    # Nothing to normalise without a projection.
     if projection is None:
         return video, relationships
+    # Decoded (id, value) pairs collected here.
     values = []
     for identity, _, value in _projection_parts(projection):
+        # 0x7672 = ProjectionPrivate (opaque bytes, kept as they are).
         if identity == 0x7672:
             values.append((identity, value))
+        # 0x7671 = ProjectionType: 0 is rectangular (flat), the default, so only keep non-zero values, as an integer.
         elif identity == 0x7671:
             if any(value):
                 values.append((identity, int.from_bytes(value, 'big')))
+        # 4 or 8 byte values are the float/double angles (yaw, pitch, roll); '>f' / '>d' are big-endian float / double.
         elif len(value) in (4, 8):
+            # Walrus operator: keep the angle only when it is non-zero (zero is the default).
             if number := struct.unpack('>f' if len(value) == 4 else '>d', value)[0]:
                 values.append((identity, number))
+        # Anything else is kept verbatim.
         else:
             values.append((identity, value))
+    # Copy of the video settings without the raw projection.
     result = {key: value for key, value in video.items() if key != 0x7670}
+    # Add the decoded projection back only if something non-default remains. Sorting makes the order irrelevant.
     if values:
         result[0x7670] = tuple(sorted(values))
     return result, relationships
 
 
+# Generator used by comparable_signals: yields (element ID, start, raw bytes) for each part of a
+# Matroska Projection element held in memory.
 def _projection_parts(projection):
+    # Wrap the bytes in a file-like object so the file-based EBML reader can be reused.
     with io.BytesIO(projection) as data:
         for identity, start, end in ebml_children(data, len(projection)):
+            # Move to the element's data and return its bytes.
             data.seek(start)
             yield identity, start, data.read(end - start)
 
 
+# Decide whether a Matroska Projection element only carries a flat-picture orientation.
+# Input: raw Projection bytes. Output: True when it holds no 360-degree/spherical information and
+# at most a 180-degree turn (or a mirror); False otherwise or if it cannot be parsed.
+# Pure function; never raises for short or odd input.
 def only_orientation(projection):
     """Whether a Matroska projection element says no more than how to turn or mirror a flat picture."""
+    # position walks the bytes; values maps element ID -> raw value.
     position, values = 0, {}
     while position < len(projection):
         # Each part is a two-byte identity, a one-byte size and the value.
+        # Reject a part that is cut short, or whose size byte lacks the 0x80 one-byte-size marker.
         if position + 3 > len(projection) or not projection[position + 2] & 0x80:
             return False
+        # Two-byte ID.
         kind = int.from_bytes(projection[position:position + 2], 'big')
+        # One-byte size with the marker bit masked off.
         size = projection[position + 2] & 0x7f
+        # The value bytes; if fewer than `size` remain the data is truncated.
         value = projection[position + 3:position + 3 + size]
         if len(value) != size:
             return False
+        # Remember the value and move to the next part.
         values[kind] = value
         position += 3 + size
 
+    # Decode an angle element: a 4-byte float or 8-byte double, or 0.0 when absent or another length.
     def angle(kind):
         value = values.get(kind, b'')
         return struct.unpack('>f' if len(value) == 4 else '>d', value)[0] if len(value) in (4, 8) else 0.0
 
+    # True only if: just the known parts are present (type, yaw 0x7673, pitch 0x7674, roll 0x7675),
+    # the type is rectangular (zero), pitch is zero, and yaw is 0 or +/-180 degrees.
+    # NOTE: roll (0x7675) is allowed but its value is never checked, so any roll counts as "orientation only".
     return (set(values) <= {0x7671, 0x7673, 0x7674, 0x7675} and not any(values.get(0x7671, b''))
             and angle(0x7674) == 0 and abs(angle(0x7673)) in (0.0, 180.0))
 
 
+# Clear the "array completeness" flag in an HEVC decoder configuration so MP4 and MKV copies compare equal.
+# Input: bytes of an hvcC record. Output: a bytes copy with the flags cleared, or None when the
+# record is too short, has an unknown version or is cut off.
 def hevc_configuration_without_completeness(data):
     """HEVC setup data with each parameter-set list's "complete" mark cleared, or None when it cannot be read.
 
     MP4 and MKV set that mark differently for the same parameter sets, so it is cleared before comparing.
     This is the one place that does it (P19, #72).
     """
+    # The fixed part of hvcC is 23 bytes, and byte 0 (configurationVersion) must be 1.
     if len(data) < 23 or data[0] != 1:
         return None
+    # A mutable copy so single bytes can be changed.
     result = bytearray(data)
+    # The parameter-set arrays start after the 23 fixed bytes.
     offset = 23
+    # data[22] is numOfArrays: how many parameter-set lists follow (VPS, SPS, PPS...).
     for _ in range(data[22]):
+        # Each list starts with 1 byte (completeness bit + type) and a 2-byte count.
         if offset + 3 > len(data):
             return None
+        # Clear the top bit (array_completeness) of the list's first byte.
         result[offset] &= 0x7f
+        # Number of parameter sets in this list.
         count = int.from_bytes(data[offset + 1:offset + 3], 'big')
         offset += 3
         for _ in range(count):
+            # Each parameter set is a 2-byte length then that many bytes.
             if offset + 2 > len(data):
                 return None
             size = int.from_bytes(data[offset:offset + 2], 'big')
@@ -257,90 +429,144 @@ def hevc_configuration_without_completeness(data):
     return bytes(result) if offset <= len(data) else None
 
 
+# Return hvcC data with completeness flags cleared, or unchanged when it cannot be parsed.
+# Used before comparing source and output decoder setup. Pure function.
 def normalized_hevc_configuration(data):
     """Account for FFmpeg rewriting the hvcC array-completeness flags; unreadable data is returned as it is."""
+    # None means the data could not be read as an hvcC record.
     cleared = hevc_configuration_without_completeness(data)
+    # Fall back to the original bytes in that case so the comparison still happens.
     return data if cleared is None else cleared
 
 
 # Identify the basic stereo arrangement that can be represented in an MP4 output.
+# Input: (stereo boxes per sample entry, track references) from mp4_video_signals. Output:
+# 'top_bottom', 'left_right', or None when the track is anything more complicated (extra boxes,
+# references, differing entries). Pure function.
 def plain_mp4_stereo_mode(signal):
     entries, references = signal
+    # Tracks with references, or with no stereo boxes at all, are not "plain".
     if references or not entries:
         return None
+    # The exact bytes of an Apple 'vexu' payload holding only a 'eyes'/'stri' box whose flags say
+    # a stereo view marker. It is treated as a bare marker that adds nothing beyond st3d
+    # (the meaning of each byte is not recorded here: Reason not recorded).
     bare_eyes = b'\x00\x00\x00\x15eyes\x00\x00\x00\rstri\x00\x00\x00\x00\x03'
+    # The stereo mode found for each sample entry.
     modes = []
     for entry in entries:
+        # The 'st3d' payloads of this entry; exactly one is required.
         layout = [data for key, data in entry if key == b'st3d']
+        # Reject unless there is one st3d and nothing else except the bare vexu marker.
         if len(layout) != 1 or any(key != b'st3d' and (key, data) != (b'vexu', bare_eyes)
                                    for key, data in entry):
             return None
+        # st3d payload = 4 bytes version/flags + 1 mode byte; match it against the known packed modes.
         modes.append(next((name for name, mode in PACKED_MP4_MODES.items()
                            if layout[0] == bytes([0, 0, 0, 0, mode])), None))
+    # All sample entries must agree; otherwise there is no single plain mode.
     return modes[0] if len(set(modes)) == 1 else None
 
 
 # Translate retained video references to their new IDs after a mux.
+# Input: references as (kind, payload of 4-byte big-endian source track IDs) and `ids`, a map
+# from source track ID to output track ID. Output: tuple of (kind, payload with new IDs).
+# Raises ValueError when a payload length is not a multiple of 4 or a target track has no output.
 def mapped_references(references, ids):
     mapped = []
     for kind, data in references:
+        # Track IDs are 4 bytes each, so any other length is corrupt.
         if len(data) % 4:
             raise ValueError('Invalid MP4 video track references.')
+        # Split the payload into integers.
         targets = [int.from_bytes(data[i:i + 4], 'big') for i in range(0, len(data), 4)]
+        # A reference to a track that did not make it into the output cannot be kept.
         if any(target not in ids for target in targets):
             raise ValueError('A stereoscopic MP4 video reference has no matching output track.')
+        # Rebuild the payload from the new IDs.
         mapped.append((kind, b''.join(ids[target].to_bytes(4, 'big') for target in targets)))
     return tuple(mapped)
 
 
+# Write saved stereo boxes and track references back into a finished MP4 file.
+# Inputs: path of the output file, `signals` (from mp4_video_signals on the source), and `ids`
+# (source track ID -> output track ID). Side effects: rewrites the file's 'moov' box in place
+# and truncates the file to its new end; the media data is not moved. Raises ValueError when
+# the index is not at the end of the file, a sample description count changed, an entry is
+# invalid, or some source track has no match in the output.
 def restore_mp4_video_signals(path, signals, ids):
     """Restore native descriptors in a staged tail index, retaining media offsets."""
     # Walk the native box hierarchy while checking for the requested video signals.
     def visit(payload, children, change):
+        # Rebuilt (type, payload) pairs.
         result = []
         for kind, data in atoms(payload):
+            # When this box is the next one on the path, either go deeper or apply the change at the last level.
             if kind == children[0]:
                 data = visit(data, children[1:], change) if len(children) > 1 else change(data)
             result.append((kind, data))
         return encode_boxes(result)
 
+    # 'r+b' opens for reading and writing without truncating, so the index can be rewritten in place.
     with Path(path).open('r+b') as file:
+        # offset: where 'moov' starts; at_end: whether it is the last box; movie: its child boxes.
         offset, at_end, movie = mp4_movie_index(file)
+        # Rewriting 'moov' in place is only safe when it is last: its size may change and nothing may follow it
+        # (a moov before the media data would shift every sample offset).
         if not at_end:
             raise ValueError('Stereoscopic MP4 metadata needs a staged tail index.')
+        # Map output track ID -> (stereo boxes, references with IDs translated), for tracks that have any signal.
         lookup = {ids[source_id]: (entries, mapped_references(refs, ids))
                   for source_id, (entries, refs) in signals.items() if any(entries) or refs}
+        # enumerate gives the position so the changed track can replace its entry in `movie`.
         for i, (kind, payload) in enumerate(movie):
+            # Only track boxes are of interest.
             if kind != b'trak':
                 continue
             track = list(atoms(payload))
             track_id, _ = mp4_track_header(track)
+            # Tracks with nothing to restore are left alone.
             if track_id not in lookup:
                 continue
+            # pop() removes it so any left over at the end can be reported.
             entries, references = lookup.pop(track_id)
 
             # Restore stereo boxes inside each verified sample description.
             def descriptions(data):
+                # Skip the 8 bytes of version/flags + entry count to reach the entries.
                 current = list(atoms(data[8:]))
+                # The output must have the same number of sample entries as the source.
                 if len(current) != len(entries):
                     raise ValueError('Stereoscopic video sample description count changed.')
                 updated = []
                 for (entry_type, entry), tags in zip(current, entries):
+                    # A video sample entry needs its 78 fixed bytes.
                     if len(entry) < 78:
                         raise ValueError('Invalid stereoscopic video sample entry.')
+                    # Keep the entry's non-stereo child boxes (codec setup etc.).
                     existing = [(key, value) for key, value in atoms(entry[78:]) if key not in STEREO_BOXES]
+                    # Fixed part + other boxes + the saved stereo boxes.
                     updated.append((entry_type, entry[:78] + encode_boxes(existing + list(tags))))
+                # Re-attach the 8-byte header in front of the rebuilt entries.
                 return data[:8] + encode_boxes(updated)
 
+            # Rebuild the track with changed descriptions, following the path mdia -> minf -> stbl -> stsd.
             updated = list(atoms(visit(payload, (b'mdia', b'minf', b'stbl', b'stsd'), descriptions)))
             if references:
+                # Existing track references of other kinds are kept...
                 refs = [(key, data) for box_type, value in updated if box_type == b'tref'
                         for key, data in atoms(value) if key not in VIDEO_REFERENCES]
+                # ...the old 'tref' box is dropped...
                 updated = [(key, data) for key, data in updated if key != b'tref']
+                # ...and a new one is added with the kept and restored references.
                 updated.append((b'tref', encode_boxes(refs + list(references))))
+            # Put the rebuilt track back in the movie.
             movie[i] = kind, encode_boxes(updated)
+        # Any source track still in the lookup had no counterpart in the output file.
         if lookup:
             raise ValueError('Could not match all stereoscopic MP4 tracks.')
+        # Go back to where 'moov' began and write the new one over it.
         file.seek(offset)
         file.write(box(b'moov', encode_boxes(movie)))
+        # The new box may be shorter than the old, so cut off any leftover bytes.
         file.truncate()
