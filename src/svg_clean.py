@@ -111,12 +111,12 @@ ATTRIBUTES = {
     'gradientTransform', 'spreadMethod', 'fx', 'fy', 'patternUnits', 'patternContentUnits', 'patternTransform',
     'clipPathUnits', 'maskUnits', 'maskContentUnits', 'markerUnits', 'markerWidth', 'markerHeight', 'refX', 'refY', 'orient',
     'filterUnits', 'primitiveUnits', 'in', 'in2', 'result', 'mode', 'type', 'values', 'tableValues', 'slope', 'intercept',
-    'amplitude', 'exponent', 'operator', 'k1', 'k2', 'k3', 'k4', 'stdDeviation', 'dx', 'dy', 'radius', 'flood-color',
+    'amplitude', 'exponent', 'operator', 'k1', 'k2', 'k3', 'k4', 'stdDeviation', 'radius', 'flood-color',
     'flood-opacity', 'color-interpolation', 'color-interpolation-filters', 'color-rendering', 'shape-rendering',
     'text-rendering', 'image-rendering', 'pointer-events', 'vector-effect', 'paint-order', 'mix-blend-mode', 'isolation',
     'space', 'lang', 'href', 'systemLanguage', 'requiredFeatures', 'zoomAndPan', 'baseProfile', 'xml:space', 'xml:lang',
-    'stdDeviation', 'order', 'kernelMatrix', 'divisor', 'bias', 'targetX', 'targetY', 'edgeMode', 'preserveAlpha',
-    'surfaceScale', 'diffuseConstant', 'specularConstant', 'specularExponent', 'result', 'stitchTiles', 'baseFrequency',
+    'order', 'kernelMatrix', 'divisor', 'bias', 'targetX', 'targetY', 'edgeMode', 'preserveAlpha',
+    'surfaceScale', 'diffuseConstant', 'specularConstant', 'specularExponent', 'stitchTiles', 'baseFrequency',
     'numOctaves', 'seed', 'xChannelSelector', 'yChannelSelector', 'scale', 'crossorigin', 'decoding'}
 
 # CSS text that is refused wherever it appears in a value or style sheet: each pair is (text to look for in lower case, what to call it in the message).
@@ -395,7 +395,7 @@ def broken_string(value):
     return False
 
 
-def check_references(value, where=''):
+def check_references(value):
     """PictureRefused for any `url(...)` that is not `url(#fragment)`, for `javascript:` and for CSS that loads something."""
     # Refuse an over-long value before doing any heavy work.
     if len(value) > MAX_VALUE_CHARS:
@@ -529,11 +529,11 @@ def clean_css(text, notes):
     # Remove comments first, because a comment can split a word the checks look for.
     text = strip_comments(text)
     # First check, on the text with the comments removed.
-    check_references(text, 'css')
+    check_references(text)
     # Remove animation rules.
     text = strip_keyframes(text, notes)
     # Second check: removal can join the text on either side of the removed block into something new, so the result is checked again.
-    check_references(text, 'css')
+    check_references(text)
     # The joined text must hold no @keyframes any more.
     if KEYFRAMES.search(text):
         # Refuse.
@@ -544,7 +544,7 @@ def clean_css(text, notes):
     # The cleaned text differs only if something was removed; check it again.
     if cleaned != text:
         # Third check, on the final text.
-        check_references(cleaned, 'css')
+        check_references(cleaned)
         # Still no @keyframes.
         if KEYFRAMES.search(cleaned):
             # Refuse.
@@ -817,10 +817,6 @@ def clean_tree(root):
             attributes['href'] = value
             # Done.
             return
-        # NOTE: a second test for a script address. It can never fire, because the same test at the top of this function has already raised.
-        if 'javascript:' in value.lower():
-            # Refuse.
-            raise refused_script('a javascript: address')
         # Any other address is refused: a file or a web address.
         raise refused_reference(value)
 

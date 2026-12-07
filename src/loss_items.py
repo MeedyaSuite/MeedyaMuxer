@@ -468,8 +468,8 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None, 
         detail = named[:1].upper() + named[1:]
     # Whether the loss is about one track or the whole file.
     scope = 'track' if number is not None else 'file'
-    # The heading shown for the item: the track label, or 'Whole file'. NOTE: the type argument is `track_type if track_type != 'time code' else 'time code'`, which always equals track_type, so the test does nothing.
-    label = (track_label(stream, number, track_type if track_type != 'time code' else 'time code')
+    # The heading shown for the item: the track label, or 'Whole file'.
+    label = (track_label(stream, number, track_type)
              if number is not None else 'Whole file')
     # Fill the container name into the effect text and, with the sidecar on, add where the detail is kept.
     effect = effect.format(c=container or 'this format') + (SIDECAR_KEPT.get(kind, '') if sidecar else '')

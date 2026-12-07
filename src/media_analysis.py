@@ -709,9 +709,8 @@ def structure_lines(stream, packets, total_bytes):
         return lines + subtitle_lines(stream.get('codec_name'), packets)
     # Number of pictures (video) or audio packets.
     lines.append(report_line('Pictures' if kind == 'video' else 'Audio packets', f'{len(packets):,}', 'scan.packets', len(packets)))
-    # NOTE: the recorded fact 'scan.packet_sizes' holds only the largest packet size, although the text line shows
-    # both the smallest and the largest.
-    # Smallest and largest packet in bytes; the fact records only the largest.
+    # Smallest and largest packet in bytes. The recorded fact 'scan.packet_sizes' holds only the largest, although the text line
+    # shows both; the fact name is kept as it is because the Properties view may read stored facts by it.
     lines.append(report_line('Smallest / largest packet', f'{min(packets.sizes):,} / {max(packets.sizes):,} bytes', 'scan.packet_sizes',
                       max(packets.sizes)))
     # Timing problems and the typical spacing between packets.
@@ -1322,10 +1321,8 @@ def loudness(path, movie, failures):
                                      'loudness.range', float(spread_value) if spread_value is not None else None))
         # Only when a peak was measured.
         if peak:
-            # NOTE: the test 'peak not in ("-inf",)' is redundant, because float('-inf') is below 0 anyway; harmless
-            # but looks like a leftover.
-            # A peak at or above 0 dBFS means full scale and possible clipping.
-            warning = '  (reaches full scale: possible clipping)' if peak not in ('-inf',) and float(peak) >= 0 else ''
+            # A peak at or above 0 dBFS means full scale and possible clipping (minus infinity is below 0, so it gives no warning).
+            warning = '  (reaches full scale: possible clipping)' if float(peak) >= 0 else ''
             # True peak line with the warning as note.
             lines.append(report_line('True peak', f'{peak} dBFS', 'loudness.true_peak', None if peak.endswith('inf') else float(peak),
                               note=warning))
@@ -1546,9 +1543,12 @@ def analyse(path, stages, emit=print):
 def main(arguments):
     # Let SIGTERM stop the tools.
     signal.signal(signal.SIGTERM, stop)
-    # NOTE: there is no check that two arguments were given or that the stage names are known: a missing argument
-    # raises IndexError, and an unknown stage name is silently ignored. The app is the only caller. Reason not
-    # recorded.
+    # The app is the only caller, but a person running it by hand gets a usage line, not an IndexError.
+    if len(arguments) < 2:
+        # Say how to run it and stop with 2 (the usual code for wrong arguments), apart from INCOMPLETE (3).
+        sys.stderr.write('Usage: media_analysis.py FILE STAGE[,STAGE...]\n')
+        raise SystemExit(2)
+    # An unknown stage name is silently ignored (the app only sends the names it knows).
     # Read the path and the stages.
     path, stages = arguments[0], set(arguments[1].split(','))
     # Flush output after each line so the app sees progress at once.

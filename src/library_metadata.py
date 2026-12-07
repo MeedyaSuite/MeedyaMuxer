@@ -52,8 +52,6 @@ import stat
 import struct
 # subprocess runs the external tools (ffmpeg, mkvpropedit and similar).
 import subprocess
-# tempfile creates scratch files and folders.
-import tempfile
 # urllib.error supplies the HTTP and network exception classes caught around catalog calls.
 import urllib.error
 # urllib.parse builds and splits URLs and query strings.
@@ -5491,8 +5489,8 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         if preview_info:
             # Whatever description the preview step returned.
             manifest['trickplay'] = preview_info
-        # ensure_ascii=False keeps real characters (accents) readable; indent=2 for people; trailing newline for editors. No encoding is given here, so the platform default (UTF-8 on macOS) is used.
-        (staging / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n')
+        # ensure_ascii=False keeps real characters (accents) readable; indent=2 for people; trailing newline for editors. The file is written as UTF-8 explicitly, whatever the platform default is.
+        (staging / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
         # Copy the subtitle sidecar folder in, if one was given and exists.
         if subtitle_sidecars and Path(subtitle_sidecars).is_dir():
             # copytree copies the whole folder under its own name.

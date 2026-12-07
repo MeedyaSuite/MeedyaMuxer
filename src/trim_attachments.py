@@ -82,10 +82,18 @@ def extract(mkvextract, source, folder, items):
     return paths
 
 
-# SHA-256 hex digest of a whole file (read into memory at once, which suits attachments but would not suit a movie).
+# SHA-256 hex digest of a whole file, read in 1 MiB blocks so that a large attachment is never held in memory whole.
 def digest(path):
-    # Path() accepts str or Path; read_bytes reads the entire file.
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    # The running hash; each block read is added to it in order, which gives the same digest as hashing the whole file at once.
+    total = hashlib.sha256()
+    # Path() accepts str or Path; 'rb' reads the bytes unchanged.
+    with Path(path).open('rb') as file:
+        # The walrus operator reads a block and tests it in one step; an empty read means the end of the file.
+        while block := file.read(1 << 20):
+            # Add the block to the hash.
+            total.update(block)
+    # The hash as 64 hex characters.
+    return total.hexdigest()
 
 
 # Puts the original MKV's attachments into the new file and proves they arrived intact. Inputs: tools is the tuple

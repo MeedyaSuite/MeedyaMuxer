@@ -332,8 +332,6 @@ def parse(tag):
     if subtags[0] == 'i':
         # Reject i- tags that are not in the grandfathered list; the i prefix is reserved by IANA for registered legacy tags.
         _fail(f'"{text}" is not a registered tag.')
-    # Index of the next subtag to read.
-    position = 0
     # The first subtag is the language; ALIASES turns 'hbs' into 'sh'.
     language = ALIASES.get(subtags[0], subtags[0])
     # It must be letters.
@@ -364,7 +362,7 @@ def parse(tag):
         _fail(f'"{subtags[0]}" is not a language in the IANA registry.')
     # Record the validated (and alias-resolved) language in the result dict.
     result['language'] = language
-    # Continue with the second subtag.
+    # Index of the next subtag to read: the second one.
     position = 1
     # An optional extended language: exactly three letters right after the language.
     if position < len(subtags) and len(subtags[position]) == 3 and subtags[position].isalpha():

@@ -223,8 +223,7 @@ def search_with_variants(search, name, usable=None, note=None):
 # ---------------------------------------------------------------- settings
 
 # Clean the catalog settings sent by the app. Pure.
-# NOTE: the `configured` argument is accepted but never used.
-def parse_settings(raw, configured=None):
+def parse_settings(raw):
     """The Settings → Catalogs choices sent by the app (a dict, or nothing for the standalone launcher).
 
     mode       'automatic' (default) or 'ask' (the provider question each time)

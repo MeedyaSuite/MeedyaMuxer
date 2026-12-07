@@ -892,7 +892,10 @@ def attach(path, donors, video_ids, subtitle_ids=(), preserved_links=None):
             raise ValueError('No subtitle alternate group is available.')
         # Track payloads built so far, as (track ID, payload).
         added = []
-        # Maps a donor's own track ID to the ID it received here.
+        # Maps a donor's own track ID to the ID it received here. It is read only when `preserved_links` is given, and that
+        # caller (restore_caption_tracks) passes donors that all come from ONE source file, so their track IDs are unique.
+        # With donors from several files the same track ID could repeat and the later donor would overwrite the earlier one,
+        # so `preserved_links` must not be combined with donors from different files.
         donor_ids = {}
         # Position the file at its end, where the new media data is appended.
         destination.seek(0, 2)

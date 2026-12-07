@@ -164,9 +164,10 @@ class Tracker:
         # the start and end of each with its time, and a step that reads or writes silently still moves its bar.
         # The check_steps reporter in use now, if any.
         reporter = check_steps.current
-        # NOTE: reporter.fraction is compared with the module-level function inner (identity), not with this tracker's
-        # bound method self.inner; a bound method is a new object on each access, so this is true only if check_steps
-        # was given the module-level inner. Reason not recorded; the behaviour is pinned by tests, so it is left alone.
+        # reporter.fraction is compared with the module-level function `inner` (identity), not with this tracker's
+        # bound method self.inner: a bound method is a new object on each access, so this is true only when check_steps
+        # was given the module-level `inner`, which is what the caller of check_steps.begin does. Tests pin that
+        # behaviour; an explicit flag would be tidier but needs a change in check_steps as well (left for a later pass).
         if reporter is not None and reporter.fraction is inner:
             # Start a named check covering the whole step (0 to 1 of its weight) and keep it to end at the next step.
             self.check = check_steps.start(words_now, 0.0, 1.0, size_now)

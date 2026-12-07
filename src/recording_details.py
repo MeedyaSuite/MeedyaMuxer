@@ -757,8 +757,6 @@ def guide_tags(source, held=None, service=None):
         # Whatever is wrong with the guide, only the guide's tags are lost: the copy goes on (#181).
         # No guide tags are added; the rest of the copy is unaffected.
         return {}
-    # NOTE: broadcast_guide is imported a second time here; the import at the top of this function already made it available (harmless, redundant).
-    import broadcast_guide
     # Clean text values (control characters would break an FFmpeg argument); other values pass unchanged.
     clean = {key: broadcast_guide.clean_text(value) if isinstance(value, str) else value
              for key, value in found.items()}
@@ -1319,9 +1317,10 @@ def _trial_losses(source, extension):
         trial = Path(folder) / f'trial{extension}'
         # An audio-only output gets only the audio streams; otherwise '0:v?' and '0:a?' map video and audio when present ('?' stops FFmpeg failing when a type is absent).
         maps = ('-map', '0:a') if extension in {'.m4a', '.mp3', '.ogg', '.flac'} else ('-map', '0:v?', '-map', '0:a?')
-        # NOTE: the ffmpeg path is made by replacing the text 'ffprobe' in the ffprobe path with 'ffmpeg'. That assumes both programs sit in one folder and that 'ffprobe' appears only in the file name.
+        # The ffmpeg program is taken to sit in the same folder as ffprobe, so only the file name is swapped (a folder whose own name contains 'ffprobe' is left alone).
+        ffmpeg = str(Path(_ffprobe()).with_name('ffmpeg'))
         # -v error silences progress and -nostdin stops ffmpeg reading the terminal. See https://ffmpeg.org/ffmpeg.html
-        command = [_ffprobe().replace('ffprobe', 'ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), *maps,
+        command = [ffmpeg, '-v', 'error', '-nostdin', '-i', str(source), *maps,
                    # -t 1 copies only the first second; -c copy does not re-encode; -map_metadata 0 carries the file-level tags of input 0.
                    '-t', '1', '-c', 'copy', '-map_metadata', '0', str(trial)]
         # Run it with the same tag options a real copy would get; there is no check=True, so a failure is read from the return code.
@@ -2225,12 +2224,22 @@ def restore(source, output, title=None, cover=None, packaged=None):
         # Media data after the index is moved in place, from a copy, so large files stay in step.
         # A hidden temporary file beside the output with a random name (secrets.token_hex), so concurrent jobs do not clash.
         tail = output.with_name(f'.mm-{secrets.token_hex(6)}.tail')
-        # Open it for writing.
-        with tail.open('wb') as spare:
-            # Read the data behind the old movie box in 8 MiB blocks (8 << 20) so large files do not fill memory; the walrus operator ends the loop at an empty read.
-            while block := file.read(8 << 20):
-                # Copy each block to the temporary file.
-                spare.write(block)
+        # The output has not been changed yet, so a failure while copying the data (a full disk, say) only has to remove the
+        # temporary file. Once the output is being rewritten below, the temporary file is the only intact copy of the data
+        # behind the index, so it is kept on a failure there.
+        try:
+            # Open it for writing.
+            with tail.open('wb') as spare:
+                # Read the data behind the old movie box in 8 MiB blocks (8 << 20) so large files do not fill memory; the walrus operator ends the loop at an empty read.
+                while block := file.read(8 << 20):
+                    # Copy each block to the temporary file.
+                    spare.write(block)
+        # Any failure at all, then the error goes on to the caller.
+        except BaseException:
+            # Remove the half-written temporary file.
+            tail.unlink(missing_ok=True)
+            # Pass the original error on.
+            raise
         # Go to where the old movie box started.
         file.seek(start)
         # Write the new movie box.
@@ -2243,6 +2252,6 @@ def restore(source, output, title=None, cover=None, packaged=None):
                 file.write(block)
         # Cut the file to the new length: it is shorter when the movie box shrank.
         file.truncate()
-        # NOTE: the temporary file is only removed here; an error between its creation and this line leaves a hidden .mm-*.tail file behind, and the in-place rewrite is not atomic (an interruption can leave a damaged output).
+        # The in-place rewrite is not atomic: an interruption after it starts can leave a damaged output, and then the hidden .mm-*.tail file is kept on purpose.
         # Delete the temporary file.
         tail.unlink()
