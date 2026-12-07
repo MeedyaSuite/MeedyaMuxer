@@ -138,7 +138,7 @@ This setting is in **Settings**, under **Audio**, and is on unless you switch it
 
 ### Subtitles and captions
 
-**Keep Subtitles and Captions** copies what the new container can hold, converts text subtitles for MP4 and MOV, and saves anything it cannot convert faithfully as a sidecar. **CEA-608** and **CEA-708** make closed captions from text subtitles. They need extra tools, which the app offers to install.
+**Keep Subtitles and Captions** copies what the new container can hold, converts text subtitles for MP4 and MOV, and saves anything it cannot convert faithfully as a sidecar. **CEA-608** and **CEA-708** make closed captions from text subtitles. They need extra tools, which the app offers to install. CEA-608 and CEA-708 are judged separately and matched by language: if the file already has an English CEA-608 caption track, no second one is made from the English subtitle (the Run Log says "English CEA-608 already present, not added"), but CEA-708 can still be added from it. A subtitle or caption track with no language never blocks the option. Captions carried inside the video picture data are kept as they are and do not count as a caption track.
 
 Picture-based subtitles (as used on DVD and Blu-ray) can be saved as sidecars when you export to MP4 or MOV. **Advanced…** can also draft text from them for you to check.
 

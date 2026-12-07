@@ -6603,6 +6603,8 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                                               title_languages if 'subtitle' in auto_titles else None)
             if subtitle_origins is not None:
                 subtitle_origins.update(restored)
+        # How many CEA caption tracks the MP4 and MOV path makes (for the summary); none until it runs (D-233).
+        cea_made = 0
         # CEA captions (broadcast closed captions) embedded in MKV.
         if cea_companions and extension == '.mkv':
             if matroska_copy:
@@ -6620,16 +6622,39 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
             report('Encoding ' + ' and '.join(f'CEA-{kind}' for kind in cea_formats) + ' from timed text…')
             # Source files, languages and source tracks for the caption files.
             inputs, languages, caption_sources = [], {}, {}
+            # The one CEA plan the inspection also uses: which languages already have a separate caption track of
+            # each kind. Only tracks the output keeps count, so with Keep Subtitles off nothing is covered (D-233).
+            cea_existing = caption_tracks.cea_plan(before if preserved_captions else dict(before, streams=[]))
+            # The CEA kinds to make for each SRT input, by path text.
+            formats_by_input = {}
+            # Whether any kind was skipped because it already exists (to word the message when nothing is left).
+            skipped_existing = False
             for stream in tracks:
                 # Only timed text tracks, and never the lyrics.
                 if stream.get('codec_name') != 'mov_text' or (lyrics and stream['index'] == lyric_index):
                     continue
                 index = stream['index']
+                # The kinds this track still needs; the others already exist in its language (decision B).
+                wanted = []
+                for kind in cea_formats:
+                    # The same function the inspection uses decides whether the language is covered.
+                    if caption_tracks.cea_covered(cea_existing, kind, caption_tracks.cea_language_key(stream)):
+                        # Say what was skipped and why, in the Run Log.
+                        skipped_existing = True
+                        report(f'CEA-{kind} not made from subtitle track {index + 1}: '
+                               f'{language_display_name(caption_tracks.cea_language_key(stream))} CEA-{kind} '
+                               'already present, not added.')
+                    else:
+                        wanted.append(kind)
+                # Nothing left to make from this track.
+                if not wanted:
+                    continue
                 # The track's text, from the earlier read or read now.
                 cues = written_text[index] if index in written_text else subtitle_cues(partial, index)
                 # Only tracks that have text.
                 if cues.strip():
                     srt = Path(stage) / f'caption-{index}.srt'
+                    formats_by_input[str(srt)] = tuple(wanted)
                     srt.write_text(cues, encoding='utf-8')
                     inputs.append(srt)
                     languages[str(srt)] = user_tags(stream).get('language', 'und')
@@ -6645,9 +6670,13 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
                 captioned = Path(stage) / f'with-captions{extension}'
                 # Attach them to a new copy of the output.
                 attach_caption_files(partial, captioned, inputs, languages, caption_sources, cea_formats,
-                                     subtitle_origins=subtitle_origins)
+                                     subtitle_origins=subtitle_origins, formats_by_input=formats_by_input)
                 # Move the index to the front again.
                 finish_caption_faststart(captioned, partial)
+                # One caption track per kind per input.
+                cea_made = sum(len(kinds) for kinds in formats_by_input.values())
+            elif skipped_existing:
+                report('No CEA track was added: every subtitle already has one in its language.')
             else:
                 report('Skipping CEA generation because no timed-text tracks could be embedded.')
         # Order the QuickTime subtitles by language and priority.
@@ -6778,7 +6807,7 @@ def remux(source, destination, report, aac_actions=None, alac_tracks=None, appro
         subtitle_summary += f'\nVerified crop-adjusted PGS tracks: {len(cropped_outputs)}.'
     if ass_outputs:
         subtitle_summary += f'\nVerified positioned ASS companions: {len(ass_outputs)}.'
-    caption_count = len(preserved_captions) + (len(cea_formats) * len(inputs) if cea_companions and extension in QUICKTIME_EXTENSIONS else 0)
+    caption_count = len(preserved_captions) + cea_made
     flac_summary = f'\nVerified FLAC companions: {added_flac}.' if added_flac else ''
     if caption_count:
         subtitle_summary += f'\nVerified CEA caption tracks: {caption_count}.'
@@ -10363,11 +10392,12 @@ def encode_bounded_cea(launcher, path, workspace, rate, formats, movie_end):
 # Adds one or more caption tracks to an MP4/MOV copy and checks that nothing already in the file changed.
 # Inputs: source and destination paths; inputs, caption files (reviewed SRT, SCC, or MOV/MP4 with one caption track);
 # languages, a path-to-ISO 639-2 code map; caption_sources, original track information by path; cea_formats; subtitle_origins,
-# a dictionary filled with the origin of each new track. Returns a one-line summary. Raises RuntimeError or ValueError for
+# a dictionary filled with the origin of each new track; formats_by_input (optional), the CEA kinds to make for each SRT input
+# by path text, used instead of cea_formats for that input (D-233). Returns a one-line summary. Raises RuntimeError or ValueError for
 # an existing destination, missing video, missing GStreamer or any failed verification. Side effects: stages a copy, runs
 # GStreamer and ffmpeg, publishes the verified file at the destination.
 def attach_caption_files(source, destination, inputs, languages=None, caption_sources=None,
-                         cea_formats=(708, 608), subtitle_origins=None):
+                         cea_formats=(708, 608), subtitle_origins=None, formats_by_input=None):
     # Accept strings or paths.
     source, destination = Path(source), Path(destination)
     # Lower-case extension of the destination.
@@ -10418,8 +10448,10 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
             suffix = path.suffix.lower()
             # SRT text: build CEA tracks.
             if suffix == '.srt':
+                # The caption kinds to make from this input: its own list when the caller gave one (D-233), else all.
+                kinds = (formats_by_input or {}).get(str(path), cea_formats)
                 # Find a GStreamer able to do it.
-                launcher = find_cea_gstreamer(cea_formats)
+                launcher = find_cea_gstreamer(kinds)
                 # Not available.
                 if not launcher:
                     # Say what is needed.
@@ -10433,11 +10465,11 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
                 # If this SRT came from an existing caption track, keep it inside the movie length.
                 if str(path) in (caption_sources or {}):
                     # Encode with the bounded method.
-                    paths = encode_bounded_cea(launcher, path, encodes, rate, cea_formats,
+                    paths = encode_bounded_cea(launcher, path, encodes, rate, kinds,
                                                Fraction(before['format']['duration']))
                 # Otherwise encode straight.
                 else:
-                    paths = caption_tracks.encode_srt(launcher, path, encodes, rate, cea_formats)
+                    paths = caption_tracks.encode_srt(launcher, path, encodes, rate, kinds)
             # SCC file: convert with ffmpeg.
             elif suffix == '.scc':
                 # Temporary MOV name.
@@ -14428,6 +14460,35 @@ def companion_plans(movie, languages):
     return plans
 
 
+# What the "Add AAC Companions" options would do for a file, worked out by the same function the run uses (#388, D-233).
+# Inputs: movie (ffprobe dict), languages (stream language map as in the run), layouts (the AAC encoder's channel layouts
+# as a set, or None when no usable encoder was found). Output: None when the answer cannot be known (an AAC track could be
+# made but no encoder was found), else a JSON-ready dict:
+#   withoutChanges: stream indexes an AAC copy would be made from when no change of rate, precision or speakers is allowed;
+#   withChanges: the same when changes are allowed; changing: those of withChanges whose AAC copy needs such a change;
+#   notes: the skip lines the run would write for the allowed-changes case (reasons the screen can show).
+# No side effects besides reading the language data.
+def queue_aac_plan(movie, languages, layouts):
+    # Lines the run would have written, collected instead of printed.
+    notes = []
+    # With no non-AAC audio track there is nothing to plan, and no encoder is needed to say so.
+    if not any(stream['codec_type'] == 'audio' and stream.get('codec_name') != 'aac' for stream in movie['streams']):
+        # An honest empty plan.
+        return {'withoutChanges': [], 'withChanges': [], 'changing': [], 'notes': []}
+    # An AAC copy could be made but no encoder is known: the answer is unknown, so the app keeps the option available.
+    if layouts is None:
+        # None means "unknown".
+        return None
+    # The run's own function, once with changes forbidden and once allowed; the second one's report lines are kept.
+    without = queued_aac_companions(movie, layouts, False, lambda text: None, languages)
+    # With changes allowed; notes collects each skip line.
+    with_changes = queued_aac_companions(movie, layouts, True, notes.append, languages)
+    # Return stream indexes, sorted so the output is the same each time.
+    return {'withoutChanges': sorted(without), 'withChanges': sorted(with_changes),
+            'changing': sorted(index for index, target in with_changes.items() if target['changes']),
+            'notes': notes}
+
+
 # Report supported options and blockers before the user adds a file to the queue.
 # Builds the report of what a file can do (capabilities, blockers, losses, HDR, companions) before the user adds it to the queue.
 # Input: movie (ffprobe dict), path (optional file). Output: one dict of facts for the app. Side effects: runs ffprobe, reads the file and may scan it for HDR and captions.
@@ -14443,8 +14504,14 @@ def queue_inspection(movie, path=None):
     # Set of capability names; closed-caption tracks (c608/c708) count as subtitles.
     capabilities = {'subtitle' if stream.get('codec_tag_string') in {'c608', 'c708'}
                     else stream['codec_type'] for stream in streams}
-    # Walrus operator: scan for embedded captions and add the result if any.
-    if path is not None and (caption_status := embedded_caption_capability(path, movie)):
+    # A moving video track (not cover art): captions, previews and video names need one (#388).
+    if any(is_motion_video(stream) for stream in streams):
+        # Add that flag.
+        capabilities.add('motion-video')
+    # What the scan for captions inside the video found: None when it saw none or did not run.
+    caption_status = embedded_caption_capability(path, movie) if path is not None else None
+    # Add the result if any.
+    if caption_status:
         # Add the capability string ('embedded-cea' or 'cea-scan-unavailable') for the app.
         capabilities.add(caption_status)
     # A video eligible for embedded CEA, with text subtitles but no existing captions: offer making them.
@@ -14545,9 +14612,26 @@ def queue_inspection(movie, path=None):
             candidates = queued_lossless_companions(movie, 'alac', LOG.info, languages, DEFAULT_SPEAKER_FALLBACK)
             # ...and group them by source.
             groups = alac_source_groups(movie, candidates, languages)
+    # The captions-inside-the-video answer for the CEA plan: unknown without a file or when the scan failed.
+    embedded = ('unknown' if path is None or caption_status == 'cea-scan-unavailable'
+                else 'present' if caption_status == 'embedded-cea' else 'absent')
+    # The one CEA plan, also used by the run, so the screen and the job agree (#388, D-233).
+    cea_plans = caption_tracks.cea_plan(movie, embedded, language_display_name)
+    # The AAC plan needs the encoder's layouts only when an AAC copy could be made.
+    # try: the encoder may be missing, which means "unknown", not an error.
+    try:
+        # Layouts are only looked up when a non-AAC audio track exists.
+        layouts = (selected_aac_encoder()[2]
+                   if any(s['codec_type'] == 'audio' and s.get('codec_name') != 'aac' for s in streams) else set())
+    # No usable encoder.
+    except RuntimeError:
+        # Unknown.
+        layouts = None
+    # The plan, from the run's own function.
+    aac_plan = queue_aac_plan(movie, source_title_languages(path, movie) if path is not None else {}, layouts)
     # Return everything the app needs in one dict.
     return {'capabilities': sorted(capabilities), 'formatErrors': errors, 'alacSourceGroups': groups,
-            'companionPlans': plans,
+            'companionPlans': plans, 'ceaPlans': cea_plans, 'aacPlan': aac_plan,
             'leftOut': left_out,
             # Replacing the original is offered only for the video containers it can really replace.
             # Note shown with the file.
