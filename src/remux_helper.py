@@ -18859,236 +18859,393 @@ def arrange_join_clip(number, sources, staged, movies, rows, folder):
         if any(old[key] != new[key] for key in keys):
             # ...stops the join.
             raise ValueError(f'{sources[number].name}: an arranged track does not have the planned format or language.')
+        # A track made by this app (for example a silent or generated one) has no source track behind it.
         if wanted.get('generated'):
+            # Remember that the written track is generated, so later steps do not look for a source packet for it.
             written['generated'] = True
+            # Carry over the Auro-3D facts only; a generated track has no source lead-in or cut to record.
             written.update({key: wanted[key] for key in AURO_FACTS if key in wanted})
         else:
+            # A copied track also keeps its source lead-in and cut facts, which later steps use to line the sound up with the picture.
             written.update({key: wanted[key] for key in (*AURO_FACTS, 'source_lead', 'source_cut') if key in wanted})
+    # Copy the clip-level facts (kept chapters, trim window, lead-in and so on) onto the new probe result, because ffprobe cannot know them from the arranged file.
     result.update({key: movie[key] for key in CARRIED_CLIP_FACTS if key in movie})
+    # Return the arranged file and its probe, so the join can carry on with the file as if it had been probed fresh.
     return output, result
 
 
 # A track may continue only the track in the same output position once tracks have been paired.
+# Reason: tracks that were paired by the user must keep their output position, so a track may only continue the one in the same slot. With no slot (unpaired clips) any position is allowed.
 def same_slot(track, expected):
+    # An expected track with no slot accepts any track; otherwise the slot numbers must be equal.
     return expected.get('slot') is None or track.get('slot') == expected['slot']
 
 
+# Return the reason why a speaker change is impossible, or None when it is possible. It runs speaker_filter only to see whether that raises, and it discards the filter text it returns.
 def speaker_blocker(source, track, target, mode):
+    # speaker_filter raises ValueError with a plain-English reason when the layouts cannot be matched.
     try:
+        # Call for its error only; the filter text is not needed here.
         speaker_filter(track, target, mode)
+    # Turn the error into a message that names the clip file, so the user can see which clip is the problem.
     except ValueError as error:
+        # The message to show among the blocking differences.
         return f'{source.name}: {error}'
+    # No problem found: the speaker change can be made.
     return None
 
 
 # Compare one clip with the reference clip. Returns track pairs to convert and the blocking differences.
 def compare_join_clip(source, movie, reference, speakers='keep'):
+    # Pairs to convert, blocking messages, and the indexes of tracks of this clip that are already matched.
     conversions, blocking, used = [], [], set()
+    # This clip's tracks, and the tracks the reference clip has (the shape every clip must reach).
     tracks, wanted = movie['streams'], reference['streams']
+    # Different track counts can never be fixed by converting audio, so this is a blocking difference.
     if len(tracks) != len(wanted):
+        # No conversions, one message saying how many tracks each clip has.
         return [], [f'{source.name} has {len(tracks)} tracks. The other clip has {len(wanted)}.']
+    # Each track's signature by stream index, computed once because comparing is repeated below.
     signatures = {track['index']: join_track_signature(track) for track in tracks}
+    # Reference tracks that had no identical match; they may still be matched by language and role and converted.
     pending = []
+    # Go through the reference tracks in order.
     for expected in wanted:
+        # The signature this track must reach.
         signature = join_track_signature(expected)
+        # First pass: find a track not yet used whose whole signature is identical and which is in the same slot.
         match = next((t for t in tracks if t['index'] not in used and signatures[t['index']] == signature
                       and same_slot(t, expected)), None)
+        # An identical track needs no change; record that it is used so it cannot be matched twice.
         if match:
+            # Mark this clip track as taken.
             used.add(match['index'])
         else:
+            # No identical track: remember it for the second pass, where a close match by language and role is looked for.
             pending.append((expected, signature))
+    # Second pass: for each reference track without an identical match.
     for expected, signature in pending:
+        # The kind of track (video, audio, subtitle), used in the messages.
         kind = signature['codec_type']
+        # Candidates: unused tracks in the same slot with the same kind, language and roles. Only a single candidate is safe to pair.
         candidates = [t for t in tracks if t['index'] not in used and same_slot(t, expected) and all(
             signatures[t['index']][key] == signature[key] for key in ('codec_type', 'language', 'roles'))]
+        # Zero or several candidates means the pairing would be a guess, so block instead.
         if len(candidates) != 1:
+            # Block: there is no single track to pair, so say which language track of the other clip is unmatched.
             blocking.append(f'{source.name} has no single {kind} track matching the other clip’s '
                             f'{signature["language"]} track by language and role.')
+            # Move on to the next reference track; this one is already recorded as blocked.
             continue
+        # Exactly one candidate: take it.
         track = candidates[0]
+        # Mark it as taken so a later reference track cannot reuse it.
         used.add(track['index'])
+        # List what differs for the message: every signature field except the setup-data hash, as "field (old -> new)".
         differences = ', '.join(f'{key.replace("_", " ")} ({signatures[track["index"]][key]} → {value})'
                                 for key, value in signature.items()
                                 if signatures[track['index']][key] != value and key != 'extradata_hash')
+        # If only the setup-data hash differed (it is left out above), the list would be empty, so name that instead.
         differences = differences or 'codec setup data'
+        # Only audio can be converted; video and subtitles are never re-encoded by a join.
         if kind != 'audio':
+            # Block with the reason; the app never re-encodes picture or text during a join.
             blocking.append(f'{source.name} {kind} differs: {differences}. Joining does not re-encode {kind}.')
+        # Audio can only be converted to a format the join can produce (Dolby Digital, Dolby Digital Plus, PCM), and never when the reference has object audio (Atmos, DTS:X), which a re-encode would lose.
         elif expected.get('codec_name') not in JOIN_AUDIO_TARGETS or has_object_audio(expected):
+            # Say which format cannot be produced.
             blocking.append(f'{source.name} audio differs, and {join_audio_label(expected)} cannot be produced.')
+        # Dolby Digital and Dolby Digital Plus here are limited to 5.1 (6 channels) by this code, so a bigger layout is blocked.
         elif expected.get('codec_name') in {'ac3', 'eac3'} and (expected.get('channels') or 0) > 6:
+            # Block: the reference is Dolby audio above 5.1.
             blocking.append(f'{source.name} audio differs, and Dolby audio above 5.1 cannot be produced.')
+        # Different sample rates would need resampling, which a join never does, so block.
         elif str(track.get('sample_rate')) != str(expected.get('sample_rate')):
+            # Name both rates so the user can see the mismatch.
             blocking.append(f'{source.name} audio is {track.get("sample_rate")} Hz, not '
                             f'{expected.get("sample_rate")} Hz. Joining does not resample.')
+        # Object audio in the clip's own track would be thrown away by conversion, so block.
         elif has_object_audio(track):
+            # Say which object-audio profile would be lost.
             blocking.append(f'{source.name} has object audio ({track.get("profile")}), which conversion would discard.')
+        # Also block when the speaker change is impossible or when an Auro-3D protected track cannot take the target format. Assignment expression (the walrus operator) keeps the message for use below.
         elif blocker := speaker_blocker(source, track, expected, speakers) or auro_blocker(source, track, expected):
+            # Record the first blocking reason found.
             blocking.append(blocker)
         else:
+            # Safe to convert: remember the clip's track and the reference track it must become.
             conversions.append((track, expected))
+    # Return what to convert and everything that blocks.
     return conversions, blocking
 
 
+# Plan one lossless PCM format for every audio track that differs between clips. Returns, for each clip, a list of (track, target) conversions, and the messages that block. PCM is lossless, so it adds no second round of loss to any clip.
 # Plan one lossless PCM format for every audio track that differs between clips.
 def plan_lossless_audio(sources, movies, reference, speakers='keep'):
+    # One empty conversion list per clip, in the same order as the clips.
     plans = [[] for _ in movies]
+    # Messages that stop a PCM conversion.
     blocking = []
+    # Take each audio track of the reference clip in turn as the shape to match.
     for expected in movies[reference]['streams']:
+        # Only audio is converted; picture and subtitle tracks are skipped.
         if expected['codec_type'] != 'audio':
+            # Skip non-audio tracks.
             continue
+        # The reference track's signature (kind, language and roles are used to find its partner).
         wanted = join_track_signature(expected)
+        # The partner track of this reference track in each clip.
         found = []
+        # Look in every clip.
         for source, movie in zip(sources, movies):
+            # Tracks in the same slot with the same kind, language and roles as the reference track.
             matches = [t for t in movie['streams'] if same_slot(t, expected) and all(
                 join_track_signature(t)[key] == wanted[key] for key in ('codec_type', 'language', 'roles'))]
+            # Zero or several partners means a guess, so block.
             if len(matches) != 1:
+                # Name the clip that has no single partner.
                 blocking.append(f'{source.name} has no single audio track matching the other clip’s '
                                 f'{wanted["language"]} track by language and role.')
+                # Stop looking in the other clips; one blocked clip is enough for this reference track.
                 break
+            # Remember this clip's partner track.
             found.append(matches[0])
+        # If a clip was missing a partner (the loop above broke out early), skip this track; the message is already recorded.
         if len(found) != len(movies):
+            # Go to the next reference track.
             continue
+        # The signature of each partner track.
         signatures = [join_track_signature(t) for t in found]
+        # When every partner already has the same signature, nothing needs converting.
         if all(signature == signatures[0] for signature in signatures):
+            # Go to the next reference track.
             continue
+        # Partners with several different sample rates cannot be made one format without resampling, which a join never does.
         if len({str(t.get('sample_rate')) for t in found}) != 1:
+            # Say the sample rates differ.
             blocking.append(f'The {wanted["language"]} audio tracks have different sample rates. '
                             'Joining does not resample.')
+            # Go to the next reference track.
             continue
+        # Object audio (Atmos, DTS:X) cannot survive conversion. Tracks made by this app are ignored here because they never carry it.
         if any(has_object_audio(t) for t in found if not t.get('generated')):
+            # Say object audio would be discarded.
             blocking.append(f'The {wanted["language"]} audio includes object audio, which conversion would discard.')
+            # Go to the next reference track.
             continue
         # Only sources already held in 16 bits fit in 16 bits without rounding.
         deep = not all(t.get('codec_name') == 'pcm_s16le' for t in found if not t.get('generated'))
         # Keeping speakers uses the largest layout, so nothing is squeezed. Mixing follows the majority.
         shape = expected if speakers == 'mix' else max(found, key=lambda t: (t.get('channels') or 0, t is expected))
+        # The target format: the reference track's properties with the chosen speaker count and PCM codec, dropping details that no longer apply (profile, setup-data hash, bit rate); the sample rate is kept, as text.
         target = dict(expected, channels=shape.get('channels'), codec_name=f'pcm_s{24 if deep else 16}le', profile=None, extradata_hash=None,
                       bits_per_raw_sample=None, bit_rate=None, channel_layout=speaker_layout(shape),
                       sample_rate=str(expected.get('sample_rate')))
+        # Partners that really differ from the target in codec, sample rate or channel count, with their clip number. Values are compared as text because some probes give numbers and some give strings.
         changing = [(i, track) for i, track in enumerate(found)
                     if any(str(track.get(key)) != str(target[key])
                            for key in ('codec_name', 'sample_rate', 'channels'))]
+        # Collect the speaker or Auro-3D blocking messages for the partners to be converted (walrus assignment inside the comprehension keeps each message).
         if lines := [line for i, track in changing
                      if (line := speaker_blocker(sources[i], track, target, speakers)
                          or auro_blocker(sources[i], track, target))]:
+            # Add the messages to the blocking list.
             blocking.extend(lines)
+            # Go to the next reference track.
             continue
+        # For each partner that changes...
         for i, track in changing:
+            # ...record the conversion for its clip: the old track and the target, tied to the track's stream index.
             plans[i].append((track, dict(target, index=track['index'])))
+    # Return the plans per clip and the messages that block.
     return plans, blocking
 
 
+# A readable key for one clip's audio: the signatures of its audio tracks as JSON with sorted keys, so two clips with the same audio produce the same text. Used to group clips by audio format.
 def join_audio_format(movie):
+    # JSON text with sorted keys, so equal signatures give equal strings regardless of the order dictionary keys were filled in.
     return json.dumps([join_track_signature(t) for t in movie['streams'] if t['codec_type'] == 'audio'],
                       sort_keys=True)
 
 
 # Order clips so the audio format covering the most running time comes first.
+# Group clips by audio format, then order them so the format that covers the most running time comes first. Returns clip numbers. Reason: converting the shorter-lived formats re-encodes the least audio.
 def clips_by_format_coverage(movies, durations):
+    # Running time in seconds per audio-format key.
     totals = {}
+    # Add each clip's length to its format's total.
     for movie, length in zip(movies, durations):
+        # Reason: a missing key starts from 0 so the first clip of a format is counted too.
         totals[join_audio_format(movie)] = totals.get(join_audio_format(movie), 0) + length
+    # Sort clip numbers by biggest total first, then by longer clip first, then by clip number so ties are stable.
     return sorted(range(len(movies)), key=lambda i: (-totals[join_audio_format(movies[i])], -durations[i], i))
 
 
+# Say, in words for the summary line, what the speaker choice does to one track: nothing, placing speakers with the rest silent, or mixing up or down.
 def speaker_note(track, target, mode):
+    # The channel count of the old track and of the target.
     old, new = track.get('channels'), target.get('channels')
+    # No change in channel count: nothing to say.
     if old == new:
+        # An empty string adds nothing to the message.
         return ''
+    # Without mixing, the speakers are placed in matching positions and the added ones are silent (see speaker_filter).
     if mode != 'mix':
+        # Message for the place-and-silence mode.
         return ', placed in the matching speakers with the others silent'
+    # In mixing mode, fewer channels in the old track means upmix; otherwise downmix.
     return ', upmixed' if old < new else ', downmixed'
 
 
 # Say whether the speaker choice could change the result: one output track has differing speaker counts.
 def speakers_differ(movies):
+    # Number of different channel counts seen for each output position and purpose.
     counts = {}
+    # Go through each clip.
     for movie in movies:
+        # Go through each of its tracks.
         for track in movie['streams']:
+            # Only sound tracks have speakers.
             if track['codec_type'] == 'audio':
+                # The key: the output position and the purpose of the track (kind, language, roles), so tracks that would share an output track are grouped.
                 key = track.get('slot'), track_purpose(track)
+                # Add this track's channel count to the set for its key (a set holds each value once).
                 counts.setdefault(key, set()).add(track.get('channels'))
+    # True when any group has more than one channel count: then the choice between placing and mixing changes the result and the app should ask.
     return any(len(found) > 1 for found in counts.values())
 
 
 # Say how much running time a choice re-encodes.
 def reencoded_summary(changed, durations):
+    # The sentence shown to the user, with how much running time is re-encoded out of the total.
     return (f'Re-encodes audio in {clip_time_label(sum(durations[i] for i in changed))} '
             f'of {clip_time_label(sum(durations))}.')
 
 
 # Describe the differences and the safe choices before anything is written.
 def check_join_clips(sources, movies, durations, speakers='keep'):
+    # The first clip's track signatures, the baseline the others are tried against.
     first = [join_track_signature(track) for track in movies[0]['streams']]
     try:
+        # First try to match every other clip to the first without any change.
         for source, movie in zip(sources[1:], movies[1:]):
+            # align_join_tracks raises ValueError when a clip cannot be matched.
             align_join_tracks(source, movie, first)
+        # All clips already match: nothing to ask the user.
         return {'ready': True, 'differences': [], 'options': []}
     except ValueError:
+        # Some clip does not match; carry on to work out what the user may choose.
         pass
+    # Clip numbers, best audio format by running time first.
     order = clips_by_format_coverage(movies, durations)
+    # The clip whose format covers most time: the default target.
     majority = order[0]
 
     # Offer conversion only when audio is the sole obstacle.
     def without_audio(movie):
+        # A copy of the clip with the audio tracks removed.
         return dict(movie, streams=[t for t in movie['streams'] if t['codec_type'] != 'audio'])
 
+    # Compare the clips without audio; any difference there (picture, subtitles) cannot be fixed by converting audio, so it blocks everything.
     other_blocks = [line for source, movie in zip(sources, movies)
                     for line in compare_join_clip(source, without_audio(movie), without_audio(movies[majority]))[1]]
+    # All difference lines, the options that match a reference clip, and the blocking messages already seen.
     differences, matches, seen = [], [], set()
+    # The option that converts to the majority format, if it exists.
     majority_option = None
+    # Try each clip as the reference for conversion.
     for reference in order:
+        # Conversions needed and blocking messages for this reference.
         changes, blocked = [], []
+        # Compare each clip with this reference.
         for i, (source, movie) in enumerate(zip(sources, movies)):
+            # Conversions for this clip and the reasons that block.
             conversions, blocking = compare_join_clip(source, movie, movies[reference], speakers)
+            # Collect blocking reasons.
             blocked.extend(blocking)
+            # Remember each conversion with its clip number.
             changes.extend((i, track, target) for track, target in conversions)
+        # If anything blocks, this reference cannot be offered.
         if blocked:
+            # Show each reason once.
             differences.extend(line for line in blocked if line not in differences)
+            # Try the next reference.
             continue
+        # A key of which tracks change, so two references that need the same change are offered only once.
         key = tuple(sorted((i, track['index']) for i, track, _ in changes))
+        # Nothing to change, or same change already offered.
         if not changes or key in seen:
+            # Try the next reference.
             continue
         # Rounding decoded lossy audio to 16 bits is always worse than the 24-bit lossless choice.
         if any(target['codec_name'] == 'pcm_s16le' and track.get('codec_name') != 'pcm_s16le'
                for _, track, target in changes):
+            # Skip this option.
             continue
+        # Mark this set of changes as seen.
         seen.add(key)
+        # The bullet lines of the option's detail text, one per converted track.
         summary = []
+        # Go through each conversion: the clip number, the track as it is and the format it will become.
         for i, track, target in changes:
+            # The fixed bit rate this app uses for a Dolby target, or None for a PCM target (PCM has no bit rate setting).
             rate = JOIN_DOLBY_BIT_RATES.get(target['codec_name'])
+            # A copy of the target with that bit rate filled in, so the label shows the rate the encoder will really use.
             produced = dict(target, bit_rate=rate) if rate else target
+            # One bullet: clip file name, old format, an arrow, new format, then a note about speaker changes.
             summary.append(f'• {sources[i].name}: {join_audio_label(track)} → {join_audio_label(produced)}'
                            f'{speaker_note(track, target, speakers)}')
+        # True when at least one conversion would compress already-compressed audio again (a second lossy round).
         warning = any(adds_second_loss(track, target) for _, track, target in changes)
+        # Warn the user, because a second lossy round lowers quality.
         if warning:
+            # The warning line is shown in the option's detail text.
             summary.append('⚠ Some of this audio is already compressed, so converting it lowers its quality again.')
+        # Dolby targets only: PCM carries no Dolby settings.
         if any(target['codec_name'] in JOIN_DOLBY_BIT_RATES for _, _, target in changes):
+            # Tell the user the Dolby settings come from the file being matched and that volume range instructions (compr, dynrng) are not created.
             summary.append('Copies the Dolby settings of the file being matched. Volume range instructions '
                            '(compr and dynrng) are not created for converted audio.')
+        # Always end with a line saying the other audio is not touched (copied bit for bit).
         summary.append('All other audio is copied unchanged.')
+        # The target format names with the bit depth cut off ('PCM 24-bit' becomes 'PCM'), as a set so equal names count once.
         formats = {JOIN_AUDIO_TARGETS[target['codec_name']].split(' 16-')[0].split(' 24-')[0]
                    for _, _, target in changes}
+        # When every conversion makes the same format, its name is used in the title and button; otherwise None.
         made = formats.pop() if len(formats) == 1 else None
+        # The option's label: a warning wording when it adds a second loss, naming the clip whose format is matched.
         label = f'{"Convert anyway: match" if warning else "Match"} {sources[reference].name}'
+        # The option shown to the user: which clip is matched, text, a title, a summary of re-encoded time and a button; not recommended until the best option is chosen below.
         option = {'reference': reference, 'label': label, 'detail': '\n'.join(summary),
                   'title': (f'Convert to {made}, matching {sources[reference].name}' if made
                             else f'Convert to match {sources[reference].name}'),
                   'summary': reencoded_summary({i for i, _, _ in changes}, durations),
                   'button': f'{"Convert Anyway" if warning else "Convert"} to {made or "Match"}',
                   'recommended': False}
+        # Add to the list of offered options.
         matches.append(option)
+        # If matching this clip gives the same audio format as the majority format and carries no warning, it is the preferred option.
         if join_audio_format(movies[reference]) == join_audio_format(movies[majority]) and not warning:
+            # Remember it as the preferred option.
             majority_option = option
+    # Also plan a lossless PCM conversion to the majority format; it is offered as the alternative that never adds a second loss.
     plans, blocked = plan_lossless_audio(sources, movies, majority, speakers)
+    # None means no PCM option unless the check below builds one.
     pcm_option = None
+    # Offer PCM only when something needs converting and nothing blocks it.
     if any(plans) and not blocked:
+        # Detail lines and the extra disk space in bytes that the PCM audio will need.
         lines, added = [], 0
+        # For each clip's conversions.
         for i, conversions in enumerate(plans):
+            # For each track to convert and its target.
             for track, target in conversions:
+                # A bullet line naming the clip, the old format and the PCM format, with the speaker note.
                 lines.append(f'• {sources[i].name}: {join_audio_label(track)} → {join_audio_label(target)}'
                              f'{speaker_note(track, target, speakers)}')
+                # Add the size of this track as PCM (it is much bigger than compressed audio).
                 added += pcm_bytes(target, durations[i])
+        # The PCM option; the reference LOSSLESS_AUDIO (-1) tells later code this is not a clip but the PCM choice.
         pcm_option = {'reference': LOSSLESS_AUDIO, 'label': 'Convert to lossless PCM', 'recommended': False,
                       'title': 'Convert to uncompressed audio (PCM)', 'button': 'Convert to PCM',
                       'summary': reencoded_summary({i for i, found in enumerate(plans) if found}, durations)
@@ -19097,248 +19254,424 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
                           pcm_quality_note(plans),
                           'PCM cannot carry Dolby settings such as dialogue level or volume range.'])}
     else:
+        # PCM cannot be offered; show why, once per message.
         differences.extend(line for line in blocked if line not in differences)
+    # All choices shown to the user: the clip-matching ones, then PCM when it exists.
     options = matches + ([pcm_option] if pcm_option else [])
+    # Differences in picture or subtitles cannot be fixed by converting audio.
     if other_blocks:
+        # Show those reasons, once each.
         differences.extend(line for line in other_blocks if line not in differences)
+        # Offer nothing, because converting audio cannot make the clips joinable.
         options = []
+    # When there is something to offer...
     if options:
+        # Prefer the majority-format option, otherwise the PCM option.
         best = majority_option or pcm_option
+        # When there is a preferred option...
         if best:
+            # Mark it recommended so the app can show it as the default.
             best['recommended'] = True
+            # Put the recommended option first (False sorts before True, so the sort key is "not recommended").
             options.sort(key=lambda option: not option['recommended'])
+        # The differences shown to the user are the detail text of the first option, so they describe what would be done.
         differences = options[0]['detail'].split('\n')
+    # Not ready: return the differences, the options, and whether the app should ask how to handle different speaker counts.
     return {'ready': False, 'differences': differences, 'options': options,
             'askSpeakers': speakers_differ(movies)}
 
 
 # 32-bit sound cannot be held by 24-bit PCM, so the note must not say that nothing is lost (R9).
 def pcm_quality_note(plans):
+    # When a track holds more than 24 bits per sample and the target is 24-bit PCM, some precision is lost. bits_per_raw_sample can be missing, so None or empty is read as 0.
     if any(int(track.get('bits_per_raw_sample') or 0) > 24 and target.get('codec_name') == 'pcm_s24le'
            for conversions in plans for track, target in conversions):
+        # Say honestly that 32-bit sound is reduced to 24-bit (R9).
         return 'Reduces 32-bit sound to 24-bit, which is the most this uncompressed format holds here.'
+    # Otherwise PCM keeps every bit of the decoded sound, so no further quality is lost.
     return 'Loses no further quality.'
 
+# Estimate how many bytes the PCM form of one track needs: used to tell the user how much disk space the conversion adds.
 
+# Bytes per sample: 3 for 24-bit, otherwise 2 (16-bit). Other widths are not produced here.
 def pcm_bytes(track, seconds):
+    # Samples per second times channels times bytes per sample times seconds, as a whole number of bytes.
     width = 3 if track['codec_name'] == 'pcm_s24le' else 2
     return int(int(track['sample_rate']) * int(track['channels']) * width * seconds)
 
 
 # Decode Dolby audio at full range. FFmpeg otherwise applies the stream's dynamic range compression.
 def full_range_decode_options(tracks):
+    # FFmpeg option pairs for each Dolby track (ac3 or eac3): -drc_scale:N 0 turns the dynamic range compression of the stream off, so the sound is decoded at full range and the samples stay the same as the original.
     return [option for track in tracks if track.get('codec_name') in {'ac3', 'eac3'}
             for option in (f'-drc_scale:{track["index"]}', '0')]
 
 
 # Work out the silence needed so uncompressed audio covers its clip's video. Only relative
 # times are used, so a clip that does not start at zero is treated the same way.
+# audio_start and the video packets give where each begins in seconds; rate is the audio sample rate. Returns (lead, filter): the number of silent samples to add at the start, and the ffmpeg filter text that adds the silence.
 def pcm_fill_plan(video, audio_start, rate):
+    # When the video starts: the smallest presentation time stamp (pts, in seconds) of its packets.
     video_start = min(packet['pts'] for packet in video)
+    # When the video ends: the latest packet start plus its duration.
     video_end = max(packet['pts'] + packet['duration'] for packet in video)
+    # Silent samples needed before the audio: only when the audio starts later than the video; never negative.
     lead = max(0, round((audio_start - video_start) * rate))
+    # The total length in samples, from the earlier of the two starts to the video end, so the audio covers the picture.
     total = round((video_end - min(video_start, audio_start)) * rate)
     # These filters can only add samples.
+    # Return the lead and the filter: adelay delays the sound by lead samples on all channels (the S suffix means samples), apad adds silence at the end up to the whole length, asetpts restores clean time stamps from zero.
     return lead, (f'adelay={lead}S:all=1,apad=whole_len={max(total, 0)},'
                   f'asetpts=PTS-({lead}/SR/TB)')
 
 
 # Read when the decoded audio begins. Decoders discard encoder lead-in, so this can be later than the first packet.
+# Return the time in seconds of the first decoded audio frame as an exact fraction, because the decoder drops the encoder's lead-in (priming) so this can be later than the first packet.
 def first_decoded_time(path, index):
+    # Run ffprobe on one audio stream, reading only the first 4 frames (-read_intervals %+#4), to get each frame's best-effort timestamp.
     output = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', '%+#4',
                  '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'csv=p=0', str(path))
+    # Pull the numbers out of the output with a regular expression: lines that start with an optional minus sign and a decimal.
     times = re.findall(r'^-?\d+\.\d+', output, re.M)
+    # Nothing readable means the track has no audio frames ffprobe could time.
     if not times:
+        # Say which track, counted from 1 as the user counts them.
         raise ValueError(f'Track {index + 1} has no readable audio start time.')
+    # Use the first time as an exact Fraction so no floating-point rounding creeps into timing sums.
     return Fraction(times[0])
 
 
 # Stream one decoded audio track as raw samples.
 def decoded_samples(path, index, track, codec, filters=None):
+    # The ffmpeg command: quiet, stop on the first error (-xerror), no keyboard reading, full-range Dolby decoding, one stream, optional audio filter, raw samples written to standard output (pipe:1).
     command = (tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin',
                *full_range_decode_options([dict(track, index=index)]), '-i', str(path),
                '-map', f'0:{index}', *(('-af', filters) if filters else ()), '-c:a', codec, '-f', codec.removeprefix('pcm_'), 'pipe:1')
+    # A temporary file collects ffmpeg's error text, so a full pipe cannot make the two processes wait on each other.
     with tempfile.TemporaryFile() as errors:
+        # Start ffmpeg; the with statement waits for it and closes the pipes on exit.
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as process:
+            # Make sure ffmpeg is stopped if the caller stops reading early or something fails.
             try:
+                # Read one mebibyte at a time until the stream ends (the empty bytes value is false); the walrus assignment keeps the block.
                 while block := process.stdout.read(1 << 20):
+                    # Give the block to the caller (this function is a generator).
                     yield block
+            # Also catches the generator being closed early (GeneratorExit), not just errors.
             except BaseException:
+                # Stop ffmpeg so it does not keep running unseen.
                 process.terminate()
+                # Pass the original exception on.
                 raise
+            # Wait for ffmpeg to finish; a non-zero exit status means it failed.
             if status := process.wait():
+                # Go back to the start of the error file to read it.
                 errors.seek(0)
+                # Raise an error that carries the command name, the status and the error text (undecodable bytes replaced).
                 raise command_failure(command[0], status, errors.read().decode(errors='replace'))
 
 
 # Prove the output is the untouched source samples with nothing but silence before and after.
 def verify_filled_samples(expected, written, lead_bytes):
+    # A running hash and a byte count of the original (expected) samples.
     original, length = hashlib.sha256(), 0
+    # Go through the expected blocks.
     for block in expected:
+        # Add the block to the hash.
         original.update(block)
+        # Count the bytes.
         length += len(block)
+    # A hash of the written samples that fall inside the original's place, a byte position, and a flag that stays True while everything outside is silent.
     copy, position, silent = hashlib.sha256(), 0, True
+    # Go through the blocks of the written file.
     for block in written:
+        # Where in this block the original's samples start (not before 0, not past the block).
         first = min(max(lead_bytes - position, 0), len(block))
+        # Where in this block they end.
         last = min(max(lead_bytes + length - position, 0), len(block))
+        # Hash only the part that lies where the original should be.
         copy.update(block[first:last])
+        # Everything before and after must be zero bytes (silence); any non-zero byte clears the flag.
         silent = silent and not any(block[:first]) and not any(block[last:])
+        # Move on by the block's size.
         position += len(block)
+    # Fail when the original was empty, the output is too short, silence is not silent, or the hashes differ.
     if not length or position < lead_bytes + length or not silent or copy.digest() != original.digest():
+        # Stop the join: the filled audio is not the decoded original plus silence.
         raise ValueError('The lossless audio does not match the decoded original.')
 
 
 # Read the fixed settings stored at the start of a Dolby frame. E-AC-3 yields the dialogue level only.
 def dolby_settings(frame, codec):
+    # A Dolby frame begins with the sync word 0x0B77 and the code reads up to 16 bytes, so shorter or unmarked data is not a frame.
     if len(frame) < 12 or frame[:2] != b'\x0b\x77':
+        # Nothing can be read: return no settings.
         return {}
+    # The first 16 bytes as a text of 0 and 1 characters, so fields can be read by bit position.
     bits = ''.join(f'{byte:08b}' for byte in frame[:16])
+    # Where the readable fields begin. E-AC-3: bit 45 is the dialogue level, right after the 16-bit sync word, stream and frame header and the bit stream id. AC-3: the 40-bit sync header, bsid and service type come first and bit 51 follows the 3-bit audio coding mode.
     position = 45 if codec == 'eac3' else 51
 
+    # Read the next count bits as an unsigned integer and move the reading position on. A nested function keeps position as shared state.
     def take(count):
+        # nonlocal lets this inner function change the outer variable position instead of making a new local one.
         nonlocal position
+        # Bits are a text of 0 and 1, so int(..., 2) reads a binary number; an empty slice (past the end) counts as 0.
         value = int(bits[position:position + count] or '0', 2)
+        # Move past the bits just read.
         position += count
+        # Return the number read.
         return value
 
+    # E-AC-3: only the dialogue level is read.
     if codec == 'eac3':
+        # Dialogue normalisation: stored as 1 to 31 for -1 to -31 dBFS; a stored 0 means 31, hence the "or 31".
         return {'dialnorm': -(take(5) or 31)}
+    # AC-3 audio coding mode (acmod): how many full-range channels and which, three bits at 48.
     mode = int(bits[48:51], 2)
+    # The settings found, with names that match the FFmpeg encoder options of the same names.
     found = {}
     # Service type, such as commentary or description. Zero is the ordinary main programme.
+    # Service type (bsmod) is read from bits 45 to 47; 0 and 7 are left out here. Walrus assignment keeps the value.
     if 0 < (service := int(bits[45:48], 2)) < 7:
+        # Keep the service type as the FFmpeg option audio_service_type.
         found['audio_service_type'] = service
+    # A centre channel exists in modes 3, 5, 7 (odd, not mono): the 2-bit centre mix level follows.
     if mode & 1 and mode != 1:
+        # Centre mix level, as the text values the FFmpeg option accepts (the fourth, reserved, code repeats 0.595).
         found['center_mixlev'] = ('0.707', '0.595', '0.500', '0.595')[take(2)]
+    # Surround channels exist when bit 2 of the mode is set: the 2-bit surround mix level follows.
     if mode & 4:
+        # Surround mix level as the text values the FFmpeg option accepts.
         found['surround_mixlev'] = ('0.707', '0.500', '0.000', '0.500')[take(2)]
+    # Mode 2 is stereo: it carries a 2-bit Dolby Surround flag.
     if mode == 2:
+        # Keep the Dolby Surround mode as dsur_mode.
         found['dsur_mode'] = take(2)
+    # Skip the low-frequency (subwoofer) flag; it is not a setting this code keeps.
     take(1)
+    # Dialogue level, as for E-AC-3.
     found['dialnorm'] = -(take(5) or 31)
+    # Compression gain flag: when set, an 8-bit value follows that is skipped.
     if take(1):
+        # Skip the compression gain word.
         take(8)
+    # Language code flag: when set, an 8-bit code follows that is skipped.
     if take(1):
+        # Skip the language code.
         take(8)
+    # Audio production information flag: when set, the mixing level and room type follow.
     if take(1):
+        # Mixing level: a 5-bit value added to 80 dB.
         found['mixing_level'] = 80 + take(5)
+        # Room type, 2 bits.
         found['room_type'] = take(2)
     # Dual mono repeats these fields for its second channel. Leave its other settings at their defaults.
     if mode:
+        # Copyright flag.
         found['copyright'] = take(1)
+        # Original-bit-stream flag.
         found['original'] = take(1)
+    # Return the settings that were found.
     return found
 
 
+# Read the Dolby settings of one track of a file. Runs ffmpeg to copy the first audio frame out as raw AC-3 or E-AC-3 data (no re-encoding), then decodes its header with dolby_settings. Returns an empty dict when ffmpeg fails.
 def read_dolby_settings(path, track):
+    # The codec name doubles as the ffmpeg output format name ('ac3' or 'eac3').
     codec = track['codec_name']
+    # Run ffmpeg, copying one frame of the track to standard output; capture_output keeps the bytes and the error text.
     result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map',
                              f'0:{track["index"]}', '-frames:a', '1', '-c', 'copy', '-f', codec, 'pipe:1'),
                             capture_output=True)
+    # A non-zero exit means no frame could be read: no settings. Otherwise parse the frame bytes.
     return {} if result.returncode else dolby_settings(result.stdout, codec)
 
 
 # Re-encode only the approved audio tracks of one clip and prove everything else was copied.
 def convert_join_audio(source, movie, conversions, reference_path, folder, speakers='keep'):
+    # The tracks of the clip in file order.
     tracks = movie['streams']
+    # Create the working folder; it must not exist yet.
     folder.mkdir()
+    # The new file, an MKV named after the source.
     output = folder / f'{source.stem}.mkv'
+    # Start the ffmpeg command: quiet, never ask, never overwrite; decode Dolby tracks at full range (otherwise ffmpeg applies dynamic range compression to the samples); the source is input 0.
     command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n',
                *full_range_decode_options([track for track, _ in conversions]), '-i', str(source)]
+    # Map every track, in file order, so output positions match the source.
     for track in tracks:
+        # Add the -map option for this track number.
         command.extend(('-map', f'0:{track["index"]}'))
+    # Copy every stream unchanged by default (converted ones are overridden below) and copy chapters from input 0.
     command.extend(('-c', 'copy', '-map_chapters', '0'))
+    # Output the target format of each track to convert, by stream number.
     targets = {track['index']: target for track, target in conversions}
+    # Read the packets of the source (time, size and a hash) so the unchanged tracks can be proved identical after the run.
     before = read_clip_packets(source)
+    # The video track number; PCM filling is timed against it.
     video_index = next(track['index'] for track in tracks if is_motion_video(track))
+    # Silence plans, first decoded times, Dolby settings wanted, and speaker filters, all by stream number.
     fills, starts, wanted_settings, mixes = {}, {}, {}, {}
+    # First pass over the conversions: checks and plans before the command is finished.
     for track, target in conversions:
+        # Stream number of the track.
         index = track['index']
+        # The speaker filter text, or None when the speaker count stays the same. May raise ValueError.
         mixes[index] = speaker_filter(track, target, speakers)
+        # Joining never resamples, so a different sample rate is refused (compared as text because probes give mixed types).
         if str(track.get('sample_rate')) != str(target['sample_rate']):
+            # Say that joining does not change the sample rate.
             raise ValueError(f'{source.name}: Joining does not change the audio sample rate.')
+        # Only PCM targets need a silence plan.
         if not target['codec_name'].startswith('pcm_'):
+            # Dolby targets need no plan; go to the next conversion.
             continue
         try:
+            # Filling uses a time offset, so the audio must be gapless: check the frames run one after another.
             verify_contiguous_audio(source, track)
+        # A gap or overlap would be hidden or moved by the fill.
         except ValueError as error:
+            # Say that PCM would move later audio. "from error" links the original error as the cause.
             raise ValueError(f'{source.name}: track {index + 1} audio has a gap or overlap, so it cannot be '
                              'converted to PCM without moving later audio.') from error
+        # When the decoded audio really starts, in seconds.
         starts[index] = first_decoded_time(source, index)
+        # The silent lead-in samples needed and the filter text that pads the audio to the length of the picture.
         fills[index] = pcm_fill_plan(before[video_index], starts[index], int(track['sample_rate']))
+    # Second pass: set options per output track number.
     for number, track in enumerate(tracks):
+        # The dispositions that are on for this track (default, forced and so on), joined with + as ffmpeg expects.
         flags = '+'.join(key for key, value in track.get('disposition', {}).items() if value)
+        # Set them explicitly, with 0 meaning none, so copying keeps them exactly.
         command.extend((f'-disposition:{number}', flags or '0'))
+        # The target for this track if it is being converted.
         target = targets.get(track['index'])
+        # An unconverted track needs nothing more.
         if not target:
+            # Go to the next track.
             continue
+        # The new codec name, such as ac3 or pcm_s24le.
         codec = target['codec_name']
+        # The speaker layout name the target has (such as 5.1), or None.
         layout = join_track_signature(target)['channel_layout']
+        # Set the encoder, sample rate and channel count for this output track.
         command.extend((f'-c:{number}', codec, f'-ar:{number}', str(target['sample_rate']),
                         f'-ac:{number}', str(target['channels'])))
+        # When a layout is known, state it so the encoder uses the right speaker order.
         if layout:
+            # Set the layout.
             command.extend((f'-channel_layout:{number}', layout))
+        # Stream number again, for the maps below.
         index = track['index']
+        # Join the speaker filter and the silence filter (those that exist) into one comma separated chain.
         if chain := [step for step in (mixes[index], fills[index][1] if index in fills else None) if step]:
+            # Apply the chain to this track only.
             command.extend((f'-filter:{number}', ','.join(chain)))
+        # Text added to the progress message about copied settings.
         note = ''
+        # The fixed Dolby bit rate (bits per second) for the codec, or None for PCM.
         rate = JOIN_DOLBY_BIT_RATES.get(codec)
+        # Dolby encoders only.
         if rate:
+            # Set the bit rate.
             command.extend((f'-b:{number}', str(rate)))
+            # Read the Dolby settings from the file being matched, so the converted audio sounds the same (dialogue level and so on).
             settings = read_dolby_settings(reference_path, target)
+            # Keep them to check the written file later.
             wanted_settings[track['index']] = settings
+            # Go through each setting.
             for name, value in settings.items():
+                # Pass it to the encoder as an option of the same name.
                 command.extend((f'-{name}:{number}', str(value)))
+            # When there are settings...
             if settings:
+                # ...list them in the message.
                 note = ', copying ' + ', '.join(f'{name.replace("_", " ")} {value}' for name, value in settings.items())
+        # Target with the bit rate, for a true label.
         produced = dict(target, bit_rate=rate) if rate else target
+        # Tell the user what is being converted.
         progress(f'{source.name}: converting track {track["index"] + 1} from {join_audio_label(track)} '
                  f'to {join_audio_label(produced)}{note}.')
+    # Run ffmpeg; the extra options clear the stale statistics tags, then the output file.
     run(*command, *stale_statistic_options(tracks), str(output))
+    # Output position of each stream number (the same order as the map options).
     positions = {track['index']: number for number, track in enumerate(tracks)}
+    # Prove that every track not converted was copied packet for packet.
     verify_staged_packets({i: p for i, p in before.items() if i not in targets}, output, positions)
+    # Read the packets of the new file.
     after = read_clip_packets(output)
+    # Probe the new file.
     result = join_probe(output)
+    # Check each converted track.
     for index, target in targets.items():
+        # Packets before and after (an empty list if missing).
         old, new = before[index], after.get(positions[index], [])
+        # The new track's probe.
         written = result['streams'][positions[index]]
+        # The format must be the one approved.
         if any(str(written.get(key)) != str(target.get(key)) for key in ('codec_name', 'channels', 'sample_rate')):
+            # Refuse the join.
             raise ValueError(f'{source.name}: the converted track does not have the approved format.')
         # Encoders add up to a frame of lead-in and padding at each end.
         if not new:
+            # Refuse the join.
             raise ValueError(f'{source.name}: the converted audio is empty.')
         # Filled PCM is checked sample by sample below, and for an unbroken timeline.
         edges = () if index in fills else (lambda p: p[0]['pts'], lambda p: p[-1]['pts'] + p[-1]['duration'])
+        # Compare each end of the track.
         for edge in edges:
+            # More than 50 ms of difference at either end means the conversion moved the sound; encoder lead-in and padding explain smaller differences.
             if abs(edge(new) - edge(old)) > Fraction(50, 1000):
+                # Refuse the join.
                 raise ValueError(f'{source.name}: the converted audio changed length or sync.')
+        # Decode the whole converted track to nowhere (-f null) with -xerror, so any decoding error is found.
         run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-i', str(output),
             '-map', f'0:{positions[index]}', '-f', 'null', '-')
+        # The track as it was in the source.
         original = next(track for track in tracks if track['index'] == index)
+        # The new codec name.
         codec = target['codec_name']
+        # For Dolby targets...
         if index in wanted_settings:
+            # ...read the settings from the written file.
             written_settings = read_dolby_settings(output, written)
+            # Names of settings that differ from what was asked.
             if lost := [name for name, value in wanted_settings[index].items() if written_settings.get(name) != value]:
+                # Refuse the join.
                 raise ValueError(f'{source.name}: the converted audio did not keep its Dolby {", ".join(lost)}.')
+        # For PCM that was filled with silence...
         if index in fills:
+            # ...the new track must also be gapless.
             verify_contiguous_audio(output, written)
+            # The number of silent samples that were put in front.
             lead = fills[index][0]
             # The filled track must start where the source audio or video started, whichever came first.
             wanted = 0 if lead else starts[index] - min(p['pts'] for p in before[video_index])
+            # Where the decoded audio really starts in the new file, relative to the video.
             found = (first_decoded_time(output, positions[index])
                      - min(p['pts'] for p in after[positions[video_index]]))
+            # More than 2 ms off means the sound moved against the picture.
             if abs(wanted - found) > Fraction(2, 1000):
+                # Refuse the join.
                 raise ValueError(f'{source.name}: the converted audio changed sync with the video.')
+            # Bytes per sample frame: bytes per sample (from the codec name pcm_s24le, 24 / 8) times channels.
             width = int(codec[5:7]) // 8 * int(target['channels'])
+            # Compare the decoded original (with the speaker filter) with the decoded new track: the same samples, with silence before and after.
             verify_filled_samples(decoded_samples(source, index, original, codec, mixes[index]),
                                   decoded_samples(output, positions[index], written, codec), lead * width)
+    # Put back the facts that probing a file cannot know.
     for position, track in enumerate(tracks):
         # A converted track's times are those of its new packets.
         for key in ('slot', 'generated', *AURO_FACTS,
                     *(() if track['index'] in targets else ('source_lead', 'source_cut'))):
+            # Only when the track had them.
             if key in track:
+                # Copy it.
                 result['streams'][position][key] = track[key]
+    # Clip-level facts.
     result.update({key: movie[key] for key in CARRIED_CLIP_FACTS if key in movie})
+    # The new file and its probe.
     return output, result
 
 
