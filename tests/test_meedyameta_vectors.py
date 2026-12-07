@@ -27,6 +27,7 @@ VECTORS = ROOT / 'tests' / 'vectors' / 'meedyameta'
 INDEX = json.loads((VECTORS / 'index.json').read_text(encoding='utf-8'))
 
 
+# Maps a file to the (outcome, reason) pair the shared vector index uses. Used by every case test.
 def outcome_of(path):
     """(outcome, reason) a reader reaches for one file, in the vocabulary of index.json."""
     # Try to open it.
@@ -61,9 +62,13 @@ def outcome_of(path):
         return 'refuse-file', refused.reason
 
 
+# Protects agreement between this reader and the shared test vectors (D-252): every stored file
+# must give the outcome and reason code the index states, so all MeedyaSuite readers behave alike.
+# Failure means this reader differs from the agreed behaviour.
 class StoredVectors(unittest.TestCase):
     """Every stored case of the index."""
 
+    # Scenario: each vector file read in turn. Failure names the file whose outcome or reason differs.
     def test_every_case_gives_its_expected_outcome_and_reason(self):
         # Walk the cases.
         for case in INDEX['cases']:
@@ -86,6 +91,8 @@ class StoredVectors(unittest.TestCase):
                     # Same reason.
                     self.assertEqual(reason, case['reason'])
 
+    # Scenario: compare the index to the files on disk. Failure means a vector file exists that no
+    # case tests (or a case names a missing file).
     def test_index_lists_every_vector_file(self):
         # The files named by the index.
         named = {case['file'] for case in INDEX['cases']}
@@ -94,6 +101,8 @@ class StoredVectors(unittest.TestCase):
         # They are the same set.
         self.assertEqual(named, found)
 
+    # Scenario: the JSON schema is kept in two places. Failure means the bundled copy and the
+    # specification copy have drifted apart.
     def test_schema_copy_next_to_the_reader_equals_the_specification_copy(self):
         # The copy the app bundle carries.
         shipped = (ROOT / 'src' / 'meedyameta.schema.json').read_bytes()
@@ -102,6 +111,8 @@ class StoredVectors(unittest.TestCase):
         # Byte for byte equal.
         self.assertEqual(shipped, spec)
 
+    # Scenario: refuse a file 400 times at two different stages. Failure means each refusal leaks a
+    # file handle, which would eventually stop the app opening files.
     def test_a_reader_refused_file_leaves_no_open_file_behind(self):
         # A refused file must close its descriptor: open and refuse many times; a leak would exhaust descriptors.
         for _ in range(400):
@@ -115,9 +126,14 @@ class StoredVectors(unittest.TestCase):
                 reader.open_manifest(VECTORS / 'hostile' / 'h21-bad-version.meedyameta')
 
 
+# Protects how a media file is matched to an entry in a manifest (spec 6.3 and 6.5): use, stale,
+# none, conflict, same-content, and the notes about differing entries. Failure means the wrong
+# details (tags, pictures) could be applied to a file.
 class Matching(unittest.TestCase):
     """The matching cases of the index (spec 6.3 and 6.5)."""
 
+    # Scenario: each matching case of the index, one built on the fly with a duplicated entry for the
+    # conflict case. Failure names the case whose result, entry or notes differ.
     def test_every_matching_case(self):
         # Walk the matching cases.
         for case in INDEX['matching']:
@@ -154,6 +170,8 @@ class Matching(unittest.TestCase):
                 # The expected notes, in order.
                 self.assertEqual(found.notes, case['notes'])
 
+    # Scenario: the MKV and MP4 entries of a vector differ. Failure means the note does not name the
+    # other file and what differs (tag, chapters, cover).
     def test_entries_differ_names_what_differs(self):
         # The MKV entry of v03 against the MP4 entry.
         with reader.open_manifest(VECTORS / 'valid' / 'v03-two-entries.meedyameta') as manifest:
@@ -162,6 +180,8 @@ class Matching(unittest.TestCase):
         # The note names the other file and what differs: the tag, the chapters (the MKV has a second chapter) and the covers.
         self.assertEqual(found.detail['entries-differ'], [('Concert.mp4', ['TITLE', 'chapters', 'cover'])])
 
+    # Scenario: the other file is not in the folder. Failure means the user is told about differences
+    # with a file that is not there.
     def test_an_entry_for_a_missing_file_is_not_compared(self):
         # The MP4 is not in the folder, so there is no note.
         with reader.open_manifest(VECTORS / 'valid' / 'v03-two-entries.meedyameta') as manifest:
@@ -170,6 +190,8 @@ class Matching(unittest.TestCase):
         # Used, no notes.
         self.assertEqual((found.result, found.notes), ('use', []))
 
+    # Scenario: a different file with the same content digest. Failure means it is applied silently,
+    # or offered when the digest algorithm differs.
     def test_same_content_in_another_wrapper_is_offered_not_applied(self):
         # An entry with a content digest, and a file with the same digest but other bytes.
         with reader.open_manifest(VECTORS / 'valid' / 'v03-two-entries.meedyameta') as manifest:
@@ -188,6 +210,8 @@ class Matching(unittest.TestCase):
         # Not offered for another algorithm.
         self.assertEqual(second.result, 'none')
 
+    # Scenario: 'e with accent' as one character and as two. Failure means file names that look the
+    # same fail to match (macOS and other systems write accents differently).
     def test_names_are_compared_after_normalisation(self):
         # "é" written as one character and as e plus a combining accent.
         one, two = 'Café.mkv', 'Café.mkv'
@@ -197,9 +221,13 @@ class Matching(unittest.TestCase):
         self.assertEqual(reader._nfc(one), reader._nfc(two))
 
 
+# Protects the file fingerprint and manifest-name rules (spec 14.2, 4.1). Failure means entries
+# cannot be matched to files, or sidecars get the wrong name.
 class Fingerprints(unittest.TestCase):
     """The `fingerprints` list of the index: values for byte patterns (spec 14.2)."""
 
+    # Scenario: files of listed sizes with a known byte pattern. Failure means the fingerprint differs
+    # from the value shared with other readers.
     def test_every_listed_value(self):
         # A scratch folder for the pattern files.
         with tempfile.TemporaryDirectory(prefix='mm-fp-') as scratch:
@@ -218,6 +246,8 @@ class Fingerprints(unittest.TestCase):
                     # The reader's fingerprint equals the vector.
                     self.assertEqual(reader.fingerprint_file(path), case['value'])
 
+    # Scenario: media names with and without extensions. Failure means the sidecar is named differently
+    # from the spec, so other tools cannot find it.
     def test_manifest_names_follow_the_media_file_name(self):
         # Spec 4.1.
         for media, expected in (('Concert.mkv', 'Concert.meedyameta'), ('Concert.mp4', 'Concert.meedyameta'),
@@ -229,9 +259,14 @@ class Fingerprints(unittest.TestCase):
                 self.assertEqual(reader.manifest_name(media), expected)
 
 
+# Protects the safe-to-show rules for text from a manifest (spec 19.6, D-216): control characters
+# and direction overrides must not reach screens or logs. Failure means a crafted title could forge
+# lines or reorder text.
 class Display(unittest.TestCase):
     """Text from a manifest is made safe to show (spec 19.6, D-216)."""
 
+    # Scenario: a title with newlines and a right-to-left override. Failure means a dangerous
+    # character survives escaping or the escapes are invisible.
     def test_the_forging_title_of_v08_becomes_one_visible_line(self):
         # Read the title that tries to forge a worker line.
         with reader.open_manifest(VECTORS / 'valid' / 'v08-control-characters.meedyameta') as manifest:
@@ -248,18 +283,23 @@ class Display(unittest.TestCase):
         # The override is shown as a code.
         self.assertIn('\\u202e', shown)
 
+    # Scenario: a typed backslash-n versus a real newline. Failure means the two look the same,
+    # allowing forged escapes.
     def test_a_backslash_is_doubled_so_an_escape_cannot_be_forged(self):
         # A literal backslash-n typed by an attacker looks different from a real newline once escaped.
         self.assertEqual(reader.escape_text('a\\nb'), 'a\\\\nb')
         # A real newline.
         self.assertEqual(reader.escape_text('a\nb'), 'a\\nb')
 
+    # Scenario: 50 characters with a limit of 10. Failure means over-long text is not cut to length.
     def test_long_text_is_shortened_with_an_ellipsis(self):
         # Limit of ten characters.
         shown = reader.escape_text('x' * 50, 10)
         # Ten characters, the last an ellipsis.
         self.assertEqual((len(shown), shown[-1]), (10, '…'))
 
+    # Scenario: a newer major version file. Failure means more than the generator and file names is
+    # shown, or entries are exposed.
     def test_display_names_of_a_newer_file_are_escaped(self):
         # v06 is a newer major version: only generator and file names may be shown.
         with reader.open_manifest(VECTORS / 'valid' / 'v06-newer-major.meedyameta') as manifest:
@@ -269,5 +309,6 @@ class Display(unittest.TestCase):
             self.assertEqual(manifest.entries, [])
 
 
+# Run the tests when executed directly.
 if __name__ == '__main__':
     unittest.main()

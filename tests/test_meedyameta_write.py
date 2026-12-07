@@ -34,12 +34,16 @@ JPEG = (VECTORS / 'assets' / 'chapter-16x16.jpg').read_bytes()
 JPEG2 = (VECTORS / 'assets' / 'cover-square-16x16.jpg').read_bytes()
 
 
+# Test helper: builds the media-identity record a manifest entry needs (file name, container, size,
+# duration, fingerprint) with defaults for a 1000-byte Clip.mkv. Returns the record.
 def identity(name='Clip.mkv', size=1000, value='1' * 64, container='matroska', duration=5_000_000_000):
     """A media identity for the tests."""
     # Build the block.
     return writer.make_identity(name, container, size, duration, value)
 
 
+# Test helper: opens a manifest, returns a deep copy of its entries, and closes it. A copy is needed
+# because the manifest's data is not valid after the file is closed.
 def entries_of(path):
     """The list of entries of a manifest on disk, read strictly."""
     # Read it.
@@ -48,19 +52,29 @@ def entries_of(path):
         return copy.deepcopy(manifest.entries)
 
 
+# Protects the .meedyameta writer (meedyameta_writer): creating a manifest, adding and updating
+# entries without disturbing others, preserving unknown data from newer minor versions, dropping
+# unused pictures safely, enforcing size and entry limits, and never overwriting or following
+# files it must not touch. Failure means a user's saved pictures or another program's data in the
+# manifest could be lost, corrupted or written to the wrong place.
 class WriterTests(unittest.TestCase):
     """Each test works in its own scratch folder."""
 
+    # Make a private scratch folder for each test and register its removal.
     def setUp(self):
         # A fresh folder.
         self.folder = Path(tempfile.mkdtemp(prefix='mm-write-'))
         # Removed afterwards.
         self.addCleanup(shutil.rmtree, self.folder, True)
 
+    # Helper: sorted names of the files now in the scratch folder, to prove nothing extra was left or written.
     def names(self):
         # Every name in the folder, so a left-over temporary file would show.
         return sorted(p.name for p in self.folder.iterdir())
 
+    # Scenario: first write for Clip.mkv with a tag, a chapter, a kept picture and a loss note.
+    # Failure means a content type is dropped, the file is invalid, a local path leaks into it, or
+    # the assets do not come after the entries.
     def test_a_new_manifest_holds_the_entry_pictures_and_chapters(self):
         # One picture, kept as the only copy of a chapter picture.
         asset = writer.NewAsset.from_bytes(JPEG, 'image/jpeg', width=16, height=16, frames=1)
@@ -88,6 +102,8 @@ class WriterTests(unittest.TestCase):
         # The file is plain JSON with assets last.
         self.assertLess(text.index('"entries"'), text.index('"assets"'))
 
+    # Scenario: a second media file (the MP4) joins an existing manifest. Failure means the first
+    # entry's exact text changes or the entry count is wrong.
     def test_a_second_media_file_adds_an_entry_and_changes_nothing_else_byte_for_byte(self):
         # The first file's entry.
         writer.write_entry(self.folder, 'Concert.mkv', identity('Concert.mkv', 10, 'a' * 64), {'tags': [{'scope': {'kind': 'file'}, 'name': 'TITLE', 'values': [{'text': 'MKV'}]}]})
@@ -106,6 +122,8 @@ class WriterTests(unittest.TestCase):
         # Two entries.
         self.assertEqual(len(entries_of(self.folder / 'Concert.meedyameta')), 2)
 
+    # Scenario: re-write the MKV entry after the file changed (old identity supplied). Failure means
+    # the entry gets a new id, or the other entry is touched.
     def test_updating_one_entry_keeps_its_id_and_leaves_the_other_alone(self):
         # Two entries.
         writer.write_entry(self.folder, 'Concert.mkv', identity('Concert.mkv', 10, 'a' * 64), {})
@@ -124,6 +142,8 @@ class WriterTests(unittest.TestCase):
         # The MP4 entry is untouched.
         self.assertEqual(after[1]['media']['sizeBytes'], 20)
 
+    # Scenario: a file from a newer minor version with extra members is rewritten by this version.
+    # Failure means unknown fields are dropped, which would damage data owned by a newer app.
     def test_every_unknown_member_of_a_future_minor_version_survives_a_rewrite(self):
         # Copy the 1.3 vector into the folder under the name of its media file.
         target = self.folder / 'Concert.meedyameta'
@@ -138,6 +158,7 @@ class WriterTests(unittest.TestCase):
             # Only the known members.
             content[section] = [{k: v for k, v in item.items() if k in writer._known(kind)} for item in old.get(section, ())]
         # Editions and chapters, stripped the same way (recursively).
+        # Recursive helper: keep only the chapter fields this version knows, including children.
         def strip_chapter(chapter):
             # Known members only, children stripped too.
             kept = {k: v for k, v in chapter.items() if k in writer._known('chapter')}
@@ -182,6 +203,8 @@ class WriterTests(unittest.TestCase):
             # Every asset the entry still uses is still there and checks out.
             self.assertEqual(manifest.item_report(), [])
 
+    # Scenario: two pictures, one used by both entries and one only by the first, which is then rewritten
+    # without it. Failure means unused data piles up, or a picture still used elsewhere is deleted.
     def test_an_asset_nothing_refers_to_any_more_is_removed_but_a_shared_one_stays(self):
         # Two entries sharing one picture; the MKV also has a private one.
         shared = writer.NewAsset.from_bytes(JPEG, 'image/jpeg', width=16, height=16, frames=1)
@@ -202,6 +225,7 @@ class WriterTests(unittest.TestCase):
             # And it is stored once and still correct.
             self.assertEqual(manifest.item_report(), [])
 
+    # Helper: writes Clip.mkv with one kept chapter picture. Returns (asset key, manifest path).
     def kept_picture_manifest(self):
         # One picture used by the MKV entry only.
         asset = writer.NewAsset.from_bytes(JPEG, 'image/jpeg', width=16, height=16, frames=1)
@@ -210,10 +234,13 @@ class WriterTests(unittest.TestCase):
         # The key and the manifest's path.
         return asset.key, self.folder / 'Clip.meedyameta'
 
+    # Helper: rewrites the Clip.mkv entry with only a tag, so its picture is no longer referenced.
     def rewrite_without_pictures(self):
         # The person removed the pictures: the same file, an entry with none.
         writer.write_entry(self.folder, 'Clip.mkv', identity(), {'tags': [{'scope': {'kind': 'file'}, 'name': 'TITLE', 'values': [{'text': 'x'}]}]}, {})
 
+    # Scenario: another program's top-level extension mentions the picture key only as a JSON member
+    # name. Failure means that program's data is cut off from its picture.
     def test_an_asset_named_only_as_a_member_name_in_a_top_level_extension_is_kept(self):
         # A manifest with one picture.
         key, path = self.kept_picture_manifest()
@@ -227,6 +254,8 @@ class WriterTests(unittest.TestCase):
         with reader.open_manifest(path) as manifest:
             self.assertEqual(list(manifest.assets), [key])
 
+    # Scenario: same, but the mention is inside the entry being replaced. Failure means the picture is
+    # deleted from under another program's extension.
     def test_an_asset_named_only_as_a_member_name_inside_the_replaced_entry_is_kept(self):
         # A manifest with one picture.
         key, path = self.kept_picture_manifest()
@@ -240,6 +269,7 @@ class WriterTests(unittest.TestCase):
         with reader.open_manifest(path) as manifest:
             self.assertEqual(list(manifest.assets), [key])
 
+    # Scenario: same, but the mention is in a different entry. Failure means other entries lose pictures.
     def test_an_asset_named_only_as_a_member_name_in_another_entry_is_kept(self):
         # A manifest with one picture.
         key, path = self.kept_picture_manifest()
@@ -254,6 +284,8 @@ class WriterTests(unittest.TestCase):
         with reader.open_manifest(path) as manifest:
             self.assertEqual(list(manifest.assets), [key])
 
+    # Scenario: another entry names the picture with a JSON escape (\u0073 for 's'). Failure means the
+    # writer's text search misses escaped references and deletes a picture still in use.
     def test_an_asset_another_entry_refers_to_with_json_escapes_is_kept(self):
         # A manifest with one picture, shared by a second entry.
         key, path = self.kept_picture_manifest()
@@ -277,6 +309,8 @@ class WriterTests(unittest.TestCase):
         with reader.open_manifest(path) as manifest:
             self.assertEqual((list(manifest.assets), manifest.item_report()), ([key], []))
 
+    # Scenario: a 2 MiB picture with a 1 MiB limit. Failure means oversized items are written, or
+    # they vanish without a record in the omitted list.
     def test_an_item_over_the_writers_limit_is_listed_in_omitted(self):
         # A 2 MiB "picture" of zeros behind a JPEG signature, with a 1 MiB limit.
         big = writer.NewAsset.from_bytes(b'\xff\xd8\xff\xe0' + bytes(2 * 1024 * 1024), 'image/jpeg')
@@ -296,6 +330,8 @@ class WriterTests(unittest.TestCase):
             # The entry lists the omission.
             self.assertEqual(manifest.entries[0]['omitted'][0]['bytes'], len(b'\xff\xd8\xff\xe0') + 2 * 1024 * 1024)
 
+    # Scenario: a program binary and a file that claims to be a JPEG but is not. Failure means a
+    # disallowed or mislabelled type is stored in the manifest.
     def test_a_type_that_is_not_allowed_is_never_written(self):
         # A program file claimed as a program type.
         odd = writer.NewAsset.from_bytes(b'\xcf\xfa\xed\xfe' + bytes(60), 'application/x-mach-binary')
@@ -309,6 +345,9 @@ class WriterTests(unittest.TestCase):
         # And the file holds no assets.
         self.assertNotIn('assets', json.loads((self.folder / 'Clip.meedyameta').read_text(encoding='utf-8')))
 
+    # Scenario: three 7 MiB pictures with a 16 MiB file limit; one is not held in the media, so the
+    # manifest holds the only copy. Failure means the only copy is dropped instead of copies that
+    # are also in the media file.
     def test_the_whole_file_limit_keeps_the_only_copies_first(self):
         # Two 3 MiB items: one the media also holds, one it does not; room for one of them with a 16 MiB floor, so use several.
         held = writer.NewAsset.from_bytes(JPEG + bytes([1]) * (7 * 1024 * 1024), 'image/jpeg')
@@ -332,6 +371,8 @@ class WriterTests(unittest.TestCase):
         # And the file is within the limit.
         self.assertLessEqual((self.folder / 'Clip.meedyameta').stat().st_size, limits.file)
 
+    # Scenario: an unreadable file is at the manifest name. Failure means it is replaced, losing
+    # whatever it was.
     def test_it_never_overwrites_a_file_it_cannot_read(self):
         # A manifest that is not valid JSON.
         target = self.folder / 'Clip.meedyameta'
@@ -346,6 +387,8 @@ class WriterTests(unittest.TestCase):
         # The file is untouched and nothing else is left in the folder.
         self.assertEqual((target.read_bytes(), self.names()), (b'this is not a manifest', ['Clip.meedyameta']))
 
+    # Scenario: manifests from a newer major version or needing unsupported features. Failure means
+    # the writer alters files this version cannot fully understand.
     def test_read_only_files_are_never_written(self):
         # A newer major version and a mustUnderstand file.
         for vector in ('v06-newer-major', 'v07-must-understand'):
@@ -364,6 +407,8 @@ class WriterTests(unittest.TestCase):
                 # Unchanged.
                 self.assertEqual(target.read_bytes(), original)
 
+    # Scenario: two entries describe the same media file. Failure means the writer guesses which
+    # to change instead of stopping with a conflict reason.
     def test_two_entries_for_one_file_stop_the_write(self):
         # v03 with the MKV entry repeated.
         document = json.loads((VECTORS / 'valid' / 'v03-two-entries.meedyameta').read_text(encoding='utf-8'))
@@ -386,6 +431,8 @@ class WriterTests(unittest.TestCase):
         # For the conflict.
         self.assertEqual(caught.exception.reason, 'entries-conflict')
 
+    # Scenario: preflight is asked about clean, conflicting and unreadable situations. Failure means
+    # the user is not told why a write would fail, or preflight itself changes a file.
     def test_preflight_says_why_a_write_would_be_refused_and_writes_nothing(self):
         # No file yet: fine.
         self.assertIsNone(writer.preflight(self.folder, 'Clip.mkv', identity()))
@@ -420,6 +467,8 @@ class WriterTests(unittest.TestCase):
         # Bytes unchanged.
         self.assertEqual(target.read_bytes(), before)
 
+    # Scenario: a symbolic link sits at the manifest name. Failure means the write goes through the
+    # link and alters another file.
     def test_a_link_at_the_manifest_name_is_never_written_through(self):
         # A link to some file.
         target = self.folder / 'elsewhere.txt'
@@ -434,6 +483,8 @@ class WriterTests(unittest.TestCase):
         # The target is untouched.
         self.assertEqual(target.read_text(), 'keep me')
 
+    # Scenario: another writer adds the MP4 entry just after this writer reads the file. Failure means
+    # the other writer's entry is overwritten and lost.
     def test_a_change_by_someone_else_in_between_is_picked_up_and_never_lost(self):
         # An existing manifest with one entry.
         writer.write_entry(self.folder, 'Concert.mkv', identity('Concert.mkv', 10, 'a' * 64), {})
@@ -442,6 +493,8 @@ class WriterTests(unittest.TestCase):
         # Count the opens.
         calls = {'count': 0}
 
+        # Wrapper around open_manifest: the first time it opens the shared manifest it also lets a
+        # 'someone else' add an entry.
         def opener(path, *args, **kwargs):
             # Open normally.
             manifest = real(path, *args, **kwargs)
@@ -464,6 +517,8 @@ class WriterTests(unittest.TestCase):
         # And our change is there.
         self.assertEqual(entries_of(self.folder / 'Concert.meedyameta')[0]['tags'][0]['values'][0]['text'], 'new')
 
+    # Scenario: the manifest changes on every read. Failure means the writer loops, or writes over
+    # a file in flux instead of stopping with 'changed-meanwhile'.
     def test_a_file_that_keeps_changing_is_left_alone_with_a_plain_message(self):
         # An existing manifest.
         writer.write_entry(self.folder, 'Concert.mkv', identity('Concert.mkv', 10, 'a' * 64), {})
@@ -492,6 +547,8 @@ class WriterTests(unittest.TestCase):
         # No temporary file left.
         self.assertEqual(self.names(), ['Concert.meedyameta'])
 
+    # Scenario: a picture file is rewritten after its fingerprint was taken. Failure means a manifest
+    # is written whose stored data does not match its key.
     def test_a_source_that_changes_while_being_written_stops_the_write(self):
         # A picture file hashed once...
         path = self.folder / 'picture.jpg'
@@ -508,6 +565,7 @@ class WriterTests(unittest.TestCase):
         # Only the picture file is in the folder.
         self.assertEqual(self.names(), ['picture.jpg'])
 
+    # Scenario: 64 entries exist and a 65th is added. Failure means the entry limit is not enforced.
     def test_the_sixty_fifth_entry_is_refused(self):
         # Sixty-four entries.
         for i in range(64):
@@ -520,6 +578,8 @@ class WriterTests(unittest.TestCase):
         # The reason.
         self.assertEqual(caught.exception.reason, 'too-many')
 
+    # Scenario: media names containing path parts or newlines. Failure means a name could point outside
+    # the folder or break the file format.
     def test_a_path_in_the_media_name_is_refused_before_anything_is_written(self):
         # A folder path in the name.
         for bad in ('../x.mkv', '/etc/passwd', 'a\\b.mkv', 'a\nb.mkv', '..'):
@@ -533,5 +593,6 @@ class WriterTests(unittest.TestCase):
         self.assertEqual(self.names(), [])
 
 
+# Run the tests when executed directly.
 if __name__ == '__main__':
     unittest.main()

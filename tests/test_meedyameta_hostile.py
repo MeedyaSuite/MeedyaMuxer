@@ -133,21 +133,29 @@ def write_document(path, doc, item=None):
     return path
 
 
+# Protects the .meedyameta reader against hostile files built on the fly (spec 16.7, D-257):
+# oversize files, too many entries or chapters, over-deep nesting, special files (pipe, link,
+# folder) and escape tricks. Each must be refused with the right reason code, quickly, with
+# no writes and no network. Failure means a crafted file could hang, exhaust memory or crash the app.
 class GeneratedCases(unittest.TestCase):
     """The `generated` cases of the index, each built here."""
 
     # One scratch folder per test class.
+    # Create one shared scratch folder for all generated files in this class.
     @classmethod
     def setUpClass(cls):
         # A private folder in TMPDIR.
         cls.folder = Path(tempfile.mkdtemp(prefix='mm-hostile-'))
 
     # Remove it afterwards.
+    # Delete the shared scratch folder after the last test of this class.
     @classmethod
     def tearDownClass(cls):
         # Delete it and everything in it (it was made by this test).
         shutil.rmtree(cls.folder, ignore_errors=True)
 
+    # Helper: asserts that opening path is refused with the given reason code, and that this happens
+    # within the time limit. name labels the case in failure messages.
     def check(self, name, path, reason):
         # Time the case.
         started = time.monotonic()
@@ -158,6 +166,8 @@ class GeneratedCases(unittest.TestCase):
         # And fast enough.
         self.assertLess(time.monotonic() - started, LIMIT, name)
 
+    # Scenario: a sparse 1 GiB file. Failure means the reader tries to read it (slow, memory-heavy)
+    # instead of refusing on the size from the file system alone.
     def test_g01_file_over_the_ceiling_is_refused_from_its_size_alone(self):
         # A sparse file of 1 GiB plus one byte: it uses almost no disk.
         path = self.folder / 'g01.meedyameta'
@@ -174,6 +184,8 @@ class GeneratedCases(unittest.TestCase):
         # Under a second: nothing was read.
         self.assertLess(time.monotonic() - started, 1.0)
 
+    # Scenario: 1200 tags of 60000 characters (about 70 MiB of metadata). Failure means unbounded
+    # tag data is accepted.
     def test_g02_seventy_mebibytes_of_tags_is_metadata_too_large(self):
         # 1,200 tags of 60,000 characters each is about 69 MiB.
         doc = json.loads(json.dumps(V01))
@@ -182,6 +194,8 @@ class GeneratedCases(unittest.TestCase):
         # Write.
         self.check('g02', write_document(self.folder / 'g02.meedyameta', doc), 'metadata-too-large')
 
+    # Scenario: a still picture of 50,000,001 bytes, one byte over the item limit. Failure means
+    # oversized pictures are not flagged as an item problem (the rest of the file stays readable).
     def test_g03_a_still_over_fifty_million_bytes_is_item_too_large(self):
         # A JPEG signature followed by zeros, 50,000,001 bytes long, with the right key and size.
         path = write_document(self.folder / 'g03.meedyameta', V01, ('image/jpeg', 50_000_001, b'\xff\xd8\xff\xe0', 'cover-front'))
@@ -192,7 +206,10 @@ class GeneratedCases(unittest.TestCase):
         # Exactly this reason.
         self.assertEqual([reason for _, _, reason in problems], ['item-too-large'])
 
+    # Skipped when the environment variable asks for the quick run, as this builds a 256 MiB item.
     @unittest.skipIf(QUICK, 'MEEDYAMETA_QUICK=1')
+    # Scenario: animated cover art one byte over 256 MiB. Failure means the larger animated limit is
+    # not enforced.
     def test_g04_animated_art_over_256_mebibytes_is_item_too_large(self):
         # An ISO base media file header (ftyp, brand isom) followed by zeros: 268,435,457 bytes.
         head = b'\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom'
@@ -207,6 +224,8 @@ class GeneratedCases(unittest.TestCase):
         # Remove the big file now.
         os.unlink(path)
 
+    # Scenario: a backslash-quote inside base64 asset data, early and after 3 million characters.
+    # Failure means the reader's fast scan of asset data is fooled by an escaped quote and mis-reads the file.
     def test_an_escaped_quote_in_asset_data_refuses_the_whole_file_at_once(self):
         # A valid document, then one asset's data gets a backslash-quote, which another JSON parser would read as an escaped quote.
         doc = json.loads(json.dumps(V01))
@@ -225,6 +244,7 @@ class GeneratedCases(unittest.TestCase):
         # Refused too.
         self.assertEqual(refused_reason(path), 'bad-json')
 
+    # Scenario: 65 entries, one over the limit of 64. Failure means the entry count limit is not enforced.
     def test_g05_sixty_five_entries_is_too_many(self):
         # Copy the entry 65 times with different ids and fingerprints.
         doc = json.loads(json.dumps(V01))
@@ -245,6 +265,7 @@ class GeneratedCases(unittest.TestCase):
         # Check.
         self.check('g05', write_document(self.folder / 'g05.meedyameta', doc), 'too-many')
 
+    # Scenario: 100,001 chapters, one over the limit. Failure means the chapter count limit is not enforced.
     def test_g06_one_hundred_thousand_and_one_chapters_is_too_many(self):
         # One edition.
         doc = json.loads(json.dumps(V01))
@@ -255,6 +276,7 @@ class GeneratedCases(unittest.TestCase):
         # Check.
         self.check('g06', write_document(self.folder / 'g06.meedyameta', doc), 'too-many')
 
+    # Scenario: chapters nested 17 levels deep, one over the limit. Failure means deep nesting is accepted.
     def test_g07_chapters_nested_seventeen_deep_are_too_deep(self):
         # Build the nesting from the inside out.
         chapter = {'uid': None, 'start': 0, 'end': None}
@@ -269,6 +291,7 @@ class GeneratedCases(unittest.TestCase):
         # Check.
         self.check('g07', write_document(self.folder / 'g07.meedyameta', doc), 'too-deep')
 
+    # Scenario: the manifest name is a named pipe. Failure means opening it blocks forever waiting for a writer.
     def test_g08_a_fifo_is_refused_without_hanging(self):
         # A named pipe where the manifest should be.
         path = self.folder / 'Clip.meedyameta'
@@ -277,6 +300,8 @@ class GeneratedCases(unittest.TestCase):
         # A reader that blocks would hang here; the time limit proves it does not.
         self.check('g08', path, 'not-regular-file')
 
+    # Scenario: the manifest name is a symbolic link to a valid file. Failure means a link could
+    # redirect the reader to another file; the real target must still read fine.
     def test_g09_a_symbolic_link_is_never_followed(self):
         # A link to a perfectly valid manifest.
         target = self.folder / 'target.meedyameta'
@@ -291,6 +316,7 @@ class GeneratedCases(unittest.TestCase):
         # The target itself still opens.
         self.assertIsNone(refused_reason(target))
 
+    # Scenario: the manifest name is a folder. Failure means a folder is treated as a file.
     def test_g09b_a_folder_is_refused(self):
         # A folder named like a manifest.
         path = self.folder / 'dir.meedyameta'
@@ -299,6 +325,8 @@ class GeneratedCases(unittest.TestCase):
         # Refused.
         self.check('g09b', path, 'not-regular-file')
 
+    # Scenario: 100,000 open brackets then as many closers. Failure means the nesting-depth pre-scan
+    # misses it and a recursive parser could overflow its stack.
     def test_g10_one_hundred_thousand_open_brackets_are_found_by_the_scan(self):
         # 100,000 levels of [ then ].
         path = self.folder / 'g10.meedyameta'
@@ -307,6 +335,8 @@ class GeneratedCases(unittest.TestCase):
         # Refused as too deep, quickly, and without a recursion error.
         self.check('g10', path, 'too-deep')
 
+    # Scenario: a chapter edition uid of 2**64, one too large for an unsigned 64-bit number. Failure
+    # means out-of-range ids are accepted.
     def test_g11_a_uid_above_two_to_the_64_is_a_schema_violation(self):
         # Start from v10 (largest allowed values).
         doc = json.loads((VECTORS / 'valid' / 'v10-limits-edge.meedyameta').read_text(encoding='utf-8'))
@@ -315,6 +345,8 @@ class GeneratedCases(unittest.TestCase):
         # Check.
         self.check('g11', write_document(self.folder / 'g11.meedyameta', doc), 'schema-violation')
 
+    # Scenario: read every valid and hostile vector in a work copy with network calls made to raise.
+    # Failure means the reader modifies files, or tries a connection.
     def test_a_hostile_file_never_writes_anything_and_never_touches_the_network(self):
         # Copy every vector into a folder, note the folder's state, read them all, and compare.
         work = self.folder / 'noop'
@@ -326,12 +358,15 @@ class GeneratedCases(unittest.TestCase):
             (work / path.name).write_bytes(path.read_bytes())
 
         # The state of the folder: names, sizes and modification times in nanoseconds.
+        # Snapshot of the folder: file names, sizes and modified times.
         def state():
             # One tuple per entry.
             return sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in work.iterdir())
         # Before.
+        # State before reading anything.
         before = state()
         # Any connection attempt is a failure.
+        # Stand-in for network functions: any call fails the test.
         def forbidden(*_args, **_kwargs):
             # Fail loudly.
             raise AssertionError('a reader opened a network connection')
@@ -345,6 +380,8 @@ class GeneratedCases(unittest.TestCase):
         # After: nothing was added, removed or changed.
         self.assertEqual(state(), before)
 
+    # Scenario: read the 70 MiB tag file and a 30 MB picture file in a separate Python process and
+    # measure peak memory. Failure means reading holds the whole file in memory (over 200 MiB).
     def test_the_largest_cases_stay_within_a_memory_bound(self):
         # Measure the peak memory of a fresh process that reads the 69 MiB metadata case and the 50 MB item case.
         doc = json.loads(json.dumps(V01))
@@ -372,9 +409,14 @@ class GeneratedCases(unittest.TestCase):
             self.assertLess(peak, bound, f'{path.name}: peak {peak / 2**20:.0f} MiB')
 
 
+# Protects the reader against random damage: a seeded fuzzer corrupts valid vectors thousands of
+# times; every result must be a plain refusal or a normal read, never a crash or a hang.
 class Fuzzing(unittest.TestCase):
     """A seeded mutation fuzzer: damaged copies of the valid vectors are refused plainly or read, never crash, never hang."""
 
+    # Helper: returns a damaged copy of data using one of eight random edits (change a byte, delete,
+    # insert, truncate, repeat a stretch, long digit runs, runs of brackets, escape sequences).
+    # rng is a seeded random.Random so a run is repeatable.
     def mutate(self, data, rng):
         # One of several kinds of damage.
         kind = rng.randrange(8)
@@ -417,6 +459,8 @@ class Fuzzing(unittest.TestCase):
         # Insert an escape or a quote.
         return data[:at] + rng.choice((b'\\', b'"', b'\\u', b'\\ud800', b'\\"', b'\\\\')) + data[at:]
 
+    # Scenario: 3000 mutated files. Failure means some damage crashes the reader or takes over 10
+    # seconds, or the fuzzer stopped producing both refusals and successful reads (so it tests little).
     def test_mutated_vectors_never_crash_or_hang(self):
         # The same seed every run.
         rng = random.Random(20261207)
@@ -467,6 +511,8 @@ class Fuzzing(unittest.TestCase):
             # Delete it.
             shutil.rmtree(folder, ignore_errors=True)
 
+    # Scenario: a valid file cut short at every possible length. Failure means a truncated file
+    # raises something other than a plain refusal with a known reason.
     def test_every_possible_cut_of_a_small_file_is_refused_plainly(self):
         # Cut v01 at every length: each is cut-off JSON, refused for a reason, never an exception.
         data = (VECTORS / 'valid' / 'v01-minimal.meedyameta').read_bytes()
