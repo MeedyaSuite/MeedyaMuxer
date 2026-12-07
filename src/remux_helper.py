@@ -6890,82 +6890,151 @@ def available_aac_encoder(preferred, mode):
 
 
 # Build arguments for the chosen AAC backend and quality mode.
+# Builds the ffmpeg option tuple that selects one AAC encoder for one output stream.
+# Inputs: encoder is the ffmpeg encoder name ('libfdk_aac' or 'aac_at'); stream is the stream specifier letter used in
+# the option suffix (for example 'a'); mode is the fdk VBR quality level as text. Returns a tuple of ffmpeg arguments.
+# Why two shapes: libfdk_aac takes a profile and a VBR level; Apple's AudioToolbox encoder takes a mode and a quality
+# number (9 is its lowest-quality VBR setting, so the quality is set once here). No side effects.
+# See https://ffmpeg.org/ffmpeg-codecs.html for the encoder options.
 def aac_encoder_args(encoder, stream, mode):
+    # Common start: '-c:<stream> <encoder>' picks the codec; the f-string builds the per-stream option name.
     args = (f'-c:{stream}', encoder)
+    # libfdk_aac is the Fraunhofer encoder and needs different options from Apple's encoder.
     if encoder == 'libfdk_aac':
+        # AAC-LC profile plus constant-quality VBR mode; tuple concatenation with + builds the final option tuple.
         return args + (f'-profile:{stream}', 'aac_low', f'-vbr:{stream}', mode)
+    # Otherwise it is AudioToolbox (aac_at): variable-bitrate mode with its quality scale value 9.
     return args + (f'-aac_at_mode:{stream}', 'vbr', f'-q:{stream}', '9')
 
 
 # Normalize the encoder’s published channel layout options.
+# Asks ffmpeg which channel layouts one encoder accepts, so a companion track is never built in a layout the encoder
+# would reject. Inputs: encoder name; ffmpeg path (defaults to the located ffmpeg). Returns a set of layout names such as
+# 'stereo' or '5.1'; an empty set means the help text listed none. Raises RuntimeError when the build lacks the encoder.
+# Side effect: runs 'ffmpeg -h encoder=<name>' as a child process (see https://ffmpeg.org/ffmpeg.html).
 def encoder_layouts(encoder, ffmpeg=None):
+    # Capture the encoder's help text; run() returns the program's output as text.
     help_text = run(ffmpeg or tool('ffmpeg'), '-hide_banner', '-h', f'encoder={encoder}')
+    # The help text starts with 'Encoder <name> [' only when the encoder exists in this build.
     if f'Encoder {encoder} [' not in help_text:
+        # Fail loudly so the caller can tell the owner the FFmpeg build is missing the encoder.
         raise RuntimeError(f'The current FFmpeg build does not provide the {encoder} encoder.')
+    # Find the 'Supported channel layouts:' line; re.M makes ^ and $ match at each line, and (.+) captures the list.
     match = re.search(r'^\s*Supported channel layouts:[ \t]*(.+)$', help_text, re.M)
+    # Split the captured line on spaces into a set; an absent line gives an empty set.
     return set(match.group(1).split()) if match else set()
 
 
 # Select the highest supported AAC sample rate within the allowed source limits.
 @lru_cache(maxsize=32)
+# Finds the highest AAC sample rate that the chosen encoder really accepts, not above the source rate.
+# Inputs: ffmpeg path, encoder name, maximum rate in Hz, channel layout, sample format, quality mode (all hashable
+# because the result is cached). Returns the rate in Hz, or None when no listed rate works.
+# Side effects: starts one short ffmpeg child process per rate tried; @lru_cache remembers the answer for 32 argument
+# sets so the same probe is not repeated (https://docs.python.org/3/library/functools.html).
+# Why a real trial: an encoder's help text does not list which rates work with which layout, so a 0.08 second silent
+# clip is encoded to find out.
 def highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, mode):
+    # The standard AAC sampling-frequency table, highest first, so the first success is the highest usable rate.
     rates = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
              16000, 12000, 11025, 8000, 7350)
+    # Walk the rates from highest to lowest.
     for rate in rates:
+        # Skip rates above the source rate: AAC must never be upsampled beyond the source.
         if rate > maximum:
+            # continue moves straight to the next rate.
             continue
+        # Run ffmpeg quietly: -v error limits output, -nostdin stops it reading the keyboard, and the lavfi input is a virtual source.
         result = subprocess.run((ffmpeg, '-v', 'error', '-nostdin', '-f', 'lavfi',
+                                 # anullsrc makes silence at this rate and layout; -t 0.08 limits it to 80 ms so each trial is fast.
                                  '-i', f'anullsrc=r={rate}:cl={layout}', '-t', '0.08',
+                                 # Add the encoder options built above; the star unpacks the tuple into separate arguments.
                                  *aac_encoder_args(encoder, 'a', mode),
+                                 # Force the sample format and rate, and send the result to the 'null' muxer, which discards it (only success matters).
                                  '-sample_fmt', sample_format, '-ar', str(rate), '-f', 'null', '-'),
+                                # Throw away both output streams; only the exit status is used.
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Exit status 0 means the encoder accepted this combination.
         if not result.returncode:
+            # Return the first (highest) working rate.
             return rate
+    # No rate worked.
     return None
 
 
 # Check whether the current toolchain can decode a source codec.
 @lru_cache(maxsize=8)
+# Reports whether this ffmpeg build can decode the given codec (for example 'alac_at' or 'ac4').
+# Input: codec name. Returns True or False. Side effect: runs 'ffmpeg -decoders' once per codec; lru_cache keeps the
+# answer for 8 codecs. Used to avoid offering a companion the toolchain could not verify.
 def has_ffmpeg_decoder(codec):
+    # Fetch the list of decoders; each line starts with flags such as 'A....D' followed by the decoder name.
     decoders = run(tool('ffmpeg'), '-hide_banner', '-decoders')
+    # Regex: line start, flags beginning with A (audio), then the escaped codec name as a whole word; bool() turns the match into True/False.
     return bool(re.search(rf'^\s*A[.A-Z]+\s+{re.escape(codec)}(?:\s|$)', decoders, re.M))
 
 
 # Choose a target AAC rate that respects source and encoder limits.
+# Picks the AAC sample rate for a companion using the currently selected encoder.
+# Inputs: the highest rate allowed (the source rate), the channel layout name and the sample format.
+# Returns a rate in Hz or None (see highest_aac_rate). No side effects beyond its ffmpeg trial runs.
 def aac_rate(maximum, layout, sample_format):
+    # Ask which AAC encoder is in use; the first value is the ffmpeg path, the second the encoder name.
     ffmpeg, encoder, _ = selected_aac_encoder()
+    # Delegate to the cached search, passing the configured fdk VBR quality level.
     return highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, fdk_vbr_mode())
 
 
 # What a lossless copy does when ALAC cannot hold a track's speakers (D-109, setting "When ALAC cannot hold the
 # speakers"). The first is the default and is used when a job does not name one.
+# The five allowed settings for the 'When ALAC cannot hold the speakers' choice; the first is the default.
 SPEAKER_FALLBACKS = ('flac-and-alac-wide', 'flac', 'alac-wide', 'alac-downmix', 'skip')
+# Default choice is simply the first entry, so the two cannot drift apart.
 DEFAULT_SPEAKER_FALLBACK = SPEAKER_FALLBACKS[0]
 # The choices that give an ALAC companion marked 7.1 wide, and the choices that add a FLAC copy with the same speakers.
+# Choices that make the ALAC companion use the 7.1 wide layout.
 WIDE_FALLBACKS = frozenset({'flac-and-alac-wide', 'alac-wide'})
+# Choices that also add a FLAC copy holding the original speaker layout.
 FLAC_FALLBACKS = frozenset({'flac-and-alac-wide', 'flac'})
 # ALAC's only 8-channel layout is 7.1 wide: an extra pair at the front and no rear pair. A 7.1 mix keeps all eight
 # channels when its side surrounds take the two extra front places and its rear pair takes the back places.
+# ffmpeg channelmap filter that moves each 7.1 channel to its place in ALAC's 7.1(wide) layout (side surrounds SL/SR
+# become the front-left/right-of-centre pair FLC/FRC); see https://ffmpeg.org/ffmpeg-filters.html .
 WIDE_MAP = 'channelmap=map=FL-FL|FR-FR|FC-FC|LFE-LFE|BL-BL|BR-BR|SL-FLC|SR-FRC:channel_layout=7.1(wide)'
+# Wording shown to the owner in the approval list describing this relabelling.
 WIDE_CHANGE = ('Speaker labels: 7.1 → 7.1 wide. Every channel is kept; side surrounds play from the front on Apple '
                'players.')
 
 
 # A size in words that never rounds a small file down to nothing: gigabytes from 1 GB, else megabytes.
+# Turns a byte count into short words for messages. Input: bytes. Returns text such as '2.3 GB' or '12 MB'. Pure.
 def size_words(count):
+    # Use gigabytes (one decimal) from 1e9 bytes, otherwise megabytes with a floor of 1 so a tiny file never reads '0 MB'.
     return f'{count / 1e9:.1f} GB' if count >= 1e9 else f'{max(1, round(count / 1e6))} MB'
 
 
 # Refuse before writing when the free space beside the destination is below the copy plus the most its lossless
 # companions can take, plus 5% (#219, D-109). Only files that get a lossless companion are checked.
+# Stops a copy before it starts when the disk beside the destination could not hold the copy plus its lossless companions.
+# Inputs: source path, destination path, probe result for the source, the planned (stream, codec, _) list and the target
+# settings per planned track. Returns None when there is enough room or no companions; raises RuntimeError with the
+# numbers in words when space is short. Side effect: reads file size and disk usage only.
 def refuse_without_space_for_companions(source, destination, movie, planned, targets):
+    # Add up the largest size each ALAC/FLAC companion could reach; the generator expression yields one estimate per track.
     extra = sum(companion_upper_bytes(stream, targets[index], movie)
+                # Only tracks planned as ALAC or FLAC need space estimates; enumerate gives the index into targets.
                 for index, (stream, codec, _) in enumerate(planned) if codec in {'alac', 'flac'})
+    # No lossless companions means nothing extra to check.
     if not extra:
+        # Return early with no result.
         return
+    # Required space = source size plus extras, with 5 percent headroom; int() drops the fraction.
     needed = int((Path(source).stat().st_size + extra) * 1.05)
+    # Free bytes on the volume that holds the destination's folder.
     free = shutil.disk_usage(Path(destination).parent).free
+    # Not enough room.
     if free < needed:
+        # Raise an error whose text states needed and free space in plain words.
         raise RuntimeError(f'Not enough free space beside the destination: about {size_words(needed)} is needed '
                            f'(the copy plus up to {size_words(extra)} of lossless sound); {size_words(free)} is free.')
 
@@ -6973,296 +7042,544 @@ def refuse_without_space_for_companions(source, destination, movie, planned, tar
 # Plan companion rate, layout and depth and identify changes requiring approval. speaker_fallback names what an ALAC
 # companion of a 7.1 track does (D-109): the choices in WIDE_FALLBACKS keep all eight channels in ALAC's 7.1 wide
 # layout; any other value, or none, leaves today's rules (a downmix that needs approval).
+# Works out the audio settings (layout, rate, bit depth, filters) for one companion track and lists every change that
+# would alter what the listener hears, so the owner can approve it first.
+# Inputs: track is one ffprobe stream dictionary; codec is 'aac', 'alac' or 'flac'; layouts is the set of layouts the
+# encoder accepts; speaker_fallback is one of SPEAKER_FALLBACKS or None.
+# Returns a pair (settings dictionary, None) on success or (None, reason text) when the companion cannot be made.
+# The settings hold layout, channels, rate, depth, sample_format, filter chain, depth_reduced, changes and apple_encoder.
+# No side effects except probing the encoder through helpers.
 def companion_parameters(track, codec, layouts, speaker_fallback=None):
+    # The source channel layout name (for example '5.1'); None when ffprobe did not report one.
     layout = track.get('channel_layout')
+    # Without a known layout a verified companion cannot be built, so give up with a reason.
     if not layout:
+        # Return the (no settings, reason) pair.
         return None, 'The source channel layout is unknown. A verified companion requires a known layout.'
+    # Sample rate in Hz as an integer; 'or 0' turns a missing value into 0.
     rate = int(track.get('sample_rate') or 0)
+    # A zero rate means unknown.
     if not rate:
+        # Unknown rate: no companion.
         return None, 'The source sample rate is unknown.'
+    # Channel count, 0 when unknown.
     channels = track.get('channels') or 0
+    # No channel count: no companion.
     if not channels:
+        # Unknown channel count: no companion.
         return None, 'The source channel count is unknown.'
+    # Source bit depth: prefer the raw sample depth, then the stored depth, else 0.
     source_depth = int(track.get('bits_per_raw_sample') or track.get('bits_per_sample') or 0)
+    # Some formats (planar or 8/16-bit) report no depth, so it is inferred from the sample format name.
     if not source_depth:
+        # Look the sample format up in a small table; 0 when it is not listed.
         source_depth = {'u8': 8, 'u8p': 8, 's16': 16, 's16p': 16}.get(track.get('sample_fmt'), 0)
+    # Plain-English changes that need approval are collected here.
     changes = []
+    # ffmpeg audio filters to apply, in order, are collected here.
     filters = []
+    # Path of Apple's afconvert tool when it is chosen as the ALAC encoder; None means ffmpeg encodes.
     apple_encoder = None
+    # Remember the starting layout and channel count so later steps can tell whether anything changed.
     original_layout, original_channels = layout, channels
+    # True when the AAC encoder in use is Apple's AudioToolbox (aac_at).
     audio_toolbox = codec == 'aac' and selected_aac_encoder()[1] == 'aac_at'
+    # AudioToolbox needs special handling of the wide layout.
     if audio_toolbox:
         # AudioToolbox can label the wide front pair as rear speakers.
+        # Remove 7.1(wide) from the allowed layouts for this encoder; set difference with a one-element set.
         layouts = layouts - {'7.1(wide)'}
+    # Use the wide layout only for ALAC, an 8-channel 7.1 source, a fallback choice that asks for it, and an encoder that lists it.
     wide = (codec == 'alac' and layout == '7.1' and channels == 8 and speaker_fallback in WIDE_FALLBACKS
             and '7.1(wide)' in layouts)
+    # The wide-layout path: map the channels and rename the layout.
     if wide:
+        # Add the channelmap filter that moves the side surrounds to the front pair.
         filters.append(WIDE_MAP)
+        # From here the target layout is 7.1(wide).
         layout = '7.1(wide)'
+    # Otherwise, if the encoder lists layouts and does not accept the source layout, a substitute is needed.
     elif layouts and layout not in layouts:
         # These pairs differ only in where the two surround channels are labelled.
+        # Equivalent layouts that differ only by the surround label (side or back); each maps to its twin.
         aliases = {'5.1(side)': '5.1', '5.1': '5.1(side)', '5.0(side)': '5.0', '5.0': '5.0(side)'}
+        # Look up the twin layout; None when there is none.
         alias = aliases.get(layout)
+        # When the encoder supports the twin layout, a pure relabel keeps every channel.
         if alias in layouts:
+            # Pick source and destination names for the left surround channel depending on which direction the relabel goes.
             src_left, dst_left = ('SL', 'BL') if '(side)' in layout else ('BL', 'SL')
+            # The same for the right surround channel.
             src_right, dst_right = ('SR', 'BR') if '(side)' in layout else ('BR', 'SR')
+            # Front channels are identical in both layouts.
             mapping = ['FL-FL', 'FR-FR', 'FC-FC']
+            # A 6-channel layout also has a low-frequency (subwoofer) channel.
             if channels == 6:
+                # Add the LFE channel to the map.
                 mapping.append('LFE-LFE')
+            # Add the two surround mappings, written 'source-destination'.
             mapping.extend((f'{src_left}-{dst_left}', f'{src_right}-{dst_right}'))
+            # Join the mapping with '|' (the filter's separator) into one channelmap filter.
             filters.append(f'channelmap=map={"|".join(mapping)}:channel_layout={alias}')
+            # Report the twin layout from now on.
             layout = alias
+        # No twin is available, so the audio has to be mixed down.
         else:
+            # Candidate layouts from most to fewest channels, each with its channel count.
             standard = (('5.1(side)', 6), ('5.1', 6), ('5.0(side)', 5), ('5.0', 5),
                         ('4.0', 4), ('3.0', 3), ('stereo', 2), ('mono', 1))
+            # Choose the first candidate that has fewer channels than the source and that the encoder lists; next(..., None) gives None if none match.
             target = next(((name, count) for name, count in standard if count < channels and name in layouts), None)
+            # Nothing suitable: give up.
             if target is None:
+                # Return a reason naming the codec and layout.
                 return None, f'The installed {codec.upper()} encoder has no verified fallback for {layout}.'
+            # Split the chosen pair into its name and channel count.
             target_layout, target_channels = target
             # Explicitly select the mix so ALAC can be compared with the same rendered PCM.
+            # aresample down-mixes to the target layout and outputs 32-bit planar samples (s32p) so no precision is lost before the encoder.
             filters.append(f'aresample=out_chlayout={target_layout}:osf=s32p')
+            # Record the new layout and channel count.
             layout, channels = target_layout, target_channels
+    # AAC branch (lossy).
     if codec == 'aac':
+        # AudioToolbox with a low-depth source uses 8-bit input; otherwise 16-bit.
         depth = 8 if audio_toolbox and 0 < source_depth < 16 else 16
+        # Matching ffmpeg sample format name: u8 is unsigned 8-bit, s16 is signed 16-bit.
         sample_format = 'u8' if depth == 8 else 's16'
+        # Ask for the highest rate the encoder accepts at or below the source rate.
         supported_rate = aac_rate(rate, layout, sample_format)
+        # Friendly encoder name for messages.
         encoder_name = AAC_ENCODER_NAMES[selected_aac_encoder()[1]]
+        # The encoder accepted no rate.
         if supported_rate is None:
+            # Return a reason naming the encoder, layout and rate.
             return None, f'{encoder_name} could not encode {layout} at a supported rate at or below {rate} Hz.'
+        # AudioToolbox spells a few layouts differently, so translate them before the command is built.
         if audio_toolbox:
+            # Translation table: side layouts become plain ones, 6.0 becomes hexagonal, 6.1 becomes 6.1(back); the get call keeps unknown names unchanged.
             layout = {'5.0(side)': '5.0', '5.1(side)': '5.1', '6.0': 'hexagonal',
                       '6.1': '6.1(back)'}.get(layout, layout)
+        # The rate had to drop.
         if supported_rate != rate:
+            # List the rate change for approval.
             changes.append(f'Sample rate: {rate} → {supported_rate} Hz.')
+            # Use the new rate from here on.
             rate = supported_rate
+        # The encoder takes fewer bits than the source holds.
         if source_depth > depth:
+            # Tell the owner precision is lost before the lossy encode.
             changes.append(f'{encoder_name} input precision: {source_depth} → {depth} bits before lossy AAC encoding.')
+    # FLAC branch.
     elif codec == 'flac':
+        # FLAC companions are only built for 16- or 24-bit sources.
         if source_depth not in (16, 24):
+            # Return a reason so the track is offered without a companion.
             return None, 'FLAC companions currently require a known 16- or 24-bit source.'
+        # FLAC cannot store more than eight channels.
         if channels > 8:
+            # Return a reason.
             return None, 'FLAC supports at most eight channels.'
+        # FLAC keeps the source depth.
         depth = source_depth
+        # FLAC stores 16-bit as s16, everything else as s32 (ffmpeg's 32-bit container format).
         sample_format = 's16' if depth == 16 else 's32'
+    # ALAC branch.
     else:
+        # ALAC's encoder minimum is 16 bits.
         if source_depth < 16:
+            # Return a reason.
             return None, 'The source bit depth is unknown or below the ALAC encoder’s minimum of 16 bits.'
         # Apple's encoder drops the rear pair of eight channels, so it is never used above six (D-109).
+        # Use Apple's afconvert only for 20-bit or 32-bit style depths, at most six channels, when ffmpeg can decode its output (alac_at).
         if (20 <= source_depth < 24 or source_depth >= 32) and channels <= 6 and has_ffmpeg_decoder('alac_at'):
+            # Locate afconvert in /usr/bin; None when it is not there.
             apple_encoder = find_tool('afconvert', ('/usr/bin',))
         # A 20-bit 7.1 source goes to the wide layout as 24-bit, which holds every sample (#220); reducing it to 16 bits
         # would need an approval the queue never gives.
+        # Choose the output depth: with Apple's encoder 32 or 20 bit; otherwise 24 bit for 24-bit and deeper sources
         depth = ((32 if source_depth >= 32 else 20) if apple_encoder
+                 # (and for wide sources above 16 bits), else 16 bit. The operator 'and' binds tighter than 'or' here.
                  else (24 if source_depth >= 24 or wide and source_depth > 16 else 16))
+        # The depth was reduced.
         if depth < source_depth:
+            # List the reduction for approval.
             changes.append(f'Bit depth: {source_depth} → {depth} bits. Sample precision is reduced.')
+            # A 20-bit target needs the samples rounded to 20 bits first.
             if depth == 20:
+                # aeval rounds each sample: val(ch) times 2^19 (524288), floored, then divided back, so the 20-bit value is exact.
                 filters.append('aeval=exprs=floor(val(ch)*524288)/524288:channel_layout=same')
+        # ffmpeg name for the sample format: s16p for 16-bit, s32p for deeper (p means planar).
         sample_format = 's16p' if depth == 16 else 's32p'
+        # After a down-mix to 24-bit with ffmpeg's encoder the mix needs explicit rounding.
         if channels < original_channels and depth == 24 and not apple_encoder:
             # A mix has samples finer than 24 bits, which ALAC would cut off differently from the check's own
             # reading. Cutting them here, in the filter, makes the source and the copy decode to the same samples.
+            # Round to 24 bits: multiply by 2^23 (8388608), floor, divide back.
             filters.append('aeval=exprs=floor(val(ch)*8388608)/8388608:channel_layout=same')
+    # Put the most important change first in the list.
     if channels < original_channels:
+        # Down-mix change text, inserted at the front of the list.
         changes.insert(0, f'Downmix: {original_layout} ({original_channels} channels) → {layout} ({channels} channels).')
+    # Wide relabel (all channels kept).
     elif wide:
+        # Insert the wide-layout wording first.
         changes.insert(0, WIDE_CHANGE)
+    # Layout name changed but not the channel count.
     elif layout != original_layout:
+        # Describe the relabel.
         changes.insert(0, f'Speaker labels: {original_layout} → {layout}. Every channel is kept.')
+    # Return the settings dictionary and no error.
     return {'layout': layout, 'channels': channels, 'rate': rate, 'depth': depth, 'sample_format': sample_format,
+            # The filter chain is the filters joined with commas; depth_reduced says whether precision was lost; changes is frozen as a tuple.
             'filter': ','.join(filters), 'depth_reduced': bool(source_depth > depth), 'changes': tuple(changes),
             'apple_encoder': apple_encoder}, None
 
 
 # Offer ALAC companions with explicit approval for any playback parameter change.
+# Asks the owner, track by track, whether to add an ALAC (or FLAC) lossless companion for each lossless audio track,
+# and records approved changes. Inputs: source file path; output extension (with dot); optional dictionary that is filled
+# with the approved settings per (track index, codec); codec 'alac' or 'flac'.
+# Returns a set of track indexes to add, an empty set when none apply, or None when the owner cancels or the encoder is
+# unavailable. Side effects: shows macOS dialogs (through dialog()), may run ffprobe and Auro-3D detection.
 def choose_alac(source, output_extension, approved_audio_changes=None, codec='alac'):
+    # Read the file's streams with ffprobe.
     movie = probe(source)
+    # Keep only audio streams.
     streams = [stream for stream in movie['streams'] if stream['codec_type'] == 'audio']
+    # Find any IAMF tracks (immersive audio) which need special rendering.
     iamf_tracks = iamf_track_indices(movie)
+    # Candidates are lossless tracks that are not already in the target codec and do not need a spatial render.
     candidates = [track for track in streams if is_lossless_source(track)
                   and track.get('codec_name') != codec
                   and not needs_spatial_render(track, iamf_tracks)]
+    # The set of track indexes the owner accepts.
     tracks = set()
+    # Nothing to offer.
     if not candidates:
+        # Return the empty set.
         return tracks
+    # Upper-case codec name for dialog text.
     label_codec = codec.upper()
+    # Ask which layouts the encoder supports.
     layouts = optional_encoder_layouts(codec, label_codec)
+    # None means the encoder was unavailable and the owner cancelled.
     if layouts is None:
+        # Propagate the cancel.
         return None
+    # An empty layout set means no companions can be made.
     if not layouts:
+        # Return the empty set.
         return tracks
+    # Ask about each candidate in turn.
     for track in candidates:
+        # Work out the settings or the reason it cannot be done.
         target, reason = companion_parameters(track, codec, layouts)
+        # A reason means no companion for this track.
         if reason:
+            # Tell the owner and let them continue or cancel; the AppleScript string is passed to the dialog helper.
             if dialog('return button returned of (display dialog (item 1 of argv) '
                       'buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel")',
                       f'Track {track["index"] + 1} · {label_codec} unavailable\n\n{reason}\n\n'
+                      # Cancel returns None.
                       'The original track will be kept.') is None:
+                # Propagate cancel.
                 return None
+            # Go on to the next track.
             continue
         # Only a copy that changes something needs the track examined: an exact one keeps Auro-3D.
+        # Is there a reason an Auro-3D track could not be copied this way?
         if auro_copy_blocker(track, codec, target):
+            # Examine the track for Auro-3D content.
             detect_auro(Path(source).name, source, movie, [track])
+            # If it does hold Auro-3D, a plain copy would lose it.
             if holds_auro(track):
+                # Say why and skip this track.
                 progress(auro_copy_blocker(track, codec, target))
+                # Skip.
                 continue
+        # Look for companions that already exist in the file.
         matches = possible_audio_matches(track, streams, codec)
+        # Text warning of possible existing companions, or empty when none.
         evidence = (f'Possible existing {label_codec} companions ({", ".join(matches)}). Check that the mix is the same.\n\n'
                     if matches else '')
+        # If changes need approval list them in the dialog.
         if target['changes']:
+            # Append each change line.
             evidence += '\n'.join(target['changes']) + '\n\n'
+        # Track label: the profile name, else the upper-case codec name.
         label = track.get('profile') or track['codec_name'].upper()
+        # Ask the owner; the buttons are Cancel, Skip Track and Add.
         choice = dialog('return button returned of (display dialog (item 1 of argv) '
                         f'buttons {{"Cancel", "Skip Track", "Add {label_codec}"}} '
                         'default button "Skip Track" cancel button "Cancel")',
+                        # Message with the track number (index is zero-based so add 1), the label and the evidence.
                         f'Track {track["index"] + 1} · {label}\n\n{evidence}'
                         f'Add a {label_codec} companion to the new {output_extension[1:].upper()}? '
                         f'{target["layout"]}, {target["rate"]} Hz, {target["depth"]}-bit. '
                         'The original track will be kept. The companion carries decoded audio samples. '
                         'Any object or spatial metadata stays with the original.')
+        # Cancel.
         if choice is None:
+            # Propagate cancel.
             return None
+        # The owner chose to add.
         if choice == f'Add {label_codec}':
+            # Record the track index.
             tracks.add(track['index'])
+            # Remember the approved settings when the caller wants them.
             if approved_audio_changes is not None and target['changes']:
+                # Store the settings under (track index, codec).
                 approved_audio_changes[(track['index'], codec)] = target
+    # Return the accepted indexes.
     return tracks
 
 
 # Offer AAC fallback creation while retaining sources with special playback instructions.
+# Asks the owner, per audio track, whether to add an AAC companion or replace the track with AAC, and returns the plan.
+# Inputs: source path; output extension; optional dictionary filled with approved changes keyed by (track index, 'aac').
+# Returns a dictionary {track index: 'add' or 'replace'}, or None when the owner cancels. Side effects: macOS dialogs,
+# ffprobe, Auro-3D detection and progress messages. Special tracks (spatial render needed, Auro-3D, no decoder) are kept
+# and never replaced.
 def choose_aac(source, output_extension='.mp4', approved_audio_changes=None):
+    # Upper-case container name for the dialog text.
     output_format = output_extension[1:].upper()
+    # Read the file's streams.
     movie = probe(source)
+    # Keep audio streams only.
     streams = [s for s in movie['streams'] if s['codec_type'] == 'audio']
+    # IAMF track indexes.
     iamf_tracks = iamf_track_indices(movie)
+    # The plan: track index to action.
     actions = {}
+    # Layouts are looked up lazily on the first track that needs them.
     layouts = None
+    # Go through each audio track.
     for track in streams:
+        # Already AAC: nothing to add.
         if track.get('codec_name') == 'aac':
+            # Next track.
             continue
+        # User-set tags such as the title.
         tags = user_tags(track)
+        # One-based track number for people.
         number = track['index'] + 1
+        # Spatial-render tracks cannot be converted by this workflow.
         if needs_spatial_render(track, iamf_tracks):
+            # Tell the owner the original is kept.
             if dialog('return button returned of (display dialog (item 1 of argv) '
                       'buttons {"Cancel", "Keep Original"} default button "Keep Original" cancel button "Cancel")',
                       f'Track {number} needs a spatial render to create an AAC companion. '
+                      # Cancel stops everything.
                       'This workflow can only keep the original track.') is None:
+                # Propagate cancel.
                 return None
+            # Move on.
             continue
+        # Apple APAC and AC-4 need a decoder this FFmpeg may not have.
         if track.get('codec_name') in {'apple_apac', 'ac4'} and not has_ffmpeg_decoder(track['codec_name']):
+            # Tell the owner the original is kept without AAC.
             if dialog('return button returned of (display dialog (item 1 of argv) '
                       'buttons {"Cancel", "Keep Original"} default button "Keep Original" cancel button "Cancel")',
                       f'Track {number} · The current FFmpeg has no {track["codec_name"]} decoder. '
+                      # Cancel stops everything.
                       'The original track will be kept without an AAC companion.') is None:
+                # Propagate cancel.
                 return None
+            # Move on.
             continue
+        # Is it a spatial (object-based) track?
         spatial = is_spatial_audio(track)
+        # Is it a lossless track?
         lossless = is_lossless_source(track)
+        # Lossless tracks are checked for Auro-3D.
         if lossless:
+            # Run the detection, which sets markers on the track.
             detect_auro(Path(source).name, source, movie, [track])
+        # Auro-3D cannot be carried by lossy AAC.
         if holds_auro(track):
+            # Report why the track is kept without an AAC copy.
             progress(f'Track {number} {auro_reason(track)}, and no lossy copy can hold Auro-3D. The original track '
                      f'is kept without an AAC copy.{auro_setting_way(track)}')
+            # Skip this track.
             continue
+        # First time through: find the AAC encoder layouts.
         if layouts is None:
+            # Ask which layouts the encoder supports.
             layouts = optional_encoder_layouts('aac', 'AAC')
+            # None means cancelled.
             if layouts is None:
+                # Propagate.
                 return None
+            # No layouts: nothing can be created for any track.
             if not layouts:
+                # Return the plan so far.
                 return actions
+        # Work out the AAC settings for this track.
         target, reason = companion_parameters(track, 'aac', layouts)
+        # A reason means no companion for it.
         if reason:
+            # Tell the owner and let them continue.
             if dialog('return button returned of (display dialog (item 1 of argv) '
                       'buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel")',
+                      # Cancel returns None.
                       f'Track {number} · AAC unavailable\n\n{reason}\n\nThe original track will be kept.') is None:
+                # Propagate.
                 return None
+            # Next track.
             continue
+        # Look for tracks that already look like an AAC version.
         matches = possible_audio_matches(track, streams, 'aac') or aac_companion_matches(track, streams, target)
+        # Evidence text for the dialog.
         evidence = ('Possible AAC equivalents: ' + ', '.join(matches) + '. Check that the mix is the same.'
                     if matches else 'No likely AAC equivalent was found.')
+        # Spatial track note.
         if spatial:
+            # Add the note.
             evidence += '\nThis spatial track will be kept alongside any AAC companion.'
+        # Lossless track note.
         elif lossless:
+            # Add the note.
             evidence += '\nThis lossless track will be kept alongside any AAC companion.'
+        # If the AAC settings change anything, list the changes.
         if target['changes']:
+            # Append the changes and say the original stays.
             evidence += '\n' + '\n'.join(target['changes']) + '\nThe original track will be kept.'
+        # Ask Cancel, Skip Track or Add AAC.
         result = dialog('return button returned of (display dialog (item 1 of argv) '
                         'buttons {"Cancel", "Skip Track", "Add AAC"} '
                         'default button (item 2 of argv) cancel button "Cancel")',
                         f'Track {number}: {tags.get("title") or track.get("codec_name")} · '
                         f'{track.get("channel_layout", "layout unknown")}\n{evidence}\n\n'
+                        # The question with the layout and rate.
                         f'Add lossy AAC ({target["layout"]}, {target["rate"]} Hz) to the new {output_format}?',
+                        # Default button is Add AAC only for MP4 with no similar track and no changes; otherwise Skip Track.
                         'Add AAC' if output_format == 'MP4' and not matches and not target['changes'] else 'Skip Track')
+        # Cancel.
         if result is None:
+            # Propagate.
             return None
+        # Skip.
         if result == 'Skip Track':
+            # Next track.
             continue
+        # Plan to add the AAC.
         actions[track['index']] = 'add'
+        # Remember approved changes.
         if target['changes'] and approved_audio_changes is not None:
+            # Store the settings.
             approved_audio_changes[(track['index'], 'aac')] = target
+        # Spatial, lossless or changed tracks are never replaced.
         if spatial or lossless or target['changes']:
+            # Next track.
             continue
+        # Tell the owner the app is inspecting the track.
         progress(f'Checking track {number} for playback metadata…')
+        # Check whether the AAC could replace the original safely.
         status = audio_preservation_status(source, track)
+        # 'plain' means a plain stereo track with no playback metadata.
         if status == 'plain':
+            # Ask whether to replace the track.
             confirm = dialog('return button returned of (display dialog (item 1 of argv) '
                              'buttons {"Cancel", "Keep Original", "Replace"} '
                              'default button "Keep Original" cancel button "Cancel")',
                              f'Track {number} declares plain stereo. The app found no playback metadata '
                              'that would block replacement. AAC conversion is lossy.\n\n'
+                             # Question text.
                              f'Replace this track only in the new {output_format}?')
+            # Cancel.
             if confirm is None:
+                # Propagate.
                 return None
+            # The owner chose Replace.
             if confirm == 'Replace':
+                # Change the plan to replace.
                 actions[track['index']] = 'replace'
+        # Not plain: the original must be kept.
         else:
+            # Explanations for each non-plain status.
             reasons = {'matrix': 'The track signals matrix encoding.',
                        'metadata': 'The track carries playback information that AAC may lose.',
                        'unknown': 'The app could not verify that the AAC can replace the original.'}
+            # Show the reason as a notice.
             dialog('display dialog (item 1 of argv) buttons {"OK"} default button "OK"',
                    f'Track {number} will be kept alongside AAC. {reasons[status]}')
+    # Return the plan.
     return actions
 
 
 
+# Finds hidden working folders ('.meedya-job-*') left by a crashed or killed job beside the destination and reports their paths.
+# Inputs: parent folder; report callable that shows a message; now (seconds, defaults to current time); age in seconds
+# (default 24 hours). Returns the list of paths found. Side effects: only reads the folder and calls report; nothing is deleted.
 # A job that was killed or crashed can leave its hidden working folder beside the destination, and that folder may hold
 # the only verified copy. It is only named, never deleted: the owner decides (R9).
 def report_old_job_folders(parent, report, now=None, age=24 * 3600):
+    # Use the current time unless the caller gave one (tests do).
     now = time.time() if now is None else now
+    # Listing may fail, for example if the folder vanished.
     try:
+        # Scan the folder entries sorted by name so the report order is stable.
         entries = sorted(os.scandir(parent), key=lambda entry: entry.name)
+    # Treat an unreadable folder as having none.
     except OSError:
+        # Return an empty list.
         return []
+    # Paths of old folders.
     found = []
+    # Check each entry.
     for entry in entries:
+        # Stat calls can fail for entries removed meanwhile.
         try:
             # One with the app's marker is dealt with by leftovers.tidy (D-147).
+            # A hidden job folder, a real directory (not a symlink), with no live marker, older than the age limit.
             if (entry.name.startswith('.meedya-job-') and entry.is_dir(follow_symlinks=False)
                     and job_control.read_marker(entry.path) is None
                     and now - entry.stat(follow_symlinks=False).st_mtime > age):
                 found.append(entry.path)
         except OSError:
+            # Skip entries that vanished.
             continue
+    # Report each folder.
     for path in found:
+        # Say where it is and that the owner decides.
         report(f'Found an old working folder from an interrupted job: {path}. It may hold a verified copy; '
                'delete it yourself when you are sure.')
+    # Return the list.
     return found
 
 
 # Pass dialog text as arguments so filenames and metadata are never interpolated into AppleScript.
+# Shows one macOS dialog by running AppleScript through /usr/bin/osascript and returns what the owner chose.
+# Inputs: script is AppleScript source that reads its text from argv (item 1 of argv ...); values are the texts passed as
+# arguments, so file names and metadata are never pasted into the script (a quoting and injection risk).
+# Returns the button text, or None when the owner pressed Cancel (osascript reports error -128). Raises RuntimeError with
+# osascript's message for any other failure. Side effect: a dialog appears on screen.
 def dialog(script, *values):
     # '--' ends osascript's own options: without it a first value that starts with -e (a file name can) is read as more
     # script and runs (R9). The values then arrive only as `item N of argv`.
+    # Build the argument list: 'on run argv' and 'end run' wrap the script, each -e adds one script line.
     command = ['/usr/bin/osascript', '-e', 'on run argv', '-e', script,
+               # '--' ends osascript's own options; the values follow and are converted to text with map(str, ...).
                '-e', 'end run', '--', *map(str, values)]
+    # Run it and capture output as text; capture_output=True collects stdout and stderr.
     result = subprocess.run(command, text=True, capture_output=True)
+    # A non-zero exit status means osascript reported an error.
     if result.returncode:
+        # Error -128 is 'User canceled', which is a normal answer, not a failure.
         if '(-128)' in result.stderr:
+            # Return None to mean cancelled.
             return None
+        # Any other failure is raised with the error text.
         raise RuntimeError(result.stderr.strip())
+    # Return the chosen button, with the trailing newline osascript adds removed.
     return result.stdout.rstrip('\n')
 
 
+# AppleScript run by close_launch_terminal. Given the tty (terminal device name) of this launch, it finds the Terminal
+# window that has one tab on that tty, waits up to 10 seconds (40 x 0.25 s) until its job is no longer busy, then closes
+# it. It never closes a window with several tabs or another tty, so the owner's other work is safe. This is a string
+# constant, so no comments can sit inside it.
 TERMINAL_CLOSE_SCRIPT = '''
 on run argv
     set launchTTY to item 1 of argv
@@ -7294,128 +7611,232 @@ end run
 
 
 # Close only the Terminal window associated with this launch session.
+# Closes the Terminal window this helper was launched from, once the job has finished, so the window does not linger.
+# Input: log_path, a Path of the log file, opened to collect any AppleScript errors. Returns None. Side effects: starts a
+# detached osascript process that outlives this one. Does nothing unless run from Apple's Terminal on a real terminal.
 def close_launch_terminal(log_path):
+    # Only act when launched from Apple Terminal and standard output is a terminal (not a pipe or the app's own window).
     if os.environ.get('TERM_PROGRAM') != 'Apple_Terminal' or not sys.stdout.isatty():
+        # Otherwise leave everything alone.
         return
+    # Any OS problem here is only logged; closing a window is a convenience.
     try:
+        # The device name of this terminal (for example /dev/ttys003), used to identify the window.
         tty = os.ttyname(sys.stdout.fileno())
         # A detached helper closes the matching window after this process finishes.
+        # Open the log in append mode; the with-statement closes it even on error (https://docs.python.org/3/reference/compound_stmts.html#with).
         with log_path.open('a', encoding='utf-8') as errors:
+            # Start osascript without waiting for it; the AppleScript above gets the tty as its argument.
             subprocess.Popen(('/usr/bin/osascript', '-e', TERMINAL_CLOSE_SCRIPT, tty),
+                             # start_new_session=True detaches it so closing the window cannot kill it; no stdin is given.
                              start_new_session=True, stdin=subprocess.DEVNULL,
+                             # Its output is discarded and its errors go to the log file.
                              stdout=subprocess.DEVNULL, stderr=errors)
+    # Popen can raise OSError; ttyname can raise OSError and fileno ValueError.
     except (OSError, ValueError):
+        # Log the full traceback but carry on.
         LOG.exception('Unable to schedule Terminal window closure')
 
 
 # Offer to reveal the verified output or continue into the library workflow.
+# Tells the owner a job finished, offers to open the output folder or go on to Tag and Package, then closes the Terminal window.
+# Inputs: dialog title; message text; folder (a Path); log path; package_source, a file to hand to the library step or None.
+# Returns None. Side effects: a dialog, Finder opened through /usr/bin/open, possibly the library workflow, window close.
 def confirm_completion(title, message, folder, log_path, package_source=None):
+    # Show the message in the run log as well.
     progress(message)
+    # Choose the button list: the Tag and Package button appears only when there is something to package.
     buttons = '{"Done", "Open Output Folder", "Tag and Package"}' if package_source else '{"Done", "Open Output Folder"}'
+    # Show the dialog with the message as item 1 and the title as item 2 of argv.
     choice = dialog('return button returned of (display dialog (item 1 of argv) '
                     f'with title (item 2 of argv) buttons {buttons} '
                     'default button "Open Output Folder" cancel button "Done")', message, title)
+    # The owner chose to continue into the library workflow.
     if choice == 'Tag and Package' and package_source:
+        # Start the library tagging and packaging screen for that file.
         library_ui(package_source, log_path)
+    # The owner chose to open the output folder.
     if choice == 'Open Output Folder':
+        # Opening may fail.
         try:
+            # Use macOS 'open' on the folder's absolute path so Finder shows it.
             run('/usr/bin/open', str(folder.resolve()))
+        # Catch OS and run() failures.
         except (OSError, RuntimeError) as error:
+            # Write the traceback to the log.
             LOG.exception('Unable to open the output folder')
+            # Tell the owner the export is safe but Finder could not open it.
             dialog('display dialog (item 1 of argv) buttons {"OK"}',
                    f'The export was saved. Finder could not open its folder.\n\n{folder}\n\n{error}')
+    # Whatever was chosen, close the launch window last.
     close_launch_terminal(log_path)
 
 
 # Treat unavailable optional encoders as missing capabilities rather than fatal errors.
+# Looks up which channel layouts an encoder accepts, turning problems into 'not available' answers instead of crashes.
+# Inputs: encoder name ('aac', 'flac', 'alac'); label for the dialog text. Returns a set of layouts, an empty set when the
+# owner chooses to continue without the companion, or None when the owner cancels. Side effect: may show a dialog.
 def optional_encoder_layouts(encoder, label):
+    # Any RuntimeError from the lookups is caught below.
     try:
+        # AAC uses the layouts of the selected AAC encoder; others are asked of ffmpeg.
         layouts = selected_aac_encoder()[2] if encoder == 'aac' else encoder_layouts(encoder)
+        # FLAC's help text may list none, so use FLAC's known set.
         if encoder == 'flac' and not layouts:
+            # FLAC accepts these layouts (up to eight channels).
             layouts = {'mono', 'stereo', '3.0', 'quad', '4.0', '5.0', '5.0(side)',
                        '5.1', '5.1(side)', '6.1', '7.1'}
+        # A non-empty answer is good.
         if layouts:
+            # Return it.
             return layouts
+        # Empty answer: set a reason message.
         message = 'The installed encoder does not report which layouts it supports.'
     except RuntimeError as error:
+        # Missing encoder or ffmpeg trouble: use its message.
         message = str(error)
+    # Ask whether to continue without this companion.
     choice = dialog('return button returned of (display dialog (item 1 of argv) '
                     'buttons {"Cancel", "Continue"} default button "Continue" cancel button "Cancel")',
+                    # Message names the codec and the reason.
                     f'{label} conversion is unavailable. {message}\n\nContinue without this companion?')
+    # Cancel gives None; Continue gives an empty set (no companions).
     return None if choice is None else set()
 
 
+# Names of the GStreamer elements (plug-ins) needed for CEA closed captions: the QuickTime muxer, JPEG encoder, test source, subtitle parser, caption converter.
 GST_ELEMENTS = ('qtmux', 'jpegenc', 'videotestsrc', 'subparse', 'ccconverter')
+# Folders searched for GStreamer: Homebrew on Apple Silicon and Intel, then the official GStreamer.framework.
 GST_DIRECTORIES = ('/opt/homebrew/bin', '/usr/local/bin',
                    '/opt/homebrew/opt/gstreamer/bin', '/usr/local/opt/gstreamer/bin',
                    '/Library/Frameworks/GStreamer.framework/Versions/1.0/bin')
 
 
 # Find a GStreamer launcher with the plugins needed for the selected caption formats.
+# Searches the usual folders and PATH for a gst-launch-1.0 whose plug-ins can build CEA-608/708 captions.
+# Inputs: formats, the caption standards wanted (708, 608); additional, extra element names that must also load.
+# Returns the path of the launcher or None. Side effects: runs gst-launch-1.0 and gst-inspect-1.0 (15 second limit each) and logs.
 def find_cea_gstreamer(formats=(708, 608), additional=()):
+    # dict.fromkeys removes duplicates but keeps order, giving each folder once.
     directories = dict.fromkeys((*GST_DIRECTORIES, *os.get_exec_path()))
+    # Try each folder in turn.
     for directory in directories:
+        # Find the launcher in this folder only.
         launcher = find_tool('gst-launch-1.0', (directory,))
+        # Find the inspector tool in this folder only.
         inspector = find_tool('gst-inspect-1.0', (directory,))
+        # Both tools must be present.
         if launcher and inspector:
+            # Run failures are handled below.
             try:
+                # A launcher that cannot report its version is broken; skip this folder.
                 if subprocess.run((launcher, '--version'), capture_output=True, timeout=15).returncode:
+                    # Try the next folder.
                     continue
+                # Check every needed element: the fixed list, one 'tttocea<kind>' converter per caption format, and any extras.
                 for element in (*GST_ELEMENTS, *(f'tttocea{kind}' for kind in formats), *additional):
+                    # gst-inspect-1.0 <element> succeeds only when the plug-in loads.
                     result = subprocess.run((inspector, element), capture_output=True, text=True, timeout=15)
+                    # A failed element rejects this folder.
                     if result.returncode:
+                        # Log which element failed and why.
                         LOG.info('GStreamer at %s could not load %s: %s', directory, element, result.stderr.strip())
+                        # break leaves the for loop, which skips the else clause below.
                         break
+                # The for-else runs only when the loop was not broken, that is, every element loaded.
                 else:
+                    # This folder is good: return its launcher.
                     return launcher
+            # Catch a missing program or a timeout.
             except (OSError, subprocess.TimeoutExpired) as error:
+                # Log it and try the next folder.
                 LOG.info('GStreamer plugin check failed at %s: %s', directory, error)
+    # No folder worked.
     return None
 
 
+# Folders searched for the Dolby Vision and HDR10+ metadata tools.
 HDR_TOOL_DIRECTORIES = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
+# Environment variables that can name the tool explicitly (override for testing or custom installs).
 HDR_TOOL_ENVIRONMENT = {'dovi_tool': 'MEEDYA_DOVI_TOOL', 'hdr10plus_tool': 'MEEDYA_HDR10PLUS_TOOL'}
 
 
+# Finds working dovi_tool (Dolby Vision metadata) and hdr10plus_tool (HDR10+ metadata) programs.
+# Input: tool names to look for. Returns {name: path} for each that runs; missing ones are absent. Side effect: runs each
+# candidate with --version (15 second limit). Search order: the environment override, the copy bundled in the app's MacOS
+# folder, then the standard folders and PATH.
 def find_hdr_tools(names=('dovi_tool', 'hdr10plus_tool')):
     """Return {name: path} for working Dolby Vision / HDR10+ metadata tools."""
+    # Result dictionary.
     found = {}
+    # Look for each tool.
     for name in names:
+        # Candidate paths in priority order.
         candidates = []
+        # Read the override from the environment; None when unset.
         override = os.environ.get(HDR_TOOL_ENVIRONMENT[name])
+        # Use the override first.
         if override:
+            # Add it.
             candidates.append(override)
+        # Then the copy shipped inside the app bundle (two folders above this file, in MacOS).
         candidates.append(Path(__file__).resolve().parent.parent / 'MacOS' / name)
+        # Then each standard folder and each PATH folder, without duplicates.
         for directory in dict.fromkeys((*HDR_TOOL_DIRECTORIES, *os.get_exec_path())):
+            # Look for the tool in that folder.
             path = find_tool(name, (directory,))
+            # Found.
             if path:
+                # Add it.
                 candidates.append(path)
+        # Test each candidate in order.
         for path in candidates:
+            # Skip anything that is not an executable file.
             if not (Path(path).is_file() and os.access(path, os.X_OK)):
+                # Next candidate.
                 continue
+            # Running it may fail.
             try:
+                # Ask the tool for its version as a working test.
                 result = subprocess.run((path, '--version'), capture_output=True, text=True, timeout=15)
+            # Not runnable or hung.
             except (OSError, subprocess.TimeoutExpired):
+                # Next candidate.
                 continue
+            # Exit status 0 means it works.
             if result.returncode == 0:
+                # Record the path as text.
                 found[name] = str(path)
+                # Stop at the first working candidate (the highest priority).
                 break
+    # Return the working ones.
     return found
 
 
 # Run an approved Homebrew installation in Terminal and wait for its result.
 def install_homebrew_in_terminal():
     # Homebrew's installer needs an interactive terminal for administrator authentication.
+    # A temporary folder that is removed when the with-block ends holds the helper script and the status file.
     with tempfile.TemporaryDirectory(prefix='meedya-homebrew-') as folder:
+        # Path of the small shell script that downloads and runs the official installer.
         script = Path(folder, 'install.sh')
+        # File the script writes its exit status into.
         status = Path(folder, 'status')
+        # Write the script: argument 1 is the installer download path, argument 2 is the status file.
         script.write_text(
+            # Save the first argument as the installer path.
             'installer="$1"\n'
+            # Download the official installer with curl (fail on HTTP errors, silent, follow redirects).
             '/usr/bin/curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh '
+            # Only when the download worked, run it with bash.
             '-o "$installer" && /bin/bash "$installer"\n'
+            # Keep the installer's exit status, write it to the status file, and exit with it. The doubled backslash is a literal backslash-n in the shell.
             'result=$?\nprintf "%s\\n" "$result" > "$2"\nexit "$result"\n',
+            # Text encoding of the script.
             encoding='utf-8')
+        # Build a safely quoted command line for Terminal (shlex.join quotes each part, see https://docs.python.org/3/library/shlex.html).
         command = shlex.join(('/bin/bash', str(script), str(Path(folder, 'homebrew.sh')), str(status)))
+        # Ask Terminal (through AppleScript) to run it and wait until the tab is no longer busy, up to two hours.
         dialog(
             'tell application "Terminal"\n'
             'activate\n'
@@ -7427,299 +7848,530 @@ def install_homebrew_in_terminal():
             'end repeat\n'
             'end timeout\n'
             'end tell', command)
+        # A missing status file or a status other than 0 means the install failed.
         if not status.is_file() or status.read_text().strip() != '0':
+            # Raise so the caller can tell the owner.
             raise RuntimeError('Homebrew installation did not complete. Check the installer Terminal window.')
 
 
 # Verify the selected caption toolchain and offer setup when appropriate.
+# Makes sure a GStreamer able to build CEA captions is available, offering to install it with Homebrew.
+# Input: formats (caption standards). Returns True when it is ready and False when the owner declines or Homebrew is not
+# available. Raises RuntimeError if the install ran but the plug-ins still do not load. Side effects: dialogs, brew install.
 def ensure_cea_gstreamer(formats=(708, 608)):
+    # Already usable: done.
     if find_cea_gstreamer(formats):
+        # Return True.
         return True
+    # Otherwise we need Homebrew.
     brew = offer_homebrew('Installing the GStreamer CEA caption encoder requires Homebrew.')
+    # No Homebrew (owner said no).
     if not brew:
+        # Cannot continue.
         return False
+    # Ask Homebrew whether GStreamer is already installed.
     installed = subprocess.run((brew, 'list', '--versions', 'gstreamer'),
                                capture_output=True, text=True)
+    # If it is installed but unusable, reinstall; otherwise install.
     action = 'reinstall' if installed.returncode == 0 and installed.stdout.strip() else 'install'
+    # Button text such as 'Install GStreamer'.
     button = f'{action.capitalize()} GStreamer'
+    # Ask for permission.
     choice = dialog('return button returned of (display dialog (item 1 of argv) '
                     'buttons {"Cancel", (item 2 of argv)} cancel button "Cancel")',
                     f'GStreamer or its CEA plugins are unavailable. {button} with Homebrew?', button)
+    # The owner did not press the install button.
     if choice != button:
+        # Return False.
         return False
+    # Run the install.
     install_brew_formula(brew, 'gstreamer', action)
+    # Check again after installing.
     if not find_cea_gstreamer(formats):
+        # Report that the plug-ins are still missing.
         raise RuntimeError('GStreamer is installed, but its required CEA encoding elements could not be loaded.')
+    # Ready.
     return True
 
 
 # Ask before installing Homebrew and return its executable only when available.
+# Returns the path of the brew program, offering to install Homebrew first if it is missing.
+# Input: reason, the sentence explaining why Homebrew is needed. Returns the path or None when the owner cancels.
+# Raises RuntimeError when the installer finished but brew still cannot be found. Side effects: dialog, download and run of
+# the official installer (in the background or in Terminal).
 def offer_homebrew(reason):
+    # Folders to search, in order, without duplicates.
     directories = tuple(dict.fromkeys(('/opt/homebrew/bin', '/usr/local/bin', *os.get_exec_path())))
+    # Walrus operator (:=) assigns and tests in one step; return the path if brew is found.
     if brew := find_tool('brew', directories):
+        # Already installed.
         return brew
+    # Ask how to install it.
     choice = dialog('return button returned of (display dialog (item 1 of argv) '
                     'buttons {"Cancel", "Open Terminal", "Install in Background"} '
                     'default button "Open Terminal" cancel button "Cancel")',
                     f'{reason} Homebrew is missing. Install it using the official installer? '
                     'Background installation works only when macOS does not need interaction. '
                     'Terminal can handle administrator or developer tools prompts.')
+    # Background install chosen.
     if choice == 'Install in Background':
+        # Tell the owner.
         progress('Running the official Homebrew installer in the background…')
+        # Temporary folder for the downloaded installer, removed afterwards.
         with tempfile.TemporaryDirectory(prefix='meedya-homebrew-') as folder:
+            # Installer path.
             installer = Path(folder, 'install.sh')
+            # Download the official installer.
             run('/usr/bin/curl', '-fsSL',
                 'https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh', '-o', str(installer))
+            # Run it with no keyboard input.
             result = subprocess.run(('/bin/bash', str(installer)), stdin=subprocess.DEVNULL,
+                                    # NONINTERACTIVE=1 tells the installer not to ask questions.
                                     env=dict(os.environ, NONINTERACTIVE='1'))
+        # The background run failed.
         if result.returncode:
+            # Offer the Terminal route instead.
             choice = dialog('return button returned of (display dialog (item 1 of argv) '
                             'buttons {"Cancel", "Open Terminal"} cancel button "Cancel")',
                             f'Background Homebrew installation exited with status {result.returncode}. '
                             'Try the official installer in Terminal?')
+    # Terminal route chosen (or offered after a failure).
     if choice == 'Open Terminal':
+        # Run it and wait.
         install_homebrew_in_terminal()
+    # Anything other than a successful background install means the owner cancelled.
     elif choice != 'Install in Background':
+        # Give up.
         return None
+    # Look for brew again.
     brew = find_tool('brew', directories)
+    # Still missing.
     if not brew:
+        # Raise an error.
         raise RuntimeError('Homebrew was not found after its installer ran.')
+    # Return the path.
     return brew
 
 
 # Run the requested Homebrew formula setup after user approval.
+# Runs 'brew install' or 'brew reinstall' for one formula. Inputs: brew path, formula name, action. Returns None;
+# raises RuntimeError with the exit status if Homebrew fails. Side effects: installs software, shows brew's output on the terminal.
 def install_brew_formula(brew, formula, action='install'):
+    # Tell the owner what is happening.
     progress(f'Homebrew: {action} {formula}…')
+    # Run brew with no keyboard input.
     result = subprocess.run((brew, action, formula), stdin=subprocess.DEVNULL,
+                            # HOMEBREW_NO_INSTALL_CLEANUP=1 stops brew deleting old versions, which could remove files in use.
                             env=dict(os.environ, HOMEBREW_NO_INSTALL_CLEANUP='1'))
+    # Failure.
     if result.returncode:
+        # Raise an error naming the formula and status.
         raise RuntimeError(f'Homebrew could not {action} {formula} (exit {result.returncode}). '
                            'Check the preceding output.')
 
 
 # Say which FFmpeg is in use, and when it is newer than the newest tested version say that too (D-200). A notice only:
 # nothing is refused, and every job is checked as always. Once for each job, and in Set Up Tools.
+# Writes the active FFmpeg's description to the progress output. Takes no inputs, returns None; any failure is swallowed.
 def report_ffmpeg_choice():
+    # Never let a naming problem stop a job.
     try:
+        # Ask the ffmpeg_choice module for the text lines.
         lines = ffmpeg_choice.describe(tool('ffmpeg'))
+    # A broad except is deliberate here, as the comment says.
     except Exception:  # naming the FFmpeg version is only a note; it must never stop a job
+        # Return quietly.
         return
+    # Show each line.
     for line in lines:
+        # Send the line to the progress output.
         progress(line)
 
 
 # Say which MKVToolNix is in use and where it comes from, for the Run Log and Set Up Tools.
+# Reports which MKVToolNix copy is used and why. Returns None. Side effects: progress lines only.
 def report_mkv_tool_choice():
+    # Ask which mkvmerge is chosen: a tuple (path, source, version) or nothing.
     chosen = choose_mkv_tool('mkvmerge')
+    # No MKVToolNix at all.
     if not chosen:
+        # Nothing to say.
         return
+    # Unpack the tuple.
     path, source, version = chosen
+    # Version as dotted text, for example 87.0; or a fallback phrase.
     text = '.'.join(map(str, version)) if version else 'an unknown version'
+    # The copy shipped inside the app is in use.
     if source == 'bundled':
+        # Look for an installed copy as well.
         installed = find_tool('mkvmerge', MKV_INSTALLED_DIRECTORIES)
+        # Extra sentence is empty by default.
         extra = ''
+        # If an installed copy exists and is a different file from the bundled one.
         if installed and Path(installed).resolve() != Path(path).resolve():
+            # Read its version.
             other = mkv_tool_version(installed)
+            # Say the installed copy is not newer.
             extra = (f' A copy you installed ({".".join(map(str, other)) if other else "unknown version"}) '
                      'is not newer, so it is not used.')
+        # Report the bundled copy.
         progress(f'MKVToolNix {text} comes with this app and is in use.{extra}')
+    # Otherwise the installed copy won.
     else:
+        # Report that it is newer than the bundled one.
         progress(f'MKVToolNix {text} from {Path(path).parent} is in use, because it is newer than the copy '
                  'that comes with this app.')
 
 
 # Check the native Matroska tools and offer installation if missing.
+# Checks that the three MKVToolNix programs exist and offers to install them with Homebrew. Returns None; side effects: dialogs, brew.
 def setup_mkvtoolnix():
+    # Looking up a missing tool raises RuntimeError.
     try:
+        # Find mkvmerge, mkvpropedit and mkvextract.
         paths = [tool(name) for name in ('mkvmerge', 'mkvpropedit', 'mkvextract')]
+    # One or more are missing.
     except RuntimeError:
+        # Ask whether to install.
         choice = dialog('return button returned of (display dialog (item 1 of argv) '
                         'buttons {"Skip", "Install MKVToolNix"} cancel button "Skip")',
                         'Install MKVToolNix with Homebrew? It provides native MKV tagging and an optional Joining engine.')
+        # Owner said no.
         if choice != 'Install MKVToolNix':
+            # Stop quietly.
             return
+        # Need Homebrew first.
         brew = offer_homebrew('Installing MKVToolNix requires Homebrew.')
+        # Owner declined Homebrew.
         if not brew:
+            # Stop.
             return
+        # Install the mkvtoolnix formula.
         install_brew_formula(brew, 'mkvtoolnix')
+        # Look the tools up again.
         paths = [tool(name) for name in ('mkvmerge', 'mkvpropedit', 'mkvextract')]
+    # Report the paths.
     progress(f'MKVToolNix: {", ".join(paths)}')
+    # Report which copy is in use.
     report_mkv_tool_choice()
 
 
 # Check MediaInfo’s local version and offer installation only if needed.
+# Checks for the optional MediaInfo tool and offers to install it. Returns None; raises RuntimeError if it reports no version.
 def setup_mediainfo():
+    # Missing tool raises RuntimeError.
     try:
+        # Locate mediainfo.
         path = tool('mediainfo')
+    # Not installed.
     except RuntimeError:
+        # Ask whether to install.
         choice = dialog('return button returned of (display dialog (item 1 of argv) '
                         'buttons {"Skip", "Install MediaInfo"} cancel button "Skip")',
                         'Install the optional MediaInfo command-line tool with Homebrew? '
                         'It provides an additional way to inspect media stream metadata.')
+        # Owner said no.
         if choice != 'Install MediaInfo':
+            # Stop.
             return
+        # Need Homebrew.
         brew = offer_homebrew('Installing MediaInfo requires Homebrew.')
+        # Declined.
         if not brew:
+            # Stop.
             return
+        # Install the formula named media-info.
         install_brew_formula(brew, 'media-info')
+        # Look up again.
         path = tool('mediainfo')
+    # Version text, trimmed.
     version = run(path, '--Version').strip()
+    # An empty answer means a broken install.
     if not version:
+        # Raise an error.
         raise RuntimeError('MediaInfo did not report a version.')
+    # Show the last line of its output, which holds the version.
     progress(f'MediaInfo: {path} ({version.splitlines()[-1]})')
 
 
 # Verify the required media tools and report optional tool availability.
+# Checks that ffmpeg and ffprobe work (with stream-group support) and offers to install ffmpeg-full if not.
+# Input: offer_install False stops the recursion after an install. Returns True when ready, False when the owner declines.
+# Raises RuntimeError when the tools remain unusable. Side effects: dialogs, brew, progress output.
 def check_dependencies(offer_install=True):
+    # Tools that were found.
     found = {}
+    # Look for both required tools.
     for name in ('ffmpeg', 'ffprobe'):
+        # Lookup may raise.
         try:
+            # Record the path.
             found[name] = tool(name)
+        # Missing tool.
         except RuntimeError:
+            # Try the next one.
             continue
+    # Test the tools really run.
     try:
+        # Both found, and 'ffmpeg -version' prints something.
         ready = (len(found) == 2 and bool(run(found['ffmpeg'], '-version'))
+                 # ffprobe must list the -show_stream_groups option (needed for IAMF and grouped audio).
                  and '-show_stream_groups' in run(found['ffprobe'], '-hide_banner', '-h'))
+    # Running failed.
     except RuntimeError:
+        # Not ready.
         ready = False
+    # Offer to install when not ready.
     if not ready and offer_install:
+        # Ask permission.
         choice = dialog('return button returned of (display dialog (item 1 of argv) '
                         'buttons {"Cancel", "Install FFmpeg Full"} default button "Install FFmpeg Full" '
                         'cancel button "Cancel")',
                         'The app needs working FFmpeg and FFprobe with stream-group support. '
                         'Set up the recommended ffmpeg-full formula with Homebrew?')
+        # Owner said no.
         if choice != 'Install FFmpeg Full':
+            # Return False.
             return False
+        # Need Homebrew.
         brew = offer_homebrew('Installing ffmpeg-full requires Homebrew.')
+        # Declined.
         if not brew:
+            # Return False.
             return False
+        # Check whether ffmpeg-full is already installed.
         installed = subprocess.run((brew, 'list', '--versions', 'ffmpeg-full'), capture_output=True, text=True)
+        # Reinstall in that case, otherwise install.
         action = 'reinstall' if installed.returncode == 0 and installed.stdout.strip() else 'install'
+        # Do it.
         install_brew_formula(brew, 'ffmpeg-full', action)
+        # Check again once, with offers turned off so it cannot loop.
         return check_dependencies(offer_install=False)
+    # Still not ready and no offer possible.
     if not ready:
+        # Raise an error that says what to do.
         raise RuntimeError('MacRemuxHelper needs working FFmpeg and FFprobe binaries with stream-group support. '
                            'Check the existing installation or install ffmpeg-full if neither package is installed.')
+    # AudioToolbox framework (Apple's audio codecs) present?
     audio = Path('/System/Library/Frameworks/AudioToolbox.framework').is_dir()
+    # VideoToolbox framework (hardware video) present?
     video = Path('/System/Library/Frameworks/VideoToolbox.framework').is_dir()
+    # Report the paths and the framework status.
     progress(f'FFmpeg: {found["ffmpeg"]}\nFFprobe: {found["ffprobe"]}\n'
           f'AudioToolbox: {"present" if audio else "missing"}\n'
           f'VideoToolbox: {"present" if video else "missing"} (not required for remuxing)')
+    # Ready.
     return True
 
 
 # Check whether native FLAC compaction can be built for the current Mac.
+# Checks whether the Apple developer tools (clang) exist, which the FLAC removal helper needs to compile. Returns 'Remove FLAC'
+# when they do, otherwise asks the owner and returns their choice.
 def flac_removal_tools():
     try:
+        # Ask xcrun to find the clang compiler.
         run('/usr/bin/xcrun', '--find', 'clang')
+        # Tools present.
         return 'Remove FLAC'
+    # xcrun failed: no Command Line Tools.
     except RuntimeError:
+        # Ask the owner.
         choice = dialog('return button returned of (display dialog (item 1 of argv) '
+                        # Offer Cancel, Keep Both or Install Tools.
                         'buttons {"Cancel", "Keep Both", "Install Tools"} '
                         'default button "Keep Both" cancel button "Cancel")',
                         'FLAC removal needs the Apple Command Line Tools. '
                         'Install them or continue with both audio tracks?')
+        # The owner chose to install the Command Line Tools.
         if choice == 'Install Tools':
+            # Start Apple's installer (xcode-select --install opens a macOS window).
             run('/usr/bin/xcode-select', '--install')
+            # Ask the owner to run the app again once the tools finish, because the app cannot wait for it.
             dialog('display dialog (item 1 of argv) buttons {"OK"}',
                    'Run MacRemuxHelper again after the Apple Command Line Tools finish installing.')
+            # Stop this job without choosing a button.
             return None
+        # Any other answer (Keep Both, or None for Cancel) goes back to the caller.
         return choice
 
 
 # Format a numbered track and chapter inventory for the app transcript.
+# Builds the text listing every track and the chapter count, for the app transcript. Input: the ffprobe result (movie).
+# Returns multi-line text such as '1. video · hevc · eng · title'. Pure apart from reading tags.
 def describe(movie):
+    # One text line per track.
     lines = []
+    # Go through each stream (track) in file order.
     for stream in movie['streams']:
+        # The user-visible tags such as language and title.
         tags = user_tags(stream)
+        # The pieces shown: kind, codec (or 'unknown'), language (or 'und', undetermined), title and channel layout.
         parts = [stream['codec_type'], stream.get('codec_name', 'unknown'),
                  tags.get('language', 'und'), tags.get('title', ''), stream.get('channel_layout', '')]
+        # Add the name of each disposition flag that is switched on (default, forced and so on).
         parts.extend(k for k, value in stream.get('disposition', {}).items() if value)
+        # Number tracks from 1 for people; join the non-empty pieces with a middle dot; filter(None, ...) drops empty strings.
         lines.append(f'{stream["index"] + 1}. ' + ' · '.join(filter(None, parts)))
+    # Finish with the chapter count (a missing chapter list counts as zero).
     lines.append(f'\n{len(movie.get("chapters", []))} chapters')
+    # Join the lines.
     return '\n'.join(lines)
 
 
 # Choose a compatible SDR or HDR source and generate accurate Jellyfin preview sheets.
+# Picks a video source for the Jellyfin trickplay preview (thumbnail sprite sheets used for scrubbing) and generates it,
+# taking care that HDR video is tone-handled correctly. Inputs: media path; output folder; ffprobe result for the file.
+# Returns whatever trickplay.generate returns. Raises ValueError when there is no video, or HDR cannot be handled safely.
+# Side effects: runs ffmpeg through the trickplay module. Rule: Dolby Vision needs a verified HDR10/HLG base layer or an
+# aligned SDR track.
 def generate_preview(media, folder, info):
+    # Real video streams only: cover art (attached_pic) is not playable video.
     videos = [s for s in info['streams'] if s['codec_type'] == 'video'
               and not s.get('disposition', {}).get('attached_pic')]
+    # No video means nothing to preview.
     if not videos:
+        # Say so.
         raise ValueError('No playable video for trickplay.')
+    # Use the first video track as the main one.
     primary = videos[0]
+    # Its duration in seconds, falling back to the container's duration.
     duration = float(primary.get('duration') or info['format']['duration'])
+    # For HEVC only, sample four frames (15 second limit) to read frame-level HDR data; other codecs use an empty list.
     frames = sample_video_frames(media, primary['index'], 4, timeout=15) if primary['codec_name'] == 'hevc' else []
+    # Analyse the stream and frames for HDR format details.
     analysis = hdr_metadata.analyze_stream(primary, frames, False)
+    # Dolby Vision details if present.
     dolby = analysis.get('dolby_vision')
+    # Its base-layer compatibility id: 1 is HDR10, 2 is SDR, 4 is HLG (6 is also treated as a PQ/HDR10 base, see the map below); None when there is no Dolby Vision.
     compatibility = dolby.get('compatibility') if dolby else None
+    # Find the HDR transfer function: PQ ('smpte2084') or HLG ('arib-std-b67'), first from the stream, then from any frame.
     transfer = next((value for value in (primary.get('color_transfer'), *(f.get('color_transfer') for f in frames))
                      if value in {'smpte2084', 'arib-std-b67'}), None)
+    # Dolby Vision overrides the transfer by its compatibility id.
     if dolby:
+        # Map ids 1, 4 and 6 to PQ, HLG and PQ; keep the previous value otherwise.
         transfer = {1: 'smpte2084', 4: 'arib-std-b67', 6: 'smpte2084'}.get(compatibility, transfer)
+    # SDR content (no HDR transfer, and no Dolby Vision or an SDR-compatible one) needs no tone handling.
     if not transfer and (not dolby or compatibility == 2):
+        # Generate the preview straight from the main video.
         return trickplay.generate(media, primary, folder, tool('ffmpeg'), probe, duration)
+    # Otherwise look for another video track that is plain SDR (bt709), has no Dolby Vision data and matches the main track's duration and start within 0.15 s.
     aligned = next((v for v in videos[1:] if v.get('color_transfer') == 'bt709' and not dovi_side_data(v)
                     and abs(float(v.get('duration') or 0) - duration) < 0.15
                     and abs(float(v.get('start_time') or 0) - float(primary.get('start_time') or 0)) < 0.15), None)
+    # An aligned SDR track gives a correct preview.
     if aligned:
+        # Use it.
         return trickplay.generate(media, aligned, folder, tool('ffmpeg'), probe, duration)
+    # Dolby Vision without a usable base layer cannot be previewed correctly.
     if dolby and compatibility not in {1, 4, 6}:
+        # Refuse with a clear message.
         raise ValueError('Dolby Vision trickplay needs a verified HDR10/HLG base layer or an aligned SDR track.')
+    # HDR needs known colour primaries and matrix, or the colours would be wrong.
     if any(primary.get(key) in {None, '', 'unknown', 'unspecified'} for key in ('color_primaries', 'color_space')):
+        # Refuse.
         raise ValueError('HDR trickplay requires identified color primaries and matrix coefficients.')
+    # Generate from the HDR video, telling trickplay which transfer function to convert from.
     return trickplay.generate(media, primary, folder, tool('ffmpeg'), probe, duration, hdr_transfer=transfer)
 
 
 # Remove an approved FLAC track and compare hashes for all retained streams.
+# Removes one FLAC audio track from an MP4 with a compiled helper and proves the other tracks' packets are unchanged.
+# Inputs: target Path of the MP4; track_id, the track's ID as text (base 0 so '0x..' also works). Returns None.
+# Raises ValueError if any remaining track differs. Side effects: writes '.compacted.mp4' beside the target and then
+# replaces the target with it; prints a progress line.
 def remove_verified_flac(target, track_id):
+    # Staging file in the same folder so the final replace is on one volume.
     staged = target.with_name('.compacted.mp4')
+    # Probe the file before the change.
     old = probe(target)
+    # Tell the owner (flush=True shows it at once).
     print('Removing FLAC and verifying remaining media packets…', flush=True)
+    # Run the compiled remover (needs clang), converting the ID text to an integer.
     flac_removal.remove(target, staged, int(track_id, 0), tool('clang'))
+    # Probe the new file.
     new = probe(staged)
+    # The tracks that should still be there.
     remaining = [s for s in old['streams'] if s.get('id') != track_id]
+    # Hash every packet of every track in both files for comparison.
     old_hashes, new_hashes = packet_hashes(target), packet_hashes(staged)
+    # Count must match and each remaining track must have the same ID and the same packet hash in the same order.
     if len(remaining) != len(new['streams']) or any(
             a.get('id') != b.get('id') or old_hashes.get(a['index']) != new_hashes.get(b['index'])
             for a, b in zip(remaining, new['streams'])):
+        # Refuse; the staged file is left and the original is untouched.
         raise ValueError('Packet verification after FLAC removal failed.')
+    # Atomically put the new file in place of the original.
     staged.replace(target)
 
 
 # Put a captioned copy in place of the file it was made from. The layout is set once, last, by optimise_layout (D-116),
 # which checks that every sample is unchanged.
+# Moves the captioned copy to its destination when they differ. Inputs: two paths. No return. Side effect: a rename.
 def finish_caption_faststart(captioned, destination):
+    # Only act when the paths differ.
     if Path(captioned) != Path(destination):
+        # Path.replace renames, overwriting the destination.
         Path(captioned).replace(destination)
 
 
 # Reattach preserved caption samples and map native references to the new track IDs.
+# Puts the preserved caption tracks (CEA-608/708 closed captions) back into a rewritten MP4 and checks nothing else changed.
+# Inputs: original source Path; partial, the rewritten file; planned, the (stream, codec, _) list; tracks, the written
+# tracks; captions, the caption streams to keep; source_hash, packet hashes of the source by stream index; title_languages,
+# optional language per stream for track names. Returns {new track id: original caption stream}. Raises RuntimeError when links,
+# packets, tags or timing differ after the copy. Side effects: edits the partial file.
 def restore_caption_tracks(source, partial, planned, tracks, captions, source_hash, title_languages=None):
+    # Packet hashes before the change, to prove nothing else moves.
     before = packet_hashes(partial)
+    # Open the source as bytes; the with-statement closes it.
     with source.open('rb') as media:
+        # Read the MP4 atom index; only the second value (the index) is used.
         _, index, _ = caption_tracks.movie_index(media)
+    # Which video tracks pointed at caption tracks in the source (the caption links in the movie atoms).
     original_refs = caption_tracks.linked_captions(index)
+    # Map of written video id to the caption ids it should reference.
     mapped = {}
+    # Walk each planned track together with what was written.
     for (original, _, _), written in zip(planned, tracks):
+        # Only motion video tracks that have a track id carry caption links.
         if is_motion_video(original) and original.get('id'):
+            # Store the original links under the new video id; ids are parsed with base 0 so hex text works.
             mapped[int(written['id'], 0)] = original_refs.get(int(original['id'], 0), [])
+    # Donors: (file, track id, language) for each caption to copy; language stays None.
     donors = [(source, int(stream['id'], 0), None) for stream in captions]
+    # IDs of the subtitle tracks that were written; passed to caption_tracks.attach (the reason it needs them is not recorded here).
     subtitle_ids = {int(track['id'], 0) for track in tracks if track['codec_type'] == 'subtitle'}
+    # Attach the captions; returns the new track ids, keeping the video links.
     new_ids = caption_tracks.attach(partial, donors, set(mapped), subtitle_ids, preserved_links=mapped)
+    # Re-read the index of the partial file.
     with partial.open('rb') as media:
+        # Take its index.
         _, index, _ = caption_tracks.movie_index(media)
+    # Map each donor track id to its new id.
     mapping = {donor[1]: new_id for donor, new_id in zip(donors, new_ids)}
+    # The links we expect: each video's old caption ids translated to the new ids.
     expected_refs = {video_id: [mapping[track_id] for track_id in links]
                      for video_id, links in mapped.items() if links}
+    # Compare with what is really in the file.
     if caption_tracks.linked_captions(index) != expected_refs:
+        # Fail if the links differ.
         raise RuntimeError('The original video caption links did not survive.')
+    # Hash again after the change.
     after = packet_hashes(partial)
+    # Every packet hash recorded before must be unchanged.
     if any(after.get(index) != value for index, value in before.items()):
+        # Fail if existing media moved.
         raise RuntimeError('Existing media packets changed during caption preservation.')
+    # Tracks now in the file by id.
     written = {int(stream['id'], 0): stream for stream in probe(partial)['streams']}
+    # Timing tolerance: one movie time unit (from the mvhd box timescale) plus one microsecond; Fraction keeps exact arithmetic (https://docs.python.org/3/library/fractions.html).
     tolerance = Fraction(1, caption_tracks.scale(dict(index)[b'mvhd'])) + Fraction(1, 1000000)
+    # Check each preserved caption against its new copy.
     for original, new_id in zip(captions, new_ids):
+        # The new track.
         track = written[new_id]
+        # Any difference in codec tag, tags, disposition, missing hash, hash mismatch or timing beyond the tolerance means the caption changed.
         if (original['codec_tag_string'] != track['codec_tag_string']
                 or user_tags(original) != user_tags(track)
                 or original.get('disposition') != track.get('disposition')
@@ -7727,114 +8379,211 @@ def restore_caption_tracks(source, partial, planned, tracks, captions, source_ha
                 or source_hash[original['index']] != after.get(track['index'])
                 or any(abs(Fraction(original.get(key, '0')) - Fraction(track.get(key, '0'))) > tolerance
                        for key in ('start_time', 'duration'))):
+            # Refuse.
             raise RuntimeError('An original caption changed during preservation.')
+    # If track names are wanted, write them.
     if title_languages is not None:
+        # Names generated for each caption from its stream and language.
         names = {new_id: auto_track_title(stream, stream, None, title_languages.get(stream['index']))
                  for stream, new_id in zip(captions, new_ids)}
+        # Write the names into the MP4's track name boxes.
         library.write_mp4_track_names(partial, names)
+        # Read the names back.
         renamed = {int(stream['id'], 0): user_tags(stream) for stream in probe(partial)['streams']}
+        # Both the handler name and the name tag must match.
         if any(renamed[track_id].get('handler_name') != title or renamed[track_id].get('name') != title
                for track_id, title in names.items()):
+            # Refuse.
             raise RuntimeError('Could not verify the renamed caption tracks.')
+    # Run the final placement step (a no-op rename when the paths are equal).
     finish_caption_faststart(partial, partial)
+    # Return the new-id to original-stream mapping.
     return dict(zip(new_ids, captions))
 
 
 # Keep generated captions inside the movie timeline, including encoder-generated clears.
+# Generates CEA captions from an SRT while making sure no caption ends after the movie does. Inputs: GStreamer launcher,
+# SRT path, workspace folder, frame rate, caption formats, movie_end seconds. Returns the list of generated files.
+# Raises RuntimeError when no cues remain or three tries still overrun. Side effects: writes files in the workspace.
+# Pop-on caption encoders can emit clearing packets after the last cue, so the cut-off is lowered and retried.
 def encode_bounded_cea(launcher, path, workspace, rate, formats, movie_end):
+    # Read the cues; utf-8-sig drops a byte-order mark if there is one.
     cues = path.read_text(encoding='utf-8-sig')
+    # Cut-off in milliseconds.
     limit = int(movie_end * 1000)
+    # At most three attempts.
     for attempt in range(3):
+        # Each attempt has its own folder.
         folder = workspace / str(attempt)
+        # Create it.
         folder.mkdir()
+        # Trim the cues to the cut-off.
         bounded = clip_generated_caption_cues(cues, limit)
+        # Nothing left to encode.
         if not bounded:
+            # Fail with the file name.
             raise RuntimeError(f'{path.name} has no cues within the movie for CEA generation.')
+        # Use the original file if nothing changed.
         generated_input = path
+        # If trimming changed anything, encode the trimmed copy.
         if bounded.strip() != cues.strip():
+            # Path of the trimmed file.
             generated_input = folder / 'bounded.srt'
+            # Write it.
             generated_input.write_text(bounded, encoding='utf-8')
+        # Encode to CEA tracks.
         paths = caption_tracks.encode_srt(launcher, generated_input, folder, rate, formats)
+        # End time of each generated caption track: start plus duration.
         ends = [Fraction(track['start_time']) + Fraction(track['duration'])
                 for donor in paths for track in probe(donor)['streams']
                 if track.get('codec_tag_string') in {'c608', 'c708'}]
+        # The overrun is the latest end minus the movie end.
         overrun = max(ends, default=movie_end) - movie_end
+        # No overrun: success.
         if overrun <= 0:
+            # Tell the owner when trimmed input was used.
             if generated_input != path:
                 progress(f'Bounded generated CEA to the movie end for {path.name}.')
+            # Return the files.
             return paths
         # Pop-on encoders can emit clearing packets after the last SRT cue.
+        # Lower the cut-off by the overrun plus two frames, at least one millisecond.
         limit -= max(1, round((overrun + 2 / rate) * 1000))
+    # Three tries were not enough.
     raise RuntimeError(f'Generated CEA for {path.name} still extends beyond the movie end.')
 
 
 # Validate, attach and verify authored or generated caption tracks in a staged copy.
+# Adds one or more caption tracks to an MP4/MOV copy and checks that nothing already in the file changed.
+# Inputs: source and destination paths; inputs, caption files (reviewed SRT, SCC, or MOV/MP4 with one caption track);
+# languages, a path-to-ISO 639-2 code map; caption_sources, original track information by path; cea_formats; subtitle_origins,
+# a dictionary filled with the origin of each new track. Returns a one-line summary. Raises RuntimeError or ValueError for
+# an existing destination, missing video, missing GStreamer or any failed verification. Side effects: stages a copy, runs
+# GStreamer and ffmpeg, publishes the verified file at the destination.
 def attach_caption_files(source, destination, inputs, languages=None, caption_sources=None,
                          cea_formats=(708, 608), subtitle_origins=None):
+    # Accept strings or paths.
     source, destination = Path(source), Path(destination)
+    # Lower-case extension of the destination.
     extension = destination.suffix.lower()
+    # Only MP4 and QuickTime files can carry these captions.
     if extension not in QUICKTIME_EXTENSIONS:
+        # Say so.
         raise RuntimeError('Choose a new .mp4 or .mov destination for the caption export.')
+    # lexists is true even for a broken link, so no existing path is overwritten.
     if os.path.lexists(destination):
+        # Refuse.
         raise RuntimeError('That caption output already exists. Choose a new name.')
+    # Default to no languages.
     languages = languages or {}
+    # Probe the source.
     before = probe(source)
+    # Check the container really matches the extension.
     verify_container(before, extension, 'Source')
+    # Video tracks of the source (not cover art).
     video_streams = [stream for stream in before['streams'] if is_motion_video(stream)]
+    # Their ids.
     videos = {int(stream['id'], 0) for stream in video_streams}
+    # Captions link to video tracks, so one is needed.
     if not videos:
+        # Refuse.
         raise RuntimeError('The MP4 has no video track to link to the captions.')
+    # Work in a staging folder beside the destination that is removed afterwards.
     with job_control.staging('.remux-captions-', destination.parent) as folder:
+        # Folder path.
         stage = Path(folder)
+        # Staged copy name.
         output = stage / f'captioned{extension}'
+        # Copy the source (cp -c clones on APFS, -p keeps attributes).
         run('/bin/cp', '-cp', str(source), str(output))
+        # Caption donors: (file, caption stream, language).
         donors = []
+        # Original caption roles by donor file.
         caption_roles = {}
+        # Go through each caption input.
         for index, path in enumerate(map(Path, inputs)):
+            # Language for this input, if any.
             language = languages.get(str(path))
+            # It must be a three-letter lower-case code.
             if language and not re.fullmatch(r'[a-z]{3}', language):
+                # Refuse.
                 raise ValueError('Use a three-letter ISO 639-2 language code for captions.')
+            # File type.
             suffix = path.suffix.lower()
+            # SRT text: build CEA tracks.
             if suffix == '.srt':
+                # Find a GStreamer able to do it.
                 launcher = find_cea_gstreamer(cea_formats)
+                # Not available.
                 if not launcher:
+                    # Say what is needed.
                     raise RuntimeError('SRT-to-CEA needs GStreamer with the closedcaption and rsclosedcaption plugins.')
+                # Frame rate of the first video as an exact fraction.
                 rate = Fraction(video_streams[0]['r_frame_rate'])
+                # Folder for the generated files.
                 encodes = stage / f'cea-{index}'
+                # Create it.
                 encodes.mkdir()
+                # If this SRT came from an existing caption track, keep it inside the movie length.
                 if str(path) in (caption_sources or {}):
+                    # Encode with the bounded method.
                     paths = encode_bounded_cea(launcher, path, encodes, rate, cea_formats,
                                                Fraction(before['format']['duration']))
+                # Otherwise encode straight.
                 else:
                     paths = caption_tracks.encode_srt(launcher, path, encodes, rate, cea_formats)
+            # SCC file: convert with ffmpeg.
             elif suffix == '.scc':
+                # Temporary MOV name.
                 converted = stage / f'caption-{index}.mov'
+                # Copy the first subtitle stream (-map 0:s:0 -c copy) into a MOV.
                 run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path),
                     '-map', '0:s:0', '-c', 'copy', str(converted))
+                # One converted file.
                 paths = [converted]
+            # Ready MOV/MP4: use as is.
             elif suffix in {'.mp4', '.mov'}:
+                # One file.
                 paths = [path]
+            # Anything else is refused.
             else:
+                # Say what is accepted.
                 raise RuntimeError('Choose a reviewed SRT, an SCC or a MOV/MP4 with one authored caption track.')
+            # Check each donor file.
             for donor in paths:
+                # Its CEA-608 ('c608') or CEA-708 ('c708') tracks.
                 captions = [stream for stream in probe(donor)['streams']
                             if stream.get('codec_tag_string') in {'c608', 'c708'}]
+                # Exactly one caption track per file.
                 if len(captions) != 1:
+                    # Refuse.
                     raise RuntimeError(f'{donor.name} must contain one CEA-608 or CEA-708 track.')
+                # The original role information, when known.
                 original = (caption_sources or {}).get(str(path))
+                # When present.
                 if original:
+                    # Remember it.
                     caption_roles[donor] = original
+                # Record the donor.
                 donors.append((donor, captions[0], language))
+        # No captions given.
         if not donors:
+            # Refuse.
             raise RuntimeError('Select at least one caption file.')
+        # Sort so CEA-708 tracks come first (False sorts before True).
         donors.sort(key=lambda entry: entry[1]['codec_tag_string'] != 'c708')
+        # Chapter text tracks, which must not count as subtitles.
         chapters = chapter_index_streams(source, before)
+        # IDs of existing real subtitle tracks.
         subtitle_ids = {int(stream['id'], 0) for stream in before['streams']
                         if stream['codec_type'] == 'subtitle' and stream['index'] not in chapters}
+        # Attach all donors to the staged copy; returns the new track ids.
         new_ids = caption_tracks.attach(output, [(path, int(stream['id'], 0), language)
                                                  for path, stream, language in donors], videos, subtitle_ids)
+        # Caption streams with the language tag added when one was given.
         captions = [dict(stream, tags={**stream.get('tags', {}), 'language': language}) if language else stream
                     for _, stream, language in donors]
+        # Write the track names (hand-built from role and language) into the MP4.
         library.write_mp4_track_names(output, {
             track_id: auto_track_title(
                 dict(stream, disposition=caption_roles[path]['disposition'],
@@ -7842,31 +8591,55 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
                 if path in caption_roles else stream, stream, None)
             for track_id, stream, (path, _, _) in zip(new_ids, captions, donors)
         })
+        # Probe the result.
         after = probe(output)
+        # Tracks written, by id.
         written = {int(stream['id'], 0): stream for stream in after['streams']}
+        # Tracks that existed before, by id.
         previous = {int(stream['id'], 0): stream for stream in before['streams']}
+        # Hash all packets before and after.
         old_hashes, new_hashes = packet_hashes(source), packet_hashes(output)
+        # The set of tracks must be the old ones plus the new ones, and chapters must be identical.
         if set(written) != previous.keys() | set(new_ids) or before.get('chapters') != after.get('chapters'):
+            # Refuse.
             raise RuntimeError('Caption attachment changed the existing track or chapter inventory.')
+        # Each pre-existing track.
         for track_id, stream in previous.items():
+            # Its counterpart in the output.
             actual = written[track_id]
+            # Everything except the index must be equal and packet hashes must match.
             if ({k: v for k, v in stream.items() if k != 'index'} !=
                     {k: v for k, v in actual.items() if k != 'index'} or
                     old_hashes.get(stream['index']) != new_hashes.get(actual['index'])):
+                # Refuse.
                 raise RuntimeError(f'Existing track {track_id} changed during caption attachment.')
+        # Read the atom index of the output.
         with output.open('rb') as media:
+            # Take its index.
             _, index, _ = caption_tracks.movie_index(media)
+        # Read the source's index.
         with source.open('rb') as media:
+            # Take its index.
             _, source_index, _ = caption_tracks.movie_index(media)
+        # Caption links already in the source.
         expected_refs = caption_tracks.linked_captions(source_index)
+        # Each video gets the new captions added.
         for video_id in videos:
+            # Append the new ids (setdefault creates the list).
             expected_refs.setdefault(video_id, []).extend(new_ids)
+        # Links must match exactly.
         if expected_refs != caption_tracks.linked_captions(index):
+            # Refuse.
             raise RuntimeError('The video caption references did not survive verification.')
+        # Timing tolerance as above.
         tolerance = Fraction(1, caption_tracks.scale(dict(index)[b'mvhd'])) + Fraction(1, 1000000)
+        # Check each new track.
         for track_id, (path, stream, language) in zip(new_ids, donors):
+            # Its written track.
             actual = written[track_id]
+            # Donor duration.
             duration = Fraction(stream.get('duration', '0'))
+            # Any mismatch in codec tag, language, start, duration, end beyond the movie, hash missing or hash differing from the donor fails.
             if (actual.get('codec_tag_string') != stream['codec_tag_string'] or
                     (language and actual.get('tags', {}).get('language') != language) or
                     abs(Fraction(actual['start_time']) - Fraction(stream['start_time'])) > tolerance or
@@ -7875,6 +8648,7 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
                     Fraction(before['format']['duration']) + tolerance or
                     not new_hashes.get(actual['index']) or
                     new_hashes[actual['index']] != packet_hashes(path).get(stream['index'])):
+                # Raise an error with all numbers, to make failures diagnosable.
                 raise RuntimeError(
                     f'{path.parent.name}/{path.name} failed caption verification. '
                     f'Donor {stream.get("codec_tag_string")} start {stream.get("start_time")} duration {duration}, '
@@ -7882,540 +8656,916 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
                     f'duration {actual.get("duration")} language {actual.get("tags", {}).get("language")}, '
                     f'expected language {language}, movie duration {before["format"]["duration"]}, '
                     f'packet hash matches {new_hashes.get(actual["index"]) == packet_hashes(path).get(stream["index"])}.')
+        # Fallback links and alternate groups of the source.
         original_links, original_groups = library.mp4_fallbacks(source)
+        # And of the output.
         links, groups = library.mp4_fallbacks(output)
+        # They must not change.
         if links != original_links or any(groups.get(key) != group for key, group in original_groups.items()):
+            # Refuse.
             raise RuntimeError('The existing fallback links or alternate groups changed.')
+        # The alternate-group ids of the new tracks.
         caption_groups = {groups[track_id] for track_id in new_ids}
+        # They must all share one non-zero group.
         if len(caption_groups) != 1 or 0 in caption_groups:
+            # Refuse.
             raise RuntimeError('The new caption tracks did not retain their alternate group.')
+        # Set the final layout (fast start) once, last (D-116).
         optimise_layout(output, progress)
+        # Publish the verified file at the destination.
         library.publish_file(output, destination)
+        # If the caller wants origins.
         if subtitle_origins is not None:
+            # Record the caption role for each new track.
             subtitle_origins.update({track_id: caption_roles[path]
                                      for track_id, (path, _, _) in zip(new_ids, donors)
                                      if path in caption_roles})
+    # Summary text.
     return f'Attached and verified {len(new_ids)} caption tracks.\n{destination}'
 
 
 # Collect caption sources and languages before creating a separate captioned export.
+# Asks the owner for caption files and languages, then makes the captioned export. Inputs: source Path; log path. Returns None.
+# Side effects: dialogs, runs attach_caption_files and shows the completion dialog.
 def caption_attachment_ui(source, log_path):
+    # Chosen files.
     inputs = []
+    # Languages by file.
     languages = {}
+    # Loop until the owner has chosen all files.
     while True:
+        # Ask for a file; returns a POSIX path.
         path = dialog('return POSIX path of (choose file with prompt '
                       '"Choose a reviewed SRT, an SCC, or a MOV/MP4 with one authored CEA caption track")')
+        # Cancelled.
         if path is None:
+            # Stop.
             return
+        # An SRT needs confirmation that it will be converted.
         if Path(path).suffix.lower() == '.srt' and dialog(
                 'return button returned of (display dialog (item 1 of argv) '
                 'buttons {"Cancel", "Encode Captions"} default button "Encode Captions" cancel button "Cancel")',
                 'Create CEA-708 and CEA-608 from this reviewed SRT? Text may wrap, and unsupported '
                 'characters, formatting and cue timing may change in the caption formats.') is None:
+            # Stop on cancel.
             return
+        # An SRT also needs GStreamer.
         if Path(path).suffix.lower() == '.srt' and not ensure_cea_gstreamer():
+            # Stop if it cannot be set up.
             return
+        # SRT and SCC files need a language.
         if Path(path).suffix.lower() in {'.srt', '.scc'}:
+            # Ask for it.
             language = dialog('return text returned of (display dialog (item 1 of argv) '
                               'default answer "" buttons {"Cancel", "Continue"} '
                               'default button "Continue" cancel button "Cancel")',
                               'Enter a three-letter caption language code such as eng or spa, or leave blank.')
+            # Cancelled.
             if language is None:
+                # Stop.
                 return
+            # Keep a non-blank answer.
             if language.strip():
+                # Store it lower-case.
                 languages[path] = language.strip().lower()
+        # Add the file.
         inputs.append(path)
+        # Ask whether to add another.
         choice = dialog('return button returned of (display dialog "Add another caption file?" '
                         'buttons {"Cancel", "Add Another", "Save Captions"} '
                         'default button "Save Captions" cancel button "Cancel")')
+        # Cancelled.
         if choice is None:
+            # Stop.
             return
+        # Done adding.
         if choice == 'Save Captions':
+            # Leave the loop.
             break
+    # Ask where to save.
     path = dialog('return POSIX path of (choose file name with prompt "Save video with captions" '
                   'default name (item 1 of argv))', f'{source.stem} - captions{source.suffix.lower()}')
+    # If a place was chosen.
     if path is not None:
+        # Create the export.
         message = attach_caption_files(source, path, inputs, languages)
+        # Show the completion dialog.
         confirm_completion('Verified captions', message, Path(path).parent, log_path)
 
 
 # Show numbered catalog candidates so duplicate names remain selectable.
+# Asks the owner to pick one catalog result from a numbered list. Inputs: prompt text; rows, display text per result; confirm, OK button text.
+# Returns the index of the chosen row or None (skipped or no rows). Side effect: a dialog.
 def choose_catalog_result(prompt, rows, confirm="Use Match"):
     # The first row is already selected, so one result is accepted with Return (D-212).
+    # Nothing to choose from.
     if not rows:
+        # Tell the owner.
         dialog('display dialog (item 1 of argv) buttons {"OK"}', 'No matching catalog entries were found.')
+        # No choice.
         return None
+    # Number the rows; label.split() with ' '.join squashes odd spacing and new lines.
     labels = [f'{index + 1}. {" ".join(label.split())}' for index, label in enumerate(rows)]
+    # Ask with a choose-from-list dialog; items 3 onward of argv are the labels.
     selected = dialog(
         'set picked to choose from list (items 3 thru -1 of argv) with prompt (item 1 of argv) '
         'default items {item 3 of argv} OK button name (item 2 of argv) cancel button name "Skip"\n'
         'if picked is false then return ""\nreturn item 1 of picked',
+        # Prompt, button text and labels become argv items 1, 2 and 3 onward.
         prompt, confirm, *labels)
+    # Convert the chosen label back to its index, or None.
     return labels.index(selected) if selected in labels else None
 
 
 # Keep the episode identity consistent with a confirmed filename match.
+# Makes a library record agree with an episode number taken from the file name once the owner has confirmed it.
+# Inputs: record, the metadata dictionary being built (changed in place); episode, a dictionary with season, episode, show
+# and title, or None. Returns None. Side effect: may print a progress line.
 def apply_filename_episode(record, episode):
+    # No filename episode, nothing to do.
     if not episode:
+        # Return early.
         return
+    # A non-episode record (for example a movie) simply takes the episode details.
     if record['type'] != 'episode':
+        # dict.update copies every key from episode into record.
         record.update(episode)
+    # Otherwise the record already is an episode.
     else:
+        # If its season or episode number differs from the file name, the file name wins.
         if (record.get('season'), record.get('episode')) != (episode['season'], episode['episode']):
+            # Tell the owner, with two-digit padding (S01E05).
             progress(f'Using the filename episode number S{episode["season"]:02}E{episode["episode"]:02}.')
+            # Take the filename details.
             record.update(episode)
+        # Numbers agree.
         else:
+            # Use the file name's show spelling.
             record['show'] = episode['show']
+            # Only fill the title when none exists.
             if not record.get('title'):
+                # Take the title from the file name.
                 record['title'] = episode['title']
 
 
 # Build a provider query from the confirmed title and episode identity.
+# Asks the owner for a search phrase for a catalog lookup. Inputs: prompt text; default phrase. Returns the trimmed answer,
+# an empty string when skipped. Side effect: a dialog.
 def catalog_search_phrase(prompt, default):
+    # Show a text-entry dialog; argv items are the prompt and the default answer.
     answer = dialog('return text returned of (display dialog (item 1 of argv) '
                     'default answer (item 2 of argv) buttons {"Skip", "Search"} '
                     'default button "Search" cancel button "Skip")', prompt, default)
+    # None (Skip) becomes '' and surrounding spaces are removed.
     return (answer or '').strip()
 
 
 # Search one catalog with the ': ' retry (D-213). `usable` says whether a result is a real candidate for the name.
+# Searches one catalog with name variants (for example retrying without the part after ': ', D-213).
+# Inputs: search, a function taking a name and returning results; name; same, optional test of whether a result is a real
+# candidate. Returns the list of results. Side effect: network calls inside search; notes are sent to catalog_note.
 def variant_search(search, name, same=None):
+    # Build the 'usable' test from same, or None when no test was given (a lambda is a small unnamed function).
     usable = (lambda found: any(same(entry) for entry in found)) if same else None
+    # Run the variant search; the function returns a pair and only the results (index 0) are kept.
     return catalog_lookup.search_with_variants(search, name, usable=usable, note=catalog_note)[0]
 
 
 # After the person has chosen catalogs in 'Ask which catalogs each time' mode, offer to make them the standing choice
 # (D-216). The app is told with a line carrying this run's token; the worker cannot write the app's settings itself.
+# Offers to make the owner's catalog choice permanent (D-216). Inputs: kind of lookup ('episode', ...) and the list of
+# catalog keys just chosen. Returns None. Side effect: a dialog and, on agreement, an app message that the app saves.
 def offer_always_use(kind, keys):
+    # Nothing chosen, or no run token (a standalone launch with no app to tell): do nothing.
     if not keys or not RUN_TOKEN:
+        # Return.
         return
+    # Readable catalog names joined with commas.
     names = ', '.join(catalog_lookup.PROVIDER_LABELS[key] for key in keys)
+    # Ask Just This Time or Always Use These.
     answer = dialog('return button returned of (display dialog (item 1 of argv) buttons {"Just This Time", "Always Use These"} '
                     'default button "Just This Time" cancel button "Just This Time")',
                     f'Use {names} automatically from now on? Lookups then run on their own and ask only when '
                     'they are not sure. You can change this in Settings under Catalogs.')
+    # The owner chose to remember.
     if answer == 'Always Use These':
+        # Send the app a MEEDYA_REMEMBER_CATALOGS line; the worker cannot write the app's settings itself.
         app_message('MEEDYA_REMEMBER_CATALOGS', {kind: keys})
 
 
 # Handle one provider failure without treating it as a verified catalog match.
+# Handles a failed catalog lookup: logs safe facts, tells the owner, and never counts it as a match.
+# Inputs: provider name; the exception; retry, whether the owner may retry; interactive, whether to show a dialog.
+# Returns None. Side effects: log entry, a line on standard error, possibly a dialog.
 def catalog_lookup_failed(provider, error, retry=False, interactive=True):
     # Catalog errors may include request or response data. Record the failure
     # class, safe status information and call sites without logging that data.
+    # The exception class name, for example HTTPError.
     reason = type(error).__name__
+    # HTTP error: add the status code.
     if isinstance(error, HTTPError):
+        # Add the number.
         reason += f' HTTP {error.code}'
+    # Network-level error: add the underlying cause's class.
     elif isinstance(error, URLError):
+        # Add it.
         reason += f' ({type(error.reason).__name__})'
+        # If the cause is an OS error with an error number, add it.
         if isinstance(error.reason, OSError) and error.reason.errno is not None:
+            # Add the errno.
             reason += f' errno {error.reason.errno}'
+    # A plain OS error with a number.
     elif isinstance(error, OSError) and error.errno is not None:
+        # Add the errno.
         reason += f' errno {error.errno}'
+    # Bad JSON in the answer.
     elif isinstance(error, json.JSONDecodeError):
+        # Add where it broke.
         reason += f' at line {error.lineno}, column {error.colno}'
+    # The call chain (file:line function) from the traceback, joined with arrows; no data values.
     locations = ' → '.join(f'{Path(frame.filename).name}:{frame.lineno} {frame.name}'
                            for frame in traceback.extract_tb(error.__traceback__))
+    # Write a warning to the run log.
     LOG.warning('%s catalog lookup failed: %s. %s', provider, reason, locations)
+    # Also print to standard error so the owner sees it in the app.
     print(f'{provider} catalog lookup failed: {reason}. See the saved run log.', file=sys.stderr, flush=True)
+    # Non-interactive runs show no dialog.
     if not interactive:
+        # Return.
         return
+    # Show the error text itself only for the known Apple-entry mismatch message; other errors may hold private data.
     detail = f'{error} ' if isinstance(error, ValueError) and str(error).startswith('The Apple entry ') else ''
+    # Tell the owner.
     dialog('display dialog (item 1 of argv) buttons {"OK"}',
+           # Message with the provider name.
            f'{detail}{provider} lookup could not be completed. Check the connection, dataset or credentials. '
+           # Add advice that depends on whether a retry is possible.
            + ('You can retry or continue using the existing metadata.' if retry else
               'The package will use the metadata available from other sources.'))
 
 
 # Merge a reviewed Apple catalog match into the library record.
 def apply_apple_match(record, entry):
+    # True when the record is for a TV episode.
     episode = record['type'] == 'episode'
+    # Fields to copy: title, show name (episodes only), date (first 10 characters, YYYY-MM-DD), plot, director (not for episodes).
     for key, value in (('title', entry.get('trackName')),
                        ('show', entry.get('showName') if episode else None),
                        ('date', (entry.get('releaseDate') or '')[:10]),
                        ('plot', entry.get('longDescription') or entry.get('shortDescription')),
                        ('director', None if episode else entry.get('artistName'))):
+        # Skip empty values.
         if value:
+            # Save the value.
             record[key] = value
+    # The Apple track id.
     if entry.get('trackId'):
+        # Save it under ids (setdefault creates the sub-dictionary).
         record.setdefault('ids', {})['apple'] = str(entry['trackId'])
+    # The Apple TV id.
     if entry.get('appleTVId'):
+        # Save it.
         record.setdefault('ids', {})['apple_tv'] = entry['appleTVId']
+    # The page address.
     if entry.get('trackViewUrl'):
+        # Save as a source.
         record.setdefault('sources', {})['apple'] = entry['trackViewUrl']
+    # Apple marks the title as clean.
     if entry.get('trackExplicitness') == 'notExplicit':
+        # Record an advisory of 0 (no advisory).
         record['apple_advisory'] = 0
+    # For a PG-13 movie with no existing classification, record the Apple classification string and certification.
     if not episode and entry.get('contentAdvisoryRating') == 'PG-13' and not record.get('apple_classification'):
+        # Update both keys at once.
         record.update(apple_classification='mpaa|PG-13|300|', certification='PG-13')
+    # Genre: for episodes always, for movies only if none exists.
     if entry.get('primaryGenreName') and (episode or not record.get('genres')):
+        # Store as a one-item list.
         record['genres'] = [entry['primaryGenreName']]
+    # Season artwork exists for episodes.
     if episode and entry.get('seasonArtwork'):
+        # Season number.
         season = record['season']
+        # Poster role name; season 0 means specials.
         role = f'season{season:02d}-poster' if season else 'season-specials-poster'
+        # Save the artwork address.
         record.setdefault('catalog_artwork', {})[role] = entry['seasonArtwork']
+    # Main artwork.
     if entry.get('artworkUrl100'):
+        # The artwork dictionary.
         artwork = record.setdefault('catalog_artwork', {})
+        # For episodes, always replace the poster.
         if episode:
+            # Use it.
             artwork['poster'] = entry['artworkUrl100']
+        # For movies keep an existing poster.
         else:
+            # Only set if missing.
             artwork.setdefault('poster', entry['artworkUrl100'])
 
 
 # Offer Apple episode matches only after checking season and episode identity.
+# Lets the owner choose an Apple episode result and checks that its season and episode match the file. Inputs: candidate
+# entries, show name, season, episode number. Returns the entry or None. Raises ValueError on a mismatch. Side effect: a dialog.
 def choose_apple_episode(entries, show, season, number):
+    # Show one numbered row per entry with title, show, SxxExx, date and id.
     selection = choose_catalog_result(f'Check the title and show against {show} S{season:02}E{number:02}.', [
         f'{entry["trackName"]} · {entry.get("showName") or entry.get("collectionName") or ""} '
         f'· S{entry["season"]:02}E{entry["episode"]:02} · {(entry.get("releaseDate") or "")[:10]} '
         f'· {entry.get("trackId") or entry["appleTVId"]}' for entry in entries])
+    # Skipped.
     if selection is None:
+        # No choice.
         return None
+    # The chosen entry.
     entry = entries[selection]
+    # The entry's real season and episode must equal the expected pair.
     if library.apple_episode_numbers(entry) != (season, number):
+        # Refuse if not.
         raise ValueError('The Apple entry episode number differs from the file.')
+    # Accept.
     return entry
 
 
 # The app sends the saved credentials on a private pipe at worker startup.
 # The standalone Terminal launcher has no app settings.
+# TheTVDB key and PIN, empty until the app supplies them.
 tvdb_credentials = ('', '')
+# TMDB (The Movie Database) read token, empty until supplied.
 tmdb_credential = ''
+# Folder holding the IMDb dataset files, empty for the default.
 imdb_directory = ''
 
 
 # Read the TMDB credential already supplied to the worker.
+# Returns the TMDB read token from the app, or the TMDB_READ_TOKEN environment variable. Never logs it.
 def tmdb_token():
+    # 'or' picks the first non-empty value; strip removes stray spaces.
     return tmdb_credential or os.getenv('TMDB_READ_TOKEN', '').strip()
 
 
 # Resolve the configured local IMDb datasets without contacting a remote API.
+# Finds a local IMDb dataset file (title.<name>.tsv.gz or .tsv). Input: name such as 'basics'. Returns a Path or None. Only reads the file system.
 def imdb_dataset(name):
+    # The configured folder (with ~ expanded) or the app's default support folder.
     directory = (Path(imdb_directory).expanduser() if imdb_directory else
                  Path.home() / 'Library/Application Support/MacRemuxHelper')
+    # The compressed and the plain name, in that order.
     candidates = (directory / f'title.{name}.tsv.gz', directory / f'title.{name}.tsv')
+    # The first that exists, else None (next with a default).
     return next((path for path in candidates if path.is_file()), None)
 
 
+# The attribution wording TheTVDB asks for.
 TVDB_CAPTION = 'Metadata provided by TheTVDB (https://thetvdb.com)'
 
 
 # Display TheTVDB matches and include the required attribution in the prompt.
+# Shows TheTVDB results with the credit line in the prompt. Inputs: prompt; rows. Returns the chosen index or None.
 def choose_tvdb_result(prompt, rows):
+    # No rows: show the empty message without a credit.
     if not rows:
+        # Same helper handles the empty list.
         return choose_catalog_result(prompt, rows)
     # Only real results are listed (D-212). The credit TheTVDB asks for is a caption, once; a list cannot hold a
     # clickable link, so the link is in Settings, Credits and the Metadata tab.
+    # Append the credit to the prompt.
     return choose_catalog_result(f'{prompt}\n\n{TVDB_CAPTION}', rows)
 
 
 # Record TheTVDB’s source attribution in the exported metadata.
+# Stores the TheTVDB credit in the record so it is written into the export. Input: record (changed in place). Returns None.
 def record_tvdb_credit(record):
+    # Save label and web address under 'attributions'.
     record.setdefault('attributions', {})['tvdb'] = {
         'label': 'Metadata provided by TheTVDB', 'url': 'https://thetvdb.com/',
     }
+    # Also show it in the run log.
     progress('Metadata provided by TheTVDB · https://thetvdb.com/')
 
 
 # Fill descriptive fields and IDs from the selected local IMDb record.
+# Applies a chosen local IMDb match to the record. Inputs: record; title; year text; IMDb id (tt...); optional series id.
+# Returns None; changes the record in place.
 def apply_imdb_match(record, title, year, identifier, series=None):
+    # Save the IMDb id.
     record.setdefault('ids', {})['imdb'] = identifier
+    # Save the IMDb web page as the source.
     record.setdefault('sources', {})['imdb'] = f'https://www.imdb.com/title/{identifier}/'
+    # If it is an episode of a series.
     if series:
+        # Save the series id.
         record['ids']['imdb_series'] = series
+    # Apple data wins: IMDb only fills the title and date when no Apple id exists.
     if not any(key in record['ids'] for key in ('apple', 'apple_tv')):
+        # Use the IMDb title.
         record['title'] = title
+        # Take the year only when no date exists and it is exactly four digits.
         if not record.get('date') and re.fullmatch(r'\d{4}', year):
+            # Save the year.
             record['date'] = year
 
 
 # Resolve an episode using the local series and episode datasets.
+# Looks up an episode in the local IMDb datasets and applies the owner's choice. Inputs: record, show name, season,
+# episode number. Returns None. Side effects: reads dataset files and shows a dialog. No network.
 def lookup_imdb_episode(record, show, season, number):
+    # Locate the two dataset files.
     basics, episodes = imdb_dataset('basics'), imdb_dataset('episode')
+    # Both are needed.
     if not basics or not episodes:
+        # Do nothing otherwise.
         return
+    # Search with name variants.
     entries = variant_search(lambda name: library.imdb_episodes(basics, episodes, name, season, number), show)
+    # Ask the owner to pick.
     selected = choose_catalog_result('Confirm the episode from the local IMDb datasets.', [
         f'{entry["show"]} ({entry["series_year"]}) · S{season:02}E{number:02} · {entry["name"]}'
         for entry in entries])
+    # If one was chosen.
     if selected is not None:
+        # The entry.
         entry = entries[selected]
+        # Apply it.
         apply_imdb_match(record, entry['name'], entry['year'], entry['id'], entry['series_id'])
 
 
 # Merge TMDB episode and series metadata without dropping the episode identity.
+# Merges a TMDB episode and its series into the record. Inputs: record; show, the TMDB series entry; entry, the episode
+# entry. Returns None; changes the record.
 def apply_tmdb_episode(record, show, entry):
+    # Save the episode and series ids as text.
     record.setdefault('ids', {}).update(tmdb=str(entry['id']), tmdb_series=str(show['id']))
+    # Save the web page of the episode.
     record.setdefault('sources', {})['tmdb'] = (
         f'https://www.themoviedb.org/tv/{show["id"]}/season/{entry["season_number"]}/episode/{entry["episode_number"]}')
+    # The IMDb id from the episode's external ids, or ''.
     imdb = entry.get('external_ids', {}).get('imdb_id') or ''
+    # IMDb ids look like tt1234567.
     if re.fullmatch(r'tt\d+', imdb):
+        # Save it only if none exists.
         record['ids'].setdefault('imdb', imdb)
+    # Set the show and episode title.
     record.update(show=show['name'], title=entry['name'])
+    # Date and plot, if present.
     for key, value in (('date', entry.get('air_date')), ('plot', entry.get('overview'))):
+        # Skip empties.
         if value:
+            # Save.
             record[key] = value
 
 
 # Match the show first, then fetch the requested season and episode.
+# Looks the show up on TMDB, asks the owner to choose it, then fetches and confirms the episode. Inputs: record, show,
+# season, number. Returns None. Side effects: network calls through library, dialogs.
 def lookup_tmdb_episode(record, show, season, number):
+    # The read token.
     token = tmdb_token()
+    # Search by name variants; a result must match the show name or the original name.
     entries = variant_search(lambda name: library.tmdb_series(token, name), show,
                              lambda row: catalog_lookup.name_matches(show, [row.get('name'), row.get('original_name')], True))
+    # Ask the owner to pick the show.
     selected = choose_catalog_result('Choose the show in TMDB.', [
         f'{entry["name"]} · {entry.get("first_air_date") or ""} · {entry["id"]}' for entry in entries])
+    # If chosen.
     if selected is not None:
+        # The series entry.
         series = entries[selected]
+        # Fetch the episode.
         episode = library.tmdb_episode(token, series['id'], season, number)
+        # Ask the owner to confirm.
         if choose_catalog_result('Confirm the episode in TMDB.', [
                 f'{series["name"]} S{season:02}E{number:02} · {episode["name"]}']) is not None:
+            # Apply it.
             apply_tmdb_episode(record, series, episode)
 
 
 # Merge a confirmed TheTVDB movie and record its attribution.
+# Merges a confirmed TheTVDB movie into the record and records the credit. Inputs: record, entry. Returns None.
 def apply_tvdb_movie(record, entry):
+    # Id as text.
     identifier = str(entry['tvdb_id'])
+    # Save the id.
     record.setdefault('ids', {})['tvdb'] = identifier
+    # Save the link.
     record.setdefault('sources', {})['tvdb'] = f'https://thetvdb.com/dereferrer/movie/{identifier}'
+    # Add the TheTVDB credit.
     record_tvdb_credit(record)
+    # Apple data wins.
     if not any(key in record['ids'] for key in ('apple', 'apple_tv')):
+        # Take the title.
         record['title'] = entry['name']
+        # Year only when no date exists and it is four digits.
         if not record.get('date') and re.fullmatch(r'\d{4}', str(entry.get('year', ''))):
+            # Save it.
             record['date'] = str(entry['year'])
+        # If there is an overview.
         if entry.get('overview'):
+            # Save it as the plot.
             record['plot'] = entry['overview']
 
 
 # Merge a confirmed TMDB movie, including available regional ratings.
+# Merges a confirmed TMDB movie (ids, texts, artwork) into the record. Inputs: record, entry. Returns None.
 def apply_tmdb_movie(record, entry):
+    # Save the TMDB id.
     record.setdefault('ids', {})['tmdb'] = str(entry['id'])
+    # IMDb id, if given.
     imdb = entry.get('external_ids', {}).get('imdb_id') or ''
+    # Valid ids look like tt1234567.
     if re.fullmatch(r'tt\d+', imdb):
+        # Save only if none exists.
         record['ids'].setdefault('imdb', imdb)
+    # Save the page address.
     record.setdefault('sources', {})['tmdb'] = f'https://www.themoviedb.org/movie/{entry["id"]}'
+    # Copy title, release date, overview and genre names.
     for key, value in (('title', entry.get('title')), ('date', entry.get('release_date')),
                        ('plot', entry.get('overview')), ('genres', [genre['name']
                         for genre in entry.get('genres', []) if genre.get('name')])):
         if value:
             record[key] = value
+    # Poster and backdrop paths become the 'poster' and 'fanart' roles.
     for key, role in (('poster_path', 'poster'), ('backdrop_path', 'fanart')):
+        # The image path or ''.
         image = entry.get(key) or ''
+        # Accept only a plain /name.jpg or /name.png path, so nothing odd is built into the address.
         if re.fullmatch(r'/[A-Za-z0-9_-]+\.(?:jpg|png)', image):
+            # Build the full image address at width 1280.
             record.setdefault('catalog_artwork', {})[role] = 'https://image.tmdb.org/t/p/w1280' + image
 
 
 # Match a TV series before applying a confirmed episode record.
+# Searches TheTVDB for a show, asks the owner to choose, then confirms the episode and applies it. Inputs: record, phrase,
+# season, number. Returns None. Side effects: network calls, dialogs. Does nothing when no key was supplied.
 def lookup_tvdb_episode(record, phrase, season, number):
+    # The key and PIN from the app.
     key, pin = tvdb_credentials
+    # No key.
     if not key:
+        # Return.
         return
+    # Log in to get a session token.
     token = library.tvdb_login(key, pin)
+    # Search by name variants; accept names or aliases that match.
     series = variant_search(lambda name: library.tvdb_series(token, name), phrase,
                             lambda row: catalog_lookup.name_matches(phrase, [row['name'], *(row.get('aliases') or [])], True))
+    # Ask the owner to choose the show.
     selection = choose_tvdb_result('Choose the show in TheTVDB.', [
         f'{row["name"]} · {row.get("year", "")} · {row["tvdb_id"]}' for row in series])
+    # Skipped.
     if selection is None:
+        # Stop.
         return
+    # The chosen show.
     show = series[selection]
+    # Episodes in aired order.
     entries = library.tvdb_episodes(token, show['tvdb_id'], season, number)
+    # Ask the owner to confirm.
     selection = choose_tvdb_result('Confirm the episode in TheTVDB aired order.', [
         f'{show["name"]} S{season:02}E{number:02} · {row["name"]} · {row.get("aired", "")}'
         for row in entries])
+    # Skipped.
     if selection is None:
+        # Stop.
         return
+    # Apply the confirmed episode.
     apply_tvdb_match(record, show, entries[selection])
 
 
 # Apply the selected TheTVDB episode and retain series and episode IDs separately.
+# Applies a TheTVDB episode, keeping the series and episode ids apart. Inputs: record, show, entry. Returns None.
 def apply_tvdb_match(record, show, entry):
+    # Save both ids as text.
     record.setdefault('ids', {}).update(tvdb=str(entry['id']), tvdb_series=str(show['tvdb_id']))
+    # Save the link.
     record.setdefault('sources', {})['tvdb'] = f'https://thetvdb.com/dereferrer/episode/{entry["id"]}'
+    # Add the credit.
     record_tvdb_credit(record)
+    # Set the show and episode title.
     record.update(show=show['name'], title=entry['name'])
+    # Date and plot.
     for key, value in (('date', entry.get('aired')), ('plot', entry.get('overview'))):
+        # Skip empties.
         if value:
+            # Save.
             record[key] = value
 
 
 # Run the interactive episode-provider workflow and merge confirmed results.
+# Walks the owner through choosing a catalog and matching an episode, then merges the confirmed results into the record.
+# Inputs: record; allow_manual_id, whether a typed TheTVDB id is offered; remember, whether to offer to keep the choice.
+# Returns None (or the result of enter_catalog_id for a typed id). Side effects: dialogs, network calls.
 def lookup_episode_metadata(record, allow_manual_id, remember=False):
+    # Apple TV is always offered.
     choices = ['Apple TV']
+    # Default prompt.
     prompt = 'Choose which catalog to search. Add an API key in the app’s Catalogs settings to enable TheTVDB.'
+    # TheTVDB needs a key.
     if tvdb_credentials[0]:
+        # Add the TheTVDB choices.
         choices.extend(['TheTVDB', 'Apple TV and TheTVDB'])
+        # Prompt for two catalogs.
         prompt = ('Choose which catalogs to search. When both are selected, Apple TV values take precedence '
                   'and TheTVDB fills gaps.')
+    # TMDB needs a token.
     if tmdb_token():
+        # Add it.
         choices.append('TMDB')
+    # IMDb needs both local datasets.
     if imdb_dataset('basics') and imdb_dataset('episode'):
+        # Add it.
         choices.append('IMDb (local datasets)')
+    # The text of the manual option.
     manual = 'Enter a TheTVDB ID Manually'
+    # Only when allowed.
     if allow_manual_id:
+        # Add it.
         choices.append(manual)
+    # Show the choices; Skip keeps the current metadata.
     selection = choose_catalog_result(f'{prompt} Skip keeps the current metadata.', choices, confirm='Continue')
+    # Skipped.
     if selection is None:
+        # Return.
         return
+    # The chosen provider name.
     selected = choices[selection]
+    # Manual id chosen.
     if selected == manual:
+        # Ask for the numeric id (the regular expression allows digits only).
         return enter_catalog_id(record, 'tvdb', r'[0-9]+')
+    # If asked to offer a standing choice.
     if remember:
+        # Map the choice to catalog keys and offer to remember it.
         offer_always_use('episode', {'Apple TV': ['apple'], 'TheTVDB': ['tvdb'], 'Apple TV and TheTVDB': ['apple', 'tvdb'],
                                      'TMDB': ['tmdb'], 'IMDb (local datasets)': ['imdb']}.get(selected, []))
 
+    # The show name, or ''.
     show = record.get('show') or ''
+    # Season and episode numbers.
     season, number = record['season'], record['episode']
+    # A show name and whole-number season and episode are needed; type() is not int rejects booleans and floats.
     if not show or type(season) is not int or type(number) is not int:
+        # Tell the owner.
         dialog('display dialog (item 1 of argv) buttons {"OK"}',
                'Episode lookup needs a show name, season and episode number.')
+        # Stop.
         return
+    # TMDB and IMDb share one path.
     if selected in ('TMDB', 'IMDb (local datasets)'):
+        # Pick the lookup function.
         lookup = lookup_tmdb_episode if selected == 'TMDB' else lookup_imdb_episode
+        # Failures are handled below.
         try:
+            # Run the lookup.
             lookup(record, show, season, number)
+        # Catch file, value, type and key problems from the providers.
         except (OSError, ValueError, TypeError, KeyError) as error:
+            # Report the failure without treating it as a match.
             catalog_lookup_failed(selected, error)
+        # Done.
         return
+    # The Apple result, if any.
     apple = None
+    # Apple TV was chosen.
     if selected in ('Apple TV', 'Apple TV and TheTVDB'):
+        # Failures are handled below.
         try:
+            # Tell the owner.
             progress(f'Checking Apple TV for {show} S{season:02}E{number:02}…')
+            # Search Apple by episode, only if the show name is not blank.
             entries = (variant_search(lambda name: library.search_apple_episode(name, season, number), show,
                                       lambda entry: catalog_lookup.name_matches(show, [entry.get('showName')], True))
                        if show.strip() else [])
+            # No match.
             if not entries:
+                # Show the names that were tried.
                 tried = ' then '.join(repr(name) for name in catalog_lookup.search_name_variants(show))
+                # Ask for another phrase.
                 phrase = catalog_search_phrase(
                     f'No verified Apple match for S{season:02}E{number:02} (searched {tried}). '
                     'Try another show name, an Apple TV episode link, or a catalog ID.', show)
+                # Search again with the new phrase.
                 entries = (variant_search(lambda name: library.search_apple_episode(name, season, number), phrase)
                            if phrase else [])
+                # A phrase was given but nothing found.
                 if phrase and not entries:
+                    # Tell the owner.
                     dialog('display dialog (item 1 of argv) buttons {"OK"}',
                            'Apple returned no matching episodes for this search.')
+            # If there are results.
             if entries:
+                # Ask the owner to choose one.
                 apple = choose_apple_episode(entries, show, season, number)
+        # Provider problems.
         except (OSError, ValueError, TypeError, KeyError) as error:
+            # Report them.
             catalog_lookup_failed('Apple TV', error)
+    # TheTVDB was chosen.
     if selected in ('TheTVDB', 'Apple TV and TheTVDB'):
+        # Ask for the search phrase, starting from the Apple show name if there is one.
         phrase = catalog_search_phrase(f'Search TheTVDB for the show in S{season:02}E{number:02}.',
                                        (apple or {}).get('showName') or show)
+        # If given.
         if phrase:
+            # Failures are handled below.
             try:
+                # Run the lookup.
                 lookup_tvdb_episode(record, phrase, season, number)
+            # Provider problems.
             except (OSError, ValueError, TypeError, KeyError) as error:
+                # Report them.
                 catalog_lookup_failed('TheTVDB', error)
+    # Apple data is applied last, so it takes precedence over TheTVDB.
     if apple:
+        # Apply it.
         apply_apple_match(record, apple)
 
 
 # Normalize title comparisons without exposing fuzzy results as exact matches.
+# Reduces a title to lower-case letters and digits for comparison. Input: any value. Returns text, or '' for a non-string.
+# Pure. Fuzzy matches are never presented as exact ones.
 def catalog_identity(value):
+    # Only strings can be compared.
     if not isinstance(value, str):
+        # Return empty.
         return ''
+    # casefold lower-cases aggressively for Unicode, '&' becomes 'and', and the regular expression removes every non-letter, non-digit character.
     return re.sub(r'[\W_]+', '', value.casefold().replace('&', 'and'))
 
 
 # Emit a per-file metadata warning while allowing the remux to continue.
+# Prints a per-file metadata warning so a batch continues. Inputs: source Path; reason text. Returns None.
 def batch_metadata_warning(source, reason):
+    # Show the file name (repr adds quotes) and the reason.
     progress(f'Metadata warning: {source.name!r}: {reason} '
+             # Say that the job continues.
              'Continuing with existing and filename metadata.')
 
 
 # Emit one line the app reads (a message from the worker to the app). Each carries this run's token, so text inside
 # a file can never forge one (the rule used for MEEDYA_UNAGREED_LOSSES; D-215).
+# Prints one machine-readable line for the app: NAME=token:json. Inputs: name; payload (anything JSON can hold).
+# Returns None. Side effect: output on standard output, flushed at once.
 def app_message(name, payload):
+    # The token is included only when set; json.dumps writes the payload as text.
     print(f'{name}=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(payload), flush=True)
 
 
 # The Settings → Catalogs choices (sent by the app) and whether the
 # person chose to skip every uncertain file in this run.
+# Parsed catalog settings; the default values come from parse_settings(None).
 catalog_settings = catalog_lookup.parse_settings(None)
+# Set when the owner chose to skip every uncertain file in this run.
 catalog_skip_all = False
 
 
 # The app tells later workers in the same run that the person chose to skip every uncertain file.
+# Records that the owner chose to skip every uncertain file in this run. Input: raw, the value the app sent (a dictionary
+# with 'skipAll': true when set). Returns None. Side effect: sets the module-level flag catalog_skip_all.
 def catalog_skip_all_set(raw):
+    # global lets this function assign to the module-level variable instead of making a local one.
     global catalog_skip_all
+    # Accept only a dictionary whose skipAll value is exactly True, so stray data cannot switch it on.
     if isinstance(raw, dict) and raw.get('skipAll') is True:
+        # Set the flag for later lookups in this process.
         catalog_skip_all = True
 
 
 # Pause and ask which entry a file is, naming the file and showing the close matches (D-215). Cancel skips this file.
+# The three extra choices shown under the match list: search another name, enter an id or link, skip all uncertain files.
 NAME_ROW, ID_ROW, ALL_ROW = 'Search another name…', 'Enter a catalog ID or link…', 'Skip all uncertain files in this run'
 
 
+# Asks the owner which catalog entry a file is when the lookup is not sure (D-215). Inputs: file name; kind ('episode' or
+# 'movie'); options, candidate dictionaries; why, the reason the lookup is unsure; tried, the names searched.
+# Returns a dictionary with 'action' set to pick (and the candidate), skip_all, name or id (and the typed text), or skip.
+# Side effect: a dialog.
 def ask_uncertain(file_name, kind, options, why, tried):
+    # Number each of the first 15 options, using the catalog label with spaces squashed to single spaces.
     rows = [f'{index + 1}. {" ".join(catalog_lookup.label(kind, option).split())}'
             for index, option in enumerate(options[:15])]
+    # Build the prompt text: file name, reason and the names tried.
     prompt = (f'Which catalog entry is this file?\n\n{file_name}\n\nNot sure: {why}. '
+              # List the searched names, ignoring empty ones.
               f'Searched for: {", ".join(repr(name) for name in tried if name)}.\n'
               'Choose an entry, search another name, enter a catalog ID or link, or skip.')
+    # If a TheTVDB result is among the options, the credit line must be shown (their rule).
     if any(option['provider'] == 'tvdb' for option in options):
+        # Add the credit.
         prompt += f'\n\n{TVDB_CAPTION}'
+    # Show a choose-from-list dialog; items 3 onward of argv are the rows; Cancel is labelled 'Skip this file'.
     selected = dialog(
         'set picked to choose from list (items 3 thru -1 of argv) with prompt (item 1 of argv) '
         'default items {item 3 of argv} OK button name (item 2 of argv) cancel button name "Skip this file"\n'
         'if picked is false then return ""\nreturn item 1 of picked',
+        # Pass the prompt, button text, the rows and the three extra rows.
         prompt, 'Use Selection', *rows, NAME_ROW, ID_ROW, ALL_ROW)
+    # A real entry was chosen.
     if selected in rows:
+        # Return it, found by the row's position.
         return {'action': 'pick', 'candidate': options[rows.index(selected)]}
+    # Skip all chosen.
     if selected == ALL_ROW:
+        # Tell the caller.
         return {'action': 'skip_all'}
+    # Search or id chosen.
     if selected in (NAME_ROW, ID_ROW):
+        # Ask for the text, with a prompt that fits the choice.
         text = catalog_search_phrase('Search for which name?' if selected == NAME_ROW
                                      else 'Enter a catalog ID or a link to the entry.',
+                                     # Offer the first searched name as the default for a name search.
                                      tried[0] if selected == NAME_ROW and tried else '')
+        # Return the text under 'name' or 'id'; an empty answer means skip (conditional expression).
         return {'action': 'name' if selected == NAME_ROW else 'id', 'text': text} if text else {'action': 'skip'}
+    # Anything else (cancel) means skip this file.
     return {'action': 'skip'}
 
 
 # Each catalog as the lookup rules see it (catalog_lookup.Provider). Every search goes through search_with_variants,
 # so the ': ' retry happens for all of them, and a catalog added later should do the same (D-213).
+# Passes a lookup note to the run log as a progress line. Input: text. Returns None.
+# NOTE: the comment above this function ('Each catalog as the lookup rules see it...') describes episode_providers and film_providers below, not this function; it looks misplaced.
 def catalog_note(text):
+    # Prefix it so the owner can tell it is about the catalog.
     progress(f'Catalog lookup: {text}')
 
 
+# Returns the four-digit year at the start of a value, or ''. Input: any value. Pure.
 def _year(value):
+    # re.match anchors at the start; str(value or '') turns None into ''.
     found = re.match(r'\d{4}', str(value or ''))
+    # found[0] is the matched text.
     return found[0] if found else ''
 
 
+# Builds a name-matching function for one wanted name. Input: wanted. Returns a function that takes names and says
+# whether any matches loosely (catalog_lookup.name_matches with loose=True).
 def _loose(wanted):
+    # The lambda is returned so it can be called later with a list of names.
     return lambda names: catalog_lookup.name_matches(wanted, names, loose=True)
 
 
 # The shows worth fetching an episode of: those whose name equals the wanted one first, then the rest, at most six.
+# Chooses at most six shows worth fetching an episode of: exact name matches first, then the others. Inputs: name wanted;
+# rows, search results; names, a function giving the names of a row. Returns a list of rows. Pure.
 def _nearest(name, rows, names):
+    # Rows whose names match exactly.
     exact = [r for r in rows if catalog_lookup.name_matches(name, names(r))]
+    # Exact rows first, then the remainder in order, cut to six with a slice.
     return (exact + [r for r in rows if r not in exact])[:6]
 
 
+# Builds the list of catalog providers for an episode lookup: Apple TV, TheTVDB, TMDB and IMDb. Each is a
+# catalog_lookup.Provider holding a search function, a function that applies a choice to a record, and optionally a
+# function that resolves a typed id or link. Inputs: show, season, number. Returns a list. Side effects: none until
+# the nested search functions run (they use the network or local files).
 def episode_providers(show, season, number):
+    # The result list.
     providers = []
 
+    # Nested function: finds Apple TV episode candidates for a show name. Returns a list of candidate dictionaries.
     def apple_find(name):
+        # Search with name variants; only the rows are kept.
         rows, _ = catalog_lookup.search_with_variants(
+            # The search runs the Apple episode search.
             lambda n: library.search_apple_episode(n, season, number), name,
+            # A result is usable only when its show name loosely matches.
             usable=lambda found: any(_loose(name)([e.get('showName')]) for e in found), note=catalog_note)
+        # Build candidate dictionaries (provider, id, names, year, season, episode, title, series, raw) from the rows that have an episode number (the filter on the last line).
         return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')), 'names': [e.get('showName') or ''],
                  'year': '', 'season': library.apple_episode_numbers(e)[0], 'episode': library.apple_episode_numbers(e)[1],
                  'title': e.get('trackName'), 'series': str(e.get('artistId') or e.get('collectionId') or '') or None,
                  'raw': e} for e in rows
                 if library.apple_episode_numbers(e) is not None]
 
+    # Nested function: resolves a typed Apple id or link into candidates.
     def apple_id(text):
+        # Search Apple for the typed text.
         rows = library.search_apple(text)
+        # Build candidates, using the season and episode that were asked for.
         return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')),
                  'names': [e.get('showName') or e.get('trackName') or ''], 'year': '', 'season': season,
                  'episode': number, 'title': e.get('trackName'), 'series': None, 'raw': e} for e in rows]
 
+    # Nested function: finds TheTVDB episode candidates. Needs the key and PIN.
     def tvdb_find(name):
+        # Log in; the star unpacks the key and PIN tuple.
         token = library.tvdb_login(*tvdb_credentials)
+        # Search series by name variants.
         rows, _ = catalog_lookup.search_with_variants(
+            # The series search.
             lambda n: library.tvdb_series(token, n), name,
+            # Usable when a name or alias matches loosely.
             usable=lambda found: any(_loose(name)([r['name'], *(r.get('aliases') or [])]) for r in found),
             note=catalog_note)
+        # Collected candidates.
         found = []
+        # For the nearest matching series (at most six)...
         for row in _nearest(name, [r for r in rows if _loose(name)([r['name'], *(r.get('aliases') or [])])],
                             lambda r: [r['name'], *(r.get('aliases') or [])]):
+            # ...fetch the requested episode(s) and build a candidate for each.
             for entry in library.tvdb_episodes(token, row['tvdb_id'], season, number):
+                # Candidate dictionary: provider, id, names (including aliases that are text), year, season, episode, title, series and the raw data kept for applying.
                 found.append({'provider': 'tvdb', 'id': str(entry['id']),
                               'names': [row['name'], *[a for a in (row.get('aliases') or []) if isinstance(a, str)]],
                               'year': _year(row.get('year')), 'season': entry.get('seasonNumber'),
@@ -8423,106 +9573,175 @@ def episode_providers(show, season, number):
                               'series': str(row['tvdb_id']), 'raw': (row, entry)})
         return found
 
+    # Nested function: finds TMDB episode candidates.
     def tmdb_find(name):
+        # Read the token.
         token = tmdb_token()
+        # Search series by name variants.
         rows, _ = catalog_lookup.search_with_variants(
+            # The series search.
             lambda n: library.tmdb_series(token, n), name,
+            # Usable when the name or original name matches loosely.
             usable=lambda found: any(_loose(name)([r.get('name'), r.get('original_name')]) for r in found),
             note=catalog_note)
+        # Collected candidates.
         found = []
+        # For the nearest matching series...
         for row in _nearest(name, [r for r in rows if _loose(name)([r.get('name'), r.get('original_name')])],
                             lambda r: [r.get('name'), r.get('original_name')]):
+            # The episode fetch may fail for one series.
             try:
+                # Fetch the episode.
                 entry = library.tmdb_episode(token, row['id'], season, number)
+            # Skip a series that fails or lacks the episode.
             except (OSError, ValueError, KeyError):
+                # Go to the next series.
                 continue
+            # Build the candidate dictionary.
             found.append({'provider': 'tmdb', 'id': str(entry['id']), 'names': [row.get('name'), row.get('original_name')],
                           'year': _year(row.get('first_air_date')), 'season': entry.get('season_number', season),
                           'episode': entry.get('episode_number', number), 'title': entry.get('name'),
                           'series': str(row['id']), 'raw': (row, entry)})
         return found
 
+    # Nested function: finds IMDb episode candidates from the local datasets.
     def imdb_find(name):
+        # Dataset files.
         basics, episodes = imdb_dataset('basics'), imdb_dataset('episode')
+        # Search by name variants in the datasets.
         rows, _ = catalog_lookup.search_with_variants(
+            # The dataset search.
             lambda n: library.imdb_episodes(basics, episodes, n, season, number), name, note=catalog_note)
+        # Convert rows into candidate dictionaries.
         return [{'provider': 'imdb', 'id': row['id'], 'names': [row['show']], 'year': _year(row.get('series_year')),
                  'season': season, 'episode': number, 'title': row['name'], 'series': row['series_id'], 'raw': row}
                 for row in rows]
 
+    # Short name for the Provider class.
     P = catalog_lookup.Provider
+    # Apple: find, apply the raw entry to the record, and resolve typed ids.
     providers.append(P('apple', apple_find, lambda record, c: apply_apple_match(record, c['raw']), apple_id))
+    # TheTVDB: apply (show, episode) pair; star unpacks the tuple.
     providers.append(P('tvdb', tvdb_find, lambda record, c: apply_tvdb_match(record, *c['raw'])))
+    # TMDB: apply the (series, episode) pair.
     providers.append(P('tmdb', tmdb_find, lambda record, c: apply_tmdb_episode(record, *c['raw'])))
+    # IMDb: apply name, year, id and series id.
     providers.append(P('imdb', imdb_find, lambda record, c: apply_imdb_match(
         record, c['raw']['name'], c['raw']['year'], c['raw']['id'], c['raw']['series_id'])))
+    # Return the four providers.
     return providers
 
 
+# Builds the catalog providers for a movie lookup of the given year (Apple TV, TheTVDB, TMDB, IMDb). Input: year text or ''.
+# Returns a list of catalog_lookup.Provider objects. No side effects until their search functions run.
 def film_providers(year):
+    # Nested function: adds the year to a name when known, as TMDB and IMDb searches expect 'Name (Year)'.
     def phrase(name):
+        # Return the phrase.
         return f'{name} ({year})' if year else name
 
+    # Nested function: Apple movie candidates.
     def apple_find(name):
+        # Search with name variants.
         rows, _ = catalog_lookup.search_with_variants(
+            # The Apple search by title.
             lambda n: library.search_apple(n, by_title=True), name,
+            # Usable when the title matches loosely.
             usable=lambda found: any(_loose(name)([e.get('trackName')]) for e in found), note=catalog_note)
+        # Candidate dictionaries.
         return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')), 'names': [e.get('trackName') or ''],
                  'year': _year(e.get('releaseDate')), 'raw': e} for e in rows]
 
+    # Nested function: Apple candidates from a typed id or link.
     def apple_id(text):
+        # Candidate dictionaries from the search.
         return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')), 'names': [e.get('trackName') or ''],
                  'year': _year(e.get('releaseDate')), 'raw': e} for e in library.search_apple(text)]
 
+    # Nested function: TheTVDB movie candidates.
     def tvdb_find(name):
+        # Log in with the key and PIN.
         token = library.tvdb_login(*tvdb_credentials)
+        # Search with name variants.
         rows, _ = catalog_lookup.search_with_variants(
+            # The movie search.
             lambda n: library.tvdb_movies(token, n), name,
+            # Usable when the name or an alias matches loosely.
             usable=lambda found: any(_loose(name)([r.get('name'), *(r.get('aliases') or [])]) for r in found),
             note=catalog_note)
+        # Candidate dictionaries (aliases that are text are included).
         return [{'provider': 'tvdb', 'id': str(r['tvdb_id']), 'names': [r.get('name'), *[
                  a for a in (r.get('aliases') or []) if isinstance(a, str)]], 'year': _year(r.get('year')), 'raw': r}
                 for r in rows if r.get('tvdb_id')]
 
+    # Nested function: TMDB movie candidates.
     def tmdb_find(name):
+        # Read the token.
         token = tmdb_token()
+        # Search with name variants.
         rows, _ = catalog_lookup.search_with_variants(
+            # The movie search, with the year added.
             lambda n: library.tmdb_movies(token, phrase(n)), name,
+            # Usable when the title or original title matches loosely.
             usable=lambda found: any(_loose(name)([r.get('title'), r.get('original_title')]) for r in found),
             note=catalog_note)
+        # Candidate dictionaries.
         return [{'provider': 'tmdb', 'id': str(r['id']), 'names': [r.get('title'), r.get('original_title')],
                  'year': _year(r.get('release_date')), 'raw': r} for r in rows if r.get('id')]
 
+    # Nested function: TMDB candidate from a typed id or link.
     def tmdb_id(text):
+        # Take the trailing number (optionally followed by a slug like -name).
         digits = re.search(r'(\d+)(?:-[^/]*)?/?$', text)
+        # No number found.
         if not digits:
+            # Nothing to offer.
             return None
+        # Fetch the details.
         details = library.tmdb_movie_details(tmdb_token(), int(digits[1]))
+        # One candidate.
         return [{'provider': 'tmdb', 'id': str(details['id']), 'names': [details.get('title')],
                  'year': _year(details.get('release_date')), 'raw': details}]
 
+    # Nested function: applies a chosen TMDB movie after fetching its full details.
     def tmdb_apply(record, candidate):
+        # Fetch details by id.
         details = library.tmdb_movie_details(tmdb_token(), candidate['raw']['id'])
+        # The id must match what was chosen.
         if details.get('id') != candidate['raw']['id']:
+            # Refuse a mismatch.
             raise ValueError('TMDB movie details did not match the selected entry.')
+        # Merge into the record.
         apply_tmdb_movie(record, details)
 
+    # Nested function: IMDb movie candidates from the local file.
     def imdb_find(name):
+        # Dataset file.
         dataset = imdb_dataset('basics')
+        # Search with name variants.
         rows, _ = catalog_lookup.search_with_variants(lambda n: library.imdb_movies(dataset, phrase(n)), name,
                                                       note=catalog_note)
+        # Candidate dictionaries (the first row value says the match was inexact and is unused).
         return [{'provider': 'imdb', 'id': identifier, 'names': [title], 'year': _year(date), 'raw': (title, date, identifier)}
                 for _inexact, title, date, identifier in rows]
 
+    # Nested function: IMDb candidate from a typed id or link.
     def imdb_id(text):
+        # Find a title id (tt followed by digits).
         found = re.search(r'tt\d+', text)
+        # Dataset file.
         dataset = imdb_dataset('basics')
+        # Needs an id and the dataset.
         if not found or not dataset:
+            # Nothing to offer.
             return None
+        # Candidate dictionaries.
         return [{'provider': 'imdb', 'id': identifier, 'names': [title], 'year': _year(date), 'raw': (title, date, identifier)}
                 for _inexact, title, date, identifier in library.imdb_movies(dataset, found[0])]
 
+    # Short name for the Provider class.
     P = catalog_lookup.Provider
+    # Apple, TheTVDB, TMDB and IMDb providers with their apply functions.
     return [P('apple', apple_find, lambda record, c: apply_apple_match(record, c['raw']), apple_id),
             P('tvdb', tvdb_find, lambda record, c: apply_tvdb_movie(record, c['raw'])),
             P('tmdb', tmdb_find, tmdb_apply, tmdb_id),
@@ -8530,380 +9749,672 @@ def film_providers(year):
 
 
 # The providers ticked in Settings (every configured one when the person has not chosen) that can be used right now.
+# Returns the providers that are both ticked in Settings and usable right now. Inputs: kind ('episode' or 'movie'); providers.
+# Returns a filtered list. Pure apart from reading credentials and dataset presence.
 def ticked_providers(kind, providers):
+    # Which providers can work now: Apple always; TheTVDB with a key; TMDB with a token; IMDb with its datasets.
     available = {'apple': True, 'tvdb': bool(tvdb_credentials[0]), 'tmdb': bool(tmdb_token()),
                  'imdb': bool(imdb_dataset('basics') and (kind == 'movie' or imdb_dataset('episode')))}
+    # The owner's choice for this kind; None means every available one.
     chosen = catalog_settings['episode' if kind == 'episode' else 'movie']
+    # Keep providers that are available and chosen.
     return [p for p in providers if available[p.key] and (chosen is None or p.key in chosen)]
 
 
 # Look one file up without the provider question (D-214 to D-216). Sure matches are applied with no question. When no
 # entry is sure, the 'When a lookup is not sure' setting decides: ask and wait (default), hold the file for review at the
 # end, or skip. Returns 'applied', 'held', 'skipped' or 'none'. Every decision goes in the Run Log.
+# Looks one file up in the catalogs without asking which provider (D-214 to D-216). Inputs: record, changed in place; source
+# Path; episode_hint, details from the file name; destination Path for review messages. Returns 'applied', 'held',
+# 'skipped' or 'none'. Side effects: network, dialogs, app messages, run log lines.
 def lookup_automatic(record, source, episode_hint=None, destination=None):
+    # Allows this function to set the module-level skip-all flag.
     global catalog_skip_all
+    # Episode or movie.
     kind = 'episode' if record['type'] == 'episode' else 'movie'
+    # Episode branch.
     if kind == 'episode':
+        # Read show, season and episode from the record.
         show, season, number = (record.get(key) for key in ('show', 'season', 'episode'))
+        # The show must have letters, and season and episode must be whole numbers.
         if not catalog_identity(show) or type(season) is not int or type(number) is not int:
+            # Warn and continue the batch.
             batch_metadata_warning(source, 'Lookup needs a verified show, season and episode.')
+            # Nothing applied.
             return 'none'
+        # A trailing '(2019)' year in the show name.
         year = re.search(r'\((\d{4})\)\s*$', show)
+        # Title from the file name, if any.
         title = (episode_hint or {}).get('title')
+        # What to search for: the show without the year, season, episode, the title (unless it is just the S01E02 placeholder) and the year.
         wanted = {'show': catalog_lookup.TRAILING.sub('', show).strip() if year else show, 'season': season,
                   'episode': number, 'title': None if title in (None, f'S{season:02}E{number:02}') else title,
                   'year': year[1] if year else ''}
+        # Providers that are ticked and usable.
         providers = ticked_providers(kind, episode_providers(wanted['show'], season, number))
+    # Movie branch.
     else:
+        # Title and year from the file name.
         title, year = library.movie_search_terms(source.stem)
+        # No year in the file name.
         if not year:
+            # Try the record's title.
             title = library.movie_search_terms(record.get('title') or title)[0]
+            # And the record's date's first four characters.
             year = str(record.get('date') or '')[:4]
+        # Keep the year only when it is exactly four digits.
         year = year if re.fullmatch(r'[0-9]{4}', year or '') else ''
+        # A title is required.
         if not catalog_identity(title):
+            # Warn.
             batch_metadata_warning(source, 'Movie lookup needs a title.')
+            # Nothing applied.
             return 'none'
+        # What to search for.
         wanted = {'title': title, 'year': year}
+        # Providers for movies.
         providers = ticked_providers(kind, film_providers(year))
+    # Tell the owner.
     progress(f'Automatic metadata: checking {source.name}.')
+    # Run the shared decision logic with the skip, ask or hold setting.
     outcome = catalog_lookup.resolve(
         kind, wanted, providers, 'skip' if catalog_skip_all else catalog_settings['uncertain'],
+        # Callback that asks the owner when unsure.
         lambda options, why, tried: ask_uncertain(source.name, kind, options, why, tried),
+        # Notes and the record to update.
         catalog_note, record)
+    # The owner chose skip all.
     if outcome.skip_all:
+        # Remember it.
         catalog_skip_all = True
+        # Tell the app so later workers know.
         app_message('MEEDYA_CATALOG_SKIP_ALL', True)
+    # Matches were applied.
     if outcome.applied:
+        # Names of the catalogs and ids used.
         names = ', '.join(f'{catalog_lookup.PROVIDER_LABELS[key]} {candidate["id"]}' for key, candidate in outcome.applied)
+        # Log it.
         catalog_note(f'{source.name}: applied {names}.')
+        # Report applied.
         return 'applied'
+    # Held for review at the end.
     if outcome.held:
+        # Log it.
         catalog_note(f'{source.name}: held for review at the end ({outcome.held}).')
+        # Tell the app so it can list the file for review.
         app_message('MEEDYA_CATALOG_REVIEW', {
             'file': source.name, 'path': str(destination or source), 'kind': kind, 'reason': outcome.held,
             'name': wanted.get('show') or wanted.get('title')})
+        # Report held.
         return 'held'
+    # Log that nothing was applied.
     catalog_note(f'{source.name}: no catalog data applied ({outcome.skipped or "nothing found"}).')
+    # 'skipped' if a reason exists, else 'none'.
     return 'skipped' if outcome.skipped else 'none'
 
 
 # The job's lookup: the provider question in 'Ask which catalogs each time' mode (a single job only), otherwise the
 # automatic lookup. A queue or batch never shows the provider question.
+# Does the catalog lookup for one job: either the asking workflow or the automatic one (see the comment above).
+# Inputs: record, source, episode_hint, destination, batch (True for a queue). Returns the lookup result.
 def lookup_for_job(record, source, episode_hint, destination, batch):
+    # In 'ask' mode and a single job, use the provider question.
     if catalog_settings['mode'] == 'ask' and not batch:
+        # Ask the owner.
         return lookup_library_metadata(record, source=source, remember=True)
+    # Otherwise automatic.
     return lookup_automatic(record, source, episode_hint, destination)
 
 
 # A catalog problem never fails a remux that has finished its work. A request to stop (job_control.Cancelled is not an
 # Exception) and a quit pass straight through.
+# Runs lookup_for_job but never lets a catalog problem fail a finished remux. Returns the lookup result or None on failure.
+# Side effect: log entry and a progress line on failure.
 def lookup_for_job_safely(record, source, episode_hint, destination, batch):
+    # Errors are handled below.
     try:
+        # Run the lookup.
         return lookup_for_job(record, source, episode_hint, destination, batch)
+    # Catch everything a catalog or dialog can raise (but not a cancel request, which is not an Exception).
     except Exception as error:      # noqa: BLE001 - anything a catalog or a dialog can raise
+        # Log the full traceback.
         LOG.warning('Catalog lookup failed', exc_info=True)
+        # Tell the owner and carry on.
         progress(f'Catalog lookup failed ({type(error).__name__}). Continuing with the metadata the file has.')
+        # No result.
         return None
 
 
 # Kept for callers that look up a queued file (the same automatic lookup).
+# Compatibility wrapper for callers that look up a queued file. Inputs as lookup_automatic. Returns its result.
 def lookup_batch_metadata(record, source, episode_hint, destination=None):
+    # Delegate to the automatic lookup.
     return lookup_automatic(record, source, episode_hint, destination)
 
 
 
 # Filter Apple results by the requested movie identity before offering candidates.
+# Searches Apple TV for a movie and keeps only results that fit the requested identity. Inputs: phrase typed or derived
+# (a title, an Apple link or a numeric catalog id); year text to match or ''; by_title, True to force a title search.
+# Returns a list of Apple entries, exact-title matches first; an empty list for an empty phrase. Side effect: network call.
 def apple_movie_results(phrase, year='', by_title=False):
+    # No phrase, no results.
     if not phrase:
+        # Return an empty list.
         return []
+    # A link or an all-digits id (and not forced to title search) is looked up directly.
     if not by_title and (phrase.startswith('https://') or (phrase.isascii() and phrase.isdecimal())):
+        # Direct lookup of that link or id.
         return library.search_apple(phrase)
+    # Split the phrase into a title and an optional '(year)'.
     title, supplied_year = library.movie_search_terms(phrase)
+    # A year typed in the phrase wins over the caller's year.
     year = supplied_year or year
+    # Search with name variants; a result counts only if its track name matches loosely.
     entries = variant_search(lambda name: library.search_apple(name, by_title=True), title,
                              lambda entry: catalog_lookup.name_matches(title, [entry.get('trackName')], True))
+    # Keep results whose release year equals the wanted year (or all when no year is wanted).
     dated = [entry for entry in entries if not year or (entry.get('releaseDate') or '')[:4] == year]
+    # Sort so entries whose name equals the title exactly come first (False sorts before True).
     return sorted(dated, key=lambda entry: catalog_identity(entry.get('trackName')) != catalog_identity(title))
 
 
 # Run interactive catalog lookup and apply only user-reviewed matches.
+# Runs the interactive catalog lookup for one record and applies only matches the owner confirmed. Inputs: record, changed
+# in place; allow_manual_id, whether a typed id is offered (episodes); source Path, used to guess the title; remember,
+# whether to offer to keep the catalog choice. Returns None, or False when the owner cancels (callers test for False).
+# Side effects: dialogs, network calls through library. Episodes go to lookup_episode_metadata.
 def lookup_library_metadata(record, allow_manual_id=False, source=None, remember=False):
+    # Episodes use their own workflow.
     if record['type'] == 'episode':
+        # Run it.
         return lookup_episode_metadata(record, allow_manual_id, remember)
+    # Providers the owner has already dealt with.
     used = set()
+    # The record's current title.
     full_title = record['title']
+    # If the title looks like 'Name (2019) - extra', keep only 'Name (2019)'.
     clean = re.match(r'^(.+?\s*\((?:19|20)\d{2}\))(?:\s+-\s+.*)?$', full_title)
+    # When it matched.
     if clean:
+        # Take the first captured group.
         full_title = clean[1]
+    # Title and year guessed from the file name, or the record title when there is no file.
     apple_title, apple_year = library.movie_search_terms(source.stem if source is not None else full_title)
+    # The year stored in the record's date, if any.
     embedded_year = str(record.get('date') or '')[:4]
+    # Use the file-name year, else the embedded year when it is exactly four digits.
     apple_year = apple_year or (embedded_year if re.fullmatch(r'\d{4}', embedded_year) else '')
+    # Default search text for each catalog: 'Title (Year)' or just the title.
     defaults = {'Apple': f'{apple_title} ({apple_year})' if apple_year else apple_title,
                 'IMDb': f'{apple_title} ({apple_year})' if apple_year else apple_title,
                 'TMDB': f'{apple_title} ({apple_year})' if apple_year else apple_title}
+    # TheTVDB needs a key.
     if tvdb_credentials[0]:
+        # Offer it with the same default text.
         defaults['TheTVDB'] = defaults['Apple']
+    # Apple has not yet been tried with the automatic text.
     apple_tried = False
+    # The 'keep my choice' offer has not been shown yet.
     offered = False
+    # Repeat until every provider has been dealt with.
     while len(used) < len(defaults):
+        # Providers not yet used.
         providers = [provider for provider in defaults if provider not in used]
+        # Three or more left: show a list.
         if len(providers) >= 3:
+            # Ask which to search; Skip returns None.
             selection = choose_catalog_result('Choose a catalog to search. Skip uses the existing metadata.', providers)
+            # Turn the pick into 'Search <name>' or None.
             choice = f'Search {providers[selection]}' if selection is not None else None
+        # Fewer than three: use buttons instead.
         else:
+            # Build one button label per provider for AppleScript.
             script = ', '.join(f'"Search {provider}"' for provider in providers)
+            # Show the dialog; the f-string doubles braces to write literal { }.
             choice = dialog('return button returned of (display dialog (item 1 of argv) '
                             f'buttons {{"Done", {script}}} default button "Done" cancel button "Done")',
                             'Look up catalog metadata for this package? Searches are optional. '
                             'Only selected matches will be applied.')
+        # Done or cancelled.
         if not choice or choice == 'Done':
+            # Leave the workflow.
             return
+        # Remove the 'Search ' prefix (str.removeprefix needs Python 3.9).
         provider = choice.removeprefix('Search ')
+        # Offer to remember the choice once.
         if remember and not offered:
+            # Do not offer again.
             offered = True
+            # Offer it, listing the catalog keys that are in play.
             offer_always_use('movie', [key for key, name in (('apple', 'Apple'), ('tvdb', 'TheTVDB'), ('tmdb', 'TMDB'),
                                                              ('imdb', 'IMDb')) if name in defaults])
+        # Provider problems are handled at the bottom of the loop.
         try:
+            # Apple branch.
             if provider == 'Apple':
+                # The first time use the automatic search; later tries start with no results.
                 entries = apple_movie_results(apple_title, apple_year, by_title=True) if not apple_tried else []
+                # Mark Apple as tried.
                 apple_tried = True
+                # No results.
                 if not entries:
+                    # Ask for another phrase.
                     phrase = catalog_search_phrase(
                         'No Apple match for the current search. Try a movie title, an optional release year, '
                         'or paste an Apple TV link or catalog ID.', defaults['Apple'])
+                    # Skipped.
                     if not phrase:
+                        # Done with Apple.
                         used.add(provider)
+                        # Back to the top of the loop.
                         continue
+                    # Remember the phrase.
                     defaults['Apple'] = phrase
+                    # Search with it.
                     entries = apple_movie_results(phrase)
+                # Still nothing.
                 if not entries:
+                    # Tell the owner.
                     dialog('display dialog (item 1 of argv) buttons {"OK"}',
                            'Apple returned no movies for this search.')
+                    # Back to the loop; Apple may be tried again.
                     continue
+                # Ask the owner to choose a movie.
                 selection = choose_catalog_result('Choose the matching Apple movie.', [
                     f'{entry["trackName"]} · {entry.get("collectionName") or entry.get("artistName", "")} '
                     f'· {(entry.get("releaseDate") or "")[:10]} · {entry.get("trackId") or entry["appleTVId"]}'
                     for entry in entries])
+                # A movie was chosen.
                 if selection is not None:
+                    # Apply it.
                     apply_apple_match(record, entries[selection])
+                # Done with Apple.
                 used.add(provider)
+                # Back to the loop.
                 continue
+            # Other providers: ask for a search phrase.
             phrase = catalog_search_phrase(f'Search {provider} by title.', defaults[provider])
+            # Skipped.
             if not phrase:
+                # Done with it.
                 used.add(provider)
+                # Back to the loop.
                 continue
+            # Remember the phrase.
             defaults[provider] = phrase
+            # IMDb branch.
             if provider == 'IMDb':
+                # The local dataset.
                 dataset = imdb_dataset('basics')
+                # Not configured.
                 if dataset is None:
+                    # Ask the owner to choose the file.
                     path = dialog('return POSIX path of (choose file with prompt '
                                   '"Choose the IMDb title.basics.tsv.gz or title.basics.tsv dataset")')
+                    # Cancelled.
                     if path is None:
+                        # Done with IMDb.
                         used.add(provider)
+                        # Back to the loop.
                         continue
+                    # Use the chosen file.
                     dataset = Path(path)
+                # Search the dataset by name variants.
                 entries = variant_search(lambda name: library.imdb_movies(dataset, name), phrase)
+                # Ask the owner to choose.
                 selection = choose_catalog_result('Choose the matching IMDb movie from the local dataset.',
                                                   [f'{title} · {year} · {identifier}'
                                                    for _, title, year, identifier in entries])
+                # Chosen.
                 if selection is not None:
+                    # Unpack title, year and id (the first value is unused).
                     _, title, year, identifier = entries[selection]
+                    # Apply it.
                     apply_imdb_match(record, title, year, identifier)
+                # Done with IMDb.
                 used.add(provider)
+            # TheTVDB branch.
             elif provider == 'TheTVDB':
+                # Split the phrase into title and year.
                 title, year = library.movie_search_terms(phrase)
+                # Log in.
                 token = library.tvdb_login(*tvdb_credentials)
+                # Search and keep entries of the wanted year.
                 entries = [entry for entry in variant_search(lambda name: library.tvdb_movies(token, name), title)
                            if not year or str(entry.get('year') or '') == year]
+                # Ask the owner to choose.
                 selection = choose_tvdb_result('Choose the matching TheTVDB movie.', [
                     f'{entry["name"]} · {entry.get("year", "")} · {entry["tvdb_id"]}' for entry in entries])
+                # Chosen.
                 if selection is not None:
+                    # Apply it.
                     apply_tvdb_movie(record, entries[selection])
+                # Done with TheTVDB.
                 used.add(provider)
+            # TMDB branch.
             elif provider == 'TMDB':
+                # Use the supplied token or ask for it (hidden typing).
                 token = tmdb_token() or dialog(
                     'return text returned of (display dialog "Enter your TMDB API read access token" '
                     'default answer "" with hidden answer buttons {"Skip", "Continue"} '
                     'default button "Continue" cancel button "Skip")')
+                # No token given.
                 if not token or not token.strip():
+                    # Done with TMDB.
                     used.add(provider)
+                    # Back to the loop.
                     continue
+                # Search by name variants.
                 entries = variant_search(lambda name: library.tmdb_movies(token.strip(), name), phrase)
+                # Ask the owner to choose.
                 selection = choose_catalog_result('Choose the matching TMDB movie.', [
                     f'{entry["title"]} · {entry.get("release_date", "")} · {entry["id"]}' for entry in entries])
+                # NOTE: when the owner skips here TMDB is not marked used (unlike the other providers), so the list is offered again; reason not recorded.
+                # Skipped.
                 if selection is None:
+                    # Back to the loop.
                     continue
+                # Fetch the full details of the chosen movie.
                 entry = library.tmdb_movie_details(token.strip(), entries[selection]['id'])
+                # Apply them.
                 apply_tmdb_movie(record, entry)
+                # Regional ratings (age certifications) from the details.
                 ratings = library.tmdb_regional_ratings(entry)
+                # If there are ratings, ask whether to add them next to the existing ones; the ratings text is built in the dialog message.
                 if ratings and dialog(
                         'return button returned of (display dialog (item 1 of argv) '
                         'buttons {"Keep Existing", "Add Ratings"} default button "Keep Existing" '
                         'cancel button "Keep Existing")',
                         'Add these release-specific TMDB certifications alongside existing ratings?\n\n' +
                         ', '.join(sorted({f'{item["territory"]} {item["label"]}' for item in ratings}))) == 'Add Ratings':
+                    # Get or create the age-rating structure.
                     current = record.setdefault('parental_age_rating', {'schema_version': 1, 'ratings': []})['ratings']
+                    # Add only ratings not already present.
                     current.extend(item for item in ratings if item not in current)
+                # Done with TMDB.
                 used.add(provider)
+        # Network, value, type and key problems from a provider.
         except (OSError, ValueError, TypeError, KeyError) as error:
+            # Tell the owner and let them retry.
             catalog_lookup_failed(provider, error, retry=True)
 
 
 # Allow a reviewed provider ID after validating its format.
+# Asks the owner for a catalog id and checks its format. Inputs: record, changed in place; provider key ('tvdb', ...); pattern, a
+# regular expression the id must match in full. Returns True to continue, False when cancelled. Raises ValueError for a bad id.
 def enter_catalog_id(record, provider, pattern):
+    # The existing id shown as the default answer.
     previous = str(record.get('ids', {}).get(provider, ''))
+    # Ask for the id.
     value = dialog('return text returned of (display dialog (item 1 of argv) '
                    'default answer (item 2 of argv) buttons {"Cancel", "Continue"} '
                    'default button "Continue" cancel button "Cancel")',
                    f'{provider.upper()} ID (optional)', previous)
+    # Cancelled.
     if value is None:
+        # Tell the caller.
         return False
+    # Trim spaces.
     value = value.strip()
+    # A typed value must match the pattern completely.
     if value and not re.fullmatch(pattern, value):
+        # Refuse.
         raise ValueError(f'Unexpected {provider.upper()} ID.')
+    # A non-empty value is stored.
     if value:
+        # Save it.
         record.setdefault('ids', {})[provider] = value
+    # Continue.
     return True
 
 
 # Resolve the native tools required to read and verify MKV tags.
+# Locates mkvpropedit, mkvextract and the packet-hash function used to write and verify MKV tags.
+# Returns a 3-tuple. Raises RuntimeError with an install hint when MKVToolNix is missing.
 def matroska_package_tools():
+    # Lookups raise RuntimeError when a tool is missing.
     try:
+        # Return the two tool paths and the hashing function.
         return tool('mkvpropedit'), tool('mkvextract'), packet_hashes
+    # Replace the error with a friendlier one; 'from error' keeps the original as its cause.
     except RuntimeError as error:
+        # Say what to install.
         raise RuntimeError('Install MKVToolNix to write and verify native MKV tags.') from error
 
 
 # Run catalog lookup and artwork selection before saving a verified library package.
+# The Tag and Package workflow: lookup, artwork choices, optional FLAC removal, layout and previews, then saves a tagged copy
+# and sidecar files in a new library package folder. Inputs: source Path; log path; metadata_only, True to skip MP4
+# specific steps and previews. Returns None; any cancel returns early. Side effects: many dialogs, network calls, file
+# writes through library.package, and the completion dialog.
 def library_ui(source, log_path, *, metadata_only=False):
+    # MKV files need the native MKV tools; other files do not.
     matroska_tools = matroska_package_tools() if source.suffix.lower() == '.mkv' else None
+    # Read the tags already inside the file into a record.
     record = library.from_embedded(source, probe, matroska_tools[1] if matroska_tools else None)
+    # A movie record.
     if record['type'] == 'movie':
+        # The file name may say it is an episode.
         episode = library.episode_from_filename(source)
+        # If it does.
         if episode:
+            # Ask the owner whether to use it.
             match = dialog('return button returned of (display dialog (item 1 of argv) '
                            'buttons {"Cancel", "Keep as Movie", "Use Episode"} '
                            'default button "Use Episode" cancel button "Cancel")',
                            f'Use this episode identification from the filename?\n\n{episode["show"]} '
                            f'S{episode["season"]:02}E{episode["episode"]:02} · {episode["title"]}')
+            # Cancelled.
             if match is None:
+                # Stop.
                 return
+            # Accepted.
             if match == 'Use Episode':
+                # Merge the episode details into the record.
                 record.update(episode)
+    # An episode record.
     elif record['type'] == 'episode':
+        # Reconcile it with the file name.
         apply_filename_episode(record, library.episode_from_filename(source))
+    # The owner cancelled the lookup.
     if lookup_library_metadata(record, allow_manual_id=True, source=source) is False:
+        # Stop.
         return
+    # For movies, offer typed TMDB and IMDb ids.
     if record['type'] == 'movie':
+        # Each provider with the pattern its id must match.
         for provider, pattern in (('tmdb', r'[0-9]+'), ('imdb', r'tt[0-9]+')):
+            # Ask; False means cancelled.
             if not enter_catalog_id(record, provider, pattern):
+                # Stop.
                 return
 
+    # Local artwork files found beside the source.
     assets = library.local_artwork(source)
+    # Take artwork addresses chosen from the catalog out of the record.
     catalog_images = record.pop('catalog_artwork', {})
+    # If there are any, ask whether to download them; the question text is in the call below.
     if catalog_images and dialog(
             'return button returned of (display dialog (item 1 of argv) '
             'buttons {"Keep Existing", "Download Artwork"} default button "Keep Existing" '
             'cancel button "Keep Existing")',
             'Download artwork from the selected catalog match? This will replace the corresponding '
             'artwork in the new package.') == 'Download Artwork':
+        # Download each chosen picture.
         for role, url in catalog_images.items():
+            # A failed download should not stop the others.
             try:
+                # Fetch the picture; returns its extension and bytes.
                 extension, image = library.catalog_artwork(url)
+                # Fanart must be a JPEG.
                 if role == 'fanart' and extension != '.jpg':
+                    # Skip it otherwise.
                     continue
+                # Remove any older poster or fanart file for this role.
                 assets.pop(role + '.jpg', None)
+                # The PNG variant too.
                 assets.pop(role + '.png', None)
+                # Store the new image under the role name.
                 assets[role + extension] = image
+                # Record where it came from.
                 record.setdefault('sources', {})[role + '_artwork'] = url
+            # Download problems.
             except (OSError, ValueError) as error:
+                # Tell the owner.
                 progress(f'Could not download the catalog {role}. {error}')
+    # Ask about local artwork.
     art_choice = dialog('return button returned of (display dialog "Add local artwork?" '
                         'buttons {"Cancel", "Use Existing Artwork", "Choose Artwork"} '
                         'default button "Use Existing Artwork" cancel button "Cancel")')
+    # Cancelled.
     if art_choice is None:
+        # Stop.
         return
+    # The owner wants to choose files.
     if art_choice == 'Choose Artwork':
+        # Roles and the formats each accepts.
         artwork_roles = [('poster', 'PNG, JPEG, SVG, AVIF, HEIC, JPEG XL or WebP'), ('fanart', 'JPEG'),
                          ('landscape', 'JPEG or PNG'), ('clearlogo', 'PNG')]
+        # Episodes with a known season also get a season poster.
         if record['type'] == 'episode' and record.get('season') is not None:
+            # Season number.
             number = int(record['season'])
+            # Role name; season 0 means specials.
             season_art = f'season{number:02d}-poster' if number else 'season-specials-poster'
+            # Add it.
             artwork_roles.append((season_art, 'JPEG or PNG'))
+        # Ask for each role.
         for role, hint in artwork_roles:
+            # Choose a file.
             selected = dialog('return POSIX path of (choose file with prompt (item 1 of argv))',
                               f'Choose {role} ({hint}), or Cancel to skip.')
+            # Cancelled.
             if selected is None:
+                # Skip this role.
                 continue
+            # Poster handling.
             if role == 'poster':
                 # The poster may be any accepted picture (D-130); JPEG and PNG are kept, the rest becomes a JPEG (D-131).
+                # Read and convert it; also returns notes.
                 extension, raw, lines = library.chosen_poster(selected)
+                # Show each note.
                 for line in lines:
+                    # Print it.
                     progress(f'Poster: {line}')
+                # Remove old poster files.
                 for old_name in (role + '.jpg', role + '.png'):
+                    # Drop each.
                     assets.pop(old_name, None)
+                # Store the new poster.
                 assets[role + extension] = raw
+                # Next role.
                 continue
+            # Read the file's bytes.
             raw = Path(selected).read_bytes()
+            # Detect JPEG by its first two bytes (FF D8) and PNG by its eight-byte signature; anything else is ''.
             extension = '.jpg' if raw.startswith(b'\xff\xd8') else '.png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else ''
+            # Which extensions this role accepts.
             allowed = {'fanart': ('.jpg',), 'clearlogo': ('.png',)}.get(role, ('.jpg', '.png'))
+            # Not allowed.
             if extension not in allowed:
+                # Refuse with the accepted formats.
                 raise ValueError(f'{role} must be {hint}.')
+            # Remove old files of this role.
             for old_name in (role + '.jpg', role + '.png'):
+                # Drop each.
                 assets.pop(old_name, None)
+            # Store the picture.
             assets[role + extension] = raw
+    # Optional change to apply to the new file (FLAC removal).
     transform = None
+    # FLAC tracks found.
     flacs = []
+    # Only for MP4 packages that are not metadata-only.
     if not metadata_only and source.suffix.lower() == '.mp4':
+        # Probe it.
         info = probe(source)
+        # IAMF tracks.
         iamf_tracks = iamf_track_indices(info)
+        # The FLAC tracks.
         flacs = [track for track in info['streams'] if track.get('codec_name') == 'flac']
+    # Only a single FLAC track is offered for removal.
     if len(flacs) == 1:
+        # The track.
         flac = flacs[0]
+        # ALAC tracks with the same channels, rate and language: possible counterparts.
         alac = [track for track in info['streams'] if track.get('codec_name') == 'alac'
                 and track.get('channels') == flac.get('channels')
                 and track.get('sample_rate') == flac.get('sample_rate')
                 and user_tags(track).get('language', 'und') == user_tags(flac).get('language', 'und')]
+        # If a counterpart exists and the FLAC is ordinary stereo-type audio, check it for Auro-3D.
         if alac and flac['index'] not in iamf_tracks and not is_spatial_audio(flac):
+            # Run the detection.
             detect_auro(source.name, source, info, [flac])
+        # An Auro-3D track must not be removed.
         if alac and holds_auro(flac):
+            # Say so.
             progress(f'Track {flac["index"] + 1} {auro_reason(flac)}, so removing this original lossless track is '
                      f'not offered. Both tracks are kept.{auro_setting_way(flac)}')
+        # Offer removal only for an ordinary FLAC with a counterpart.
         if alac and flac['index'] not in iamf_tracks and not is_spatial_audio(flac) and not holds_auro(flac):
+            # Ask.
             choice = dialog('return button returned of (display dialog (item 1 of argv) '
                             'buttons {"Cancel", "Remove FLAC", "Keep Both"} '
                             'default button "Keep Both" cancel button "Cancel")',
                             f'FLAC track {flac["index"] + 1} has a possible ALAC counterpart. '
                             'Remove FLAC only if you have confirmed it is the same audio program. '
                             'Matching channel counts do not verify speaker layout or PCM.')
+            # The owner chose removal.
             if choice == 'Remove FLAC':
+                # Check that the tools exist; this may return another answer.
                 choice = flac_removal_tools()
+            # Cancelled.
             if choice is None:
+                # Stop.
                 return
+            # Still chosen.
             if choice == 'Remove FLAC':
+                # Remember what to run on the finished file; the lambda delays the call.
                 transform = lambda target: remove_verified_flac(target, flac['id'])
     # The setting "Make MP4 and MOV files web-optimised" decides; there is no question here any more (D-116). A file
     # that already is fast start stays so, and so does one whose index a FLAC removal rewrites.
+    # Default: no change to the layout.
     faststart = None
+    # Only for non-MKV files.
     if matroska_tools is None:
+        # Ask the layout step to keep fast start when it already is or a FLAC removal will rewrite the index.
         faststart = layout_step(keep_fast_start=bool(transform) or library.movie_layout(source)['fast_start'])
+    # Default: no previews.
     previews = 'Skip'
+    # Ask only for a full package.
     if not metadata_only:
+        # Ask about Jellyfin seek previews.
         previews = dialog('return button returned of (display dialog "Generate Jellyfin seek previews? '
                           'This can take several minutes." buttons {"Cancel", "Skip", "Generate"} '
                           'default button "Skip" cancel button "Cancel")')
+        # Cancelled.
         if previews is None:
+            # Stop.
             return
+    # Ask where to save.
     destination = dialog('return POSIX path of (choose folder with prompt (item 1 of argv))',
                          f'Choose where to save the library package. It is a new folder named "{source.stem} - library package".')
+    # Cancelled.
     if destination is None:
+        # Stop.
         return
+    # The package folder inside the chosen folder.
     output = Path(destination) / (source.stem + ' - library package')
+    # Tell the owner.
     print('Writing media tags and library files…', flush=True)
+    # Build the package; the preview function is passed only if chosen.
     res = library.package(source, output, record, probe, assets,
                           generate_preview if previews == 'Generate' else None, faststart, transform,
                           matroska_tools=matroska_tools)
+    # Report where it went.
     progress(f'Saved tagged copy and sidecars: {output}')
+    # Show the completion dialog with quality and size.
     confirm_completion('Library package saved', f'{res["quality"]} · {res["width"]} × {res["height"]}\n{output}',
                        output, log_path)
 
