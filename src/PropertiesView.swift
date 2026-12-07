@@ -128,7 +128,9 @@ struct PropertiesControls: View {
     @FocusState private var searching: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        // A wider gap between the controls, and a flexible space before the search box, so that Search and Show sit at the
+        // right edge and the search box's focus outline never touches the tabs (D-232, #389).
+        HStack(spacing: 16) {
             Picker("Detail", selection: $level) {
                 ForEach(PropertiesLevel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
@@ -141,11 +143,16 @@ struct PropertiesControls: View {
             .pickerStyle(.segmented).labelsHidden().frame(width: 330)
             .help("The grouped view, or the tool's own report")
             .accessibilityLabel("View")
+            // Takes every spare point, which pushes what follows to the right-hand edge.
+            Spacer(minLength: 16)
             if mode != .grouped { PropertiesLongLinesPicker(choice: $longLines) }
             if mode == .grouped {
                 TextField("Search", text: $search)
                     .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 120, maxWidth: 220)
+                    // Responsive: it shrinks to 120 points in a narrow window and grows to 320 in a wide one.
+                    .frame(minWidth: 120, idealWidth: 240, maxWidth: 320)
+                    // Room for the focus outline, which is drawn outside the field.
+                    .padding(.horizontal, 3)
                     .focused($searching)
                     .accessibilityLabel("Search the properties")
                     .onReceive(NotificationCenter.default.publisher(for: .propertiesFocusSearch)) { _ in searching = true }

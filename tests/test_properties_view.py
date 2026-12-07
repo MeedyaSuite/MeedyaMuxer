@@ -160,6 +160,15 @@ class Source(unittest.TestCase):
         for word in ('Key facts', 'Standard', 'Everything'):
             self.assertIn(f'"{word}"', model)
 
+    def test_search_and_show_sit_at_the_right_with_a_responsive_search_box(self):
+        # D-232 (#389): a flexible space before the search box, a wider gap, a width range and room for the focus outline.
+        view = (SRC / 'PropertiesView.swift').read_text(encoding='utf-8')
+        controls = view.split('struct PropertiesControls')[1].split('// MARK: The body')[0]
+        self.assertIn('HStack(spacing: 16)', controls)
+        self.assertIn('Spacer(minLength: 16)', controls)
+        self.assertIn('minWidth: 120, idealWidth: 240, maxWidth: 320', controls)
+        self.assertIn('.padding(.horizontal, 3)', controls)
+
     def test_a_changed_level_filters_and_never_starts_the_worker_again(self):
         controls = self.app.split('private var propertiesPane')[1].split('private func findInReport')[0]
         self.assertIn('$workflow.propertiesLevel', controls)
