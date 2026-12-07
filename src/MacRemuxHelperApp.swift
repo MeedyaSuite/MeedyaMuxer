@@ -5482,7 +5482,9 @@ struct MacRemuxHelperApp: App {
         }
         if !workflow.pendingJobs.isEmpty {
             Divider()
-            pendingQueue()
+            // The middle part already scrolls, so the list takes the height of all its rows (#387, D-231) and the person
+            // can drag the dividers to give it more room, instead of a fixed two-row window.
+            pendingQueue(expanded: true)
         }
     }
 
@@ -6237,7 +6239,8 @@ struct MacRemuxHelperApp: App {
                 Picker("Workflow", selection: $workflow.tab) {
                     Text("Remuxing").tag(WorkflowTab.remuxing)
                     Text("Joining").tag(WorkflowTab.joining)
-                    Text("Queue").tag(WorkflowTab.queue)
+                    // A count of waiting jobs on the tab itself, so the Queue tab shows there is work in it (#387).
+                    Text(workflow.pendingJobs.isEmpty ? "Queue" : "Queue (\(workflow.pendingJobs.count))").tag(WorkflowTab.queue)
                     Text("Properties").tag(WorkflowTab.properties)
                     Text("Metadata").tag(WorkflowTab.metadata)
                 }

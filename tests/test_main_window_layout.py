@@ -58,6 +58,12 @@ class SourceRules(unittest.TestCase):
         minimum = int(re.search(r'\.frame\(minWidth: 580, minHeight: (\d+)', APP).group(1))
         self.assertGreaterEqual(minimum, 600)
 
+    def test_waiting_jobs_are_not_in_a_fixed_height_box_and_the_tab_shows_the_count(self):
+        # D-231 (#387): four waiting jobs showed as two rows in a 66 point box; the list now takes all its rows.
+        self.assertIn('pendingQueue(expanded: true)', APP)
+        self.assertNotIn('            pendingQueue()\n', APP)
+        self.assertIn('Queue (\\(workflow.pendingJobs.count))', APP)
+
 
 @unittest.skipUnless(SWIFTC, 'swiftc is needed')
 class RealColumn(unittest.TestCase):
