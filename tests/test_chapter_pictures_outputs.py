@@ -8,6 +8,8 @@ import hashlib  # fingerprints picture bytes
 import json
 # Path: builds file paths for the scratch folders and the src/ lookup.
 from pathlib import Path
+# shutil: finds the ffprobe program for the sound-only check.
+import shutil
 # subprocess: runs FFmpeg and FFprobe.
 import subprocess
 # sys: used to extend the import path.
@@ -21,27 +23,20 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 # Also put tests/ on the path for the shared fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# Product modules: Apple's chapter reader (read only), file jobs, MP4 writer, picture store, document model, saver,
-# library index reader, MP4 edit helpers and the remux worker. fx and media are the clip builders.
+# Product modules: Apple's chapter reader (read only), file jobs, picture store, saver, library index reader and the remux worker. fx and media are the clip builders.
 import chapter_apple
 # chapter_files: the file jobs (check, save) and the picture-track reader used by the tests.
 import chapter_files
 # chapter_fixtures: builds chaptered clips and gives the tool paths.
 import chapter_fixtures as fx
-# chapter_mp4: the MP4 chapter writer (imported but not used directly in this file).
-import chapter_mp4
 # chapter_pictures: stores chapter pictures and says whether HDR tone mapping is available.
 import chapter_pictures as pictures
-# chapters: the chapter document model (imported but not used directly in this file).
-import chapters
 # chapter_saving: the Saver that writes a changed file through the app's save path.
 import chapter_saving as saving
 # library_metadata: reads the MP4 movie box index.
 import library_metadata as library
 # media_fixtures: finds FFmpeg and runs it.
 import media_fixtures as media
-# mp4_edits: MP4 edit helpers (imported but not used directly in this file).
-import mp4_edits
 # remux_helper: the worker whose remux and check functions are tested.
 import remux_helper as worker
 
@@ -120,16 +115,6 @@ class ThroughRemuxes(unittest.TestCase):
             _, _, movie = library.mp4_movie_index(file)
             # Read the chapter picture track and return the JPEG bytes in chapter order.
             return chapter_files.mp4_chapter_pictures(file, movie)
-
-    # Helper: remux `source` to out<extension> with the worker, ignoring progress messages (the lambda accepts and drops
-    # any arguments); extra keyword arguments go to worker.remux. Returns the output path. NOTE: no test here uses it.
-    def remux(self, source, extension, **keywords):
-        # Output name is out plus the container extension, in this test's folder.
-        out = self.folder / f'out{extension}'
-        # The lambda swallows every progress message; the extra keywords go to remux.
-        worker.remux(source, out, lambda *a, **k: None, **keywords)
-        # Return where the output was written.
-        return out
 
     # Scenario: remux a file whose chapters have pictures to MP4 and MOV. The pictures and titles must survive, and where
     # Apple's reader exists the pictures must match by SHA-256. Failure means chapter pictures are lost or the remux is refused.
@@ -351,8 +336,8 @@ class AutomaticPictures(unittest.TestCase):
         self.assertEqual(len(pictured), 3)
         # Every picture is a real JPEG (starts with the JPEG marker bytes FF D8 FF).
         self.assertTrue(all(data[:3] == b'\xff\xd8\xff' for data in pictured))
-        # NOTE: weak assertion, the comparison is `>= 1` against True so it only fails if there were no pictures at all; it does not prove the pictures differ.
-        self.assertEqual(len({hashlib.sha256(data).hexdigest() for data in pictured}) >= 1, True)
+        # The three chapters start at different moments, so the three frames must differ (a copy of one frame for every chapter fails).
+        self.assertEqual(len({hashlib.sha256(data).hexdigest() for data in pictured}), 3)
         # Read the chapters of the saved file.
         document = self.saver.read(on)[0]
         # Each stored picture is marked as kept, i.e. now part of the file.
@@ -394,8 +379,6 @@ class AutomaticPictures(unittest.TestCase):
     # cannot make (review problem 7).
     def test_hdr_video_with_the_automatic_setting_on_is_predicted_and_saved_without_the_pictures(self):
         """The check must not promise pictures the save cannot make (review problem 7)."""
-        # NOTE: this variable is never used; the HDR clip is written to h.mp4 below.
-        hdr = self.folder / 'hdr.mp4'
         # Make a grey 6-second H.264 clip and rewrite its colour tags (primaries 9 = BT.2020, transfer 16 = PQ, matrix 9) so it
         # looks like HDR without needing a real HDR encode.
         media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=320x180:r=25:d=6',
@@ -438,10 +421,16 @@ class AutomaticPictures(unittest.TestCase):
         self.assertEqual(titles, ['Intro', 'Renamed', 'End'])
 
     # Scenario: save with the setting on to a file named sound.m4a and expect no pictures, because there is no video frame to
-    # take. NOTE: the file is built from the same base clip as the other tests, so it may still contain video; unverified.
+    # take. The .m4a name makes the fixture builder drop the video, and the test checks that before saving.
     def test_a_sound_only_file_gets_no_automatic_pictures(self):
         # Three-chapter file named sound.m4a.
         path = fx.flat_mp4(self.folder, 'sound.m4a', THREE, source=self.base)
+        # The fixture must really be sound only, or the test would prove nothing: FFprobe lists no video stream in it.
+        kinds = subprocess.run([shutil.which('ffprobe'), '-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', str(path)],
+                               capture_output=True, text=True, check=True).stdout.split()
+        # Sound is there and video is not (the chapter text track shows up as data, which is fine).
+        self.assertIn('audio', kinds)
+        self.assertNotIn('video', kinds)
         # Save with no edits and the setting on.
         self.saver.save(path, lambda d: None, automaticPictures=True)
         # No pictures were added.
