@@ -599,8 +599,13 @@ class JoinTests(unittest.TestCase):
             for each in reversed(patches):
                 # Stop each patch.
                 each.stop()
-        # Unless a reason is given, the text must not claim an exact match (conditional expression used as a statement).
-        self.assertNotIn('match the original pictures exactly', text) if reason is None else None
+        # Unless a reason is given, the text must not claim an exact match.
+        if reason is None:
+            # No claim of an exact match when the start fell back to the keyframe.
+            self.assertNotIn('match the original pictures exactly', text)
+        else:
+            # With a reason given, the text must carry that reason, so the person is told why the exact start was given up.
+            self.assertIn(reason, text)
         # With exact=False the check expects the section to start at the keyframe.
         self.check(output, chosen, text, exact=False)
         # No temporary join working files may remain next to the clips.
