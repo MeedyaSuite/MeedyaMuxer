@@ -9644,9 +9644,8 @@ struct MacRemuxHelperApp: App {
                 // Reordering is off during a join.
                 .moveDisabled(workflow.joining)
             }
-            // List never shrinks below 120 points.
+            // List never shrinks below 120 points; the Delete key (next modifier) removes the selected clip unless a join is running.
             .frame(minHeight: 120)
-            // Delete key removes the selected clip unless a join is running.
             .onDeleteCommand { if !workflow.joining { workflow.removeJoinClip() } }
             // Presents the trim player as a sheet when a clip is being trimmed.
             .sheet(item: $workflow.trimming) { target in
