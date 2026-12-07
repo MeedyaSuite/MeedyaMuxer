@@ -29,7 +29,7 @@ enum LossSeverity: String, CaseIterable {
     /// Input: word, the text the worker sent. Output: the matching level. Never fails: an unknown word becomes `.playback`
     /// (the failable `init?(rawValue:)` returns nil and `??` supplies the default). Why: asking too often is safe, hiding a
     /// loss is not.
-    // Look the word up by raw value; fall back to playback so a newer worker's new level is still shown and asked about.
+    /// Look the word up by raw value; fall back to playback so a newer worker's new level is still shown and asked about.
     init(worker word: String) { self = LossSeverity(rawValue: word) ?? .playback }
 
     /// The words the dialog shows beside the symbol (never a colour alone).
@@ -130,8 +130,8 @@ struct LossItem: Codable, Identifiable, Equatable {
         case itemID = "id", file, scope, track, trackLabel, kind, detail, value, effect, severity, text, approvable
     }
 
-    // Memberwise-style initialiser with defaults, used by tests, `legacyItem` and the decoder. A separate init is needed
-    // because declaring init(from:) in the struct body removes the automatic one. `approvable` and `path` keep defaults.
+    /// Memberwise-style initialiser with defaults, used by tests, `legacyItem` and the decoder. A separate init is needed
+    /// because declaring init(from:) in the struct body removes the automatic one. `approvable` and `path` keep defaults.
     init(itemID: String, file: String = "", scope: String = "file", track: Int? = nil,
          trackLabel: String = "Whole file", kind: String = "other", detail: String = "", value: String = "",
          effect: String = "", severity: LossSeverity = .playback, text: String = "") {
@@ -168,7 +168,7 @@ struct LossItem: Codable, Identifiable, Equatable {
     init(from decoder: Decoder) throws {
         // Open a keyed view of the JSON object.
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        // Local helper: the string for a key, or "" when it is absent, null or the wrong type (`try?` turns any error into nil).
+        /// Local helper: the string for a key, or "" when it is absent, null or the wrong type (`try?` turns any error into nil).
         func string(_ key: CodingKeys) -> String { (try? values.decodeIfPresent(String.self, forKey: key)) ?? "" }
         // The id is required: `try` lets its error escape and fail this item's decoding.
         let named = try values.decode(String.self, forKey: .itemID)
@@ -216,7 +216,7 @@ struct LossItem: Codable, Identifiable, Equatable {
 struct Lenient<Value: Decodable>: Decodable {
     // nil means "present but unreadable", or absent.
     let value: Value?
-    // `try?` swallows the error and stores nil, so one bad field cannot make the whole inspection message fail to decode.
+    /// `try?` swallows the error and stores nil, so one bad field cannot make the whole inspection message fail to decode.
     init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
 }
 
@@ -467,9 +467,9 @@ enum LossNotice {
     /// added "(in folder)" when another listed file has the same name. If two same-named files also share a parent folder
     /// name, the full parent path is used so rows stay distinguishable.
     static func fileHeading(name: String, path: String, format: String, among paths: [String]) -> String {
-        // Local helper: final path component (the file name).
+        /// Local helper: final path component (the file name).
         func last(_ path: String) -> String { URL(fileURLWithPath: path).lastPathComponent }
-        // Local helper: the folder part of a path.
+        /// Local helper: the folder part of a path.
         func parent(_ path: String) -> String { URL(fileURLWithPath: path).deletingLastPathComponent().path }
         // Listed paths whose file name equals this one.
         let same = paths.filter { last($0) == name }
@@ -724,7 +724,7 @@ struct LossListView: View {
     // View-local flag that makes the button say "Copied" after a copy (@State: https://developer.apple.com/documentation/swiftui/state).
     @State private var copied = false
 
-    // Input: a level. Output: its colour (red, orange, grey). Colour supports the word and symbol; it is not the only cue.
+    /// Input: a level. Output: its colour (red, orange, grey). Colour supports the word and symbol; it is not the only cue.
     private func colour(_ level: LossSeverity) -> Color {
         // Exhaustive switch over the levels.
         switch level {
@@ -737,7 +737,7 @@ struct LossListView: View {
         }
     }
 
-    // Input: one item. Output: the view for its row: severity label and detail on the first line, the effect below.
+    /// Input: one item. Output: the view for its row: severity label and detail on the first line, the effect below.
     private func row(_ item: LossItem) -> some View {
         // Vertical stack of the two lines.
         VStack(alignment: .leading, spacing: 2) {
@@ -776,7 +776,7 @@ struct LossListView: View {
         .accessibilityLabel(LossNotice.spoken(item))
     }
 
-    // The view's content, required by the View protocol (https://developer.apple.com/documentation/swiftui/view).
+    /// The view's content, required by the View protocol (https://developer.apple.com/documentation/swiftui/view).
     var body: some View {
         // Stack: the list on top, the buttons below, pushed to the right.
         VStack(alignment: .trailing, spacing: 8) {
@@ -848,11 +848,11 @@ struct LossListView: View {
 /// must be called on the main thread: `@MainActor` makes the compiler check that.
 @MainActor
 enum LossDialog {
-    // What the person chose: go on without the details, change format, or cancel.
+    /// What the person chose: go on without the details, change format, or cancel.
     enum Answer { case proceed, switchFormat, cancel }
 
-    // Builds, but does not show, the alert. Input: title, message, items, headings and an optional Open Run Log action.
-    // Output: the alert, with the list as its accessory view when there are items.
+    /// Builds, but does not show, the alert. Input: title, message, items, headings and an optional Open Run Log action.
+    /// Output: the alert, with the list as its accessory view when there are items.
     private static func alert(title: String, message: String, items: [LossItem], headings: [String: String],
                               onOpenLog: (() -> Void)? = nil) -> NSAlert {
         // Create the system alert.

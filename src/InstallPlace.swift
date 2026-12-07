@@ -206,7 +206,7 @@ struct InstallSystem {
     var releaseQuarantine: (URL) throws -> Void = { _ in throw CocoaError(.featureUnsupported) }
 
     /// The real system, used only by the running app. A source test checks that the test code never uses it.
-    // A computed property, so a fresh value is built on each use.
+    /// A computed property, so a fresh value is built on each use.
     static var live: InstallSystem {
         // Memberwise initialiser call with every closure filled in by the real function.
         InstallSystem(
@@ -774,7 +774,7 @@ enum InstallPlace {
             // Remove the staging folder only if empty (rmdir refuses otherwise).
             if let stage { _ = rmdir(path(stage)) }
         }
-        // Clean up what this run made, then report the failure. Also takes the suite folder away if this run made it and it is empty.
+        /// Clean up what this run made, then report the failure. Also takes the suite folder away if this run made it and it is empty.
         func fail(_ reason: InstallProblem) -> InstallResult {
             // Remove this run's own copy and staging folder.
             clean()
@@ -1041,22 +1041,22 @@ protocol InstallQuestions {
     func offerMove(to target: URL, mayStopAsking: Bool) -> (move: Bool, stopAsking: Bool)
     /// "Install" or "Not Now", "Don't ask again", and, where a disk image can be ejected, whether to eject it.
     func offerInstall(to target: URL, mayStopAsking: Bool, eject: URL?) -> (install: Bool, stopAsking: Bool, eject: Bool)
-    // An older (or equal) copy is at the destination: replace it, open it instead, or cancel.
+    /// An older (or equal) copy is at the destination: replace it, open it instead, or cancel.
     func olderCopyThere(_ there: InstallCopy, running: InstallCopy) -> InstallFlow.OlderChoice
     /// True to open the newer copy.
     func newerCopyThere(_ there: InstallCopy) -> Bool
     /// True to put the other copy in the Trash.
     func trashOtherCopy(_ copy: InstallCopy) -> Bool
-    // Tell the person about a problem (the app shows `problem.message`).
+    /// Tell the person about a problem (the app shows `problem.message`).
     func report(_ problem: InstallProblem, bundle: URL)
-    // Tell the person that the replaced older copy is still on disk at this address because the Trash failed.
+    /// Tell the person that the replaced older copy is still on disk at this address because the Trash failed.
     func reportOldCopyLeft(at url: URL)
 }
 
 /// The order of the questions and the actions that follow from the answers. A name space (an enum with no stored cases)
 /// holding one entry point, `run`, and one helper.
 enum InstallFlow {
-    // What the person chooses when an older copy is already at the destination.
+    /// What the person chooses when an older copy is already at the destination.
     enum OlderChoice { case replace, open, cancel }
 
     /// What `run` tells the app to do next.

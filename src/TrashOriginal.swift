@@ -34,6 +34,7 @@ do {
     // The worker uses this path to locate the old file if replacement fails.
     // Print the path to standard output (only this line goes there).
     print(path)
+// The catch clause receives whichever error trashItem or the guard above threw.
 } catch {
     // Any error: print it in words.
     // Keep errors on stderr so stdout contains only the moved path.

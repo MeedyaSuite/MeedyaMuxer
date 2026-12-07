@@ -108,7 +108,7 @@ func startMemoryWatch(megabytes: Int) {
 // The one message used for any picture that cannot be read, so every failure reads the same to the user (and it says nothing was changed).
 let damaged = "This picture could not be read (it may be damaged). Nothing was changed."
 
-// Open the picture file for ImageIO. Throws Refusal when it cannot be opened.
+/// Open the picture file for ImageIO. Throws Refusal when it cannot be opened.
 func source(_ path: String) throws -> CGImageSource {
     // shouldCache false: do not keep decoded pixels in memory.
     let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
@@ -121,10 +121,10 @@ func source(_ path: String) throws -> CGImageSource {
     return found
 }
 
-// Read an integer property from ImageIO's property dictionary (NSNumber cast to Int), or 0 when it is missing.
+/// Read an integer property from ImageIO's property dictionary (NSNumber cast to Int), or 0 when it is missing.
 func number(_ properties: [CFString: Any], _ key: CFString) -> Int { (properties[key] as? NSNumber)?.intValue ?? 0 }
 
-// The facts read from a picture header: file type, number of frames, primary frame, size (after turning), turn code, whether it has an alpha channel, colour model, profile name, bit depth, whether it carries GPS data, and whether it carries a camera or lens serial number.
+/// The facts read from a picture header: file type, number of frames, primary frame, size (after turning), turn code, whether it has an alpha channel, colour model, profile name, bit depth, whether it carries GPS data, and whether it carries a camera or lens serial number.
 struct Facts {
     // Defaults are 'nothing known': orientation 1 means upright (EXIF orientation values run 1 to 8).
     var type = "", frames = 1, primary = 0, width = 0, height = 0, orientation = 1, hasAlpha = false
@@ -182,7 +182,7 @@ func inspect(_ found: CGImageSource, index: Int?) throws -> Facts {
     return facts
 }
 
-// The standard sRGB colour space, shared by every canvas here. The force unwrap is safe because sRGB always exists.
+/// The standard sRGB colour space, shared by every canvas here. The force unwrap is safe because sRGB always exists.
 func srgb() -> CGColorSpace { CGColorSpace(name: CGColorSpace.sRGB)! }
 
 /// An 8-bit sRGB canvas (no alpha channel) filled with black, with `image` drawn onto it: transparency becomes black.
@@ -280,7 +280,7 @@ func bars(_ image: CGImage) -> [String: Int] {
                                   space: srgb(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return [:] }
     // The drawing fills the buffer with the picture's pixels.
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-    // A helper: for pixel (x, y), return (is dark, is not bright), where dark means the brightest channel is at most 24 and not bright means at most 40.
+    /// A helper: for pixel (x, y), return (is dark, is not bright), where dark means the brightest channel is at most 24 and not bright means at most 40.
     func dark(_ x: Int, _ y: Int) -> (Bool, Bool) {
         // Position of the pixel in the buffer (four bytes each).
         let at = (y * width + x) * 4
@@ -289,7 +289,7 @@ func bars(_ image: CGImage) -> [String: Int] {
         // The two thresholds as a pair.
         return (top <= 24, top <= 40)
     }
-    // A helper: whether a whole row (or a whole column) is a bar. Exactly one of the two arguments is given.
+    /// A helper: whether a whole row (or a whole column) is a bar. Exactly one of the two arguments is given.
     func isBar(row: Int?, column: Int?) -> Bool {
         // Number of pixels along it: width for a row, height for a column.
         let count = row != nil ? width : height
@@ -484,9 +484,9 @@ func run(_ request: [String: Any]) throws -> Never {
     }
 }
 
-// @main marks the program's entry point (Swift 5.3+): ImagePrepare.main runs when the program starts.
+/// @main marks the program's entry point (Swift 5.3+): ImagePrepare.main runs when the program starts.
 @main struct ImagePrepare {
-    // Read the request, run the command, and refuse politely on any error.
+    /// Read the request, run the command, and refuse politely on any error.
     static func main() {
         // Read the whole request from standard input.
         let input = FileHandle.standardInput.readDataToEndOfFile()

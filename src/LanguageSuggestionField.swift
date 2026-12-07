@@ -72,7 +72,7 @@ final class SuggestionList {
         return true
     }
 
-    // Forget all rows and the selection, as after a row has been picked.
+    /// Forget all rows and the selection, as after a row has been picked.
     func clear() {
         // No rows.
         rows = []
@@ -98,10 +98,10 @@ struct LanguageSuggestionField: NSViewRepresentable {
     // Defaults to doing nothing, so callers that do not care need not pass it.
     var picked: (String) -> Void = { _ in }
 
-    // SwiftUI asks for the helper object (the Coordinator) that receives the text field's events.
+    /// SwiftUI asks for the helper object (the Coordinator) that receives the text field's events.
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    // Create the AppKit text field once. The context carries the coordinator.
+    /// Create the AppKit text field once. The context carries the coordinator.
     func makeNSView(context: Context) -> NSTextField {
         // Start with the caller's text.
         let field = NSTextField(string: text)
@@ -125,7 +125,7 @@ struct LanguageSuggestionField: NSViewRepresentable {
         return field
     }
 
-    // Called when SwiftUI's state changes: bring the field in step.
+    /// Called when SwiftUI's state changes: bring the field in step.
     func updateNSView(_ field: NSTextField, context: Context) {
         // Keep the coordinator's copy of the view current, so it uses the latest closures and binding.
         context.coordinator.parent = self
@@ -139,10 +139,10 @@ struct LanguageSuggestionField: NSViewRepresentable {
         if disabled { context.coordinator.hide() }
     }
 
-    // Called when SwiftUI removes the field: close the floating panel so it does not stay behind.
+    /// Called when SwiftUI removes the field: close the floating panel so it does not stay behind.
     static func dismantleNSView(_ field: NSTextField, coordinator: Coordinator) { coordinator.hide() }
 
-    // The helper that receives the text field's events and owns the list and the panel.
+    /// The helper that receives the text field's events and owns the list and the panel.
     final class Coordinator: NSObject, NSTextFieldDelegate {
         // The current view value (replaced on every update).
         var parent: LanguageSuggestionField
@@ -153,10 +153,10 @@ struct LanguageSuggestionField: NSViewRepresentable {
         // The floating panel, made when first needed.
         private var panel: SuggestionPanel?
 
-        // Keep the view value it was made from.
+        /// Keep the view value it was made from.
         init(_ parent: LanguageSuggestionField) { self.parent = parent }
 
-        // Called after every change to the text.
+        /// Called after every change to the text.
         func controlTextDidChange(_ notification: Notification) {
             // Get the field that changed; ignore anything else.
             guard let field = notification.object as? NSTextField else { return }
@@ -173,7 +173,7 @@ struct LanguageSuggestionField: NSViewRepresentable {
             }
         }
 
-        // Editing ended (focus left the field): close the panel.
+        /// Editing ended (focus left the field): close the panel.
         func controlTextDidEndEditing(_ notification: Notification) { hide() }
 
         /// Up, Down, Return, Escape and Tab while the list is showing. True means the key was used here; false lets the field handle it.
@@ -216,7 +216,7 @@ struct LanguageSuggestionField: NSViewRepresentable {
             }
         }
 
-        // Move the choice by one row and show it. Returns false when the list is not showing so the arrow key falls through to the field.
+        /// Move the choice by one row and show it. Returns false when the list is not showing so the arrow key falls through to the field.
         private func step(_ by: Int) -> Bool {
             // Move, or do nothing when the list is not showing.
             guard list.move(by) else { return false }
@@ -265,7 +265,7 @@ struct LanguageSuggestionField: NSViewRepresentable {
             panel?.show(list.rows, selected: list.selected, under: field)
         }
 
-        // Close the panel and forget it, so the next show builds a fresh one.
+        /// Close the panel and forget it, so the next show builds a fresh one.
         func hide() {
             // Remove and hide the window.
             panel?.close(from: field)
@@ -273,7 +273,7 @@ struct LanguageSuggestionField: NSViewRepresentable {
             panel = nil
         }
 
-        // Post a spoken announcement for VoiceOver users.
+        /// Post a spoken announcement for VoiceOver users.
         private func announce(_ text: String) {
             // Without a field there is nothing to announce against.
             guard let field else { return }
@@ -286,7 +286,7 @@ struct LanguageSuggestionField: NSViewRepresentable {
 
 /// The borderless list under the field. It never takes the keyboard from the field (it cannot become key or main window),
 /// so the person keeps typing in the box while the list is open.
-// NSPanel is a window; the two protocols make it supply and handle table rows.
+/// NSPanel is a window; the two protocols make it supply and handle table rows.
 private final class SuggestionPanel: NSPanel, NSTableViewDataSource, NSTableViewDelegate {
     // Called when a row is clicked.
     var chosen: (LanguageTagComposer.Suggestion) -> Void = { _ in }
@@ -304,7 +304,7 @@ private final class SuggestionPanel: NSPanel, NSTableViewDataSource, NSTableView
     // Never become the main window.
     override var canBecomeMain: Bool { false }
 
-    // Build the panel once; the content is set up here, rows come later.
+    /// Build the panel once; the content is set up here, rows come later.
     init() {
         // A small starting frame; the real frame is set in show().
         super.init(contentRect: NSRect(x: 0, y: 0, width: 380, height: 100),
@@ -408,7 +408,7 @@ private final class SuggestionPanel: NSPanel, NSTableViewDataSource, NSTableView
         orderFront(nil)
     }
 
-    // Remove the panel from its parent window and hide it. The `field` argument is not used.
+    /// Remove the panel from its parent window and hide it. The `field` argument is not used.
     func close(from field: NSTextField?) {
         // Detach from the window.
         parent?.removeChildWindow(self)
@@ -416,7 +416,7 @@ private final class SuggestionPanel: NSPanel, NSTableViewDataSource, NSTableView
         orderOut(nil)
     }
 
-    // Called by the table when a row is clicked.
+    /// Called by the table when a row is clicked.
     @objc private func clicked() {
         // The row that was clicked (-1 if none).
         let row = table.clickedRow
@@ -424,10 +424,10 @@ private final class SuggestionPanel: NSPanel, NSTableViewDataSource, NSTableView
         if rows.indices.contains(row) { chosen(rows[row]) }
     }
 
-    // How many rows the table has.
+    /// How many rows the table has.
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
-    // Make the view for a row: one SuggestionCell showing that suggestion.
+    /// Make the view for a row: one SuggestionCell showing that suggestion.
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         // A new cell.
         let cell = SuggestionCell()
@@ -445,7 +445,7 @@ private final class SuggestionCell: NSTableCellView {
     // The tag, such as "en" or "pt-BR".
     private let code = NSTextField(labelWithString: "")
 
-    // Build the two labels and their layout.
+    /// Build the two labels and their layout.
     override init(frame: NSRect) {
         // Set up the base view.
         super.init(frame: frame)
@@ -483,10 +483,10 @@ private final class SuggestionCell: NSTableCellView {
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
 
-    // Required by NSView for loading from a file; this view is never loaded that way.
+    /// Required by NSView for loading from a file; this view is never loaded that way.
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    // Fill the cell with one suggestion.
+    /// Fill the cell with one suggestion.
     func set(_ row: LanguageTagComposer.Suggestion) {
         // Set the name.
         name.stringValue = row.title
@@ -496,7 +496,7 @@ private final class SuggestionCell: NSTableCellView {
         setAccessibilityLabel("\(row.title), \(row.tag)")
     }
 
-    // Called by AppKit when the row's background changes (for example when the row is selected).
+    /// Called by AppKit when the row's background changes (for example when the row is selected).
     override var backgroundStyle: NSView.BackgroundStyle {
         // On a selected row the tag uses the selected-text colour so it stays readable, otherwise the secondary grey.
         didSet { code.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .secondaryLabelColor }

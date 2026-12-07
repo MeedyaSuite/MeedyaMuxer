@@ -38,7 +38,7 @@ enum PropertiesLevel: String, CaseIterable, Codable {
 }
 
 /// What the search and the Show menu leave in.
-// The cases of the Show menu: a raw value that is the menu text.
+/// The cases of the Show menu: a raw value that is the menu text.
 enum PropertiesShow: String, CaseIterable {
     // All facts, only facts where the sources disagreed, or only the notices.
     case all = "All", differences = "Only where sources differ", notices = "Only notices"
@@ -92,7 +92,7 @@ enum PropJSON: Codable, Equatable {
     var text: String? { if case .string(let value) = self { return value }; return nil }
 }
 
-// Add a helper to every keyed decoding container (the object being decoded).
+/// Add a helper to every keyed decoding container (the object being decoded).
 extension KeyedDecodingContainer {
     /// lenient: decode the value for a key, or return the fallback when the key is absent, null or of the wrong type.
     /// `try?` swallows the error and `??` supplies the fallback. File-private: used only by the decoders below.
@@ -111,14 +111,14 @@ struct PropDiffers: Codable, Equatable {
     var rule: String
     // An extra explanatory note, may be empty.
     var note: String
-    // Custom decoder so a missing field gives an empty value instead of an error.
+    /// Custom decoder so a missing field gives an empty value instead of an error.
     init(from decoder: Decoder) throws {
         // Open the keyed container using the Keys enum below.
         let c = try decoder.container(keyedBy: Keys.self)
         // Read each field leniently with an empty fallback (three statements on one line).
         values = c.lenient(.values, []); rule = c.lenient(.rule, ""); note = c.lenient(.note, "")
     }
-    // Names of the JSON keys; the raw value is the key text.
+    /// Names of the JSON keys; the raw value is the key text.
     enum Keys: String, CodingKey { case values, rule, note }
 }
 
@@ -144,8 +144,8 @@ struct PropFact: Codable, Equatable, Identifiable {
     // A measured number, when the fact is a measurement (the scan checks use it).
     var number: Double?
 
-    // Memberwise-style initialiser written by hand (a custom decoder removes the automatic one) with defaults, used by
-    // tests and code that builds facts.
+    /// Memberwise-style initialiser written by hand (a custom decoder removes the automatic one) with defaults, used by
+    /// tests and code that builds facts.
     init(id: String, label: String, value: String, exact: String? = nil, level: String = "standard", sources: [String] = [],
          chosen: String = "", differs: PropDiffers? = nil, number: Double? = nil) {
         // Copy each argument into the property of the same name (several statements on a line).
@@ -154,7 +154,7 @@ struct PropFact: Codable, Equatable, Identifiable {
         self.sources = sources; self.chosen = chosen; self.differs = differs; self.number = number
     }
 
-    // Custom decoder: reads each key leniently so one bad field never fails the whole fact.
+    /// Custom decoder: reads each key leniently so one bad field never fails the whole fact.
     init(from decoder: Decoder) throws {
         // Open the keyed container.
         let c = try decoder.container(keyedBy: Keys.self)
@@ -165,7 +165,7 @@ struct PropFact: Codable, Equatable, Identifiable {
         // differs and number default to nil.
         differs = c.lenient(.differs, nil); number = c.lenient(.number, nil)
     }
-    // The JSON key names.
+    /// The JSON key names.
     enum Keys: String, CodingKey { case id, label, value, exact, level, sources, chosen, differs, number }
 
     /// Where this value came from, in words.
@@ -173,7 +173,7 @@ struct PropFact: Codable, Equatable, Identifiable {
     var sourceNames: String { PropertiesModel.names(of: sources) }
 
     /// What VoiceOver reads for the whole row: "Channels, 6, from MediaInfo and FFprobe, sources differ".
-    // Computed property: the text VoiceOver reads for the row.
+    /// Computed property: the text VoiceOver reads for the row.
     var spoken: String {
         // Start with the label and value.
         var text = "\(label), \(value)"
@@ -208,7 +208,7 @@ struct PropGroup: Codable, Equatable, Identifiable {
     // How many further rows were cut off, shown as "... and N more".
     var more: Int?
 
-    // Hand-written initialiser with defaults (the decoder below replaces the automatic one).
+    /// Hand-written initialiser with defaults (the decoder below replaces the automatic one).
     init(id: String, title: String, level: String = "standard", facts: [PropFact] = [], columns: [String]? = nil,
          rows: [[String]]? = nil, source: String? = nil, note: String? = nil, more: Int? = nil) {
         // Copy the first group of arguments into the properties.
@@ -217,7 +217,7 @@ struct PropGroup: Codable, Equatable, Identifiable {
         self.source = source; self.note = note; self.more = more
     }
 
-    // Custom lenient decoder.
+    /// Custom lenient decoder.
     init(from decoder: Decoder) throws {
         // Open the keyed container.
         let c = try decoder.container(keyedBy: Keys.self)
@@ -228,7 +228,7 @@ struct PropGroup: Codable, Equatable, Identifiable {
         // The remaining optional fields.
         source = c.lenient(.source, nil); note = c.lenient(.note, nil); more = c.lenient(.more, nil)
     }
-    // The JSON key names.
+    /// The JSON key names.
     enum Keys: String, CodingKey { case id, title, level, facts, columns, rows, source, note, more }
 }
 
@@ -244,7 +244,7 @@ struct PropBadge: Codable, Equatable, Identifiable {
     var explain: String
     // The source ids that support it.
     var sources: [String]
-    // Custom lenient decoder.
+    /// Custom lenient decoder.
     init(from decoder: Decoder) throws {
         // Open the keyed container.
         let c = try decoder.container(keyedBy: Keys.self)
@@ -253,12 +253,12 @@ struct PropBadge: Codable, Equatable, Identifiable {
         // Explanation and sources.
         explain = c.lenient(.explain, ""); sources = c.lenient(.sources, [])
     }
-    // Hand-written initialiser with defaults.
+    /// Hand-written initialiser with defaults.
     init(id: String, text: String, kind: String = "", explain: String = "", sources: [String] = []) {
         // Copy each argument into its property.
         self.id = id; self.text = text; self.kind = kind; self.explain = explain; self.sources = sources
     }
-    // The JSON key names.
+    /// The JSON key names.
     enum Keys: String, CodingKey { case id, text, kind, explain, sources }
 }
 
@@ -280,7 +280,7 @@ struct PropSection: Codable, Equatable, Identifiable {
     // The groups of facts, in display order.
     var groups: [PropGroup]
 
-    // Hand-written initialiser with defaults.
+    /// Hand-written initialiser with defaults.
     init(id: String, kind: String, title: String, streamIndex: Int? = nil, trackId: Int? = nil, badges: [PropBadge] = [],
          groups: [PropGroup] = []) {
         // Copy the arguments into the properties.
@@ -289,7 +289,7 @@ struct PropSection: Codable, Equatable, Identifiable {
         self.badges = badges; self.groups = groups
     }
 
-    // Custom lenient decoder.
+    /// Custom lenient decoder.
     init(from decoder: Decoder) throws {
         // Open the keyed container.
         let c = try decoder.container(keyedBy: Keys.self)
@@ -300,13 +300,13 @@ struct PropSection: Codable, Equatable, Identifiable {
         // Badges and groups default to empty lists.
         badges = c.lenient(.badges, []); groups = c.lenient(.groups, [])
     }
-    // The JSON key names.
+    /// The JSON key names.
     enum Keys: String, CodingKey { case id, kind, title, streamIndex, trackId, badges, groups }
 
     // Computed property: the SF Symbol (Apple's built-in icon name) for this kind of section. Unknown kinds get a
     // generic stack icon.
     /// The picture in the sidebar and the section heading.
-    // Pick the symbol from the section kind.
+    /// Pick the symbol from the section kind.
     var symbol: String {
         switch kind {
         case "video": return "film"
@@ -335,12 +335,12 @@ struct PropNotice: Codable, Equatable, Identifiable {
     var about: String?
     // The sources that raised it.
     var sources: [String]
-    // Hand-written initialiser with defaults.
+    /// Hand-written initialiser with defaults.
     init(id: String, severity: String, text: String, about: String? = nil, sources: [String] = []) {
         // Copy each argument.
         self.id = id; self.severity = severity; self.text = text; self.about = about; self.sources = sources
     }
-    // Custom lenient decoder; severity defaults to "info".
+    /// Custom lenient decoder; severity defaults to "info".
     init(from decoder: Decoder) throws {
         // Open the keyed container.
         let c = try decoder.container(keyedBy: Keys.self)
@@ -349,7 +349,7 @@ struct PropNotice: Codable, Equatable, Identifiable {
         // Optional target and sources.
         about = c.lenient(.about, nil); sources = c.lenient(.sources, [])
     }
-    // The JSON key names.
+    /// The JSON key names.
     enum Keys: String, CodingKey { case id, severity, text, about, sources }
 
     /// The word shown beside the text, so that meaning never rests on colour (D-190).
@@ -373,12 +373,12 @@ struct PropSource: Codable, Equatable, Identifiable {
     var seconds: Double?
     // Failure or status message, may be empty.
     var message: String
-    // Hand-written initialiser with defaults.
+    /// Hand-written initialiser with defaults.
     init(id: String, name: String, version: String = "", state: String, seconds: Double? = nil, message: String = "") {
         // Copy each argument.
         self.id = id; self.name = name; self.version = version; self.state = state; self.seconds = seconds; self.message = message
     }
-    // Custom lenient decoder; state defaults to notRun.
+    /// Custom lenient decoder; state defaults to notRun.
     init(from decoder: Decoder) throws {
         // Open the keyed container.
         let c = try decoder.container(keyedBy: Keys.self)
@@ -387,7 +387,7 @@ struct PropSource: Codable, Equatable, Identifiable {
         // State, time and message.
         state = c.lenient(.state, "notRun"); seconds = c.lenient(.seconds, nil); message = c.lenient(.message, "")
     }
-    // The JSON key names.
+    /// The JSON key names.
     enum Keys: String, CodingKey { case id, name, version, state, seconds, message }
 
     // Computed property below turns the worker's state code into words.
@@ -411,22 +411,22 @@ struct PropSummary: Codable, Equatable {
     var line: String
     // Summary badges.
     var badges: [PropBadge]
-    // Initialiser with defaults.
+    /// Initialiser with defaults.
     init(line: String = "", badges: [PropBadge] = []) { self.line = line; self.badges = badges }
-    // Custom lenient decoder.
+    /// Custom lenient decoder.
     init(from decoder: Decoder) throws {
         // Open the keyed container.
         let c = try decoder.container(keyedBy: Keys.self)
         // Read both fields leniently.
         line = c.lenient(.line, ""); badges = c.lenient(.badges, [])
     }
-    // The JSON key names.
+    /// The JSON key names.
     enum Keys: String, CodingKey { case line, badges }
 }
 
 /// One whole-file measurement document from media_analysis.py (a `MEEDYA_ANALYSIS_FACTS=` line).
-// Nested type Section (below) holds the facts for one target. PropScanDocument is a Codable struct that stores one
-// measurement document.
+/// Nested type Section (below) holds the facts for one target. PropScanDocument is a Codable struct that stores one
+/// measurement document.
 struct PropScanDocument: Codable, Equatable {
     /// One part of a scan document: facts for one stream, or for the whole file.
     struct Section: Codable, Equatable {
@@ -436,7 +436,7 @@ struct PropScanDocument: Codable, Equatable {
         var group: String
         // The measured facts.
         var facts: [PropFact]
-        // Custom lenient decoder.
+        /// Custom lenient decoder.
         init(from decoder: Decoder) throws {
             // Open the keyed container.
             let c = try decoder.container(keyedBy: Keys.self)
@@ -445,7 +445,7 @@ struct PropScanDocument: Codable, Equatable {
             // Facts default to none.
             facts = c.lenient(.facts, [])
         }
-        // The JSON key names.
+        /// The JSON key names.
         enum Keys: String, CodingKey { case streamIndex, group, facts }
         /// The stream number as Int, or nil when the target is not a number.
         var target: Int? { if case .number(let value) = streamIndex { return Int(value) }; return nil }
@@ -456,14 +456,14 @@ struct PropScanDocument: Codable, Equatable {
     var stage: String
     // Its parts, one per target.
     var sections: [Section]
-    // Custom lenient decoder.
+    /// Custom lenient decoder.
     init(from decoder: Decoder) throws {
         // Open the keyed container.
         let c = try decoder.container(keyedBy: Keys.self)
         // Read the stage and sections leniently.
         stage = c.lenient(.stage, ""); sections = c.lenient(.sections, [])
     }
-    // The JSON key names.
+    /// The JSON key names.
     enum Keys: String, CodingKey { case stage, sections }
 }
 
@@ -497,7 +497,7 @@ struct PropertiesModel: Codable, Equatable {
     /// More than this many facts are not shown; the rest stay in the raw views (the worker applies the same bound).
     static let factLimit = 50_000
 
-    // Custom lenient decoder.
+    /// Custom lenient decoder.
     init(from decoder: Decoder) throws {
         // Open the keyed container.
         let c = try decoder.container(keyedBy: Keys.self)
@@ -508,7 +508,7 @@ struct PropertiesModel: Codable, Equatable {
         // Notices, sections and raw outputs.
         notices = c.lenient(.notices, []); sections = c.lenient(.sections, []); raw = c.lenient(.raw, [:])
     }
-    // The JSON key names.
+    /// The JSON key names.
     enum Keys: String, CodingKey { case schema, revision, file, readAt, cached, sources, summary, notices, sections, raw }
 
     /// Decode the worker's JSON bytes into a model. Input: the JSON data. Returns the model. Throws a decoding error
@@ -617,7 +617,7 @@ struct PropertiesModel: Codable, Equatable {
     static func checks(in document: PropScanDocument, sections: [PropSection], numbering: inout Int) -> [PropNotice] {
         // The notices found.
         var found: [PropNotice] = []
-        // Local function: make a notice with the next number.
+        /// Local function: make a notice with the next number.
         func add(_ severity: String, _ text: String, _ about: String?) {
             // Increase the counter.
             numbering += 1
@@ -731,7 +731,7 @@ struct PropertiesModel: Codable, Equatable {
     }
 
     /// The number of facts that match, for "12 matches".
-    // Count matches for the search, as shown by "12 matches" (facts plus table rows).
+    /// Count matches for the search, as shown by "12 matches" (facts plus table rows).
     func matchCount(level: PropertiesLevel, search: String, show: PropertiesShow = .all) -> Int {
         // Count over the visible sections.
         visible(level: level, search: search, show: show).reduce(0) { total, section in
@@ -750,7 +750,7 @@ struct PropertiesModel: Codable, Equatable {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
     }
 
-    // Search test for one fact: its label, value, exact text or any source's differing value.
+    /// Search test for one fact: its label, value, exact text or any source's differing value.
     private static func matches(_ fact: PropFact, _ needle: String) -> Bool {
         // Check the label and value.
         if fold(fact.label).contains(needle) || fold(fact.value).contains(needle) { return true }
@@ -760,13 +760,13 @@ struct PropertiesModel: Codable, Equatable {
         return fact.differs?.values.contains { fold($0.value).contains(needle) } ?? false
     }
 
-    // Search test for a group: its title or any table cell.
+    /// Search test for a group: its title or any table cell.
     private static func matches(_ group: PropGroup, _ needle: String) -> Bool {
         // Check title, then every cell of every row.
         fold(group.title).contains(needle) || (group.rows ?? []).contains { $0.contains { fold($0).contains(needle) } }
     }
 
-    // Search test for a section: its title.
+    /// Search test for a section: its title.
     private static func matches(_ section: PropSection, _ needle: String) -> Bool { fold(section.title).contains(needle) }
 
     // Notices are never hidden by the level (nor by the Show choice here); the parameter exists so callers read the
@@ -889,7 +889,7 @@ struct PropertiesModel: Codable, Equatable {
         Self.sectionLines(section, level: level).joined(separator: "\n") + "\n"
     }
 
-    // Pad the label with spaces to the width (never cut it), then ": " and the value.
+    /// Pad the label with spaces to the width (never cut it), then ": " and the value.
     private static func row(_ label: String, _ value: String, width: Int) -> String {
         // padding(toLength:withPad:startingAt:) pads a string.
         label.padding(toLength: max(width, label.count), withPad: " ", startingAt: 0) + ": " + value
@@ -941,7 +941,7 @@ struct PropertiesModel: Codable, Equatable {
 
     // Export the whole model as JSON data. Throws on an encoding failure. The level argument is accepted but not used.
     /// The whole model as a JSON file: every source's value, the schema number, and the raw tool outputs (D-194).
-    // NOTE: the level parameter is not used; the export always holds everything.
+    /// NOTE: the level parameter is not used; the export always holds everything.
     func jsonExport(level: PropertiesLevel? = nil) throws -> Data { try Self.sortedEncoder.encode(self) }
 
     // MARK: One line for the bottom of the window

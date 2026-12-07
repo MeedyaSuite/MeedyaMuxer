@@ -13,8 +13,8 @@
 import AppKit
 import SwiftUI
 
-// Adds the sizing rule for this view's divider to PaneLayout, the shared place where every split view keeps its rules,
-// so a test can check the numbers without opening a window.
+/// Adds the sizing rule for this view's divider to PaneLayout, the shared place where every split view keeps its rules,
+/// so a test can check the numbers without opening a window.
 extension PaneLayout {
     /// The sections list, beside the facts. The facts take every other point (D-139, D-180).
     /// - Note: sideMinimum and mainMinimum are in points; `standard` receives the whole length of both panes and returns the
@@ -75,8 +75,8 @@ enum PropertiesSettings {
     }
 }
 
-// Names of the in-app messages that connect the menu, the toolbar and the page. Using NotificationCenter lets a menu command
-// reach the view without the view having to be passed to it.
+/// Names of the in-app messages that connect the menu, the toolbar and the page. Using NotificationCenter lets a menu command
+/// reach the view without the view having to be passed to it.
 extension Notification.Name {
     /// Command-F in the grouped view puts the cursor in the search field.
     /// Command-F in the grouped view puts the cursor in the search field.
@@ -91,7 +91,7 @@ extension Notification.Name {
 /// What the layout check reads from the real view: the widths actually drawn, in points. A test compares them with the
 /// sizes the layout rules promise (see the layout tests).
 /// What the layout check reads from the real view.
-// Equatable lets SwiftUI and the test compare two measurements.
+/// Equatable lets SwiftUI and the test compare two measurements.
 struct PropertiesMeasure: Equatable {
     var sidebar: CGFloat = 0
     // Width of the page of facts.
@@ -238,7 +238,7 @@ struct PropertiesControls: View {
     // Lets the Command-F message move the keyboard cursor into the search box: @FocusState is a SwiftUI flag that is bound to a field with .focused.
     @FocusState private var searching: Bool
 
-    // The view's content, rebuilt by SwiftUI whenever a binding changes.
+    /// The view's content, rebuilt by SwiftUI whenever a binding changes.
     var body: some View {
         // A wider gap between the controls, and a flexible space before the search box, so that Search and Show sit at the
         // right edge and the search box's focus outline never touches the tabs (D-232, #389).
@@ -358,7 +358,7 @@ struct PropertiesBody: View {
     // True when the search has text other than spaces; used to open every group while searching.
     private var searching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
 
-    // The page layout.
+    /// The page layout.
     var body: some View {
         // Stack top to bottom with no gap, left aligned.
         VStack(alignment: .leading, spacing: 0) {
@@ -691,7 +691,7 @@ struct FactRow: View {
     // Whether the "differs" popover is open; @State keeps it across redraws.
     @State private var comparing = false
 
-    // Content of the row.
+    /// Content of the row.
     var body: some View {
         // Label and value side by side, aligned on the first line's baseline.
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -769,7 +769,7 @@ struct DifferencePopover: View {
     // The details of the disagreement: each source's value, a note and the rule used to choose.
     let differs: PropDiffers
 
-    // Content of the popover.
+    /// Content of the popover.
     var body: some View {
         // Stack with 8 points between items.
         VStack(alignment: .leading, spacing: 8) {
@@ -806,13 +806,13 @@ struct DifferencePopover: View {
 /// A chapter list: optional note, column headings, then one row per chapter (time, name, and a third column).
 /// Shows only the rows the model sent; "and N more" appears when the model cut the list.
 /// A chapter list.
-// The group whose note, column headings and "more" count this table shows.
+/// The group whose note, column headings and "more" count this table shows.
 struct ChapterTable: View {
     // The chapter rows; each row is an array of strings for column 0 (time), 1 (name) and 2 (a second time or number).
     let group: PropGroup
     let rows: [[String]]
 
-    // Content of the table.
+    /// Content of the table.
     var body: some View {
         // Stack with 2 points between lines.
         VStack(alignment: .leading, spacing: 2) {

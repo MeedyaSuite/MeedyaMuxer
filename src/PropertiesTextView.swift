@@ -212,7 +212,7 @@ struct PropertiesTextView: NSViewRepresentable {
     final class Report: NSTextView {
         // No pasteboard types are accepted for dragging into this view.
         override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [] }
-        // Make sure the view never registers for drag types, whatever AppKit would otherwise register.
+        /// Make sure the view never registers for drag types, whatever AppKit would otherwise register.
         override func updateDragTypeRegistration() { unregisterDraggedTypes() }
         /// What the view was last given, so that a change of text or of wrapping is noticed.
         // nil until the first `show`; compared with the requested mode to notice a change.
@@ -285,7 +285,7 @@ struct PropertiesTextView: NSViewRepresentable {
         view.sizeToFit()
     }
 
-    // SwiftUI calls this once to create the AppKit view: build the scroll view, fill it, remember it for Find.
+    /// SwiftUI calls this once to create the AppKit view: build the scroll view, fill it, remember it for Find.
     func makeNSView(context: Context) -> NSScrollView {
         // Build the empty scroll view.
         let scroll = Self.makeScroll()
@@ -297,7 +297,7 @@ struct PropertiesTextView: NSViewRepresentable {
         return scroll
     }
 
-    // SwiftUI calls this whenever `text` or `wrap` change (or the surrounding view redraws): refresh the same view.
+    /// SwiftUI calls this whenever `text` or `wrap` change (or the surrounding view redraws): refresh the same view.
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         // This view is the one on screen now.
         Self.current = scroll.documentView as? NSTextView
@@ -312,7 +312,7 @@ struct PropertiesTextView: NSViewRepresentable {
 struct PropertiesLongLinesPicker: View {
     // Two-way link to the choice held by the parent view.
     @Binding var choice: PropertiesLongLines
-    // The view's content.
+    /// The view's content.
     var body: some View {
         // A pop-up menu titled "Long lines" that sets `choice`.
         Picker("Long lines", selection: $choice) {
