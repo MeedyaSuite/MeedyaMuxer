@@ -18,6 +18,7 @@
 """Write verified media metadata and library sidecars."""
 # Imported first: job_control provides the "precious file" and staging helpers
 # used when a finished file is placed in the library.
+# job_control also supplies the staging and precious-file helpers used in this module.
 import job_control
 # check_steps: names each long checking step of a package and moves the bar through it (#405).
 import check_steps
@@ -2643,7 +2644,9 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
     groups = {'50': ('EPISODE' if episode else 'MOVIE', fields)}
     # Music (#391): the song at level 30 and the album or concert at level 50, laid out as matroska_music_groups says.
     if record['type'] == 'music':
+        # Group the music tags by level: '30' is the song, '50' the album or concert.
         groups = matroska_music_groups(record)
+        # The tags written on the album or concert level, used below.
         fields = groups['50'][1]
     # The provider IDs from the record, if any.
     ids = record.get('ids', {})
@@ -2811,6 +2814,7 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
               if simple.findtext('Name', '').upper() == 'TITLE'}
     # Change the segment title only if a person edited the title, the file has none, or the new title matches none of the existing ones.
     title_text = record['title'] or (record.get('album') or '' if record['type'] == 'music' else '')
+    # The segment title is changed when: there is a title text (or the record is not music) AND (a person edited the title, the file has no segment title, or the new text is not already one of the existing titles).
     retitle = (bool(title_text) or record['type'] != 'music') and ('title' in edited_fields or segment is None or title_text not in titles | {segment})
     # Build the mkvpropedit command: file, then --tags all:FILE replaces all tags with the written XML.
     command = [edit, str(path), '--tags', f'all:{tags_file}']
@@ -3045,6 +3049,7 @@ def _number_pair(text):
     found = re.fullmatch(r'\s*(\d{1,4})\s*(?:/\s*(\d{1,4}))?\s*', text or '')
     # No match: not a number.
     if not found:
+        # Not a number: no track or total.
         return None, None
     # The track and the optional total as numbers; 0 means "not given" in tags.
     return int(found.group(1)) or None, int(found.group(2)) or None if found.group(2) else None
@@ -3069,16 +3074,21 @@ def music_from_names(names):
                   catalog_number=first('CATALOGNUMBER'), barcode=first('BARCODE'), comment=first('COMMENT'))
     # Track and disc numbers, each possibly written "n/total"; separate total tags fill a missing total.
     record['track'], record['track_total'] = _number_pair(first('TRACKNUMBER'))
+    # Disc number and total from DISCNUMBER, the same way.
     record['disc'], record['disc_total'] = _number_pair(first('DISCNUMBER'))
     # A total tag (TOTALTRACKS, TRACKTOTAL) counts only when the pair did not give one.
     record['track_total'] = record['track_total'] or _number_pair(first('TOTALTRACKS') or first('TRACKTOTAL'))[0]
+    # The disc total falls back to TOTALDISCS or DISCTOTAL in the same way.
     record['disc_total'] = record['disc_total'] or _number_pair(first('TOTALDISCS') or first('DISCTOTAL'))[0]
     # All the genres, each once, in order.
     seen = []
+    # Go through the GENRE values in order.
     for value in names.get('GENRE', []):
         # Skip non-text, empty and repeated values.
         if isinstance(value, str) and value.strip() and value.strip() not in seen:
+            # Keep the trimmed genre once.
             seen.append(value.strip())
+    # The unique genres in order of appearance.
     record['genres'] = seen
     # The ISRC, tidied; a malformed one is dropped.
     record['isrc'] = music_catalog.clean_isrc(first('ISRC'))
@@ -3086,7 +3096,9 @@ def music_from_names(names):
     for key, name in MUSIC_IDS.items():
         # An ID that is not well formed is not kept.
         value = first(name).lower()
+        # Keep only a well formed MusicBrainz ID.
         if music_catalog.valid_mbid(value):
+            # Store it under its record key.
             record['ids'][key] = value
     # Return the record.
     return record
@@ -3099,20 +3111,25 @@ def id3_strings(body):
     import chapter_sound
     # An empty body has no strings.
     if not body:
+        # No strings.
         return []
     # The first byte names the text encoding; the rest is the text.
     encoding, rest, found = body[0], body[1:], []
     # Split off one string at a time.
     try:
+        # Loop until no bytes remain.
         while rest:
             # Text up to the terminator, and the remainder.
             piece, rest = chapter_sound._split_term(rest, encoding)
             # Decode and keep it (an empty piece between two terminators is skipped).
             text = chapter_sound._decode(piece, encoding)
+            # Skip empty text.
             if text:
+                # Keep the decoded string.
                 found.append(text)
     # An undecodable string means the frame is not trusted.
     except UnicodeDecodeError:
+        # The frame is not trusted: return no strings.
         return []
     # Return the strings.
     return found
@@ -3139,9 +3156,11 @@ def music_names_from_id3(head):
             values = id3_strings(body)
             # Old genre numbers such as "(17)" carry no name here; strip a leading "(number)" and keep the rest.
             if identifier == 'TCON':
+                # re.sub removes a leading (number) from each genre value.
                 values = [re.sub(r'^\(\d+\)', '', value).strip() for value in values]
                 # Version 2.3 has no list of strings: this app writes several genres joined with ", " (as M4A does), so split them.
                 if version == 3:
+                    # Split each value on ', ' into separate genres (list comprehension with two for clauses).
                     values = [part.strip() for value in values for part in value.split(', ')]
             # Keep the values under the Vorbis-style name.
             names.setdefault(ID3_MUSIC_FRAMES[identifier], []).extend(v for v in values if v)
@@ -3151,22 +3170,31 @@ def music_names_from_id3(head):
             description, value = chapter_sound._split_term(body[1:], body[0])
             # Decode both; a failure drops this frame only.
             try:
+                # label is the decoded description, text the decoded value strings.
                 label, text = chapter_sound._decode(description, body[0]), id3_strings(bytes([body[0]]) + value)
+            # The description or value is not valid in the frame's text encoding.
             except UnicodeDecodeError:
+                # This frame can not be decoded: skip it.
                 continue
             # Match the description to a Picard name, ignoring case.
             for vorbis, picard in MUSIC_ID_NAMES.items():
+                # The description matches a Picard name (compared ignoring case).
                 if label.casefold() == picard.casefold():
+                    # Add the value under the Vorbis-style name (setdefault creates the list on first use).
                     names.setdefault(vorbis, []).extend(text)
             # The other freeform names have the same spelling as the Vorbis ones.
             if label.upper() in MUSIC_OTHER_NAMES:
+                # Add the value under its own upper-case name.
                 names.setdefault(label.upper(), []).extend(text)
         # The recording ID: owner "http://musicbrainz.org", a terminator, then the ID as ASCII.
         elif identifier == 'UFID' and body.startswith(b'http://musicbrainz.org\0'):
+            # The part after the first NUL byte is the MusicBrainz recording ID.
             names.setdefault('MUSICBRAINZ_TRACKID', []).append(body.split(b'\0', 1)[1].decode('ascii', 'ignore'))
     # Version 2.3 keeps the day and month apart in TDAT (DDMM): joined to the year when TYER is all the date there is.
     day = next((id3_strings(raw[10:]) for identifier, raw in frames if identifier == 'TDAT'), [])
+    # Only when TDAT is four digits and the date held so far is also four digits (a year only).
     if day and re.fullmatch(r'\d{4}', day[0]) and any(re.fullmatch(r'\d{4}', d) for d in names.get('DATE', [])[:1]):
+        # Join year, month and day as YYYY-MM-DD (TDAT is DDMM, so the slices are swapped).
         names['DATE'][0] = '%s-%s-%s' % (names['DATE'][0], day[0][2:], day[0][:2])
     # Return the names.
     return names
@@ -3182,20 +3210,27 @@ def music_names_from_apple(tags):
     for atom, name in MP4_MUSIC_ATOMS.items():
         # A text value; genres are written comma separated by this app, so split them back.
         value = tags.get(atom)
+        # A non-empty text value.
         if isinstance(value, str) and value:
+            # GENRE is split back into a list; other values stay a single-item list.
             names[name] = value.split(', ') if name == 'GENRE' else [value]
     # Track and disc numbers, written as "n/total" so the shared reader splits them.
     for atom, name in ((b'trkn', 'TRACKNUMBER'), (b'disk', 'DISCNUMBER')):
         # Binary value: 2 reserved bytes, number, total.
         value = tags.get(atom)
+        # Binary values need the 2 reserved bytes and the two numbers (6 bytes).
         if isinstance(value, bytes) and len(value) >= 6:
+            # Unpack two big-endian unsigned 16-bit numbers after the first 2 bytes.
             number, total = struct.unpack_from('>HH', value, 2)
+            # Show 'number/total', or just the number when the total is 0.
             names[name] = ['%d/%d' % (number, total) if total else str(number)]
     # Freeform tags under Apple's own domain.
     for vorbis, picard in list(MUSIC_ID_NAMES.items()) + [(n, n) for n in MUSIC_OTHER_NAMES]:
         # Look for the name in iTunes' domain.
         value = tags.get('com.apple.iTunes:' + picard)
+        # A non-empty text value.
         if isinstance(value, str) and value:
+            # Store it under its Vorbis-style name.
             names[vorbis] = [value]
     # Return the names.
     return names
@@ -3216,6 +3251,7 @@ def music_names_from_matroska(tags_xml):
         level = matroska_tag_level(tag)
         # Skip the tags that name a UID.
         if level is None:
+            # Skip this tag.
             continue
         # Collect the simple tags, including nested ones, as (name, text).
         for simple in tag.iter('Simple'):
@@ -3223,11 +3259,13 @@ def music_names_from_matroska(tags_xml):
             name, value = (simple.findtext('Name') or '').upper(), simple.findtext('String')
             # Skip empty entries.
             if name and value:
+                # Add the value under its level and name.
                 levels.setdefault(level, {}).setdefault(name, []).append(value)
     # Level 30 is the song, level 50 the album.
     track, album = levels.get('30', {}), levels.get('50', {})
     # Start with everything the album level says under its Vorbis-style or mapped name.
     names = {}
+    # Copy each album-level tag.
     for name, values in album.items():
         # A mapped Matroska name, or the name itself.
         names[MATROSKA_MUSIC_NAMES.get(name, name)] = list(values)
@@ -3235,11 +3273,13 @@ def music_names_from_matroska(tags_xml):
     if track.get('TITLE'):
         # The album title and the album artist come from level 50.
         names['ALBUM'] = names.pop('TITLE', names.get('ALBUM', []))
+        # The album artist comes from the level 50 ARTIST.
         names['ALBUMARTIST'] = names.pop('ARTIST', names.get('ALBUMARTIST', []))
     # The song's own values win over the album's.
     for name, values in track.items():
         # PART_NUMBER and TOTAL_PARTS at the song level are the track number and total.
         mapped = {'PART_NUMBER': 'TRACKNUMBER', 'TOTAL_PARTS': 'TOTALTRACKS'}.get(name, MATROSKA_MUSIC_NAMES.get(name, name))
+        # Store the song-level value under its mapped name.
         names[mapped] = list(values)
     # Return the names.
     return names
@@ -3269,24 +3309,34 @@ def music_names_to_write(record):
                         ('catalog_number', 'CATALOGNUMBER'), ('barcode', 'BARCODE'), ('isrc', 'ISRC')):
         # A non-empty text value only.
         value = record.get(field)
+        # Only a non-empty text value is kept.
         if isinstance(value, str) and value.strip():
+            # Store the trimmed text.
             names[name] = [value.strip()]
     # Track and disc numbers and their totals, as text numbers.
     for field, name in (('track', 'TRACKNUMBER'), ('track_total', 'TOTALTRACKS'), ('disc', 'DISCNUMBER'),
                         ('disc_total', 'TOTALDISCS')):
         # A whole number above zero (0 means "not given" in tags).
         value = record.get(field)
+        # Whole number above zero (booleans are excluded).
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            # Store the number as text.
             names[name] = [str(value)]
     # Genres, each once (core MusicBrainz genres only; never folksonomy tags).
     genres = [g.strip() for g in record.get('genres') or [] if isinstance(g, str) and g.strip()]
+    # Only when there is a genre.
     if genres:
+        # dict.fromkeys removes repeated genres and keeps the order.
         names['GENRE'] = list(dict.fromkeys(genres))
     # The MusicBrainz IDs, only when well formed.
     import music_catalog
+    # Walk the MusicBrainz ID fields.
     for key, name in MUSIC_IDS.items():
+        # The ID stored under this key, if any.
         value = (record.get('ids') or {}).get(key)
+        # Only well formed IDs are kept.
         if music_catalog.valid_mbid(value):
+            # Store it.
             names[name] = [value]
     # Return the names.
     return names
@@ -3303,52 +3353,82 @@ def packaged_music_items(current, record, resolution, cover=None, edited_fields=
     # Tags that are rewritten (None means remove): the media kind first.
     kind = record.get('media_kind') if record.get('media_kind') in (MP4_KIND_MUSIC, MP4_KIND_MUSIC_VIDEO, 9) else (
         MP4_KIND_MUSIC_VIDEO if resolution else MP4_KIND_MUSIC)
+    # stik is the iTunes media kind atom; type 21 is a signed integer.
     changes = {b'stik': data(bytes([kind]), 21)}
     # A video also carries its quality flag, as films do.
     if resolution:
+        # The video quality code.
         quality = video_quality_code(record, resolution)
+        # Store the quality flag (hdvd), or None to remove it.
         changes[b'hdvd'] = data(bytes([quality]), 21) if quality is not None else None
     # The plain text atoms, written when there is a value, cleared when a person emptied the field.
     for field, atom in (('title', b'\xa9nam'), ('artist', b'\xa9ART'), ('album', b'\xa9alb'), ('album_artist', b'aART'),
                         ('date', b'\xa9day')):
+        # The shared name used for this field.
         name = MUSIC_FIELD_NAMES[field]
+        # A value exists.
         if names.get(name):
+            # Write the first value.
             changes[atom] = data(names[name][0])
+        # No value now, but the field was edited: this means the person cleared it.
         elif field in edited_fields:
+            # The field was edited and is now empty: remove the atom.
             changes[atom] = None
     # Genres: the old numbered genre goes, a text genre (comma separated, as the reader splits it) is written.
     if names.get('GENRE'):
+        # Remove the old numbered genre atom.
         changes[b'gnre'] = None
+        # Write the genres as one text, comma separated.
         changes[b'\xa9gen'] = data(', '.join(names['GENRE']))
+    # No genre now, but the genres were edited: this means the person cleared them.
     elif 'genres' in edited_fields:
+        # Genres were edited and are now empty: remove the numbered genre.
         changes[b'gnre'] = None
+        # Remove the text genre too.
         changes[b'\xa9gen'] = None
     # Track and disc numbers: 'trkn' holds two reserved bytes, the number, the total and two more reserved bytes; 'disk' the same without the last two.
     if record.get('track'):
+        # Write the track number: two reserved bytes, number, total, two reserved bytes.
         changes[b'trkn'] = data(struct.pack('>HHHH', 0, record['track'], record.get('track_total') or 0, 0), 0)
+    # A disc number exists.
     if record.get('disc'):
+        # Write the disc number: two reserved bytes, number, total.
         changes[b'disk'] = data(struct.pack('>HHH', 0, record['disc'], record.get('disc_total') or 0), 0)
     # A new front cover is put first and the other pictures stay.
     if cover is not None:
+        # A cover must start with the JPEG or PNG signature bytes.
         if not cover.startswith((b'\xff\xd8', b'\x89PNG\r\n\x1a\n')):
+            # Refuse any other picture type.
             raise ValueError('Cover must be a JPEG or PNG.')
+        # Put the new cover first and keep the others.
         current = with_front_cover(current, cover)
     # The freeform tags in Apple's own domain, named as Picard names them (MUSIC_ID_NAMES, MUSIC_OTHER_NAMES).
     additions, cleared = [], []
+    # Each freeform tag name: Vorbis-style name and its Apple name.
     for vorbis, apple in list(MUSIC_ID_NAMES.items()) + [(n, n) for n in MUSIC_OTHER_NAMES]:
+        # The field this name belongs to, if any.
         field = next((f for f, n in MUSIC_FIELD_NAMES.items() if n == vorbis), None)
+        # A value exists: write it.
         if names.get(vorbis):
+            # Add the freeform tag in the iTunes domain.
             additions.append((b'----', freeform(apple, names[vorbis][0], b'com.apple.iTunes')))
+        # The field was edited and is now empty.
         elif field in edited_fields:
+            # Clear the old tag (its domain and name bytes).
             cleared.append((bytes(4) + b'com.apple.iTunes', bytes(4) + apple.encode()))
     # Provenance: the whole record as compact JSON, and the video size for a video.
     additions.append((b'----', freeform('Library Metadata', json.dumps(record, ensure_ascii=False, separators=(',', ':')))))
+    # A video also records its size.
     if resolution:
+        # Add the video resolution as JSON.
         additions.append((b'----', freeform('Video Resolution', json.dumps(resolution))))
     # The identity of a freeform tag: its domain box and its name box.
     def identity(payload):
+        # Read the child boxes of the freeform payload by name.
         parts = dict(atoms(payload))
+        # The identity is the pair (domain, name).
         return parts.get(b'mean'), parts.get(b'name')
+    # Identities this call writes or clears, so the old copies can be dropped.
     managed = {identity(payload) for _, payload in additions} | set(cleared)
     # Keep every tag this function does not write; the freeform ones it writes replace their old copies.
     keep = [(key, payload) for key, payload in current
@@ -3372,13 +3452,19 @@ def matroska_music_groups(record):
     names = music_names_to_write(record)
     # A level for the song when the record names a song apart from its album.
     title, album = names.get('TITLE', [''])[0], names.get('ALBUM', [''])[0]
+    # There is a song level when a title exists, an album or track number exists, and the title differs from the album title.
     song = bool(title) and (bool(album) or 'TRACKNUMBER' in names) and title.casefold() != album.casefold()
     # One text value or each value of a list as pairs.
     def pairs(*items):
+        # The pairs found.
         out = []
+        # Each pair gives an output name and a source name.
         for name, source in items:
+            # Each value stored under the source name.
             for value in names.get(source, []):
+                # Add (output name, value).
                 out.append((name, value))
+        # The list of pairs.
         return out
     # The song's own fields.
     track = pairs(('TITLE', 'TITLE'), ('ARTIST', 'ARTIST'), ('PART_NUMBER', 'TRACKNUMBER'), ('ISRC', 'ISRC'),
@@ -3396,18 +3482,23 @@ def matroska_music_groups(record):
     saved = (MATROSKA_RECORD, json.dumps(record, ensure_ascii=False, separators=(',', ':')))
     # The release level's name: ALBUM, or CONCERT for a matched concert.
     target = 'CONCERT' if record.get('concert') else 'ALBUM'
+    # With a separate song, two levels.
     if song:
         # The album's title and artist are the release's; the album artist is the release's ARTIST.
         head = ([('TITLE', album)] if album else []) + pairs(('ARTIST', 'ALBUMARTIST'))
+        # Level 30 is the track, level 50 the release.
         return {'30': ('TRACK', track), '50': (target, head + album_fields + [saved])}
     # No separate song: everything on one level, the song's fields beside the release's.
     single = [pair for pair in track if pair[0] not in ('PART_NUMBER',)]
+    # No song title but an album: the album is the title.
     if not title and album:
         # The album is the title.
         single = [('TITLE', album)] + [pair for pair in single if pair[0] != 'TITLE']
+    # No artist given.
     if not names.get('ARTIST'):
         # The album artist stands in for the artist.
         single += pairs(('ARTIST', 'ALBUMARTIST'))
+    # A single level 50 with everything.
     return {'50': (target, single + album_fields + [saved])}
 
 
@@ -3420,6 +3511,7 @@ def matroska_music_groups(record):
 def music_from_file(path, probe=None, matroska_extract=None):
     # Make sure it is a Path and look at the suffix.
     path = Path(path)
+    # The file extension in lower case.
     suffix = path.suffix.lower()
     # The tags of this file, in the Vorbis-style shape.
     names = {}
@@ -3430,44 +3522,61 @@ def music_from_file(path, probe=None, matroska_extract=None):
     try:
         # MP3: the ID3v2 tag at the start of the file.
         if suffix == '.mp3':
+            # Imported here, only when a file of this kind is read.
             import chapter_sound
+            # Read the ID3v2 tag bytes at the start.
             head = chapter_sound.tag_head(path)
+            # Convert the tag bytes to names, or an empty dict when there is no tag.
             names = music_names_from_id3(head) if head else {}
         # FLAC and Ogg: Vorbis comments, "NAME=value" lines; a name may repeat (GENRE).
         elif suffix in {'.flac', '.ogg', '.oga', '.opus'}:
+            # Imported here, only when a file of this kind is read.
             import chapter_files
+            # Each line of the Vorbis comments.
             for line in chapter_files.vorbis_comments(path):
                 # Split at the first '='; a line with none is skipped.
                 name, equals, value = line.partition('=')
+                # The line had an '='.
                 if equals:
+                    # Store the value under the upper-cased name (the same name can repeat).
                     names.setdefault(name.upper(), []).append(value)
         # M4A: the iTunes tag list and the saved record.
         elif suffix == '.m4a':
+            # Read the iTunes style tag list.
             tags = read_apple_tags(path)
+            # Convert it to names.
             names = music_names_from_apple(tags)
             # The record this app saved, kept only when it is a music record.
             embedded = tags.get('org.meedyasuite.metadata:Library Metadata')
+            # Parse the saved JSON record, or {} when there is none.
             saved = json.loads(embedded) if embedded else {}
         # Matroska audio: mkvextract's XML when available, otherwise ffprobe's flat tags.
         elif suffix == '.mka':
+            # Only when the extract tool is available.
             if matroska_extract:
+                # Read the names through mkvextract's tags.
                 names = music_names_from_matroska(matroska_tags(path, matroska_extract))
+            # No mkvextract: fall back to ffprobe's tags.
             elif probe:
                 # ffprobe merges every level; names are upper-cased and read as they are.
                 names = {key.upper(): [value] for key, value in probe(path)['format'].get('tags', {}).items()}
     # Tags this app will not read: report why, keep going with an empty record.
     except (ValueError, OSError, struct.error, ET.ParseError, subprocess.CalledProcessError, KeyError) as error:
+        # No names, and the reason as a short text.
         names, problem = {}, str(error) or error.__class__.__name__
     # Turn the names into the record.
     record = music_from_names(names)
     # A saved music record fills only what the tags left empty (the tags are what is in the file now).
     if isinstance(saved, dict) and saved.get('type') == 'music':
+        # Each saved field.
         for key, value in saved.items():
             # Keep what the tags gave; take the saved value for an empty field.
             if key in record and not record[key] and value:
+                # Use the saved value for the empty field.
                 record[key] = value
     # Say why the tags could not be read, when they could not.
     if problem:
+        # Store the reason so the screen can show it.
         record['read_error'] = problem
     # Return the record.
     return record
@@ -3503,6 +3612,7 @@ def music_from_filename(path, kind='track'):
             found = re.fullmatch(r'(.+?)\s*[(\[](\d{4})[)\]]', parts[1])
             # With a year: split it off.
             if found and is_name(found.group(1)):
+                # Return the three parts: artist, album and year.
                 return {'artist': parts[0], 'album': found.group(1), 'year': found.group(2)}
             # Without: the two names as they are.
             return {'artist': parts[0], 'album': parts[1]}
@@ -3514,28 +3624,37 @@ def music_from_filename(path, kind='track'):
         found = re.fullmatch(r'(\d{1,3})(?:\s*[.)]\s*|\s+)(.+)', parts[0])
         # A title alone, with no number, is too common to use.
         if found and is_name(found.group(2)):
+            # Return the track number and the title.
             return {'track': int(found.group(1)), 'title': found.group(2)}
+        # Not matched.
         return None
     # Two parts: "N - Title" or "Artist - Title".
     if len(parts) == 2:
         # A leading number.
         if is_number(parts[0]) and is_name(parts[1]):
+            # Return the number and the title.
             return {'track': int(parts[0]), 'title': parts[1]}
         # Two names.
         if is_name(parts[0]) and is_name(parts[1]) and not is_number(parts[1]):
+            # Return the artist and the title.
             return {'artist': parts[0], 'title': parts[1]}
+        # Not matched.
         return None
     # Three parts: "N - Artist - Title" or "Artist - N - Title".
     if len(parts) == 3:
         # Number first.
         if is_number(parts[0]) and is_name(parts[1]) and is_name(parts[2]):
+            # Return number, artist and title.
             return {'track': int(parts[0]), 'artist': parts[1], 'title': parts[2]}
         # Number in the middle.
         if is_name(parts[0]) and is_number(parts[1]) and is_name(parts[2]):
+            # Return the number, artist and title (number in the middle).
             return {'track': int(parts[1]), 'artist': parts[0], 'title': parts[2]}
+        # Not matched.
         return None
     # Four parts: "Artist - Album - N - Title".
     if len(parts) == 4 and is_name(parts[0]) and is_name(parts[1]) and is_number(parts[2]) and is_name(parts[3]):
+        # Return artist, album, number and title.
         return {'artist': parts[0], 'album': parts[1], 'track': int(parts[2]), 'title': parts[3]}
     # Not a form this reads.
     return None
@@ -3660,6 +3779,7 @@ def catalog_json(root, route, params=None, payload=None, token=None):
         url, json.dumps(payload).encode() if payload is not None else None, headers)
     # Open it with the safe opener and read the JSON; the with-statement closes the connection.
     with CATALOG_OPENER.open(request, timeout=15) as response:  # noqa: S310  # nosec B310
+        # Parse the JSON straight from the response.
         return json.load(response)
 
 
@@ -4177,6 +4297,7 @@ def chosen_poster(path):
 # pictures. The archive answers with a 307 redirect to archive.org and from there to one of its servers
 # (for example ia800000.us.archive.org), so the exact name archive.org and every name below it are allowed.
 COVER_ARCHIVE_HOST = 'coverartarchive.org'
+# The second allowed host: archive.org and every name below it.
 ARCHIVE_ORG_HOST = 'archive.org'
 
 
@@ -4185,6 +4306,7 @@ ARCHIVE_ORG_HOST = 'archive.org'
 def cover_archive_host(host):
     # No name, no match.
     host = (host or '').lower()
+    # True for the exact names, or any name that ends with '.archive.org'.
     return host == COVER_ARCHIVE_HOST or host == ARCHIVE_ORG_HOST or host.endswith('.' + ARCHIVE_ORG_HOST)
 
 
@@ -4192,10 +4314,15 @@ def cover_archive_host(host):
 def artwork_address_allowed(value):
     # An address that cannot be read is not allowed.
     try:
+        # Split the address into its parts.
         address = urllib.parse.urlsplit(value)
+        # The port, or None when none is written.
         port = address.port
+    # The address could not be split (for example a bad port).
     except ValueError:
+        # A bad address or port: not allowed.
         return False
+    # Allowed only for https, the default port, no user name or password, and a known image host (TMDB, Apple's mzstatic.com or the cover archive).
     return (address.scheme == 'https' and port in (None, 443) and not address.username and not address.password and
             (address.hostname == 'image.tmdb.org' or (address.hostname or '').endswith('.mzstatic.com')
              or cover_archive_host(address.hostname)))
@@ -4209,15 +4336,21 @@ class StayOnArtworkHosts(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Read the new address (a bad address is refused).
         try:
+            # Split the new address into its parts.
             new = urllib.parse.urlsplit(newurl)
+            # The host name.
             host = new.hostname
+        # The new address could not be split.
         except ValueError:
+            # A bad address: no parts.
             new, host = None, None
         # Upgrade an http address on a Cover Art Archive host to https; every other plain http address stays refused.
         if new is not None and new.scheme == 'http' and cover_archive_host(host):
+            # Rebuild the address with https in place of http (urlunsplit joins the parts; tuple(new)[1:] keeps everything but the scheme).
             newurl = urllib.parse.urlunsplit(('https',) + tuple(new)[1:])
         # Refuse the hop unless it is allowed.
         if not artwork_address_allowed(newurl):
+            # Refuse the redirect: HTTPError carries the original URL, code, text and headers.
             raise urllib.error.HTTPError(req.full_url, code, 'The artwork was redirected outside the supported image servers.',
                                          headers, fp)
         # Follow it in the normal way.
@@ -4238,6 +4371,7 @@ ARTWORK_OPENER = urllib.request.build_opener(StayOnArtworkHosts)
 def catalog_artwork(url, opener=None, request=None):
     # Allow artwork requests only to recognized HTTPS hosts and reject embedded credentials.
     if not artwork_address_allowed(url):
+        # Refuse before any request is made.
         raise ValueError('The artwork URL is outside the supported catalog image servers.')
     # Largest download accepted: 16 MiB (16 * 1024 * 1024 bytes), so a hostile server cannot fill memory.
     limit = 16 * 1024 * 1024
@@ -4247,8 +4381,11 @@ def catalog_artwork(url, opener=None, request=None):
         source = (opener or ARTWORK_OPENER).open(request(url) if request else url, timeout=20)  # noqa: S310  # nosec B310
     else:
         source = urllib.request.urlopen(url, timeout=20)  # noqa: S310  # nosec B310
+    # The with-statement closes the response.
     with source as response:
+        # Check the address after any redirects.
         if not artwork_address_allowed(response.geturl()):
+            # Refuse a redirect off the allowed hosts.
             raise ValueError('The artwork was redirected outside the supported image servers.')
         # Read one byte more than the limit so "too large" can be told apart from "exactly at the limit".
         image = response.read(limit + 1)
@@ -4485,6 +4622,7 @@ def vsmeta(record, artwork):
         fields.append(vsmeta_field(0x28, int(release[:4])))
     # date.fromisoformat checks that the first 10 characters are a real calendar day.
     try:
+        # Raises ValueError for an impossible date, handled below.
         full_date = date.fromisoformat(release[:10])
     # Not a full date (for example only a year): simply omit the full-date field.
     except ValueError:
@@ -5336,6 +5474,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         if preview:
             # Name it and give it its share of the bar.
             steps.next()
+        # Run the preview step when asked for, otherwise no preview.
         preview_info = preview(target, staging / (target.stem + '.trickplay'), after) if preview else None
         # The manifest records what the package holds so later tools can check it.
         manifest = {'schema_version': 1, 'media': target.name, 'metadata': record,
@@ -5364,6 +5503,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         # A request to stop waits while the finished folder is put in place. Inside: mkdir() without exist_ok fails when the
         # folder already exists, so nothing is replaced; then each finished item is moved in with a same-drive rename.
         with job_control.unstoppable():
+            # Make the package folder: mkdir (without exist_ok) fails if it exists, so nothing is replaced.
             output.mkdir()
             # Move each finished item into the output folder.
             for item in staging.iterdir():
