@@ -3153,256 +3153,430 @@ def apple_episode_numbers(entry):
 
 
 # Find Apple candidates that can be confirmed against the requested episode.
-# search_apple_episode(show, season, episode): find Apple candidates for one episode. See the code for the matching rules.
+# search_apple_episode(show, season, episode): find Apple (iTunes) catalog entries for one numbered episode of a show. show may be an Apple page address or catalog ID (verified against the requested numbers), or a show name, which is matched against the show's season collection by normalised name and season number. Returns a list of entry dicts with season, episode and showName added. Raises ValueError when a given address or ID does not match the numbers, or the name hints a different episode. Side effect: network access.
 def search_apple_episode(show, season, episode):
+    # An address or an all-digit ID names one specific Apple entry.
     if show.startswith('https://') or (show.isascii() and show.isdecimal()):
+        # Entries that pass the check.
         matched = []
+        # Look the entry up (as an episode search).
         for entry in search_apple(show, episode=True):
+            # Read its season and episode numbers.
             numbers = apple_episode_numbers(entry)
+            # Accept only the requested episode.
             if numbers == (season, episode):
+                # Find the show name inside text like 'Show Name, Season 2' (separators: space, comma, colon, en dash or hyphen).
                 collection = re.fullmatch(r'(.+?)[ ,:–-]+(?:Season|Series)\s+\d+',
                                           entry.get('collectionName') or '', re.I)
+                # Keep the entry plus the verified numbers and a show name taken from the entry or its collection name.
                 matched.append(dict(entry, season=season, episode=episode,
                                     showName=entry.get('showName') or (collection[1] if collection else None)))
+        # Nothing verified: the user must be told.
         if not matched:
+            # Refuse an unverified entry.
             raise ValueError(f'The Apple entry could not be verified as S{season:02}E{episode:02}.')
+        # Return the verified entries.
         return matched
+    # A name like 'Show S02E05' may carry its own numbers; parse it as if it were a file name.
     hint = episode_from_filename(Path(show + '.mkv'))
+    # If it does.
     if hint:
+        # Numbers must agree with what was requested.
         if (hint['season'], hint['episode']) != (season, episode):
+            # Refuse a conflicting request.
             raise ValueError(f'The Apple entry must match S{season:02}E{episode:02}.')
+        # Use the clean show name.
         show = hint['show']
+    # Base address of the iTunes search service.
     root = 'https://itunes.apple.com'
     # Use the structured provider or tag identifier as the comparison key.
+    # identity(value): normalise a title for comparison: lower-case (casefold), '&' as 'and', all punctuation and spaces removed.
     def identity(value):
+        # Do that with a regular expression.
         return re.sub(r'[\W_]+', '', value.casefold().replace('&', 'and'))
+    # Search for the show's seasons (up to 50 results).
     seasons = catalog_json(root, '/search', {
         'term': show, 'country': 'us', 'media': 'tvShow', 'entity': 'tvSeason', 'limit': 50,
     }).get('results', [])
+    # Matches by episode ID.
     found = {}
+    # Walk each season result.
     for item in seasons:
+        # Split 'Show, Season N' into name and number.
         match = re.fullmatch(r'(.+?)[ ,:–-]+(?:Season|Series)\s+(\d+)', item.get('collectionName', ''), re.I)
+        # Skip results with another name or another season.
         if not match or identity(match[1]) != identity(show) or int(match[2]) != season:
+            # Continue with the next result.
             continue
+        # The ID of this season's collection.
         collection = item.get('collectionId')
+        # Without one there is nothing to look up.
         if not collection:
+            # Continue.
             continue
+        # Fetch up to 200 episodes of that collection.
         episodes = catalog_json(root, '/lookup', {
             'id': collection, 'country': 'us', 'entity': 'tvEpisode', 'limit': 200,
         }).get('results', [])
+        # Walk the episodes.
         for entry in episodes:
+            # Accept a real episode of this collection with the right numbers, a name and an ID.
             if (entry.get('kind') == 'tv-episode' and entry.get('collectionId') == collection
                     and apple_episode_numbers(entry) == (season, episode)
                     and entry.get('trackName') and entry.get('trackId')):
+                # Remember it by track ID (this removes duplicates) with the season artwork.
                 found[entry['trackId']] = dict(entry, season=season, episode=episode,
                                                showName=match[1], seasonArtwork=item.get('artworkUrl100'))
+    # When the season search found nothing.
     if not found:
         # Some storefront results omit the season collection from season search.
+        # Some storefront results omit the season collection from season search.
         # A direct episode query still needs exact series and episode evidence.
+        # Search episodes directly.
         for entry in search_apple(show, episode=True):
+            # Show name from the collection text.
             collection = re.fullmatch(r'(.+?)[ ,:–-]+(?:Season|Series)\s+\d+',
                                       entry.get('collectionName') or '', re.I)
+            # Prefer the entry's own show name.
             name = entry.get('showName') or (collection[1] if collection else '')
+            # The name and numbers must both match.
             if identity(name) == identity(show) and apple_episode_numbers(entry) == (season, episode):
+                # Keep it.
                 found[entry['trackId']] = dict(entry, season=season, episode=episode, showName=name)
+    # Return the entries found.
     return list(found.values())
 
 
 # Collect machine-readable metadata from Apple catalog pages.
+# ApplePageMetadata: HTML parser (html.parser.HTMLParser, https://docs.python.org/3/library/html.html) that collects <meta> tag values from an Apple TV page into a dict, for example og:title and apple:content_id. Keeps the first value for each name. No network or file access.
 class ApplePageMetadata(HTMLParser):
     # Initialize parser state before receiving events from the input document.
+    # Create the parser and an empty result dictionary.
     def __init__(self):
+        # Run the base class set-up.
         super().__init__()
+        # Collected meta values by property or name.
         self.values = {}
 
     # Capture the start of a supported element and retain its attributes for subsequent text.
+    # Called by the parser for every opening tag.
     def handle_starttag(self, tag, attributes):
+        # Only meta tags matter.
         if tag == 'meta':
+            # Attributes arrive as (name, value) pairs; make a dict.
             attributes = dict(attributes)
+            # Open Graph tags use 'property', others use 'name'.
             key = attributes.get('property') or attributes.get('name')
+            # Needs both a key and content.
             if key and attributes.get('content'):
+                # Keep only the first value for a key.
                 self.values.setdefault(key, attributes['content'])
 
 
 # Read the catalog identity and episode fields from an Apple TV page.
+# apple_tv_page(url, episode): read a public Apple TV movie or episode page and return an entry dict (trackName, appleTVId, trackViewUrl, releaseDate, artworkUrl100 and for episodes showName, collectionName, season, episode; for movies perhaps artistName). Raises ValueError for an address that is not a public Apple TV page, a redirect elsewhere, or a page that is not the requested item. Side effect: network access (15 seconds, at most 4 MB read).
 def apple_tv_page(url, episode):
+    # Split the address into parts.
     page = urllib.parse.urlsplit(url)
+    # The expected type in the path.
     kind = 'episode' if episode else 'movie'
+    # Must be https, on tv.apple.com, with a path like /us/movie/name/umc.cmc.ID.
     if page.scheme != 'https' or page.netloc != 'tv.apple.com' or not re.fullmatch(
             rf'/[a-z]{{2}}/{kind}/[^/]+/umc\.cmc\.[a-z0-9]+/?', page.path):
+        # Refuse anything else.
         raise ValueError(f'Enter a public Apple TV {kind} URL.')
+    # Drop the query and fragment so only the page itself is requested.
     canonical = page._replace(query='', fragment='').geturl()
+    # Create the parser.
     parser = ApplePageMetadata()
     # noqa: S310 and nosec B310 below: the address was checked to be https://tv.apple.com/... just above.
+    # Open the page; the with-statement closes it.
     with urllib.request.urlopen(canonical, timeout=15) as response:  # noqa: S310  # nosec B310
+        # A redirect must stay on tv.apple.com.
         if urllib.parse.urlsplit(response.geturl()).netloc != 'tv.apple.com':
+            # Refuse a redirect elsewhere.
             raise ValueError('The Apple TV page redirected outside the catalog.')
+        # Read at most 4 million bytes, decode as UTF-8 (bad bytes replaced) and feed the parser.
         parser.feed(response.read(4_000_000).decode('utf-8', 'replace'))
+    # Collected meta values.
     values = parser.values
+    # The content ID is the last part of the path.
     content_id = page.path.rstrip('/').rsplit('/', 1)[-1]
+    # Open Graph type, lower case.
     og_type = values.get('og:type', '').lower()
+    # The page must name the same ID and the right type (episode or video.movie).
     if values.get('apple:content_id') != content_id or og_type != ('episode' if episode else 'video.movie'):
+        # Refuse a page that is not the requested item.
         raise ValueError(f'Apple TV did not return the requested {kind}.')
+    # Remove the ' - Apple TV' suffix from the title.
     title = re.sub(r'\s+-\s+Apple\s+TV\s*$', '', values['og:title'])
+    # Start the entry.
     entry = {'trackName': title, 'appleTVId': content_id, 'trackViewUrl': canonical,
              'releaseDate': values.get('og:video:release_date', ''),
              'artworkUrl100': values.get('og:image')}
+    # Episodes need more information.
     if episode:
+        # Title looks like 'Name - Show (Season N, Episode M)'.
         label = re.fullmatch(r'(.+) - (.+) \((?:Season|Series) (\d+), Episode (\d+)\)', title)
+        # No match.
         if not label:
+            # Refuse.
             raise ValueError('The Apple TV page does not specify show, season and episode.')
+        # Split into parts.
         title, show, season, number = label.groups()
+        # Set names and numbers.
         entry.update(trackName=title, showName=show, collectionName=f'{show} S{int(season):02}E{int(number):02}',
                      season=int(season), episode=int(number))
+    # A movie may name its director.
     elif values.get('og:video:director'):
+        # Store it.
         entry['artistName'] = values['og:video:director']
+    # Return the entry.
     return entry
 
 
 # Match movie candidates using IMDb’s local title dataset.
+# imdb_movies(dataset, phrase): search the IMDb 'title.basics' dataset (a tab-separated file, optionally gzip compressed) for movies. phrase may be a title, 'Title (year)' or an IMDb ID. Returns up to 20 tuples (not-exact flag, title, year, ID) sorted exact matches first. Raises ValueError for a dataset with the wrong columns. Side effect: reads the dataset file.
 def imdb_movies(dataset, phrase):
+    # Title without a trailing (year).
     title = re.sub(r'\s*\((?:19|20)\d{2}\)\s*$', '', phrase)
+    # The year, if given.
     year = re.search(r'\(((?:19|20)\d{2})\)\s*$', phrase)
+    # Words of the title in lower case.
     words = re.findall(r'\w+', title.casefold())
+    # No words means nothing to find.
     if not words:
+        # Return no matches.
         return []
+    # Use gzip.open for .gz files, otherwise open.
     open_dataset = gzip.open if Path(dataset).suffix == '.gz' else open
+    # Matches found so far.
     matches = []
+    # Open as text (rt) in UTF-8; newline='' stops line-end changes.
     with open_dataset(dataset, 'rt', encoding='utf-8', newline='') as source:
+        # Read rows as dictionaries; tabs separate columns and quotes are not special in IMDb files.
         fields = csv.DictReader(source, delimiter='\t', quoting=csv.QUOTE_NONE)
+        # The columns needed must exist.
         if not {'tconst', 'titleType', 'primaryTitle', 'originalTitle', 'startYear'} <= set(fields.fieldnames or []):
+            # Refuse another file.
             raise ValueError('Choose the IMDb title.basics.tsv or title.basics.tsv.gz dataset.')
+        # Walk the rows.
         for row in fields:
+            # Only movies, and the year if one was given.
             if row['titleType'] != 'movie' or (year and row['startYear'] != year[1]):
+                # Skip other rows.
                 continue
+            # Words of the primary and original titles.
             names = [re.findall(r'\w+', row[key].casefold()) for key in ('primaryTitle', 'originalTitle')]
+            # Exact when the phrase is the ID or the words match a title exactly.
             exact = phrase.casefold() == row['tconst'] or words in names
+            # Otherwise accept a title containing all the words.
             if exact or any(set(words) <= set(name) for name in names):
+                # Keep it; exact matches sort first because False sorts before True.
                 matches.append((not exact, row['primaryTitle'], row['startYear'], row['tconst']))
+                # Keep the list sorted.
                 matches.sort()
+                # Keep only the best 20.
                 del matches[20:]
+    # Return them.
     return matches
 
 
 # Stream rows from compressed IMDb TSV data rather than loading the full database.
+# imdb_rows(dataset, columns): generator that streams the rows of an IMDb dataset file one at a time so the whole file is never loaded. Raises ValueError if a needed column is missing. Side effect: reads the file.
 def imdb_rows(dataset, columns):
+    # gzip.open for .gz files, otherwise open.
     opener = gzip.open if Path(dataset).suffix == '.gz' else open
+    # Open as UTF-8 text.
     with opener(dataset, 'rt', encoding='utf-8', newline='') as source:
+        # Tab-separated rows without quote handling.
         rows = csv.DictReader(source, delimiter='\t', quoting=csv.QUOTE_NONE)
+        # All needed columns must exist.
         if not set(columns) <= set(rows.fieldnames or ()):
+            # Refuse an unsuitable dataset.
             raise ValueError('The IMDb dataset has missing columns.')
+        # Hand on each row (yield from).
         yield from rows
 
 
 # Join local episode and title records for a selected IMDb series.
+# imdb_episodes(basics, episodes, show, season, number): find an episode of a series in the IMDb datasets. basics is title.basics, episodes is title.episode. Returns a list of dicts (id, name, series_id, show, series_year, year). Side effect: reads both files, basics twice.
 def imdb_episodes(basics, episodes, show, season, number):
     # Normalize title spelling consistently for this search.
+    # title_key(value): normalise a title (lower case, '&' as 'and', punctuation removed) for comparison.
     def title_key(value):
+        # Do it with a regular expression.
         return re.sub(r'[\W_]+', '', value.casefold().replace('&', 'and'))
 
+    # The columns needed from title.basics.
     columns = ('tconst', 'titleType', 'primaryTitle', 'originalTitle', 'startYear')
+    # The normalised show name.
     wanted = title_key(show)
+    # Series found.
     series = {}
+    # Stream the rows.
     for row in imdb_rows(basics, columns):
+        # A series or mini series whose name matches.
         if (row['titleType'] in {'tvSeries', 'tvMiniSeries'}
                 and wanted in {title_key(row['primaryTitle']), title_key(row['originalTitle'])}):
+            # Remember it by ID.
             series[row['tconst']] = row
+    # No series found.
     if not series:
+        # Return nothing.
         return []
+    # Map episode ID to series ID for the wanted season and episode (dataset values are text).
     parents = {row['tconst']: row['parentTconst']
                for row in imdb_rows(episodes, ('tconst', 'parentTconst', 'seasonNumber', 'episodeNumber'))
                if row['parentTconst'] in series and row['seasonNumber'] == str(season)
                and row['episodeNumber'] == str(number)}
+    # No such episode.
     if not parents:
+        # Return nothing.
         return []
+    # Results.
     found = []
+    # Second pass over basics to get the episode names.
     for row in imdb_rows(basics, columns):
+        # The row's ID.
         identifier = row['tconst']
+        # Only wanted episodes.
         if row['titleType'] == 'tvEpisode' and identifier in parents:
+            # The series row.
             parent = series[parents[identifier]]
+            # Build the result.
             found.append({'id': identifier, 'name': row['primaryTitle'], 'series_id': parent['tconst'],
                           'show': parent['primaryTitle'], 'series_year': parent['startYear'],
                           'year': row['startYear']})
+    # Return the list.
     return found
 
 
+# Base address of the TheTVDB v4 API (https://thetvdb.github.io/v4-api/).
 TVDB_API = 'https://api4.thetvdb.com/v4'
+# Base address of the TMDB v3 API (https://developer.themoviedb.org/reference/intro/getting-started).
 TMDB_API = 'https://api.themoviedb.org/3'
 
 
 # Find movie candidates through the configured TMDB provider.
+# tmdb_movies(token, phrase): search TMDB for movies. An all-digit phrase is an ID lookup; otherwise phrase (optionally ending with '(year)') is searched. Returns entries that have a numeric ID and a title. Side effect: network access.
 def tmdb_movies(token, phrase):
+    # A number is an ID.
     if phrase.isascii() and phrase.isdecimal():
+        # Fetch that movie.
         values = [catalog_json(TMDB_API, f'/movie/{phrase}', token=token)]
     else:
+        # Find a trailing (year).
         year = re.search(r'\(((?:19|20)\d{2})\)\s*$', phrase)
+        # Search text without the year; adult titles are excluded.
         params = {'query': phrase[:year.start()].strip() if year else phrase, 'include_adult': 'false'}
+        # A year was given.
         if year:
+            # Limit the results to that year.
             params['primary_release_year'] = year[1]
+        # Run the search.
         values = catalog_json(TMDB_API, '/search/movie', params, token=token)['results']
+    # Keep valid entries.
     return [entry for entry in values if isinstance(entry.get('id'), int) and entry.get('title')]
 
 
 # Read confirmed movie details and regional release metadata from TMDB.
+# tmdb_movie_details(token, identifier): fetch one movie with its regional release dates and external IDs. int() ensures only a number goes into the address.
 def tmdb_movie_details(token, identifier):
+    # Request the details with extra data appended.
     return catalog_json(TMDB_API, f'/movie/{int(identifier)}',
                         {'append_to_response': 'release_dates,external_ids'}, token=token)
 
 
 # Search TMDB for a series before resolving a numbered episode.
+# tmdb_series(token, title): search TMDB TV series by title. Returns entries with an integer ID and a name.
 def tmdb_series(token, title):
+    # Run the search.
     values = catalog_json(TMDB_API, '/search/tv', {'query': title, 'include_adult': 'false'},
                           token=token).get('results', [])
+    # Keep valid entries.
     return [row for row in values if type(row.get('id')) is int and row.get('name')]
 
 
 # Fetch a numbered episode within the selected TMDB series.
+# tmdb_episode(token, series_id, season, number): fetch one episode and check that TMDB sent back the one asked for. Raises ValueError otherwise.
 def tmdb_episode(token, series_id, season, number):
+    # Request the episode with its external IDs.
     entry = catalog_json(TMDB_API, f'/tv/{int(series_id)}/season/{season}/episode/{number}',
                          {'append_to_response': 'external_ids'}, token=token)
+    # Numbers must match, the show must match when given, and the entry needs an ID and a name.
     if ((entry.get('season_number'), entry.get('episode_number')) != (season, number)
             or ('show_id' in entry and entry['show_id'] != int(series_id))
             or type(entry.get('id')) is not int or not entry.get('name')):
+        # Refuse a different episode.
         raise ValueError('TMDB returned a different episode.')
+    # Return it.
     return entry
 
 
 # Search TheTVDB by title and return movie candidates for review.
+# tvdb_movies(token, title): search TheTVDB for movies by title. Returns rows with a numeric ID and a name.
 def tvdb_movies(token, title):
+    # Run the search; no data gives an empty list.
     values = catalog_json(TVDB_API, '/search', {'query': title, 'type': 'movie'}, token=token).get('data') or []
+    # Keep rows whose ID is made of ASCII digits and that have a name.
     return [row for row in values if str(row.get('tvdb_id', '')).isascii()
             and str(row.get('tvdb_id', '')).isdecimal() and row.get('name')]
 
 
 # Collect ratings by territory without substituting a different region’s label.
+# tmdb_regional_ratings(entry): read the certifications (age ratings) per country from a TMDB movie with release dates. Only two-letter country codes and release types 2 to 6 (not premiere) are kept, and duplicates are dropped. Returns a list of dicts. Pure function.
 def tmdb_regional_ratings(entry):
+    # The page where these ratings can be seen.
     source = f'https://www.themoviedb.org/movie/{entry["id"]}/releases'
+    # Results.
     ratings = []
+    # Combinations already added.
     seen = set()
+    # Walk each country.
     for country in entry.get('release_dates', {}).get('results', []):
+        # Its two-letter code.
         territory = country.get('iso_3166_1', '')
+        # Must be exactly two capital letters.
         if not re.fullmatch(r'[A-Z]{2}', territory):
+            # Skip others.
             continue
+        # Walk its releases.
         for release in country.get('release_dates', []):
+            # The rating text.
             label = release.get('certification', '').strip()
+            # The release type number.
             kind = release.get('type')
+            # A key identifying this rating.
             key = territory, label, kind
+            # Needs a label, a type from 2 to 6, and must not be a duplicate.
             if label and kind in {2, 3, 4, 5, 6} and key not in seen:
+                # Remember it.
                 seen.add(key)
+                # Add the rating.
                 ratings.append({'territory': territory, 'label': label, 'release_type': kind, 'source': source})
+    # Return the list.
     return ratings
 
 
 # The picture to embed as the front cover of an MP4 or MOV (D-129, D-131): at most 5000 pixels on the longest side, in JPEG or
 # PNG. A picture already within the limits is used as it is; the sidecar poster file is always a byte-for-byte copy.
+# embedded_cover(cover): see the docstring; delegates the size and format rules to image_rules.front_cover.
 def embedded_cover(cover):
     """(bytes, [plain lines]) for the picture that becomes the front cover, or ValueError with a plain sentence."""
+    # No cover given.
     if cover is None:
+        # Nothing to embed.
         return None, []
+    # Imported here, only when needed.
     import image_rules
+    # Try to prepare the picture.
     try:
+        # Return its result.
         return image_rules.front_cover(cover)
+    # A refusal carries a plain sentence.
     except image_rules.PictureRefused as refused:
+        # Re-raise as ValueError with that sentence and no chained traceback.
         raise ValueError(str(refused)) from None
 
 
