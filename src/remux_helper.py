@@ -2516,6 +2516,8 @@ def apple_audio_copy():
     return str(helper)
 
 
+# The standard wording used when the recording details of a file cannot be read; it is listed as a loss the person can
+# agree to.
 UNREADABLE_DETAILS = 'recording details that could not be read'
 # Recording details the user agreed may be left behind, and how to ask in the interactive workflow.
 detail_approval = {'accepted': set(), 'confirm': None, 'shown': False, 'named': False, 'movie': None}
@@ -2523,58 +2525,92 @@ detail_approval = {'accepted': set(), 'confirm': None, 'shown': False, 'named': 
 
 # The title a library package deliberately put in place of the source's own, or None when it kept it.
 def new_title(source, record):
+    # Only QuickTime-family files (MP4, MOV, M4A and so on) carry a recording's own title atom.
     if not recording_details.applies(source):
+        # For other files nothing was replaced.
         return None
     try:
+        # Open the source read-only in binary mode.
         with Path(source).open('rb') as file:
+            # Read the titles in the source's movie index (mp4_movie_index gives the index as its third value).
             titles = library.movie_titles(library.mp4_movie_index(file)[2])
+    # A file that cannot be read or has damaged boxes...
     except (OSError, ValueError, KeyError, struct.error):
+        # ...is treated as having no deliberate new title.
         return None
+    # The record's title counts as new only if the source does not already hold it.
     return record['title'] if titles and record['title'] not in titles else None
 
 
 # The cover picture details an MKV copy of an MP4 or MOV file holds as attachments, with their names.
 def covers_held_as_attachments(source, output):
+    # Only an MKV output holds covers as attachments.
     if Path(output).suffix.lower() != '.mkv':
+        # For other outputs no names are covered.
         return set()
+    # The detail names that stand for cover pictures in the source, and how many pictures it has.
     names, count = recording_details.cover_names(source)
+    # With no pictures there is nothing to cover.
     if not count:
+        # Return the empty set.
         return set()
+    # The output's pictures: tracks FFprobe marks as attached pictures.
     held = [stream for stream in probe(output)['streams'] if stream.get('disposition', {}).get('attached_pic')]
+    # The source's pictures as bytes.
     pictures = recording_details.cover_pictures(source)
+    # The output must hold exactly the same bytes in the same order; picture_bytes takes each one out of the output.
     if [picture_bytes(output, stream['index']) for stream in held] != pictures:
+        # Different pictures mean the covers were not kept.
         return set()
+    # The picture names and descriptions recorded in the source.
     record = recording_details.cover_record(source)
+    # Each text value of each record must be present in the matching output track's tags; any difference means a name
+    # was lost.
     if any(user_tags(stream).get(key) != value for stream, entry in zip(held, record)
            for key, value in entry.items() if isinstance(value, str)):
+        # So the names are not covered.
         return set()
+    # Everything matches, so these detail names are held as attachments and are not lost.
     return names
 
 
 # Put a recording's device, place, camera and date details back, and never drop one without agreement.
 def keep_recording_details(source, output, report, also_lost=(), title=None, cover=None, packaged=None):
+    # Skip files that are not checked, unless the caller already knows of losses to report.
     if not recording_details.checked(source) and not also_lost:
+        # Nothing to do.
         return
     try:
+        # Put the source's recording details back into the output where the copy dropped them.
         recording_details.restore(source, output, title, cover, packaged)
+        # Then list the details the output still does not hold.
         lost = recording_details.lost(source, output, title, cover, packaged)
         # Matroska holds MP4 and MOV cover pictures as attachments, which count only once they are compared.
         if kept := covers_held_as_attachments(source, output):
+            # Remove the names that are held as attachments from the list of losses.
             lost = [name for name in lost if name not in kept]
+    # A source or output that cannot be read properly, or a tool that failed.
     except (KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError) as error:
+        # Log it with its stack trace for diagnosis.
         LOG.warning('Recording details could not be read.', exc_info=True)
+        # Treat it as one loss the person can approve, rather than failing the whole job.
         lost = [UNREADABLE_DETAILS]
+        # Tell the person.
         report(f'Recording details could not be checked: {error}')
     # A detail written twice is a fault in the new file, not a loss the user could agree to.
     if twice := [name for name in lost if name.startswith(recording_details.REPEATED)]:
+        # Stop the job: a repeated detail is a fault in the new file (it would hold the same detail twice), not
+        # something a person could agree to lose.
         raise RuntimeError(f'This output would hold {", ".join(twice)}. That happens when a file states one detail in two '
                            'places that a reader treats as one (for example a \'location\' key beside a location in its '
                            'user data, as FFmpeg writes them), and the new file would then repeat it. Nothing was '
                            'saved. Choose MKV, or make the file again so that it states the detail once.')
     # The advice never offers the format that was just chosen (#218 item 7).
     others = [name for name in ('MOV', 'MP4') if '.' + name.lower() != Path(output).suffix.lower()]
+    # Offer the other two formats as advice, or just agreement if there is no other.
     advice = (f'Choose {" or ".join(others)}, or agree to leave these out.' if others
               else 'Agree to leave these out.')
+    # Fail with a plain message unless every loss has been agreed.
     agree_to_losses([*lost, *also_lost], report, advice)
 
 
@@ -2585,8 +2621,11 @@ predicted_name = loss_items.predicted_name
 class UnagreedLosses(RuntimeError):
     """The copy would not keep details that were not on the list the user agreed to. Nothing was saved (D-113)."""
 
+    # Store the message as for any error and also keep the list of names, which the app reads to show the details.
     def __init__(self, message, names):
+        # Run RuntimeError's own set-up with the message.
         super().__init__(message)
+        # Keep a plain list of the loss names (a copy, so the caller's list cannot change it).
         self.names = list(names)
 
 
@@ -2595,7 +2634,9 @@ class UnagreedLosses(RuntimeError):
 # detail in brackets at its end. There is no approval by class. A loss of the video's own messages or setup data is
 # never approved by an id. A join sent without the new list is still approved by the forecast of the old way.
 def agree_to_losses(lost, report, advice, inventory=False):
+    # The list of loss ids the person approved.
     accepted = detail_approval['accepted']
+    # The forecast made before the job started, if any.
     forecast = detail_approval.get('predicted')
     # The video's own messages and setup data are named only by their full phrase, which no list the app builds holds.
     # The never-approved test comes first: two of these phrases have no bracket at their end, so their id is the whole
@@ -2605,24 +2646,36 @@ def agree_to_losses(lost, report, advice, inventory=False):
                   or not (name in accepted
                           or predicted_name(name) in accepted
                           or inventory and forecast is not None and predicted_name(name) in forecast)]
+    # If anything is unapproved, the interactive prompt (if there is one) may still approve it; otherwise fail.
     if unapproved and not (detail_approval['confirm'] and detail_approval['confirm'](unapproved)):
         # A join's own copy checks must not offer to go on without them either: the answer for a join is MKV (#218).
         if detail_approval.get('join') and advice == INVENTORY_ADVICE:
+            # For a join the advice depends on whether the output is already MKV.
             advice = JOIN_INVENTORY_ADVICE if detail_approval.get('container') != 'MKV' else JOIN_INVENTORY_ADVICE_FOR_MKV
+        # Say 'not among the details you agreed to' only if the person was shown a list.
         shown = forecast is not None or detail_approval.get('shown')
+        # The extra sentence, or nothing.
         extra = ' These were not among the details you agreed to leave out.' if shown else ''
+        # The loss names, cleaned so file text cannot forge a line.
         named = ', '.join(loss_items.clean(name) for name in unapproved)
+        # Raise the error with the message and the unapproved names.
         raise UnagreedLosses(f'This output would not keep: {named}. Nothing was saved.{extra} {advice}', unapproved)
+    # Everything is approved; if there were losses, record and report that.
     if lost:
+        # Remember that losses were named, so later steps do not repeat the warning.
         detail_approval['named'] = True
+        # The one-line report of what is not kept.
         line = f'Not kept, as agreed: {", ".join(loss_items.clean(name) for name in lost)}.'
         # A join checks the clips it copies and then the joined file: the same line is said once.
         if detail_approval.get('last_line') != line:
+            # Say it once.
             report(line)
+        # Remember the line.
         detail_approval['last_line'] = line
 
 
 def is_attached(stream):
+    # True for attachments and cover pictures (files carried along with the tracks).
     return stream.get('codec_type') == 'attachment' or bool(stream.get('disposition', {}).get('attached_pic'))
 
 
@@ -2630,99 +2683,162 @@ def is_attached(stream):
 # in the source's own order, which need not be the order they were asked for.
 def match_attachments(expected, actual):
     def key(stream):
+        # The comparison key: the kind of stream and its file name tag.
         return stream.get('codec_type'), user_tags(stream).get('filename')
 
+    # Attached streams of the actual output.
     held = [stream for stream in actual if is_attached(stream)]
+    # An iterator over the real tracks of the output, which hands them out one at a time in order.
     tracks = iter([stream for stream in actual if not is_attached(stream)])
+    # The reordered list.
     ordered = []
+    # Go through the streams as the job expects them.
     for stream in expected:
+        # An attached file is matched by key.
         if is_attached(stream):
+            # Find one with the same key, or else the first remaining one.
             found = next((other for other in held if key(other) == key(stream)), held[0] if held else None)
+            # If none is left the order cannot be restored.
             if found is None:
+                # Return the output's own order.
                 return actual
+            # Use each attached file only once.
             held.remove(found)
         else:
+            # Otherwise take the next real track.
             found = next(tracks, None)
+            # If none is left...
             if found is None:
+                # ...return the output's own order.
                 return actual
+        # Add it to the new order.
         ordered.append(found)
+    # Anything left over means the counts did not match.
     rest = [*tracks, *held]
+    # Then keep the output's own order; otherwise return the matched order.
     return actual if rest else ordered
 
 
 # Say, for each track of an MKV made from an MKV, which source track it holds and what changed on purpose.
 def matroska_track_plan(before, planned, written, origins, changed=(), excluded=(), colour_written=()):
+    # Position (counted among non-attached tracks) by the source's stream index.
     positions = {stream['index']: position for position, stream in enumerate(
         stream for stream in before['streams'] if not is_attached(stream))}
+    # The plan for each track of the new file.
     plan = []
+    # Go through the output's streams in order.
     for number, stream in enumerate(written):
+        # Attached files are not tracks.
         if is_attached(stream):
+            # Skip them.
             continue
+        # This output track came from the job's plan...
         if number < len(planned):
+            # ...which gives the source track, the codec of a companion (or None) and whether the data was replaced.
             original, codec, replace = planned[number]
+            # Converted if replaced (or a changed copy), a companion if made from another track, else a plain copy.
             kind = ('converted' if replace or not codec and original['index'] in changed
                     else 'companion' if codec else 'copy')
+        # Companion tracks that the plan does not list are looked up by output number.
         elif number in origins:
+            # Their source and kind.
             original, kind = origins[number], 'companion'
         else:
+            # A track with no known source is recorded as a new one with nothing to restore.
             plan.append(matroska_keep.Track())
+            # Go on to the next.
             continue
+        # Flags that changed on purpose, and the new name, if any.
         flags, name = {}, None
+        # Companions have their own flags.
         if kind != 'companion':
+            # The output's flags and the source's flags.
             wanted, held = stream.get('disposition', {}), original.get('disposition', {})
+            # Keep only flags that differ, so only deliberate changes are written.
             flags = {flag: wanted.get(flag, 0) for flag in matroska_keep.FLAGS
                      if wanted.get(flag, 0) != held.get(flag, 0)}
+            # A title that differs is a deliberate rename...
             if (title := user_tags(stream).get('title')) != user_tags(original).get('title'):
+                # ...to be written.
                 name = title
+        # Add the track: source position, kind, changed flags, new name and, for a track whose colour was written, the
+        # 'Colour' element marked as edited.
         plan.append(matroska_keep.Track(positions[original['index']], kind, flags, name,
                                         {'Colour'} if number in colour_written else ()))
+    # Return the plan and the positions of the source tracks that were left out on purpose.
     return plan, {positions[index] for index in excluded if index in positions}
 
 
 # Write back the Matroska details FFmpeg drops from a copy. Without MKVToolNix they cannot be written, and the
 # check before publication then names each one.
 def keep_matroska_details(source, output, plan, before, scratch, report, renamed=None):
+    # FFmpeg's view of the tracks must match MKVToolNix's count of the source's tracks, or a copy would silently drop
+    # one.
     if len(matroska_details.tracks(matroska_details.read(source))) != len(
             [stream for stream in before['streams'] if not is_attached(stream)]):
+        # Stop with a plain message.
         raise RuntimeError('FFmpeg cannot read every track of this MKV, so a copy would drop one. Nothing was saved.')
+    # Use MKVToolNix's extract and edit programs if they are available; the walrus operator names them.
     if tools := matroska_chapter_tools():
+        # Tell the person.
         report('Putting back chapters, tags, attachments, file links and track details…')
+        # Write chapters, tags, attachments, file links and track details from the source into the copy; only headers
+        # change, the media data is not touched.
         matroska_keep.restore(source, output, plan, tools, scratch, run, renamed)
+        # Done.
         return
+    # Without the tools, check the one thing that can be kept another way: the segment title.
     wanted = stereo_video.mkv_segment_title(source)
+    # The title FFprobe reports.
     shown = user_tags(before['format']).get('title')
+    # If the file has a segment title that differs from the TITLE tag, the copy would lose one of them.
     if wanted is not None and wanted != shown:
+        # Stop with a plain message.
         raise RuntimeError('This file has a segment title and a different TITLE tag. MKVToolNix is needed to '
                            'keep both. Use Set Up Tools, then try again.')
+    # Otherwise say that the rest cannot be put back.
     report('MKVToolNix is not installed, so Matroska details cannot be put back. Use Set Up Tools to install it.')
 
 
 # Compare the new MKV with its source element by element. Anything not kept stops the job unless agreed.
 def verify_matroska_details(source, output, plan, left_out, report, renamed=None):
+    # Tell the person what is happening.
     report('Comparing every Matroska element with the source…')
+    # Names of everything in the output that differs from the source, apart from the deliberate changes.
     lost = matroska_keep.differences(source, output, plan, left_out=left_out, renamed=renamed)
+    # The default advice.
     advice = 'Agree to leave these out, or keep the original file.'
+    # If MKVToolNix is missing it is the real reason the details could not be kept...
     if lost and not matroska_chapter_tools():
+        # ...so the advice says to install it.
         advice = 'Use Set Up Tools to install MKVToolNix, which keeps them.'
+    # Fail unless the person has agreed to each loss.
     agree_to_losses(lost, report, advice)
 
 
 # Files that only a complete copy keeps whole: Apple spatial audio, or data recorded moment by moment.
 def needs_whole_copy(source, movie):
+    # APAC (Apple spatial audio) must be copied whole.
     if audio_export.has_apac(movie):
+        # So yes.
         return True
+    # Files from Apple sources with a 'mebx' track (timed metadata recorded moment by moment) also need a whole copy.
     return Path(source).suffix.lower() in audio_export.APPLE_SOURCES and any(
         stream.get('codec_tag_string') == 'mebx' for stream in movie['streams'])
 
 
 # Stored pieces per track, including any that fall outside the played range.
 def stored_pieces(path):
+    # The sample count of each track (the second value of each pair), from the movie index.
     return [count for _, count in library.sample_counts(path)]
 
 
 def is_quicktime_file(path):
+    # Open the file read-only in binary mode.
     with Path(path).open('rb') as file:
+        # Read the first 12 bytes: a 4-byte size, then the 'ftyp' box name and its major brand.
         header = file.read(12)
+    # A QuickTime movie has 'ftyp' with the brand 'qt  ' (qt and two spaces).
     return header[4:8] == b'ftyp' and header[8:12] == b'qt  '
 
 
@@ -2731,9 +2847,13 @@ def is_quicktime_file(path):
 def picture_edits(path):
     """mp4_edits.hidden_pictures, or None when the file's index cannot be read; such a file is handled as before."""
     try:
+        # Ask mp4_edits for the hidden pictures of the file.
         return mp4_edits.hidden_pictures(path)
+    # A file that cannot be read...
     except (OSError, ValueError, KeyError, IndexError, struct.error):
+        # ...is logged with its stack trace, and not checked.
         LOG.warning('The edit lists of %s could not be read, so they were not checked.', path, exc_info=True)
+        # None means unknown.
         return None
 
 
@@ -2742,60 +2862,94 @@ def uneven_edits(path):
     when the file's index cannot be read; such a file is handled as before.
     """
     try:
+        # Ask mp4_edits for the tracks with several stretches or another speed.
         return mp4_edits.uneven_tracks(path)
+    # Unreadable file...
     except (OSError, ValueError, KeyError, IndexError, struct.error):
+        # ...is logged.
         LOG.warning('The edit lists of %s could not be read, so they were not checked.', path, exc_info=True)
+        # An empty list means none were found.
         return []
 
 
 def hidden_summary(tracks):
     """What a file whose edit lists need keeping does, in words that follow its name. Video is described where it is
     among the tracks, and otherwise the sound or other track."""
+    # No video: describe the sound, subtitle or data track instead.
     if not any(track['kind'] == 'video' for track in tracks):
+        # The kinds of track involved.
         kinds = {track['kind'] for track in tracks}
+        # Sound first, then subtitles, otherwise 'a data track'.
         what = next((words for kind, words in (('sound', 'sound'), ('subtitle', 'subtitles')) if kind in kinds),
                     'a data track')
+        # Say 'its sound' or 'its subtitles'.
         what = what if what == 'a data track' else f'its {what}'
+        # An edit list the app cannot follow.
         if any(track['unknown'] for track in tracks):
+            # Describe that.
             return f'stores its media in fragments, with an edit list for {what} that this app cannot follow'
+        # Another speed.
         if any(track['speed_change'] for track in tracks):
+            # Describe that.
             return f'plays {what} at another speed'
+        # Otherwise several separate stretches.
         return f'plays {what} in several separate stretches'
+    # Video present: describe only the video tracks.
     tracks = [track for track in tracks if track['kind'] == 'video']
+    # How many pictures are hidden (the walrus operator keeps the count).
     if hidden := sum(track['hidden'] for track in tracks):
+        # Say 'keeps 1 picture hidden' or 'keeps N pictures hidden', in words that follow a file name.
         return f'keeps {hidden} picture{"" if hidden == 1 else "s"} hidden, which players skip'
+    # An edit list the app cannot follow.
     if any(track['unknown'] for track in tracks):
+        # Describe that.
         return ('stores its video in fragments with an edit list that leaves some of it out, so players may skip '
                 'pictures in it')
+    # Another speed.
     if any(track['speed_change'] for track in tracks):
+        # Describe that.
         return 'plays some parts of its video at another speed'
+    # Otherwise the edit list just plays chosen stretches.
     return 'plays chosen stretches of its stored video one after another'
 
 
+# The explanation that follows the file's description when a video's pictures are hidden.
 HIDDEN_CAUSE = ('(an edit list, left by an earlier cut: an exact start made by this app, or a trim in QuickTime '
                 'Player, Photos or another app)')
+# The explanation for other tracks.
 UNEVEN_CAUSE = '(an edit list, as some joins made by this app and some files edited in other apps have)'
 
 
 def hidden_cause(tracks):
+    # Choose the explanation according to whether video is involved.
     return HIDDEN_CAUSE if any(track['kind'] == 'video' for track in tracks) else UNEVEN_CAUSE
 
 
 def refuse_matroska_for_hidden(name, tracks, extension, pcm_stuck=False):
+    # The container name used in messages.
     label = 'WebM' if extension == '.webm' else 'MKV'
     # A file whose video is stored in fragments, or plays at another speed, cannot go to MP4 or MOV either.
     stuck = any(track['unknown'] or track['speed_change'] and track['kind'] == 'video' for track in tracks)
+    # Hidden pictures cannot be reproduced in MKV, so they would be shown.
     if any(track['hidden'] for track in tracks):
+        # Say so and offer MP4 or MOV.
         why = (f'{label} cannot hide pictures in a way players follow, so they would be shown. Choose MP4 or MOV, '
                'which keep them hidden.')
     else:
+        # Say that more generally.
         why = (f'{label} cannot hold that in a way players follow. Choose MP4 or MOV, which keep the file playing as '
                'it does now.')
+    # Fragmented or variable-speed video cannot go to MP4 or MOV either.
     if stuck:
+        # Say so.
         why = f'{label} cannot hold that in a way players follow, and this app cannot yet remux such a file.'
+    # PCM with gaps cannot go to MP4 or MOV either.
     elif pcm_stuck:
+        # Say so.
         why = (f'{label} cannot hold that in a way players follow, and this app cannot yet copy PCM sound that plays '
                'in separate stretches, with gaps, into MP4 or MOV either.')
+    # Refuse the job with the file name, what it does, why (the edit list) and the choice, ending with 'Nothing was
+    # saved.'.
     raise RuntimeError(f'{name} {hidden_summary(tracks)} {hidden_cause(tracks)}. {why} Nothing was saved.')
 
 
