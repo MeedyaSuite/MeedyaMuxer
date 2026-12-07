@@ -280,8 +280,11 @@ def run_tool(argv, limit=TOOL_LIMIT, cap=OUTPUT_CAP, env=None, name='The program
                         over.append(True)
                         # Stop the program so it cannot fill memory.
                         stop_group(process)
-                    # Stop reading: the output limit was reached.
-                    return
+                        # Standard output stops reading at the cap: the program has been told to stop.
+                        return
+                    # Standard error past its cap: keep reading but throw the bytes away, so the program never blocks on a
+                    # full pipe (issue #440 A3).
+                    continue
                 # Keep the block.
                 into.append(block)
         # The pipe was closed (during a stop) or is unreadable.
