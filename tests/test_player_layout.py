@@ -24,7 +24,7 @@ SRC = ROOT / 'src'
 SWIFTC = shutil.which('swiftc')
 FFMPEG = shutil.which('ffmpeg')
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
-FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'ChapterPictures.swift',
+FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift',
          'TrimPlayer.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift')
 
 

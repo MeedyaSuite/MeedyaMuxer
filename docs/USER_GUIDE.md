@@ -443,6 +443,12 @@ Click **Chapters…** to edit the file's chapters (see **Chapter editor**). Clic
 
 In MP4, M4V and MOV, a new title replaces the earlier one in each place the file records it, so players do not show both. A title the file also holds in another language is kept.
 
+### A track's language
+
+In **Edit**, each track has a **Language** box. Start typing and a list of suggestions appears under the box: type `port` and it offers Portuguese and its regional forms, type `pt-` and it lists `pt-BR`, `pt-PT` and the other Portuguese tags, type `eng` (the three-letter code many files store) and it offers English. Each row shows the name, the language's own name for itself and the tag it puts in the box. Use **Down** and **Up** to move along the list, **Return** to take the row, **Escape** to close the list. Nothing is taken until you move to a row, so Return keeps what you typed. A tag you have used lately comes first in its group. You can still type any tag yourself, such as `x-private`; it is checked as before, and a red mark with the reason shows when it is not valid.
+
+The **Choose…** button beside the box opens the picker: search for a language, choose a script, a region and a variant, and read the tag it makes in words. Searching for a language shows its full tags indented under it, for example `en-GB`, `pt-BR`, `zh-Hant` and `sr-Latn-RS`; click one to fill the menus with it. The tags are full BCP 47 tags, checked against the official IANA registry that comes with the app, the same ones the chapter editor takes.
+
 ### Catalog accounts
 
 Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself.
@@ -597,11 +603,11 @@ Click a chapter and the player goes to its start. For a file with pictures the p
 
 ### Names in several languages
 
-Each chapter has a table of names with a language for each. Type a language tag, or click the arrow beside the box to open the picker. MKV, WebM, MP4, M4A and MOV hold names in several languages; MP3, FLAC and Ogg keep the main language only, and the rest are listed before saving.
+Each chapter has a table of names with a language for each. Type a language tag (suggestions appear under the box as you type), or click **Choose…** beside the box to open the picker. MKV, WebM, MP4, M4A and MOV hold names in several languages; MP3, FLAC and Ogg keep the main language only, and the rest are listed before saving.
 
 ### Languages and regions
 
-A language tag, written as the internet standard BCP 47 describes, can say more than the language: `en-ZA` is English as used in South Africa, `zh-Hant-TW` is Chinese in the Traditional script as used in Taiwan, and `sr-Latn` is Serbian in Latin letters. In the picker, search for the language by its English or its own name or by its code, then choose a script, a region and a variant if you want them. The line under the picker shows the tag and its name, or says why it is not valid, for example that a region is not in the official list. **Custom Tag…** takes a tag typed by hand, such as `de-CH-1996` or `x-private`. The tags you used lately are at the top of the list. Every tag is checked against the official language registry of IANA, and is stored the way MKVToolNix stores it (for example `hbs` becomes `sh`, and `en-za` becomes `en-ZA`). The Metadata tab uses the same picker for a track's language.
+A language tag, written as the internet standard BCP 47 describes, can say more than the language: `en-ZA` is English as used in South Africa, `zh-Hant-TW` is Chinese in the Traditional script as used in Taiwan, and `sr-Latn` is Serbian in Latin letters. In the picker, search for the language by its English or its own name or by its code, then choose a script, a region and a variant if you want them. The line under the picker shows the tag and its name, or says why it is not valid, for example that a region is not in the official list. **Custom Tag…** takes a tag typed by hand, such as `de-CH-1996` or `x-private`. The tags you used lately are at the top of the list. Every tag is checked against the official language registry of IANA, and is stored the way MKVToolNix stores it (for example `hbs` becomes `sh`, and `en-za` becomes `en-ZA`). The Metadata tab uses the same box, suggestions and picker for a track's language.
 
 MKV and MKA keep the whole tag. MP4, M4A and MOV keep the whole tag too: the track's language field gets the closest three-letter code, and an extra box holds the full tag only when the tag says more than that code (a region, a script, or a language such as Cantonese with no code of its own). Apple's players then show the bare language beside the full one, for example "English" beside "English (South Africa)". WebM keeps the three-letter code and a two-letter country, but not a script or variant, and MP3, FLAC and Ogg chapter names carry no language at all, so each of those losses is listed before you save.
 

@@ -964,7 +964,16 @@ struct LanguageTagLists: Decodable {
         var native: String
         var scripts: [String]?
         var regions: [String]?
+        /// The old three-letter codes files store for a two-letter language ("eng", "chi" and "zho" for en and zh).
+        var codes: [String]?
         var id: String { subtag }
+    }
+    /// A full tag the bundled display list names (pt-BR, zh-Hant, sr-Latn-RS), valid by the registry (#367).
+    struct FullTag: Decodable, Identifiable {
+        var tag: String
+        var name: String
+        var native: String
+        var id: String { tag }
     }
     struct Subtag: Decodable, Identifiable {
         var subtag: String
@@ -978,6 +987,8 @@ struct LanguageTagLists: Decodable {
         var id: String { subtag }
     }
     var fileDate: String
+    /// Absent from a worker that predates the suggestions; the picker then offers languages only.
+    var tags: [FullTag]?
     var languages: [Language]
     var scripts: [Subtag]
     var regions: [Subtag]
@@ -1035,20 +1046,103 @@ enum LanguageTagComposer {
         return parts.rest.isEmpty && !parts.language.isEmpty && parts.language != "x" && parts.language.count <= 3
     }
 
-    /// Languages matching a search: an exact code first, then names that start with the text, then names or native
-    /// names that contain it. Case and accents do not matter. At most `limit` are returned.
+    /// Languages matching a search: an exact code, an exact name or a three-letter code a file stores first (so
+    /// "English" comes before the English-based creoles), then names that start with the text, then names or native
+    /// names that contain it. Text that looks like a tag ("pt-br") searches for its language ("pt"). Case and accents
+    /// do not matter. At most `limit` are returned.
     static func search(_ lists: LanguageTagLists, _ query: String, limit: Int = 80) -> [LanguageTagLists.Language] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        var needle = query.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        if let dash = needle.firstIndex(of: "-"), dash != needle.startIndex { needle = String(needle[..<dash]) }
         if needle.isEmpty { return Array(lists.languages.prefix(limit)) }
         var exact: [LanguageTagLists.Language] = [], starts: [LanguageTagLists.Language] = [], inside: [LanguageTagLists.Language] = []
         for language in lists.languages {
             let name = language.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
             let native = language.native.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
-            if language.subtag == needle { exact.append(language) }
+            if language.subtag == needle || name == needle || (language.codes ?? []).contains(needle) { exact.append(language) }
             else if name.hasPrefix(needle) || native.hasPrefix(needle) { starts.append(language) }
             else if name.contains(needle) || native.contains(needle) { inside.append(language) }
         }
         return Array((exact + starts + inside).prefix(limit))
+    }
+
+    /// One row of the suggestions under the Language box.
+    struct Suggestion: Identifiable, Equatable {
+        /// The tag the row puts in the box.
+        var tag: String
+        /// The name in words ("Portuguese (Brazil)").
+        var name: String
+        /// The language's own name for itself, empty when it is the same as `name`.
+        var native: String
+        var id: String { tag }
+        /// What the row shows on the left.
+        var title: String { native.isEmpty ? name : "\(name) · \(native)" }
+    }
+
+    private static func fold(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+    }
+
+    /// The rows to suggest under the box for what has been typed (#367, D-220), at most `limit`. Nothing for an empty
+    /// box. In order: the exact tag (or a three-letter code a file stores, "eng" for English), a name that is exactly
+    /// what was typed, then tags that start
+    /// with the text ("pt-" lists pt-BR, pt-PT and so on), then names that start with it, then names that contain it.
+    /// Within each group the recently used tags come first, then by name, so "English" is before "English (Ghana)".
+    /// A tag the worker has not listed is never invented: typing a custom tag simply shows no rows.
+    static func suggestions(_ lists: LanguageTagLists, _ typed: String, recent: [String] = [], limit: Int = 12) -> [Suggestion] {
+        let needle = fold(typed)
+        if needle.isEmpty { return [] }
+        let recentSet = Set(recent.map { $0.lowercased() })
+        struct Candidate { var row: Suggestion; var codes: [String] }
+        var pool: [Candidate] = [Candidate(row: Suggestion(tag: "und", name: "Undetermined", native: ""), codes: [])]
+        for language in lists.languages {
+            pool.append(Candidate(row: Suggestion(tag: language.subtag, name: language.name,
+                                                  native: language.native == language.name ? "" : language.native),
+                                  codes: language.codes ?? []))
+        }
+        for full in lists.tags ?? [] {
+            pool.append(Candidate(row: Suggestion(tag: full.tag, name: full.name, native: full.native == full.name ? "" : full.native), codes: []))
+        }
+        var groups: [[Suggestion]] = [[], [], [], [], []]
+        var seen = Set<String>()
+        for item in pool {
+            let key = item.row.tag.lowercased()
+            if seen.contains(key) { continue }
+            let name = fold(item.row.name), native = fold(item.row.native)
+            let group: Int
+            if key == needle || item.codes.contains(needle) { group = 0 }
+            else if name == needle { group = 1 }
+            else if key.hasPrefix(needle) { group = 2 }
+            else if name.hasPrefix(needle) || native.hasPrefix(needle) { group = 3 }
+            else if name.contains(needle) || native.contains(needle) { group = 4 }
+            else { continue }
+            seen.insert(key)
+            groups[group].append(item.row)
+        }
+        func ordered(_ rows: [Suggestion]) -> [Suggestion] {
+            rows.enumerated().sorted { a, b in
+                let ra = recentSet.contains(a.element.tag.lowercased()), rb = recentSet.contains(b.element.tag.lowercased())
+                if ra != rb { return ra }
+                let na = a.element.name.lowercased(), nb = b.element.name.lowercased()
+                return na == nb ? a.offset < b.offset : na < nb
+            }.map(\.element)
+        }
+        return Array(groups.flatMap(ordered).prefix(limit))
+    }
+
+    /// The registered subtag for a typed language part: "eng" gives "en"; anything else is returned in lower case.
+    static func canonicalLanguage(_ lists: LanguageTagLists, _ code: String) -> String {
+        let lower = code.lowercased()
+        return lists.languages.first { $0.codes?.contains(lower) ?? false }?.subtag ?? lower
+    }
+
+    /// The full tags to list under a language in the picker (the common ones the display list names), narrowed by
+    /// what was typed when that looks like a tag ("pt-b" keeps pt-BR). At most `limit`, in name order.
+    static func tags(_ lists: LanguageTagLists, under language: String, matching query: String = "", limit: Int = 40) -> [LanguageTagLists.FullTag] {
+        let needle = fold(query)
+        let narrow = needle.contains("-")
+        return Array((lists.tags ?? []).filter { full in
+            full.tag.lowercased().hasPrefix(language.lowercased() + "-") && (!narrow || full.tag.lowercased().hasPrefix(needle))
+        }.prefix(limit))
     }
 
     /// The scripts to offer for a language: those the app's own list knows for it first, then the rest.
