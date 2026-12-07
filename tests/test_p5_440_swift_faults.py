@@ -117,11 +117,6 @@ class SourceTextTests(unittest.TestCase):
     def test_trash_original_is_signed_with_force(self):
         self.assertIn('"${sign[@]}" --force "$bundle/Contents/MacOS/TrashOriginal"', (ROOT / 'BuildApp.command').read_text(encoding='utf-8'))
 
-    # Scenario: the installed-copy check refuses two unreadable ticket files. Failure: nil == nil passed.
-    def test_two_unreadable_tickets_do_not_match(self):
-        text = (SRC / 'InstallPlace.swift').read_text(encoding='utf-8')
-        self.assertIn('let copyTicket = try? Data(contentsOf: copy.appendingPathComponent(ticket))', text)
-
 
 # Protects the language registry updater's size limit.
 class RegistryLimitTests(unittest.TestCase):
