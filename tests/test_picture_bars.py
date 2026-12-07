@@ -133,7 +133,10 @@ class AppContract(unittest.TestCase):
             self.assertIn('environment.merge(PictureSettings.environment)', source)
         for name in ('MEEDYA_COVER_SIDE', 'MEEDYA_CHAPTER_SIDE', 'MEEDYA_KEEP_LOCATION', 'MEEDYA_OFFER_BARS'):
             self.assertIn(f'"{name}"', self.pictures)
-        self.assertIn('Label("Pictures", systemImage: "photo")', self.app)
+        # The section title and icon moved to SettingsLayout.swift with the Settings sidebar (D-180).
+        layout = (Path(__file__).resolve().parents[1] / 'src' / 'SettingsLayout.swift').read_text(encoding='utf-8')
+        self.assertIn('case .pictures: return "Pictures"', layout)
+        self.assertIn('"photo"', layout)
 
     def test_the_picture_panel_lists_the_accepted_formats_and_not_tiff(self):
         types = re.search(r'static var acceptedPictureTypes: \[UTType\] \{\n(.*?)\n    \}', self.pictures, re.S).group(1)
