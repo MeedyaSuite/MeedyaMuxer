@@ -974,7 +974,8 @@ def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=No
     free = free_bytes if free_bytes is not None else shutil.disk_usage(staged.parent).free
     # Not enough room.
     if free < needed:
-        # Refuse with the numbers in gigabytes; nothing has been changed beyond the appended data.
+        # Refuse with the numbers in gigabytes. The staged copy already holds the appended data and the new index (only the staged copy, never
+        # the original); NOTE: the message still says nothing was changed.
         raise ValueError(f'The new chapters do not fit in the space reserved in this file, so it would have to be '
                          f'rewritten, which needs {needed / 1e9:.1f} GB free; {free / 1e9:.1f} GB is free. Nothing '
                          'was changed.')
