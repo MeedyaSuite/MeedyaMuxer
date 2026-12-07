@@ -128,7 +128,6 @@ def block_length(low):
     # Bit 2 of samples 12 to 15 is a setting that upstream accepts only below 12.
     # Gather the four setting bits in the same way.
     setting = 0
-    # Bit 2 of samples 12 to 15 is a setting.
     for byte in low[12:16]:
         # Add this sample's bit 2 at the bottom of the setting.
         setting = setting << 1 | byte >> 2 & 1
@@ -167,8 +166,9 @@ def block_checksum(block):
     data = bytearray(block)
     # The checksum bits live in the first sixteen samples.
     for sample in range(SYNC_SAMPLES):
-        # Clear bit 1 (mask 0xFD is 11111101) of the lowest byte of the sample; those bits carry the checksum itself, so they
-        # count as 0 when it is calculated. Byte 3*sample is the lowest byte because samples are little-endian.
+        # Clear bit 1 (mask 0xFD is 11111101) of the lowest byte of the sample; those bits carry the checksum
+        # itself, so they count as 0 when it is calculated. Byte 3*sample is the lowest byte because samples
+        # are little-endian.
         data[3 * sample] &= 0xFD
     # Return the CRC of the edited bytes, inverted with xor 0xFFFF.
     return binascii.crc_hqx(bytes(data), 0) ^ 0xFFFF
