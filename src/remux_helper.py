@@ -22122,13 +22122,24 @@ def refuse_mixed_dolby_vision(sources, movies):
 # Clips turned the same way but placed differently in their frame cannot share one file: a track holds one placement
 # and D-043 rules out joining under only one of two settings (#74 point 1). When unsure, change nothing.
 def refuse_mixed_placement(sources, movies):
+    # Inputs: clip paths (for the message) and their probe results. Raises ValueError when placements differ, returns
+    # None when all match. This is the list of picture placements, one (x, y) pair per clip in clip order.
     places = []
+    # Look at each clip's probe result in turn.
     for movie in movies:
+        # Find the first real moving-picture track (cover art is skipped), or None when the clip has no video.
         video = next((track for track in movie['streams'] if is_motion_video(track)), None)
+        # Record the picture's (x, y) placement; a clip with no video counts as (0, 0) so an audio-only clip never
+        # causes a refusal.
         places.append(video_placement(video) if video else (0, 0))
+    # If every clip has the first clip's placement the join is safe and nothing more is needed.
     if all(place == places[0] for place in places):
+        # All clips agree, so the join may go ahead and the caller carries on.
         return
+    # Find the first clip whose placement differs, so the message can name it (next() over a generator; one always
+    # exists here).
     first = next(position for position, place in enumerate(places) if place != places[0])
+    # Raise ValueError (reported as a refusal; nothing is written) naming both clips and their placements.
     raise ValueError(
         f'Clip 1 ({sources[0].name}) places its picture {places[0][0]:g} across and {places[0][1]:g} down in the '
         f'frame, but clip {first + 1} ({sources[first].name}) places it {places[first][0]:g} across and '
@@ -22136,18 +22147,30 @@ def refuse_mixed_placement(sources, movies):
         'match, or remove the placement from the others first.')
 
 
+# Inputs: clip paths and probe results. Raises ValueError (nothing is joined) when a clip has a different number of
+# video tracks from the first, because the join maps tracks by position.
 def check_video_counts(sources, movies):
+    # Count the video-type streams in each clip (True counts as 1 in sum()); cover-art pictures also have codec_type
+    # video.
     counts = [sum(t['codec_type'] == 'video' for t in movie['streams']) for movie in movies]
+    # Pair each clip with its count so the message can name the clip.
     for source, count in zip(sources, counts):
+        # Compare with the first clip's count.
         if count != counts[0]:
+            # Refuse with a plain message naming the clip and both counts.
             raise ValueError(f'{source.name} has {count} video track(s). The first clip has {counts[0]}.')
 
 
 # Say what an MP4 or MOV output would leave out of any clip's chapters.
 def join_chapter_notices(job, sources, trees):
+    # Read the output extension from the job's destination (empty text when missing), lower-cased so '.MP4' matches.
     extension = Path(job.get('destination') or '').suffix.lower()
+    # Only MP4 and MOV outputs lose chapter details; MKV keeps them all, so there is nothing to report for it.
     if extension not in QUICKTIME_EXTENSIONS:
+        # Return an empty list: no notices.
         return []
+    # Build one notice per clip that has chapter details a plain MP4/MOV chapter list cannot hold; the walrus (:=)
+    # keeps the list of lost items for the message.
     return [f'{source.name}: {extension[1:].upper()} leaves out {", ".join(lines)}.'
             for source, tree in zip(sources, trees) if (lines := left_out_of_plain_list(tree))]
 
@@ -22156,33 +22179,61 @@ def join_chapter_notices(job, sources, trees):
 # the first clip is predicted to lose in this format (which was the fault of #218), the chapters MP4 and MOV leave out
 # and the sound that runs longer. Each item's id is what the job's approval is matched on.
 def join_loss_items(job, sources, movies, trees):
+    # Output format from the destination, defaulting to '.mkv' (the join default) when none is set.
     extension = Path(job.get('destination') or '').suffix.lower() or '.mkv'
+    # Upper-case format name without the dot, used in the item text.
     container = extension[1:].upper()
+    # Loss items to show the user and to match approvals on.
     items = []
+    # Pairs of (clip name, detail name), filled in by join_detail_losses through its pairs argument.
     pairs = []
+    # Ask for the recording-detail losses; the returned notices are not needed here, only the pairs this call fills
+    # in.
     join_detail_losses(job, sources, pairs=pairs)
+    # Turn each (clip, detail) pair into a loss item whose id the approval is matched on.
     for name, detail in pairs:
+        # One item per lost detail, tied to the clip it was lost from.
         items.append(loss_items.make_item(detail, movies[0] if movies else None, container, name))
     try:
+        # Ask what the first clip is predicted to lose in this format (the fault of #218); .get gives an empty list
+        # when the format is absent.
         predicted = predicted_inventory_loss(sources[0], {container: None}, for_join=True).get(container, [])
+    # A failed prediction (unreadable file, bad probe data) must not stop the dialog.
     except (OSError, KeyError, IndexError, ValueError, RuntimeError, subprocess.CalledProcessError):
+        # Log with the traceback so the cause is not lost.
         LOG.warning('Losses could not be predicted for the join.', exc_info=True)
+        # Carry on with no predicted losses rather than block the join.
         predicted = []
+    # Add one item per predicted loss, all attributed to the first clip.
     items += [loss_items.make_item(phrase, movies[0] if movies else None, container, sources[0].name)
               for phrase in predicted]
+    # Chapter and sound-length losses only apply to the QuickTime family (MP4, MOV).
     if extension in QUICKTIME_EXTENSIONS:
+        # Look at every clip together with its chapter tree.
         for source, tree in zip(sources, trees):
+            # Walrus: lines is the list of chapter details this format cannot keep for the clip, which is truthy when
+            # there are some.
             if lines := left_out_of_plain_list(tree):
+                # Add an item naming the clip's chapters, with the lost details as its value.
                 items.append(loss_items.make_item(f'chapters of {source.name}', None, container, source.name,
                                                   value=', '.join(lines)))
+        # Each pair is a clip whose sound runs longer than the first clip's; MP4 and MOV cannot hold that because the
+        # first clip sets the length.
         for source, _ in join_longer_sound_pairs(sources, movies, extension):
+            # Add an item saying so, with the clip name as its file.
             items.append(loss_items.make_item(f'a later sound track runs longer than the first in {source.name}', None,
                                               container, source.name))
+    # Remove duplicates: the same loss can be found by more than one path, so keep the first of each (id, file) pair.
     seen, unique = set(), []
+    # Go through every item in order.
     for item in items:
+        # Only keep an item the first time its (id, file) pair is seen.
         if (item['id'], item['file']) not in seen:
+            # Remember the pair.
             seen.add((item['id'], item['file']))
+            # Keep the item.
             unique.append(item)
+    # Return the items in the dialog's standard order.
     return loss_items.sort_items(unique)
 
 
@@ -22192,29 +22243,51 @@ def join_loss_items(job, sources, movies, trees):
 JOIN_FORMAT_CHOICES = ('mkv', 'mp4', 'mov')
 
 
+# Inputs: the job, clip paths, probe results and chapter trees. Output: a list of format names (for example 'MP4')
+# that would lose nothing for these clips; each candidate is tried by building the loss list for a copy of the job.
+# No files are written; failures only remove a format from the list.
 def join_formats_keeping_all(job, sources, movies, trees):
+    # Extension of the current destination, so that format is not suggested again.
     current = Path(job.get('destination') or '').suffix.lower()
+    # Formats that would keep every detail.
     keeps = []
+    # Try each candidate format in turn.
     for extension in JOIN_FORMAT_CHOICES:
+        # Skip the format already chosen: the question is about the others.
         if f'.{extension}' == current:
+            # Go on to the next format; the one already chosen needs no check.
             continue
         try:
+            # Copy the job with the destination switched to this format (dict(job, key=value) builds a new dict and
+            # leaves job alone).
             other = dict(job, destination=str(Path(job.get('destination') or 'joined').with_suffix(f'.{extension}')))
             # A format that would refuse these clips outright keeps nothing, however short its list of losses (R9).
             refuse_sound_mp4_cannot_hold(sources, movies, f'.{extension}', other)
             # While the shape flag is on, the signatures leave the shape out, so the clips' own difference cannot be
             # seen again here: the flag itself says the clips differ only in shape.
             if SHAPE_JOIN or shape_only_differences(movies):
+                # Raises if this format cannot take a join across picture shapes.
                 refuse_shape_join_for(f'.{extension}')
+            # MP4 and MOV also have codec limits that MKV does not.
             if f'.{extension}' in QUICKTIME_EXTENSIONS:
+                # Check every clip.
                 for movie in movies:
+                    # Raises ValueError when a clip's codecs cannot go in this container.
                     check_mux_compatibility(movie, f'.{extension}')
+            # No loss items at all means this format keeps everything.
             if not join_loss_items(other, sources, movies, trees):
+                # Record the format name in capitals for the dialog.
                 keeps.append(extension.upper())
+        # A refusal (ValueError or RuntimeError) means the format cannot do this join, so it is simply not offered.
         except (ValueError, RuntimeError) as refusal:
+            # Log at info level because this is an expected outcome.
             LOG.info('%s would refuse these clips, so it is not offered: %s', extension, refusal)
+        # Anything else unexpected: log a warning with the traceback and leave this format out rather than break the
+        # dialog.
         except Exception:
+            # Same: unexpected failure, so the format is not offered.
             LOG.warning('Could not check whether %s keeps every detail.', extension, exc_info=True)
+    # Return the formats that lose nothing (may be empty).
     return keeps
 
 
@@ -22222,53 +22295,95 @@ def join_formats_keeping_all(job, sources, movies, trees):
 def join_detail_losses(job, sources, across_shapes=False, pairs=None):
     """Return the notices to show, and the names of everything they ask the user to give up. A join across a change
     of picture shape writes a new file from transport streams, which receives none of a clip's details (#183 S2)."""
+    # Output extension, lower-case; empty when no destination is set yet.
     extension = Path(job.get('destination') or '').suffix.lower()
+    # Without a destination the output format is unknown, so no losses can be named.
     if not extension:
+        # Return empty notices and an empty name set: with no output format nothing can be said to be lost.
         return [], set()
+    # Notices (text for the dialog), names (what the user is asked to give up) and listed (clips already handled, so a
+    # clip given twice is reported once).
     notices, names, listed = [], set(), set()
+    # Go through the clips in order; position 0 is the first clip, whose details a join keeps.
     for position, source in enumerate(sources):
+        # Skip clips whose details cannot be checked (not an MP4 or MOV family file) and clips already reported.
         if not recording_details.checked(source) or source in listed:
+            # This clip is not checked (or was already reported), so go on to the next one.
             continue
+        # Mark this clip as handled.
         listed.add(source)
         try:
+            # Either the shape changed or this output type cannot copy details exactly: every detail of the clip is
+            # lost.
             if across_shapes or extension not in recording_details.EXACT_OUTPUTS:
                 # Joining writes a new file of this type, which receives none of a clip's details.
+                # Walrus: lost is the list of detail names for this clip, empty when it has none.
                 if lost := recording_details.all_names(source):
+                    # Add the dialog notice naming the clip and the lost details.
                     notices.append(f'{source.name}: the joined {extension[1:].upper()} will not keep '
                                    f'{", ".join(lost)}.')
+                    # Add the names so the approval covers them.
                     names.update(lost)
+                    # Short-circuit expression used as a statement: if the caller passed a pairs list, add (clip,
+                    # detail) pairs to it; otherwise nothing happens.
                     pairs is None or pairs.extend((source.name, name) for name in lost)
+                # This clip is done; the exact-copy comparison below does not apply to it.
                 continue
+            # Every detail name this clip has, used when its details cannot be compared one by one.
             mine = recording_details.all_names(source)
+            # The first clip's details are the ones kept, so nothing is lost from it.
             if position == 0:
+                # This clip is not checked (or was already reported), so go on to the next one.
                 continue
+            # The first clip's details as {(place, key): value}; empty when it has none.
             first = (recording_details.inventory(sources[0])
                      if recording_details.applies(sources[0]) else {})
+            # The (key, value) pairs the first clip holds, ignoring where each is stored.
             held = {(key, value) for (_, key), value in first.items()}
+            # This clip's own details, empty when none apply.
             own = recording_details.inventory(source) if recording_details.applies(source) else {}
+            # Names of details this clip has that differ from the first clip's: per-frame (timed) data and the
+            # creation time are ignored and anything the first clip holds with the same value is not a loss. Falls
+            # back to every name when the clip has no readable list.
             different = (sorted({recording_details.detail_name(key) for (place, key), value in own.items()
                                  if place != 'timed' and key != recording_details.CREATED
                                  and (key, value) not in held})
                          if own else mine)
+            # If any differ, the joined file silently drops them in favour of the first clip's.
             if different:
+                # Say so in the dialog.
                 notices.append(f'{source.name}: the joined file keeps the first clip\'s details, not this clip\'s '
                                f'{", ".join(different)}.')
+                # Add the names for the approval.
                 names.update(different)
+                # Same pairs bookkeeping as above.
                 pairs is None or pairs.extend((source.name, name) for name in different)
+        # Reading failed (I/O error, missing key, bad atom layout, or a failed ffprobe call).
         except (OSError, KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError):
+            # Log it with the traceback.
             LOG.warning('Recording details could not be read.', exc_info=True)
+            # Tell the user it could not be read, so loss cannot be ruled out.
             notices.append(f'{source.name}: its recording details could not be read and may not be kept.')
+            # Use a stand-in name the approval can cover.
             names.add(UNREADABLE_DETAILS)
+            # Same pairs bookkeeping for the unreadable case.
             pairs is None or pairs.append((source.name, UNREADABLE_DETAILS))
+    # Visit each distinct clip once (dict.fromkeys drops duplicates and keeps order).
     for source in dict.fromkeys(sources):
+        # MP4 text subtitles lose their styling in a join (P16, D-079).
         if has_mov_text(source):
+            # Add the notice explaining what is kept and what is not.
             notices.append(f'{source.name}: its MP4 text subtitles are joined as plain text. Bold, italic and underline '
                            'are kept; fonts, sizes, colours, positions, highlights and links are not.')
+            # Add the name so the approval covers it.
             names.add(TEXT_STYLING)
+            # Same pairs bookkeeping.
             pairs is None or pairs.append((source.name, TEXT_STYLING))
+    # Return both the notices and the names to ask about.
     return notices, names
 
 
+# Name used in the dialog and the approval for the loss of MP4 text styling.
 TEXT_STYLING = 'the styling of MP4 text subtitles'
 
 
@@ -22279,50 +22394,81 @@ MOMENT_DETAILS = (recording_details.CREATED, 'com.apple.quicktime.creationdate',
                   '©xyz')
 
 
+# Inputs: a clip and its start time. Output: a notice string, or None. Reads the clip's recording details (no writes).
 def trimmed_detail_note(source, start):
+    # No notice when the clip is not trimmed or has no readable details.
     if not start or not recording_details.applies(source):
+        # Return None: the clip is not trimmed or has no readable details, so no note is wanted.
         return None
+    # Reading can fail; the except below returns None because this note is advisory only.
     try:
+        # Names of the date and place details stored at movie level (not per track) that are in MOMENT_DETAILS.
         found = sorted({recording_details.detail_name(key) for (place, key) in recording_details.inventory(source)
                         if place == 'movie' and key in MOMENT_DETAILS})
+    # Unreadable details: say nothing rather than guess.
     except (OSError, KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError):
+        # No notice.
         return None
+    # Notice naming the details only when some were found, otherwise None.
     return (f'{source.name}: the joined file keeps its {", ".join(found)} as the file states them. They tell when or '
             'where the whole clip began, not the chosen start.') if found else None
 
 
 # Whether a clip has MP4 text subtitles (mov_text), which a join carries as plain text (P16, D-079).
+# Input: a clip path. Output: True when it has mov_text subtitles. Raises ValueError when the tracks cannot be listed.
 def has_mov_text(source):
     try:
+        # Ask ffprobe for the codec of every subtitle stream, one name per line (csv=p=0 drops the key and section
+        # name).
         found = run(tool('ffprobe'), '-v', 'error', '-select_streams', 's', '-show_entries', 'stream=codec_name',
                     '-of', 'csv=p=0', str(source))
+    # Reading the file failed, so the answer is unknown.
     except (OSError, RuntimeError) as error:
         # A failed read is never taken as "no text subtitles": the join would then drop their styling unsaid (#195).
+        # Log the traceback.
         LOG.warning('Subtitle tracks could not be listed for %s', source, exc_info=True)
+        # Refuse the join instead of guessing; 'from error' keeps the original failure attached.
         raise ValueError(f'The subtitle tracks of {source.name} could not be read, so it cannot be checked for text '
                          'subtitles that a join would change. Nothing was joined.') from error
+    # True when any subtitle stream is mov_text (split() gives one word per line).
     return 'mov_text' in found.split()
 
 
 # Roughly how large one clip's chosen section is, from its average bit rate. widening is how many seconds its start
 # moves back to a keyframe.
 def section_bytes(source, movie, trim, widening=0):
+    # Size of the whole file in bytes, which is also the fallback answer.
     size = source.stat().st_size
+    # Clip length in seconds as an exact fraction (avoids float rounding); 0 when the length is unknown.
     length = Fraction(movie['format'].get('duration') or 0)
+    # (None, None) means no trim, and a zero length leaves nothing to scale by, so the whole file size is used.
     if trim == (None, None) or length <= 0:
+        # Return the whole size.
         return size
+    # Frame rate of the clip's picture, needed to turn frame numbers into seconds.
     rate = picture_rate(movie)
+    # Convert each trim bound to seconds: a FrameNumber is divided by the frame rate, anything else (seconds or None)
+    # passes through.
     start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in trim)
+    # Seconds kept: the end (or the whole length when there is no end, capped at the length) minus the start.
     kept = (length if end is None else min(end, length)) - (start or 0)
     # The real size of the stretch, from the packets in it (a busy stretch is larger than the clip's average), with the
     # margin kept. Only where the packets cannot be read is the clip's average bit rate used (D-142).
+    # Where the stretch really begins: the lead-in before the start plus any widening back to a keyframe, never below
+    # 0.
     begin = max(Fraction(0), (start or 0) - SECTION_LEAD - widening)
+    # Where it ends: the end plus the tail margin, never past the clip's length.
     last = min(length, (length if end is None else end) + SECTION_TAIL)
+    # Index of the first moving-picture stream, 0 when none is found.
     video = next((t['index'] for t in movie['streams'] if is_motion_video(t)), 0)
+    # Sum the real packet sizes in that window (the lookup is cached by file name, size and modified time).
     real = window_bytes(str(source), float(begin), float(last), size, getattr(source.stat(), 'st_mtime_ns', 0), video,
                         float(start or 0))
+    # If packets could be read, use their size.
     if real:
+        # Scale by the safety margins (busy stretch, container overhead) and never go above the file size.
         return min(size, int(real * join_space.TRIMMED_MARGIN * join_space.CONTAINER_OVERHEAD))
+    # Otherwise estimate from the average bit rate (D-142).
     return join_space.trimmed_size(size, length, kept, widening)
 
 
@@ -22330,33 +22476,59 @@ def section_bytes(source, movie, trim, widening=0):
 SECTION_LEAD, SECTION_TAIL = 15, 2
 
 
+# Cached (256 entries) so the same section is not probed twice while a dialog re-estimates; the size and modified-time
+# arguments exist only to make a changed file a new cache key. Inputs: file path, window start and end in seconds,
+# file size, modified time, video stream index and the chosen start. Output: bytes, or None when packets cannot be
+# read. Side effect: runs ffprobe (read only).
 @lru_cache(maxsize=256)
+# Cached function: see the block above for what it does and why.
 def window_bytes(path, begin, end, size, modified, video, start):
     """The bytes of every packet of every track from the video keyframe at or before `start` to `end` seconds, read from
     the packets' own sizes without decoding anything; None where they cannot be read. size and modified make a changed
     file a new question."""
     try:
+        # Ask ffprobe for only the packets inside the window (-read_intervals), printing stream index, size, time and
+        # flags one packet per line.
         text = run(tool('ffprobe'), '-v', 'error', '-read_intervals', f'{begin:.3f}%{end:.3f}', '-show_entries',
                    'packet=stream_index,size,pts_time,flags', '-of', 'compact=p=0', path)
+    # A failed or missing ffprobe is not fatal: the caller falls back to a bit-rate estimate.
     except (OSError, RuntimeError, subprocess.SubprocessError):
+        # Log with the traceback so the cause can be found.
         LOG.warning('The sizes of a section could not be read.', exc_info=True)
+        # None tells the caller the real size is unknown.
         return None
+    # Parsed packets as (time in seconds, size in bytes, stream index, is-keyframe).
     packets = []
+    # One line per packet.
     for line in text.splitlines():
+        # Split a 'name=value|name=value' line into a dict.
         fields = packet_fields(line)
         try:
+            # Presentation time of this packet; ffprobe prints N/A when there is none.
             when = fields.get('pts_time')
+            # Keep only packets with a real time inside the window (one second of slack each side, as the read
+            # interval snaps to keyframes).
             if when not in (None, 'N/A') and begin - 1 <= float(when) <= end + 1:
+                # Store time, size, stream and keyframe flag ('K' appears in the flags text of a keyframe).
                 packets.append((float(when), int(fields.get('size', 0)), int(fields.get('stream_index', -1)),
                                 'K' in fields.get('flags', '')))
+        # A value that is not a number is skipped rather than failing the whole estimate.
         except ValueError:
+            # Go on to the next packet.
             continue
+    # Times of video keyframes at or before the chosen start (1 ms tolerance for rounding).
     keys = [when for when, _, stream, key in packets if stream == video and key and when <= start + 0.001]
+    # The cut really begins at the last of those keyframes, or at the window start when none was seen.
     first = max(keys) if keys else begin
+    # Total bytes of every track's packets from that point on (the cut writes all tracks); 'or None' turns 0 into
+    # None, meaning unknown.
     return sum(size for when, size, _, _ in packets if when >= first - 0.001) or None
 
 
+# Inputs: a probe result. Output: the clip's picture rate as an exact Fraction; 25 when no video track states a usable
+# rate. Used to turn frame numbers into seconds.
 def picture_rate(movie):
+    # First moving-picture track with a real average frame rate; '0/0' is how ffprobe says unknown, so it is skipped.
     return next((Fraction(t['avg_frame_rate']) for t in movie['streams']
                  if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
 
@@ -22365,46 +22537,76 @@ def picture_rate(movie):
 # cut from it, is copied once more before MKVToolNix appends it. Read without decoding; where it cannot be told, the
 # copy is assumed.
 def keyframes_lack_setup(source, video):
+    # Setup data that every keyframe must carry: the sequence parameter set (unit type 33 for HEVC, type 7 for H.264);
+    # 'unit' is that NAL unit type number.
     unit = HEVC_SETUP_UNITS[1] if video.get('codec_name') == 'hevc' else H264_SETUP_UNITS[0]
 
+    # Helper: count the keyframes that remain after the given bitstream filters.
     def count(filters):
+        # Copy the first ten seconds of the picture track without decoding, dropping every picture that is not a
+        # keyframe (noise=drop=not(key)), and add any extra filter text; framehash prints one hash line per remaining
+        # packet.
         text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-t', '10', '-i', str(source), '-map',
                    f'0:{video["index"]}', '-c', 'copy', '-bsf:v', 'noise=drop=not(key)' + filters,
                    '-f', 'framehash', '-hash', 'md5', '-')
+        # Count the output lines, skipping blank lines and the '#' header lines.
         return sum(1 for line in text.splitlines() if line and not line.startswith('#'))
 
     try:
+        # Count of keyframes as they are.
         keyframes = count('')
+        # Count again keeping only keyframes that still hold the setup unit; fewer means some keyframe had none of its
+        # own. No keyframes at all also counts as lacking.
         return not keyframes or count(f',filter_units=pass_types={unit}') < keyframes
+    # Any failure to read the clip.
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        # Log with the traceback.
         LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
+        # Assume the copy is needed: the safe answer when it cannot be told.
         return True
 
 
 # Whether a whole MP4 or MOV clip is first copied to MKV for its sound's start-up setting or its text subtitles
 # (stage_for_append).
 def clip_needs_staging_copy(source, movie):
+    # Only MP4, MOV and M4V clips are copied to MKV first; other types do not need it.
     if source.suffix.lower() not in ORIGINAL_CLIP_TYPES:
+        # Return False: other file types are not copied to MKV first.
         return False
     try:
+        # True when any track is mov_text subtitles, or is sound whose first packet asks a player to skip start-up
+        # samples (operator precedence: 'and' binds tighter than 'or').
         return any(track.get('codec_name') == 'mov_text' or track['codec_type'] == 'audio'
                    and declared_skip(track, first_packet(source, track)) for track in movie['streams'])
+    # A read failure (file, tool, bad data or missing key).
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError):
+        # Log with the traceback.
         LOG.warning('The first sound of a clip could not be read.', exc_info=True)
+        # Assume the copy is needed, the safe answer when it cannot be told.
         return True
 
 
 # The ways of starting the sections in each attempt a join can make: as chosen, then with exact starts given up one
 # step at a time, as run_join_job does.
 def join_attempts(methods, choices):
+    # Work on copies of the lists so the caller's lists are not changed.
     methods, choices = list(methods), list(choices)
+    # The first attempt is the choices as made.
     found = [(list(methods), list(choices))]
+    # Repeat while any section still starts exactly (lead-in or re-compressed).
     while any(method in EXACT_METHODS for method in methods):
+        # Give up re-compressed starts first when there are any; if there are none, all exact starts are given up at
+        # once.
         giving = exact_starts.RECOMPRESS if exact_starts.RECOMPRESS in methods else None
+        # Go through the sections (a copy of the list, as give_way changes it).
         for number, method in enumerate(list(methods)):
+            # Pick the sections to change: the re-compressed ones, or every exact one when giving is None.
             if method == giving or giving is None and method in EXACT_METHODS:
+                # Change that section to its next best start, in place.
                 give_way(methods, choices, number)
+        # Record this weaker attempt (copies again, so later changes do not alter it).
         found.append((list(methods), list(choices)))
+    # Return the attempts, strongest first.
     return found
 
 
@@ -22412,63 +22614,105 @@ def join_attempts(methods, choices):
 # bytes needed with every section on a keyframe). movies are the clips as read, before pairing or converting.
 def join_space_estimate(sources, movies, trims, methods, choices, extension, layout=None, reference=None,
                         reordered=False):
+    # True for MP4 and MOV outputs, which the estimate treats differently.
     quicktime = extension in QUICKTIME_EXTENSIONS
+    # MKVToolNix is used when mkvmerge is installed and the order was not changed.
     mkvtoolnix = bool(mkv_tool_path('mkvmerge')) and not reordered
+    # Cache of per-clip facts so each clip is probed only once.
     facts = {}
 
+    # Inner function: facts for one clip.
     def clip_facts(source, movie):
+        # Only work it out the first time.
         if source not in facts:
+            # The clip's first moving-picture track.
             video = next(track for track in movie['streams'] if is_motion_video(track))
+            # Its codec name.
             codec = video.get('codec_name')
+            # Tuple of (video track, whether its keyframes lack setup data: only checked for HEVC, and for H.264 only
+            # in a shape join, and whether the clip must be staged as a whole copy).
             facts[source] = (video, (codec == 'hevc' or codec == 'h264' and SHAPE_JOIN)
                              and keyframes_lack_setup(source, video), clip_needs_staging_copy(source, movie))
+        # Return the remembered facts.
         return facts[source]
 
+    # Inner function: whether an Opus sound track is cut here, which needs extra writing.
     def opus_cut(movie, trim):
+        # True only for MKV output, a clip with a real start and an Opus sound track.
         return (extension == '.mkv' and trim[0] is not None
                 and any(track.get('codec_name') == 'opus' for track in movie['streams']))
 
+    # Inner function: build the Section records for one attempt.
     def sections(methods, choices):
+        # Sections found so far.
         found = []
+        # Walk through the clips with their trims.
         for number, (source, movie, trim) in enumerate(zip(sources, movies, trims)):
+            # Facts for this clip.
             video, lacks, restaged = clip_facts(source, movie)
+            # How this clip's start is made in this attempt.
             method, choice = methods[number], choices[number]
+            # Picture rate to convert frames to seconds.
             rate = picture_rate(movie)
+            # True when this clip is trimmed at all.
             cut = trim != (None, None)
+            # Seconds the start moves back to a keyframe when the keyframe method is used.
             early = (Fraction(choice['wanted'] - choice['first_key']) / rate
                      if choice and method == exact_starts.KEYFRAME and 'first_key' in choice else 0)
+            # Bytes of the chosen section.
             size = section_bytes(source, movie, trim, early)
+            # Extra bytes for re-compressed pictures, only for that method.
             extra = recompression_bytes(movie, choice['frames']) if method == exact_starts.RECOMPRESS else 0
+            # Bytes of converted sound, if any.
             sound = 0
+            # Only when the target keeps sound lossless (LOSSLESS_AUDIO).
             if reference == LOSSLESS_AUDIO:
+                # Seconds of sound kept, scaled by the share of the file that is kept.
                 length = Fraction(movie['format'].get('duration') or 0) * Fraction(size, max(source.stat().st_size, 1))
+                # Bytes of uncompressed 24-bit sound for every audio track.
                 sound = sum(pcm_bytes(dict(track, codec_name='pcm_s24le'), length)
                             for track in movie['streams'] if track['codec_type'] == 'audio')
+            # Extra staged picture copies after pairing, if there is a layout.
             layers = (size,) if layout is not None else ()
+            # A converted-sound reference adds one more copy.
             if reference is not None:
+                # Add the section plus its converted sound.
                 layers += (size + sound,)
+            # Describe the section to the estimate.
             found.append(join_space.Section(
                 size=size, cut=cut, method=method, extra=extra, layers=layers,
                 needs_copy=lacks or restaged and not cut and not layers,
                 rewrite=opus_cut(movie, trim) and bool(movie.get('chapters'))))
+        # Return the sections.
         return found
 
+    # True when any clip needs the Opus rewrite.
     opus = any(opus_cut(movie, trim) for movie, trim in zip(movies, trims))
+    # One list of sections for each attempt, strongest first.
     attempts = [sections(*attempt) for attempt in join_attempts(methods, choices)]
+    # The estimate returns the biggest need, the stage it occurs in and the finished size.
     needed, stage, finished = join_space.estimate(attempts, quicktime, mkvtoolnix, opus)
+    # The need with every section on a keyframe; stays None when no exact start is asked for.
     keyframes = None
+    # Only worked out when an exact start was asked for.
     if any(method in EXACT_METHODS for method in methods):
+        # The weakest attempt, which uses keyframes only.
         plain = join_attempts(methods, choices)[-1]
+        # Estimate that attempt alone and keep its needed bytes.
         keyframes = join_space.estimate([sections(*plain)], quicktime, mkvtoolnix, opus)[0]
+    # Return the four values.
     return needed, stage, finished, keyframes
 
 
+# Inputs: file paths. Output: their total size in bytes. Raises OSError if one is missing.
 def file_bytes(*paths):
+    # Add up the sizes from the file system.
     return sum(Path(path).stat().st_size for path in paths)
 
 
 # Room for re-compressing pictures without loss: about half their uncompressed size, in each of three staged files.
 def recompression_bytes(movie, pictures):
+    # Delegates to exact_starts.run_bytes for the first moving-picture track.
     return exact_starts.run_bytes(next(track for track in movie['streams'] if is_motion_video(track)), pictures)
 
 
@@ -22476,35 +22720,57 @@ def recompression_bytes(movie, pictures):
 # of an "open group of pictures" leaves, and how many of those no decoder can show on its own, or have no time at
 # all. Returns (leading, undecodable, untimed). Read from the first packets and a decode of the first pictures.
 def leading_pictures(path, video_index):
+    # Sound and picture edit lists in MP4 and MOV can hide the real first picture, so they are ignored
+    # (-ignore_editlist 1) there.
     options = ('-ignore_editlist', '1') if Path(path).suffix.lower() in ORIGINAL_CLIP_TYPES else ()
+    # Read the first 120 packets of the picture track ('%+#120'), with time and flags, one per line.
     text = run(tool('ffprobe'), '-v', 'error', *options, '-select_streams', str(video_index), '-read_intervals',
                '%+#120', '-show_entries', 'packet=pts_time,flags', '-of', 'compact=p=0', str(path))
+    # Parse each packet line; lines without flags are skipped.
     packets = [packet_fields(line) for line in text.splitlines() if 'flags' in line]
+    # If the file does not start on a keyframe, there is nothing to measure.
     if not packets or 'K' not in packets[0].get('flags', ''):
+        # Report no leading pictures.
         return 0, 0, 0
+    # Time of the first keyframe.
     key = packets[0].get('pts_time')
+    # Position of the next keyframe after the first (the end of the first group), or the packet count if none.
     later = next((number for number, packet in enumerate(packets[1:], 1) if 'K' in packet.get('flags', '')),
                  len(packets))
+    # Pictures stored after the first keyframe but shown before it (earlier time), or with no time at all; these are
+    # the leading pictures of an open group.
     leading = [packet.get('pts_time') for packet in packets[1:later]
                if packet.get('pts_time') in (None, 'N/A') or key not in (None, 'N/A')
                and Fraction(packet['pts_time']) < Fraction(key)]
+    # How many of them have no time at all.
     untimed = sum(time in (None, 'N/A') for time in leading)
+    # Nothing to decode when there are none, or when the key has no time.
     if not leading or key in (None, 'N/A'):
+        # Report the count with none undecodable.
         return len(leading), 0, untimed
+    # Decode the first pictures with the original times kept (-copyts, passthrough) and print their frame hashes
+    # (framemd5), to see which really show.
     listing = run(tool('ffmpeg'), '-v', 'error', '-nostdin', *options, '-copyts', '-i', str(path), '-map',
                   f'0:{video_index}', '-frames:v', str(len(leading) + 1), '-fps_mode', 'passthrough',
                   '-enc_time_base:v', 'demux', '-f', 'framemd5', '-')
+    # The time unit of the listing: the '#tb 0: n/d' header line.
     base = re.search(r'^#tb 0: (\d+)/(\d+)', listing, re.M)
+    # Convert it to a Fraction, falling back to milliseconds when absent.
     unit = Fraction(int(base[1]), int(base[2])) if base else Fraction(1, 1000)
+    # Count decoded pictures whose time is before the keyframe (half a millisecond tolerance); the third comma column
+    # of a framemd5 line is the picture time.
     shown = sum(int(line.split(',')[2]) * unit < Fraction(key) - Fraction(1, 2000)
                 for line in listing.splitlines() if line and not line.startswith('#'))
+    # Leading pictures minus untimed minus those that were shown = the ones no decoder could show alone.
     return len(leading), max(len(leading) - untimed - shown, 0), untimed
 
 
+# Error raised for a clip that joining cannot use; the message says why in plain words. A retry would not help.
 class CannotJoin(ValueError):
     """A clip that joining cannot use, with the reason in plain words. Making the join again would not help."""
 
 
+# Error raised when staging space runs out; a subclass so callers can treat it as a refusal.
 class NoRoom(CannotJoin):
     """The free space a join needs next is not there. Making the join again would not help."""
 
@@ -22512,9 +22778,13 @@ class NoRoom(CannotJoin):
 # Checked again before each heavy stage, since other work can fill a drive while a long join runs. more is what the
 # stage is about to write.
 def require_room(folder, more, doing):
+    # Add a 1 percent margin and a fixed 16 MB cushion to the amount needed.
     more = int(more * 1.01) + 16 * 1000 * 1000
+    # Bytes free on the drive that holds this folder.
     free = shutil.disk_usage(folder).free
+    # The drive has less free space than the stage needs.
     if free < more:
+        # Stop with a plain message that says what is needed and what is free, and that nothing was changed.
         raise NoRoom(f'Not enough free space left on {join_space.volume_name(folder)} for {doing}: about '
                      f'{join_space.gigabytes(more)} more is needed and {join_space.gigabytes(free, up=False)} is free. '
                      'The join stopped, and its unfinished files were removed. Your files are unchanged. Free some '
@@ -22525,12 +22795,17 @@ def require_room(folder, more, doing):
 # pictures that nothing can decode, since players show nothing there; after another clip they would be decoded
 # against that clip's pictures and shown mixed with them (#166). start is the clip's chosen start, or None.
 def check_leading_pictures(position, source, path, video_index, first, start=None):
+    # Count the leading pictures of this clip.
     leading, undecodable, untimed = leading_pictures(path, video_index)
+    # Pictures without a time cannot be placed in a join.
     if untimed:
+        # Refuse and say how many.
         raise CannotJoin(f'Clip {position} ({source.name}) holds {untimed} picture{"s" if untimed != 1 else ""} '
                          'without a time, which a cut at a keyframe of this kind leaves behind. Joining cannot use '
                          'such a file. Join the file it was cut from instead. Nothing was saved.')
+    # Undecodable leading pictures are fine at the very start of the output, but not after another clip.
     if undecodable and not first:
+        # Refuse and say what to do.
         raise CannotJoin(f'Clip {position} ({source.name}) begins with {undecodable} picture'
                          f'{"s" if undecodable != 1 else ""} that need pictures from before the cut, which are not '
                          'in the file. After another clip they would be shown mixed with that clip\'s pictures. Put '
@@ -22540,20 +22815,29 @@ def check_leading_pictures(position, source, path, video_index, first, start=Non
 
 # A file may be used again, for another section, but not twice in a row.
 def check_clip_order(sources):
+    # Look at each neighbouring pair of clips, numbering the pairs from 1.
     for position, (first, second) in enumerate(zip(sources, sources[1:]), 1):
+        # The same file twice in a row.
         if first == second:
+            # Refuse, naming the position.
             raise ValueError(f'Clips {position} and {position + 1} are the same file next to each other. Put another '
                              'clip between them, or remove one.')
 
 
+# Error raised when a join that starts on re-compressed pictures could not be made or checked; the caller then retries
+# without that start.
 class ExactJoinFailed(RuntimeError):
     """A join with a re-compressed start that could not be made or checked (docs/plans/exact-starts.md 4.3.6)."""
 
 
 # FFmpeg's joining scrambles the picture order of B-frame parts after a re-compressed start, so such a join never
 # reaches it. This is a real check, not an assertion, which Python can leave out.
+# Input: the start methods the join used. Raises ExactJoinFailed. A real check rather than assert, which Python can
+# leave out when run with -O.
 def refuse_ffmpeg_join(used_methods):
+    # A re-compressed start is present.
     if exact_starts.RECOMPRESS in used_methods:
+        # Raise the error so the join is retried another way.
         raise ExactJoinFailed('A section that starts with re-compressed pictures cannot be joined by FFmpeg '
                               '(docs/plans/exact-starts.md 4.3.6).')
 
@@ -22561,34 +22845,55 @@ def refuse_ffmpeg_join(used_methods):
 # Report a failure of a join that holds a re-compressed start as one that making it again without that start may
 # cure. A request to stop is not caught.
 @contextmanager
+# Context manager (a with-statement body wraps this): input is the start methods in use. Errors from the body are
+# re-raised unchanged unless a re-compressed start was used, in which case they become ExactJoinFailed. A request to
+# stop is not an Exception of these types, so it is not caught.
 def falling_back(methods):
     try:
+        # Run the body of the with-statement.
         yield
+    # Catch ordinary failures of the join.
     except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
+        # Only convert when a re-compressed start was used and the error is not already one of ours.
         if exact_starts.RECOMPRESS in methods and not isinstance(error, (ExactJoinFailed, CannotJoin)):
+            # Raise the converted error, keeping the original as its cause.
             raise ExactJoinFailed(str(error)) from error
+        # Otherwise let the original error through.
         raise
 
 
 # Say in plain words why a join failed when its first clip begins with pictures left by a cut (#166, #167).
 @contextmanager
+# Context manager (a with-statement body wraps this). Inputs: leaving, the list of clips whose start is a cut (or
+# empty), and methods, the start methods in use. Errors of the body become CannotJoin with a plain explanation when
+# the first clip begins with pictures a cut left behind; otherwise they pass through unchanged.
 def explained_by_leading(leaving, methods=()):
     try:
+        # Run the body of the with-statement; control comes back here only if it raises.
         yield
+    # Catch the ordinary failure types of a join (the tool failures too).
     except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
         # While an exact start is in use the join is made again at keyframes first (#169 point 1), so the failure
         # is left as it is; the reason is given if the second attempt fails too.
+        # Only explain when there is a first clip with leftover pictures, the error is not already one of ours, and no
+        # exact start is in use (that case is retried at keyframes first).
         if leaving and not isinstance(error, (CannotJoin, ExactJoinFailed)) and not any(
                 method in EXACT_METHODS for method in methods):
+            # Raise the plain-words error, keeping the original as its cause ('from error'); rstrip(".") avoids a
+            # double full stop in the message.
             raise CannotJoin(f'Clip 1 ({leaving[0].name}) begins with pictures that a cut left behind, and this app '
                              f'could not join it ({str(error).rstrip(".")}). Join the file it was cut from instead. '
                              'Nothing was saved.') from error
+        # Otherwise let the original error through unchanged.
         raise
 
 
 # Whether FFmpeg can re-compress HEVC, which an exact start in MKV needs.
 @lru_cache(maxsize=None)
+# Inputs: none. Output: True when this FFmpeg build lists the libx265 encoder. The result is cached for the whole run
+# (lru_cache) because the encoder list cannot change while the app runs. Side effect: runs 'ffmpeg -encoders' once.
 def has_libx265():
+    # Search the encoder list text for the encoder name with spaces around it so a longer name does not match.
     return ' libx265 ' in run(tool('ffmpeg'), '-v', 'error', '-hide_banner', '-encoders')
 
 
@@ -22596,17 +22901,28 @@ def has_libx265():
 # handles. Worked out before the cuts, from the clips' own probes. A chosen pairing writes its order into the
 # staged files, and tracks that cannot be matched stop the join later, so neither counts.
 def forecast_reordered(movies, sources, layout=None):
+    # A chosen pairing writes its order into the staged files, so no reordering will happen.
     if layout is not None:
+        # Return False: with a chosen pairing the staged files already carry the order, so FFmpeg's reordering is not needed.
         return False
+    # The first clip's track signatures are the baseline every other clip is lined up against.
     baseline = [join_track_signature(track) for track in movies[0]['streams']]
     try:
+        # Look at every clip with its probe result.
         for source, movie in zip(sources, movies):
+            # Ask for the track order a lined-up copy of this clip would have (on a deep copy so the probe is not
+            # changed; quiet=True keeps it from logging).
             order = [track['index'] for track in
                      align_join_tracks(source, deepcopy(movie), baseline, quiet=True)['streams']]
+            # If the lined-up order is not already ascending, tracks would be reordered.
             if order != sorted(order):
+                # Return True: this clip's tracks would be put in another order, which only FFmpeg's joining handles.
                 return True
+    # Tracks that cannot be matched stop the join later with their own message, so they are not counted here.
     except ValueError:
+        # Return False: tracks that cannot be matched are left for the join's own message later.
         return False
+    # No clip needs reordering.
     return False
 
 
@@ -22615,45 +22931,73 @@ START_WINDOWS = (30, 120)
 
 
 # The video packets FFprobe reads in one interval, in stored order.
+# Inputs: a clip path, a video stream index and an optional read interval in ffprobe's 'start%end' or '%+#count' form.
+# Output: a list of {'pts', 'key', 'duration'} dicts for packets that have a time. Side effect: runs ffprobe (read
+# only).
 def window_packets(source, index, interval=None):
+    # Ask ffprobe for the packets of that one video stream, within the interval when one is given.
     text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index),
+               # The interval option pair is added only when an interval was asked for (starred empty tuple
+               # otherwise).
                *(('-read_intervals', interval) if interval else ()),
                '-show_entries', 'packet=pts_time,duration_time,flags', '-of', 'compact=p=0', str(source))
+    # Packets collected in stored order.
     packets = []
+    # One text line per packet.
     for line in text.splitlines():
+        # Split it into a dict of fields.
         fields = packet_fields(line)
+        # Packets with no presentation time cannot be placed, so they are left out.
         if fields.get('pts_time') in (None, 'N/A'):
+            # Leave this packet out: without a time it cannot be placed.
             continue
+        # Duration may be missing ('N/A').
         duration = fields.get('duration_time')
+        # Exact Fractions avoid rounding errors; 'K' in flags marks a keyframe; a missing duration counts as 0.
         packets.append({'pts': Fraction(fields['pts_time']), 'key': 'K' in fields.get('flags', ''),
                         'duration': Fraction(duration) if duration not in (None, 'N/A') else Fraction(0)})
+    # Return the packets.
     return packets
 
 
 # The paired tracks of a chosen layout, or none where there is no layout or it cannot be read (the join says why).
 def pairing_rows(layout, movies):
+    # No layout was chosen.
     if layout is None:
+        # There are no paired tracks.
         return None
     try:
+        # Decode the layout against the clips' probes.
         return read_layout(layout, movies)
+    # A layout that cannot be read is not an error here.
     except ValueError:
+        # An unreadable layout is reported later by the join itself.
         return None
 
 
 # Why a join cannot hide pictures before a clip's start, or None. Hidden pictures need every sound track cut at the
 # chosen picture and placed there by the join's layout.
 def lead_in_obstacle(movie, number, rows, converting):
+    # Converting sound leaves no sound to line up around hidden pictures.
     if converting:
+        # Return the reason for the dialog: converting the sound re-times it, so it cannot be lined up around hidden pictures.
         return 'this join converts sound'
+    # A paired layout that gives this clip no sound where another clip has some makes the join add silence.
     if rows and any(row['type'] == 'audio' and row['cells'][number] is None for row in rows):
+        # Return the reason for the dialog: a silent track added by the join has no real sound to line up.
         return 'the join adds a silent sound track to this clip'
+    # Look at each track of this clip.
     for track in movie['streams']:
+        # Sound whose frame boundaries cannot be lined up cannot be cut around hidden pictures.
         if track['codec_type'] == 'audio' and not can_line_up(track.get('codec_name')):
+            # Return the reason for the dialog, naming the sound track that cannot be lined up.
             return f'its {sound_name(track)} sound cannot be lined up around hidden pictures'
     # In a later section the cut lead-in leaves a gap in uncompressed sound that MP4 and MOV cannot keep (#152).
     if number and any(track['codec_type'] == 'audio' and str(track.get('codec_name')).startswith('pcm_')
                       for track in movie['streams']):
+        # Return the reason for the dialog: see the comment above about the gap that PCM sound would leave.
         return 'its PCM sound cannot be lined up around hidden pictures in a section after the first'
+    # No obstacle: hidden pictures can be used.
     return None
 
 
@@ -22666,14 +23010,22 @@ UNAPPENDED_SOUND = ('flac', 'vorbis')
 # conversion (Convert to lossless PCM); it counts as the obstacle whenever that is chosen, whether or not a track
 # of a given clip is changed (#169 point 5).
 def append_obstacle(movies, converting_to_pcm=False):
+    # Look at every clip in the join.
     for movie in movies:
+        # Look at each track of the clip.
         for track in movie['streams']:
+            # Codec name as text ('None' when missing, which matches nothing below).
             codec = str(track.get('codec_name'))
+            # PCM and the sound types in UNAPPENDED_SOUND are put together by FFmpeg, not by MKVToolNix.
             if track['codec_type'] == 'audio' and (codec.startswith('pcm_') or codec in UNAPPENDED_SOUND):
+                # Return the reason for the dialog, naming the sound track MKVToolNix cannot append packet for packet.
                 return f'MKVToolNix cannot append the {sound_name(track)} sound in this join'
+            # MP4 text subtitles need conversion that a re-compressed start cannot yet do.
             if codec == 'mov_text':
                 # A re-compressed start does not convert them to text yet (P16); a lead-in or keyframe start does.
+                # Return the reason for the dialog.
                 return 'a re-compressed start cannot yet carry the MP4 text subtitles of this join'
+    # When no clip is an obstacle, the conversion to PCM alone counts as one; otherwise None.
     return 'MKVToolNix cannot append the PCM sound this join converts to' if converting_to_pcm else None
 
 
@@ -22682,50 +23034,90 @@ def append_obstacle(movies, converting_to_pcm=False):
 START_PREFERENCES = (exact_starts.AUTOMATIC, exact_starts.LEAD_IN, exact_starts.RECOMPRESS, exact_starts.KEYFRAME)
 
 
+# Inputs: the job (a dict from the app), the section number and the output extension. Output: one of
+# START_PREFERENCES. Raises ValueError for an unknown value.
 def start_preference(job, number, extension):
+    # The per-section settings sent with the job (empty when none).
     values = job.get('trims') or []
+    # This section's own choice, only if the list reaches this number.
     own = values[number].get('method') if number < len(values) else None
+    # The Settings values (exactStarts); empty when none.
     settings = job.get('exactStarts') or {}
+    # The section's own choice wins, then the Settings value for MP4/MOV ('mp4') or MKV ('mkv'), then AUTOMATIC.
     asked = own or settings.get('mp4' if extension in QUICKTIME_EXTENSIONS else 'mkv') or exact_starts.AUTOMATIC
+    # Reject a value this app does not know.
     if asked not in START_PREFERENCES:
+        # Refuse with the offending value in the message.
         raise ValueError(f'The way to start a section, "{asked}", is not one this app knows.')
+    # Return the chosen preference.
     return asked
 
 
 # What a clip's chosen start will do, read from the pictures around it only, not the whole file. Frame numbers
 # are estimated from the frame rate; the join itself reads every picture and has the last word.
+# Inputs: the clip, its probe, start and end (seconds or FrameNumber), output extension, whether tracks will be
+# reordered, obstacles to a hidden lead-in or an append, and the preference. Output: a dict with the choice and the
+# message for the dialog. Raises ValueError for unreadable pictures or a start past the end. Reads only packets near
+# the start (ffprobe).
 def forecast_start(source, movie, start, end, extension, reordered, obstacle=None, unappended=None,
                    prefer=exact_starts.AUTOMATIC):
+    # The clip's first moving-picture track.
     video = next(track for track in movie['streams'] if is_motion_video(track))
+    # Its frame rate as an exact Fraction, trying the average then the nominal rate, defaulting to 25.
     rate = next((Fraction(video[name]) for name in ('avg_frame_rate', 'r_frame_rate')
                  if video.get(name) not in (None, '0/0')), Fraction(25))
+    # Turn frame numbers into seconds. A start frame number counts from 1 so offset 1 is removed; an end frame number
+    # counts to its own end so offset 0. Plain times pass through.
     start, end = (Fraction(int(value) - offset) / rate if isinstance(value, FrameNumber) else value
                   for value, offset in ((start, 1), (end, 0)))
+    # Read the first 64 packets to learn the clip's first picture time.
     first = window_packets(source, video['index'], '%+#64')
+    # No packets means nothing to join.
     if not first:
+        # Raise a ValueError (shown to the user) because a clip with no readable pictures cannot be started anywhere.
         raise ValueError('The clip holds no readable pictures.')
+    # The earliest picture time (stored times may not start at 0).
     origin = min(packet['pts'] for packet in first)
+    # The start the user chose, on the clip's own time line.
     chosen = origin + start
+    # Try a narrow window around the start first, then a wider one.
     for margin in START_WINDOWS:
+        # Read the packets from margin seconds before the start (not before the first picture) to margin after.
         packets = window_packets(source, video['index'], f'{float(max(chosen - margin, origin)):.6f}%'
                                  f'{float(chosen + margin):.6f}')
+        # No packets, or all of them over a second before the start: the start is beyond the clip.
         if not packets or max(packet['pts'] for packet in packets) + Fraction(1) < chosen:
+            # Raise a ValueError (shown to the user): the chosen start lies after the end of the clip.
             raise ValueError('The start is past the end of the clip.')
+        # Stop widening once a keyframe after the start is in the window, because that is all the decision needs.
         if any(packet['key'] and packet['pts'] > chosen + exact_starts.SLACK for packet in packets):
+            # Leave the loop: the window already holds the keyframe after the start, so the wider window is not needed.
             break
+    # Time of the earliest picture read.
     shown_from = min(packet['pts'] for packet in packets)
+    # Number of pictures before it (counted from the start of the clip, never negative).
     first_frame = max(round((shown_from - origin) * rate), 0)
+    # Let the exact-starts rules pick how this start is made: needs the encoder only in MP4/MOV or when libx265
+    # exists, and the appender only when mkvmerge is installed.
     choice = exact_starts.choose_start_method(
         video, extension, packets, chosen - shown_from, None if end is None else origin + end - shown_from,
         encoder=extension != '.mkv' or has_libx265(),
         appender=bool(mkv_tool_path('mkvmerge')),
         reordered=reordered, first_frame=first_frame, obstacle=obstacle, append_obstacle=unappended,
         prefer=prefer)
+    # A re-compressed start may be changed to a keyframe start when the pictures carry data that cannot be copied.
     if choice['method'] == exact_starts.RECOMPRESS:
+        # Re-read the choice with that extra check.
         choice = recompression_forecast(source, video, packets, choice, first_frame)
+    # The text for the dialog.
     message = choice['message']
+    # The frame number is estimated here, not read from every picture.
     if message.startswith('Frame '):
+        # Say 'About frame ...' instead.
         message = 'About f' + message[1:]
+    # Return the choice plus the fields the dialog uses (the 1-based frame number, the method, the frame count, the
+    # extra bytes for re-compressing and the message); 'ask' is added when the app must ask before joining from the
+    # keyframe.
     return {**({'ask': True} if choice.get('ask') else {}), 'choice': choice, 'frame': first_frame + choice['wanted'] + 1, 'method': choice['method'], 'frames': choice['frames'],
             'extraBytes': (recompression_bytes(movie, choice['frames'])
                            if choice['method'] == exact_starts.RECOMPRESS else 0), 'message': message}
@@ -22734,29 +23126,49 @@ def forecast_start(source, movie, start, end, extension, reordered, obstacle=Non
 # Where the pictures to re-compress carry something that cannot be copied, the join starts at the keyframe, and
 # the check says so. packets is a part of the video's table that holds the run and the keyframes either side.
 def recompression_forecast(source, video, packets, choice, first_frame):
+    # Packets in time order.
     shown = sorted(packets, key=lambda packet: packet['pts'])
+    # Times of the next keyframe and the first keyframe of the run.
     key_time, first_key = (shown[choice[name]]['pts'] for name in ('next_key', 'first_key'))
+    # Times of the pictures that would be re-compressed.
     times = [packet['pts'] for packet in shown[choice['wanted']:choice['next_key']]]
+    # Gaps between consecutive pictures from the first keyframe on.
     steps = [later['pts'] - earlier['pts'] for earlier, later in
              zip(shown[choice['first_key']:], shown[choice['first_key'] + 1:choice['next_key'] + 1])]
+    # Typical picture step: the smallest positive gap, 1/25 second when none.
     step = min((value for value in steps if value > 0), default=Fraction(1, 25))
+    # Look for data in those pictures that cannot be copied (a set of names).
     found = lossless.uncopied_data(tool('ffprobe'), source, video['index'], times, key_time, first_key, step)
     # What the encoder could not reproduce is read from the headers now, rather than found after a long encode.
+    # The file's start time from its container, 0 when absent.
     file_start = Fraction(probe(source)['format'].get('start_time') or 0)
+    # Setup data that the encoder could not write back (a set of names).
     unwritable = lossless.unwritable_setup(tool('ffmpeg'), source, video['index'], first_key, file_start, step,
                                            video.get('pix_fmt'))
+    # Nothing blocks the re-compression, so the choice stands.
     if not found | unwritable:
+        # Return the re-compression choice as it is.
         return choice
+    # MP4 and MOV offer a hidden lead-in instead.
     if choice.get('alternative'):
         # MP4 and MOV: a hidden lead-in takes the place of a run that cannot be re-compressed.
+        # Return the hidden lead-in alternative instead of the re-compression.
         return choice['alternative']
+    # Frames the start moves back to the keyframe.
     early = choice['wanted'] - choice['first_key']
+    # Reasons for the message.
     reasons = []
+    # Data that cannot be copied.
     if found:
+        # Add the reason, naming the data that cannot be copied.
         reasons.append(f'the pictures to re-compress carry data that cannot be copied ({", ".join(sorted(found))})')
+    # Data the encoder cannot write.
     if unwritable:
+        # Add the reason, naming the setup data the encoder cannot write.
         reasons.append(f'the pictures to re-compress carry {", ".join(sorted(unwritable))}')
     # An exact start was expected here, so the app asks before it joins from the keyframe (D-144).
+    # Return the choice changed to a keyframe start: ask=True makes the app ask before it joins from the keyframe; the
+    # frame numbers shown are 1-based.
     return dict(choice, method=exact_starts.KEYFRAME, frames=early, ask=True, message=(
         f'Frame {first_frame + choice["wanted"] + 1} is not a keyframe, and {" and ".join(reasons)}, so this section '
         f'starts {early} frame(s) early, at keyframe {first_frame + choice["first_key"] + 1}.'))
@@ -22765,26 +23177,43 @@ def recompression_forecast(source, video, packets, choice, first_frame):
 # The join check's entry for each clip that has a start. choices, one place for each clip, receives how each start
 # would be made, for the space estimate.
 def forecast_starts(job, sources, movies, trims, choices=None):
+    # Output format from the destination, '.mkv' when none is set.
     extension = Path(job.get('destination') or '').suffix.lower() or '.mkv'
+    # Whether tracks will be reordered by lining clips up.
     reordered = forecast_reordered(movies, sources, job.get('layout'))
+    # Paired tracks of the layout, or None.
     rows = pairing_rows(job.get('layout'), movies)
+    # One entry per clip that has a start.
     result = []
+    # Why MKVToolNix could not append this join, or None.
     unappended = append_obstacle(movies)
+    # Go through the clips with their (start, end).
     for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims)):
+        # A clip without a start has nothing to forecast.
         if start is None:
+            # Go on to the next clip: nothing to forecast for it.
             continue
         try:
+            # Work out what this start will do.
             entry = forecast_start(source, movie, start, end, extension, reordered,
                                    lead_in_obstacle(movie, number, rows, False), unappended,
                                    start_preference(job, number, extension))
+        # Reading failed: log it and show a placeholder entry instead of stopping the check.
         except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError):
+            # Log with the traceback.
             LOG.warning('Where a start falls could not be read.', exc_info=True)
+            # Placeholder that the dialog shows when a start could not be read in advance.
             entry = {'frame': None, 'method': None, 'frames': None, 'extraBytes': 0,
                      'message': 'Where this start falls could not be read in advance. The join reports it.'}
+        # Take the full choice out of the entry (None if missing) so it is not sent to the dialog.
         choice = entry.pop('choice', None)
+        # Hand it back to the caller when it asked for them.
         if choices is not None:
+            # Record it at this clip's place.
             choices[number] = choice
+        # Add the entry, labelled with the clip number.
         result.append(dict(entry, clip=number))
+    # Return one entry per clip with a start.
     return result
 
 
@@ -22793,10 +23222,15 @@ def forecast_starts(job, sources, movies, trims, choices=None):
 # the start instead, with what to choose. Sound that is being converted is not the MP2 that was read, so it is left to
 # the conversion's own checks.
 def refuse_sound_mp4_cannot_hold(sources, movies, extension, job):
+    # Only MP4 output, and only when the sound is not being converted, can have the problem.
     if extension != '.mp4' or job.get('convertAudioTo') is not None:
+        # Return without checking: the problem only exists for MP4 output with unconverted sound.
         return
+    # Look at every clip.
     for source, movie in zip(sources, movies):
+        # Any MP2 sound track.
         if any(track.get('codec_type') == 'audio' and track.get('codec_name') == 'mp2' for track in movie['streams']):
+            # Refuse with a plain message and what to choose.
             raise ValueError(f'{source.name} has MP2 sound, which MP4 cannot keep as it is. Choose MKV or MOV, which '
                              'hold it unchanged, or convert the sound. Nothing was joined.')
 
@@ -22804,18 +23238,29 @@ def refuse_sound_mp4_cannot_hold(sources, movies, extension, job):
 # What the join check says about space, for the destination the app named; None without one, or where it cannot be
 # worked out (the join then checks for itself). The numbers are bytes.
 def join_check_space(job, sources, movies, trims, choices):
+    # Without a destination there is no drive to check.
     if not job.get('destination'):
+        # Return None: with no destination there is no drive to measure.
         return None
+    # Absolute path of the destination file.
     destination = Path(job['destination']).absolute()
     try:
+        # A start method per clip: the one chosen, or keyframe when a clip has no start.
         methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
+        # Ask for the space estimate (bytes needed, the busiest stage, the finished size, and the figure with all
+        # keyframes).
         needed, stage, finished, keyframes = join_space_estimate(
             sources, movies, trims, methods, choices, destination.suffix.lower(), job.get('layout'),
             job.get('convertAudioTo'), forecast_reordered(movies, sources, job.get('layout')))
+        # Bytes free on the destination's drive.
         free = shutil.disk_usage(destination.parent).free
+    # Any failure reading the clips or the drive.
     except (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.SubprocessError):
+        # Log with the traceback.
         LOG.warning('The space this join needs could not be worked out in advance.', exc_info=True)
+        # The join checks space for itself later.
         return None
+    # Return the figures, whether there is enough room, and the text for the dialog.
     return {'needed': needed, 'free': free, 'finished': finished, 'stage': stage, 'enough': free >= needed,
             'keyframes': keyframes, 'message': join_space.report(needed, stage, finished, free, destination.parent,
                                                                keyframes)}
@@ -22823,85 +23268,160 @@ def join_check_space(job, sources, movies, trims, choices):
 
 # Report whether the clips can be joined as they are, without writing any media.
 def run_join_check(job):
+    # Inputs: the job dict from the app (sources, destination, optional trims, layout, speakers). Output: one
+    # 'MEEDYA_JOIN_CHECK=' JSON line on standard output for the app to read; exit status 1 after a failure report.
+    # Side effects: opens a run log, may make temporary MKV copies of television recordings (removed at the end); no
+    # media output is written.
+    # Open the per-job run log; the handler is closed in the finally block so later jobs get their own log.
     log_path, handler = start_run_log()
+    # Holds the temporary television copies; closing it in the finally block deletes them.
     television = ExitStack()
     try:
+        # Resolve every clip path to an absolute path and fail early (strict=True raises if a file is missing).
         sources = [Path(path).resolve(strict=True) for path in job['sources']]
+        # Refuse an empty list or any file type the join cannot read.
         if not sources or any(path.suffix.lower() not in JOIN_FILES for path in sources):
+            # Plain-words refusal listing the accepted types.
             raise ValueError('Choose one or more MKV, MP4, M4V or MOV clips, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MOD, TOD).')
+        # Refuse the same file twice in a row.
         check_clip_order(sources)
         # Television recordings are checked as the temporary MKV copies that the join will use.
+        # Copy television recordings to temporary MKV files in a folder beside the destination (or the first clip), so
+        # the checks look at the files the join will really use.
         sources = stage_television_clips(sources, television, Path(job['destination']).absolute().parent
                                          if job.get('destination') else sources[0].parent, progress,
                                          Path(job['destination']).suffix.lower() if job.get('destination') else None)
+        # Read each clip's optional start and end (seconds or frame numbers).
         trims = join_job_trims(job, len(sources))
+        # Probe every clip with ffprobe and refuse anything unreadable.
         movies = read_join_inputs(sources)
+        # Refuse MP2 sound going into MP4 now rather than at the join's last check (#203).
         refuse_sound_mp4_cannot_hold(sources, movies, Path(job.get('destination') or 'x.mkv').suffix.lower(), job)
+        # Refuse clips whose HDR kinds conflict (D-097).
         check_join_hdr(sources, movies)
+        # Clips that differ only in picture shape need the shape-join path.
         if shape_only_differences(movies):
+            # That path is only allowed for some output formats; this raises when the chosen one is not.
             refuse_shape_join_for(Path(job.get('destination') or 'x.mkv').suffix.lower())
+            # Refuse a clip that states its shape only in its container wrapper.
             refuse_container_only_shapes(sources, movies)
+            # Switch on the module-wide shape-join flag (switched off again in the finally block).
             set_shape_join(True)
         # Said now for a clip that is used from its start; one with a later start is checked by the join itself.
+        # Go through every clip with its (start, end).
         for position, (source, movie, (start, _)) in enumerate(zip(sources, movies, trims)):
+            # A clip with no start is used from its first picture, which is when its leading pictures matter.
             if start is None:
+                # The clip's first moving-picture track.
                 video = next(track for track in movie['streams'] if is_motion_video(track))
+                # Refuse when the clip begins with pictures a cut left behind and cannot be joined (position is shown
+                # to the user from 1).
                 check_leading_pictures(position + 1, source, source, video['index'], position == 0)
+        # Read each MKV clip's chapters; refuses chapter layouts a join cannot carry. Keep the result for the notices.
         trees = check_joinable_chapters(sources, movies)
+        # Mark the Auro-3D sound tracks the app named in the job, so they are not treated as ordinary.
         mark_auro_clips(job, sources, movies)
+        # Mark those the app showed as detected or unchecked when the join was asked for.
         mark_found_auro(job, movies)
+        # Notices so far: chapter details MP4 or MOV would leave out plus recording details the join would not keep
+        # (the [0] is the notice list; the second part is the names).
         notices = join_chapter_notices(job, sources, trees) + join_detail_losses(job, sources)[0]
+        # Add notices for sound that runs longer than the first clip's.
         notices += join_longer_sound_notices(sources, movies, Path(job.get('destination') or 'x.mkv').suffix.lower())
+        # Length of each clip's chosen section in seconds, needed to suggest a track pairing.
         durations = []
+        # Go through each clip with its trim.
         for movie, (start, end) in zip(movies, trims):
+            # Clip length as an exact Fraction, 0 when unknown.
             length = Fraction(movie['format'].get('duration') or 0)
             # Frame numbers are estimated here from the frame rate. The join itself reads exact times.
             rate = next((Fraction(t['avg_frame_rate']) for t in movie['streams']
+                         # Frame rate for converting frame numbers into seconds; 25 when unknown.
                          if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
+            # Convert frame numbers to seconds, leave times and None alone.
             start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in (start, end))
+            # Seconds kept: the end (or the length), limited to the length, minus the start; never below 0.
             durations.append(max(Fraction(0), min(end if end is not None else length, length) - (start or 0)))
         # Read from the clips as they are, before pairing describes them differently.
+        # One slot per clip for the start method chosen by forecast_starts.
         choices = [None] * len(sources)
+        # Forecast what each start will do and fill in choices.
         starts = forecast_starts(job, sources, movies, trims, choices)
+        # Work out the space needed and free (None when there is no destination).
         space = join_check_space(job, sources, movies, trims, choices)
+        # Starting answer: not ready, with no differences or options found yet.
         result = {'ready': False, 'differences': [], 'options': []}
+        # The clips' tracks have no obvious partners and the user has not paired them yet.
         if job.get('layout') is None and needs_pairing(movies):
+            # Refuse clips with different numbers of video tracks.
             check_video_counts(sources, movies)
+            # Offer a suggested pairing for the app to show; nothing else is checked until the user answers.
             result['pairing'] = pairing_table(sources, movies, suggest_layout(movies, durations))
         else:
             # Sound can only be converted where the clips' audio differs or its tracks are paired by hand.
+            # Auro-3D tracks found by detection, shown to the user.
             found = []
+            # What the app should send back so these tracks stay marked.
             seen = None
+            # Only look when a layout was chosen or the clips' audio formats differ, which is when sound may be
+            # converted.
             if job.get('layout') is not None or len({join_audio_format(movie) for movie in movies}) > 1:
+                # Look for Auro-3D in the clips.
                 found = detect_join_auro(sources, movies)
                 # The app sends these back with the join, which must not treat any of them as ordinary.
+                # Record the marks, which the app sends back with the join.
                 seen = {'auroDetected': auro_marked(movies, True), 'auroUnchecked': auro_marked(movies, 'unchecked')}
+            # A chosen layout pairs the tracks by hand.
             if job.get('layout') is not None:
+                # Check video counts again with the layout.
                 check_video_counts(sources, movies)
+                # Decode the layout against the probes.
                 rows = read_layout(job['layout'], movies)
+                # Notices for tracks the pairing leaves out.
                 notices.extend(unpaired_tracks(sources, movies, rows))
+                # Describe each clip as it will look after pairing, so the checks use the paired order.
                 movies = [planned_clip(movies, rows, i) for i in range(len(movies))]
+            # Describe the differences and safe choices, with the user's speaker-layout choice (default 'keep').
             result = check_join_clips(sources, movies, durations, job.get('speakers') or 'keep')
+            # Add what detection found to the information shown.
             if found:
+                # Append to any information already there.
                 result['information'] = [*result.get('information', []), *found]
+            # When marks were recorded.
             if seen:
+                # Merge them into the result.
                 result.update(seen)
+        # Attach the notices.
         result['notices'] = notices
         # The same details as items, which the app shows and sends back as acceptedLosses (D-113).
+        # The same details as items for the app to approve.
         result['losses'] = join_loss_items(job, sources, movies, trees)
+        # Which other formats would keep every detail.
         result['keepsAll'] = join_formats_keeping_all(job, sources, movies, trees)
+        # A join across shapes tells the user so when it would otherwise be ready.
         if SHAPE_JOIN and result.get('ready'):
+            # Append the standard explanatory text.
             result['information'] = [*result.get('information', []), SHAPE_JOIN_INFORMATION]
+        # The forecast of each clip's start.
         result['starts'] = starts
+        # Only when a destination allowed the estimate.
         if space:
+            # Attach it.
             result['space'] = space
+        # Print the result as one JSON line the app parses; flush=True sends it at once.
         print('MEEDYA_JOIN_CHECK=' + json.dumps(result), flush=True)
+    # Any failure ends the check; SystemExit is not an Exception so it passes through.
     except Exception as error:
+        # Record the failure in the run log and tell the app which stage failed.
         report_failure('Checking join inputs', error)
+        # Exit with status 1 so the app knows the check failed.
         raise SystemExit(1)
     finally:
+        # Always switch the shape-join flag off again.
         set_shape_join(False)
+        # Delete the temporary television copies.
         television.close()
+        # Close this job's log.
         close_run_log(handler)
 
 
@@ -22909,46 +23429,80 @@ def run_join_check(job):
 # converting says that the join converts sound.
 def join_start_choices(sources, movies, trims, extension, reordered, layout=None, converting=False,
                        converting_to_pcm=False, preferences=None):
+    # Inputs: the clips, their probes, trims, output extension, whether tracks will be reordered, the layout, whether
+    # sound is converted (and to PCM) and the user's per-section preferences. Output: a list with one choice dict per
+    # clip, None where a clip has no start. Side effects: runs ffprobe through window_packets and writes progress
+    # lines.
+    # One slot per clip, None until a start is decided.
     choices = [None] * len(sources)
+    # Paired tracks, if a layout was chosen.
     rows = pairing_rows(layout, movies)
+    # Why MKVToolNix cannot append, or None.
     unappended = append_obstacle(movies, converting_to_pcm)
+    # Go through each clip with its start and end.
     for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims)):
+        # A clip with no start needs no decision.
         if start is None:
+            # This clip has no start, so no start method is chosen for it.
             continue
+        # The clip's first moving-picture track.
         video = next(track for track in movie['streams'] if is_motion_video(track))
+        # Every packet of that video track (the whole file is read here, unlike the join check).
         packets = window_packets(source, video['index'])
+        # Without a keyframe no start method can be chosen.
         if not any(packet['key'] for packet in packets):
+            # Go on to the next clip: without a keyframe no start method can be chosen.
             continue
+        # Turn frame numbers into times using these packets.
         start, end = frame_range_times(packets, start, end)
+        # Time of the first picture.
         origin = min(packet['pts'] for packet in packets)
+        # Length of the picture track: the end of the last picture minus the first time.
         length = max(packet['pts'] + packet['duration'] for packet in packets) - origin
         # Times that make no section are refused by the cut itself, which says why.
         if start is None or start >= length or end is not None and end <= start:
+            # Go on to the next clip: this start is not a usable section and the cut refuses it with its own message.
             continue
+        # Choose the start method; the encoder is available in MP4/MOV or when libx265 exists, the appender only when
+        # mkvmerge is installed, and the preference comes from the user's choice for this section.
         choices[number] = exact_starts.choose_start_method(
             video, extension, packets, start, end, encoder=extension != '.mkv' or has_libx265(),
             appender=bool(mkv_tool_path('mkvmerge')),
             reordered=reordered,
             obstacle=lead_in_obstacle(movie, number, rows, converting), append_obstacle=unappended,
             prefer=(preferences or {}).get(number, exact_starts.AUTOMATIC))
+        # Keep the choice for the notes below.
         choice = choices[number]
+        # The method the user asked for, AUTOMATIC when none.
         wanted = (preferences or {}).get(number, exact_starts.AUTOMATIC)
+        # Text explaining a preference that could not be used, if any.
         note = choice.get('preference_note')
         # A reason already inside the note is not said twice (#172). "Another method" is said only when the method
         # used is not the one asked for.
+        # Say why a re-compressed start was passed over, unless the note already says it.
         if choice['passed_over'] and not (note and choice['passed_over'] in note):
+            # Write the line to the progress output.
             progress(f'Clip {number + 1} ({source.name}): a re-compressed start was not used, because '
                      f'{choice["passed_over"]}.')
+        # When a preference could not be followed.
         if note:
+            # True when the method used is not the one that was asked for.
             other = wanted not in (exact_starts.AUTOMATIC, choice['method'])
+            # Say so, adding 'another method is used' when it differs.
             progress(f'Clip {number + 1} ({source.name}): {note}' + (', so another method is used.' if other else '.'))
+    # Return one choice (or None) per clip.
     return choices
 
 
 # What a section that fell back to its keyframe puts into the joined file.
+# Inputs: the section number and the number of frames. Output: a sentence to add to a notice; the first section's
+# extra frames are at the file's start, later ones repeat at the join.
 def early_frames_note(number, frames):
+    # The first section: nothing comes before it.
     if not number:
+        # Say where the extra frames are.
         return f' Those {frames} frame(s) from before your chosen start are at the start of the joined file.'
+    # A later section: they play once more where the earlier section reaches the chosen start.
     return (f' Those {frames} frame(s) from before your chosen start are in the joined file at this join, and play '
             'twice where the section before runs up to that start.')
 
@@ -22956,12 +23510,17 @@ def early_frames_note(number, frames):
 # Notice E: an exact start that was tried and failed its checks. method is what the section does now: a hidden
 # lead-in where a re-compressed start gave way to one, otherwise the keyframe start.
 def exact_start_notice(number, source, choice, error, method=exact_starts.KEYFRAME):
+    # The failure reason without a trailing full stop so the sentence reads well.
     reason = str(error).rstrip('.')
+    # Frames between the chosen start and the keyframe the section really starts at.
     frames = choice["wanted"] - choice["first_key"]
+    # A re-compressed start that failed its checks can fall back to a hidden lead-in.
     if method == exact_starts.LEAD_IN:
+        # Return the notice for the lead-in case.
         return (f'Clip {number + 1} ({source.name}): the re-compressed start was checked and FAILED ({reason}), '
                 f'so a hidden lead-in of {frames} frame(s) starts the section on the '
                 'chosen frame instead. The rest of the join was checked as usual.')
+    # Notice for the keyframe case, naming the 1-based keyframe number and adding where the early frames land.
     return (f'Clip {number + 1} ({source.name}): the exact start was checked and FAILED ({reason}), so it starts '
             f'{frames} frame(s) early, at keyframe {choice["first_key"] + 1}.' + early_frames_note(number, frames)
             + ' The rest of the join was checked as usual.')
@@ -22969,12 +23528,17 @@ def exact_start_notice(number, source, choice, error, method=exact_starts.KEYFRA
 
 # The same, where the whole join failed: the cause may be another clip, or nothing to do with exact starts.
 def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFRAME):
+    # Failure reason without a trailing full stop so the sentence reads well.
     reason = str(error).rstrip('.')
+    # Frames between the chosen start and the keyframe the section started at instead.
     frames = choice["wanted"] - choice["first_key"]
+    # A re-compressed start can fall back to a hidden lead-in.
     if method == exact_starts.LEAD_IN:
+        # Return the notice for the lead-in case.
         return (f'Clip {number + 1} ({source.name}): the join with a re-compressed start was checked and FAILED '
                 f'({reason}), so a hidden lead-in of {frames} frame(s) starts this '
                 'section on the chosen frame instead. The cause may lie elsewhere in the join.')
+    # Notice for the keyframe case, naming the 1-based keyframe number.
     return (f'Clip {number + 1} ({source.name}): this section starts {frames} '
             f'frame(s) early, at keyframe {choice["first_key"] + 1}. The join with exact starts was checked and '
             f'FAILED ({reason}), so every such section starts at its keyframe.' + early_frames_note(number, frames)
@@ -22983,11 +23547,17 @@ def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFR
 
 # The line that ends a join in which an exact start failed, or None. asked are the methods the join began with.
 def failed_starts_summary(asked, methods, choices):
+    # One (clip number, frames early) pair for every section that began with an exact start method and now starts at
+    # its keyframe.
     failed = [(number + 1, choices[number]['wanted'] - choices[number]['first_key'])
               for number, (before, now) in enumerate(zip(asked, methods))
               if before in EXACT_METHODS and now == exact_starts.KEYFRAME]
+    # No exact start failed, so there is no warning to print.
     if not failed:
+        # Return None so the caller prints nothing.
         return None
+    # Build the single WARNING line; 'and they can repeat at the join before it' is added for every clip after the
+    # first because its early frames also play at the end of the section before.
     return ('WARNING: an exact start FAILED its checks, so the joined file does not start every section where you '
             'chose: ' + '; '.join(f'clip {number} starts {frames} frame(s) early' + (
                 f' and they can repeat at the join before it' if number > 1 else '') for number, frames in failed)
@@ -22998,12 +23568,19 @@ def failed_starts_summary(asked, methods, choices):
 # lead-in its choice carries, if it carries one; anything else gives way to the keyframe start. Changes methods and
 # choices in place and returns the new method.
 def give_way(methods, choices, number):
+    # When the section was re-compressed and its choice carries a hidden lead-in alternative, use that; otherwise
+    # None.
     alternative = choices[number].get('alternative') if methods[number] == exact_starts.RECOMPRESS else None
+    # A lead-in alternative exists.
     if alternative:
+        # Replace the section's choice with it.
         choices[number] = alternative
+        # And record that the section now uses the lead-in method.
         methods[number] = exact_starts.LEAD_IN
     else:
+        # No alternative: the section falls back to its keyframe start.
         methods[number] = exact_starts.KEYFRAME
+    # Return the new method so callers can word their notice.
     return methods[number]
 
 
@@ -23011,16 +23588,25 @@ def give_way(methods, choices, number):
 # re-compressed keyframe holds two sets of setup data, and Apple's reader then showed the untouched clip after it in
 # the wrong shape (R18 S2, #191). Until that is measured otherwise it takes its hidden lead-in, or its keyframe.
 def no_recompressed_hevc_start_across_shapes(sources, movies, methods, choices):
+    # Notices describing sections whose start was changed.
     said = []
+    # Go through the clips with their probes.
     for number, (source, movie) in enumerate(zip(sources, movies)):
+        # Only re-compressed starts are affected.
         if methods[number] != exact_starts.RECOMPRESS:
+            # Only re-compressed starts are changed here, so go on to the next section.
             continue
+        # Only HEVC video has the problem described above.
         if not any(track.get('codec_name') == 'hevc' and is_motion_video(track) for track in movie['streams']):
+            # Only HEVC has this problem, so go on to the next section.
             continue
+        # Change this section's method in place (lead-in, or keyframe when no lead-in exists).
         now = give_way(methods, choices, number)
+        # Add the notice, wording the new method.
         said.append(f'Clip {number + 1} ({source.name}): a re-compressed start is not used when clips differ in picture '
                     'shape, because a player can then show the next clip in the wrong shape. It starts '
                     + ('with a hidden lead-in' if now == exact_starts.LEAD_IN else 'at its keyframe') + ' instead.')
+    # Return the notices (empty when nothing changed).
     return said
 
 
@@ -23031,28 +23617,45 @@ EXACT_METHODS = (exact_starts.LEAD_IN, exact_starts.RECOMPRESS)
 # Whether FFmpeg's own append can still be asked to join these sections: it cannot take a re-compressed start (4.3.6)
 # or cut Opus pre-roll.
 def ffmpeg_join_reachable(methods, movies):
+    # FFmpeg's own join cannot take a re-compressed start (4.3.6 of docs/plans/exact-starts.md) or cut Opus pre-roll,
+    # so it is reachable only when neither is present.
     return exact_starts.RECOMPRESS not in methods and not any(movie.get('opus_pre_roll') for movie in movies)
 
 
 # Release the copies stage_for_append made for MKVToolNix (D-141).
 def release_append_copies(attempt_folder, keep):
+    # Every staging folder this attempt made: stage-* (copies for MKVToolNix) and setup-* (copies made to add setup
+    # data).
     for folder in [*attempt_folder.glob('stage-*'), *attempt_folder.glob('setup-*')]:
+        # Every file in the folder.
         for path in folder.iterdir():
+            # Delete it when it is safely inside the attempt folder and not a file in keep.
             join_space.release_staged(path, attempt_folder, keep)
 
 
 # The steps of a join, weighted by the bytes each is expected to read or write, from the space estimate's sizes.
 def join_steps(sources, movies, trims, extension):
+    # Expected bytes of each section after cutting.
     sizes = [section_bytes(source, movie, trim) for source, movie, trim in zip(sources, movies, trims)]
+    # Total bytes of all sections.
     total = sum(sizes)
+    # Number of clips for the progress text.
     count = len(sources)
+    # One 'cut' step per trimmed clip: its weight is the clip read plus the section written. Steps are (id, label,
+    # read-or-write, bytes).
     steps = [(('cut', number), f'Cutting section {number + 1} of {count}', 'write', source.stat().st_size + sizes[number])
              for number, (source, trim) in enumerate(zip(sources, trims)) if trim != (None, None)]
+    # Then appending (writes the total) and checking the joined file (reads it twice over, as weights).
     steps += [('append', 'Appending the sections', 'write', total), ('check', 'Checking the joined file', 'read', 2 * total)]
+    # MP4 and MOV need extra steps.
     if extension in QUICKTIME_EXTENSIONS:
+        # Upper-case format name for the label.
         name = extension[1:].upper()
+        # Writing and checking the file (weights of three times the total).
         steps += [('export', f'Writing and checking the {name} file', 'write', 3 * total),
+                  # Lining up the sound and arranging the file for web use each write the file once.
                   ('layout', 'Lining up the sound', 'write', total), ('web', 'Arranging the file for web use', 'write', total)]
+    # Last step: read the whole file to list what it holds.
     return steps + [('inventory', 'Checking what the joined file holds', 'read', total)]
 
 
@@ -23060,153 +23663,277 @@ def join_steps(sources, movies, trims, extension):
 # movies are this attempt's own copies. methods says how each section starts and is changed where a clip falls
 # back, with the notice added to early.
 def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
+    # Unpack the output format, track layout and audio reference from the plan.
     extension, layout, reference = plan['extension'], plan['layout'], plan['reference']
+    # The speaker-layout setting, and whether any clip's chapters have a layered structure (set from
+    # has_chapter_structure in run_join_job; the later chapter checks are done differently when it is True).
     speakers, layered = plan['speakers'], plan['layered']
+    # The joined file's recording date (the first clip's, from recorded_date) and the callback that names the stage
+    # now running, which a failure report uses.
     recorded, at = plan['recorded'], plan['at']
+    # Chapter ids kept from each clip, so chapters can be matched later.
     source_ids = [[chapter.get('id', 0) for chapter in movie.get('chapters', [])] for movie in movies]
     # The source track each output track takes its description from.
+    # The source track each output track takes its description from.
     templates = [(0, track['index']) for track in movies[0]['streams']]
+    # Files fed to the later stages, starting as the sources themselves and replaced by cut or converted copies.
     staged = list(sources)
+    # Make the attempt's own folder (fails if it already exists, so attempts never mix).
     attempt_folder.mkdir()
+    # Report this stage to the app.
     at('Cutting the chosen sections')
+    # Packet tables of clips used more than once, read once and shared.
     tables = {}
+    # Go through each clip with its trim.
     for i, (start, end) in enumerate(trims):
+        # Only trimmed clips need cutting.
         if (start, end) != (None, None):
+            # True when the same file is used more than once in the join.
             repeated = sources.count(sources[i]) > 1
+            # Read its table only once.
             if repeated and sources[i] not in tables:
+                # Packets read without hashes: only the times, sizes and marks are needed to cut.
                 tables[sources[i]] = read_clip_packets(sources[i], hashed=False)
 
+            # Inner function: cut this clip's section into a folder by the given start method.
             def cut(movie, folder, method):
+                # Return the staged file and its updated probe.
                 return trim_join_clip(
                     sources[i], movie, start, end, folder, tables.get(sources[i]),
                     quicktime=extension in QUICKTIME_EXTENSIONS, first_section=i == 0, joined=len(sources) > 1,
                     method=method, choice=plan['choices'][i])
 
+            # Disk room needed while cutting this section.
             working = section_bytes(sources[i], movies[i], (start, end))
+            # A re-compressed start is written about twice over and adds the re-compressed pictures.
             if methods[i] == exact_starts.RECOMPRESS:
+                # Double it and add the re-compression bytes.
                 working = 2 * working + recompression_bytes(movies[i], plan['choices'][i]['frames'])
+            # Stop with a clear message if the drive cannot hold it.
             require_room(attempt_folder, working, f'cutting section {i + 1}')
+            # Tell the progress system this cut has begun, weighted by bytes, and watch the folder's growth.
             job_progress.step(('cut', i), f'Cutting section {i + 1} of {len(sources)}' + (
                 ', re-compressing its start' if methods[i] == exact_starts.RECOMPRESS else ''), 'write',
                 sources[i].stat().st_size + section_bytes(sources[i], movies[i], (start, end)),
                 watch=attempt_folder)
+            # Keep a pristine probe so a failed attempt can be retried from it.
             untouched = deepcopy(movies[i])
+            # How many failed attempts so far, to name new folders.
             tries = 0
+            # Retry loop, left by break on success or by an exception that is not handled.
             while True:
+                # First try in cut-N; later tries get the method in the name so a failed folder is never reused.
                 folder = attempt_folder / (f'cut-{i}' if not tries else f'cut-{i}-{methods[i]}')
                 try:
+                    # Cut the section from a copy of the pristine probe; keep the staged file and the updated probe.
                     staged[i], movies[i] = cut(deepcopy(untouched), folder, methods[i])
+                    # Success: leave the loop.
                     break
+                # A failed cut with an exact start gets another chance with the next method.
                 except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
+                    # Other methods have nothing to fall back to.
                     if methods[i] not in EXACT_METHODS:
+                        # Re-raise unchanged.
                         raise
                     # Level 1 (4.4): this clip alone takes the next method in the chain, cut into a new folder.
+                    # Log the first failure with its traceback.
                     LOG.warning('An exact start could not be made.', exc_info=True)
+                    # Remove the failed attempt's folder.
                     shutil.rmtree(folder, ignore_errors=True)
+                    # The choice that was tried, for the notice.
                     tried = plan['choices'][i]
+                    # Move this section to its next method (changes methods and the plan's choices in place).
                     method = give_way(methods, plan['choices'], i)
+                    # Add the notice to the list shown to the user.
                     early.append(exact_start_notice(i, sources[i], tried, error, method))
+                    # Show it in the progress at once.
                     progress(early[-1])
+                    # Count the attempt so the next folder is new.
                     tries += 1
+            # The chapters this clip keeps after the cut (used when building the joined chapters).
             source_ids[i] = movies[i]['kept_chapter_ids']
+    # First clips whose leftover pictures cannot be decoded, for explained_by_leading.
     leaving = []
     # Track pairing and sound conversion also give way to keyframe starts when they fail with a re-compressed start in
     # the join (#170 point 8); the same failure comes up again if it was not the start's doing.
     with falling_back(methods):
+        # Loop over the staged parts.
         for i, part in enumerate(staged):
+            # First moving-picture track.
             video = next(track for track in movies[i]['streams'] if is_motion_video(track))
+            # Refuse a clip that cannot be carried.
             check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
             # Only pictures nothing can decode are what the join cannot carry (#169 point 1); ones that decode are fine.
+            # Only the first clip may start with undecodable pictures.
             if i == 0 and leading_pictures(part, video['index'])[1]:
+                # Remember it.
                 leaving.append(sources[0])
+        # A chosen layout pairs the tracks by hand.
         if layout is not None:
+            # Name the stage now running, for the progress display and any failure report.
             at('Arranging the paired tracks')
+            # Refuse differing numbers of video tracks.
             check_video_counts(sources, movies)
+            # Decode the layout.
             rows = read_layout(layout, [movies[i] for i in range(len(movies))])
+            # Give a notice for every track the pairing leaves out.
             for line in unpaired_tracks(sources, movies, rows):
+                # Send the notice to the progress output.
                 progress(line)
+            # Output track templates: first the video tracks.
             templates = [(0, t['index']) for t in movies[0]['streams'] if t['codec_type'] == 'video']
+            # Then the paired rows.
             templates += [row['template'] for row in rows]
+            # Write each clip with its tracks in the output order.
             arranged = [arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}')
                         for i in range(len(sources))]
+            # Split the (staged, movie) pairs into two lists.
             staged, movies = [list(part) for part in zip(*arranged)]
+        # Sound conversion was approved.
         if reference is not None:
+            # Name the stage now running, for the progress display and any failure report.
             at('Converting the approved audio')
+            # Lossless means converting to PCM.
             if reference == LOSSLESS_AUDIO:
+                # The clip whose format covers the most running time is the reference.
                 majority = clips_by_format_coverage(
                     movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
+                # Plan the PCM conversions and the differences that block the join.
                 plans, blocked = plan_lossless_audio(sources, movies, majority, speakers)
+                # Reference file the others are made to match.
                 reference_path = staged[majority]
             else:
+                # Otherwise the reference is a clip chosen by number.
                 if reference not in range(len(sources)):
+                    # Refuse a number that is not a clip.
                     raise ValueError('The clip chosen as the audio format to match is not in the list.')
+                # Compare every clip with the reference.
                 compared = [compare_join_clip(sources[i], movie, movies[reference], speakers)
                             for i, movie in enumerate(movies)]
+                # The conversions each clip needs.
                 plans = [conversions for conversions, _ in compared]
+                # All blocking differences, flattened.
                 blocked = [line for _, lines in compared for line in lines]
+                # Reference file the others are made to match.
                 reference_path = staged[reference]
+            # Any blocking difference stops the join.
             if blocked:
+                # Join the reasons into one message.
                 raise ValueError(' '.join(blocked))
+            # Go through the conversions per clip.
             for i, conversions in enumerate(plans):
+                # Only convert clips that need it.
                 if conversions:
+                    # Re-encode only the approved tracks and keep the rest copied.
                     staged[i], movies[i] = convert_join_audio(
                         staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers)
+        # Name the stage now running, for the progress display and any failure report.
         at('Checking join inputs')
+        # Signatures of the first clip's tracks.
         baseline = [join_track_signature(track) for track in movies[0]['streams']]
+        # Line every clip's tracks up with the baseline order.
         movies = [align_join_tracks(source, movie, baseline) for source, movie in zip(sources, movies)]
+        # MP4 and MOV outputs have codec limits.
         if extension in QUICKTIME_EXTENSIONS:
+            # Check each clip.
             for source, movie in zip(sources, movies):
                 try:
+                    # Raises RuntimeError when a codec cannot go in this container.
                     check_mux_compatibility(movie, extension)
+                # Turn it into a ValueError that names the clip.
                 except RuntimeError as error:
+                    # Raise it so the join stops with a plain message.
                     raise ValueError(f'{source.name}: {error}') from error
+    # Name the stage now running, for the progress display and any failure report.
     at('Appending clips without re-encoding')
+    # The joined MKV file in this attempt's folder.
     output = attempt_folder / 'joined.mkv'
+    # True when any clip's tracks are not in ascending order (so only FFmpeg can append).
     reordered = any([track['index'] for track in movie['streams']] !=
                     sorted(track['index'] for track in movie['streams']) for movie in movies)
+    # Path to mkvmerge, or empty when MKVToolNix is not installed.
     mkvmerge = mkv_tool_path('mkvmerge')
+    # Facts about each clip for the stages that follow.
     facts = {}
     # Sound tracks whose place in an MP4 or MOV join comes from the sources' own facts. One section on its own is
     # placed that way when it hides lead-in pictures.
     sound_led = extension in QUICKTIME_EXTENSIONS and (
         len(sources) > 1 or exact_starts.LEAD_IN in methods or exact_starts.RECOMPRESS in methods)
+    # Slot numbers of the sound tracks that can be placed by frame, MP4 and MOV only.
     lined_up = {slot for slot, track in enumerate(movies[0]['streams'])
                 if sound_led and track['codec_type'] == 'audio' and can_line_up(track.get('codec_name'))}
+    # The error from the MKVToolNix attempt, kept so a later message or a raised error can name the cause; None while
+    # nothing has failed.
     failure = None
     # Level 2 (4.4): with a re-compressed start, any failure from here on makes the whole join again without it.
     with falling_back(methods), explained_by_leading(leaving, methods):
+        # MKVToolNix is tried first, but only when it is installed and no clip needs its tracks reordered (only
+        # FFmpeg's append handles that).
         if mkvmerge and not reordered:
             try:
+                # Prepare the parts MKVToolNix would not append faithfully (copy sound with start-up samples to MKV,
+                # give HEVC keyframes their own setup data). release_cuts lets it delete the cut files when FFmpeg's
+                # append cannot be needed afterwards.
                 parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder,
                                                       release_cuts=not ffmpeg_join_reachable(methods, movies))
+                # Check each prepared part, numbering them from 0.
                 for i, part in enumerate(parts):
+                    # The part's first moving-picture track.
                     video = next(track for track in part_movies[i]['streams'] if is_motion_video(track))
+                    # Check leading pictures again on the prepared part (only the first clip may start with
+                    # undecodable ones).
                     check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
+                # Stop with a clear message if the drive cannot hold the output, which is about as large as the parts.
                 require_room(attempt_folder, file_bytes(*parts), 'appending the sections')
+                # Tell the progress display the append step has begun, weighted by the bytes it writes.
                 job_progress.step('append', size=file_bytes(*parts))
+                # Tell the user which tool is appending.
                 progress('Appending with MKVToolNix…')
+                # True once MKVToolNix has been told to copy packets unchanged (set after it removed something from
+                # the video).
                 passthrough = False
+                # Loop that runs again in passthrough mode if the first result changed the video packets.
                 while True:
+                    # Append the parts into the output with mkvmerge; in passthrough mode the extra option tells it
+                    # not to touch the packets.
                     append_join_clips(parts, output, mkvmerge, part_movies, recorded, **({'passthrough': True} if passthrough else {}))
+                    # Passthrough does not carry sound codec delay.
                     if passthrough:
+                        # Write the first clip's codec delay (the start-up samples an AAC or Opus track declares) back
+                        # into the output.
                         restore_codec_delays(parts[0], output, mkvmerge)
+                    # A re-compressed start can leave later pictures late against their sound.
                     if exact_starts.RECOMPRESS in methods:
+                        # Measure that in the uncorrected file and append once more with the correction.
                         correct_join_timing(parts, output, mkvmerge, part_movies, recorded)
+                    # Two dicts that verify_join_output fills in: sound start skips and ends at the join points, used
+                    # for the later report.
                     primed, ended = {}, {}
+                    # Show that the checking step has begun, sized as twice the output (it is read twice).
                     job_progress.step('check', size=2 * file_bytes(output))
                     try:
+                        # Compare the output with its parts (tracks, packets, chapters); chapters are not compared
+                        # when a clip has a layered chapter structure.
                         verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
                                                       check_chapters=not layered, primed=primed, facts=facts,
                                                       ended=ended, lined_up=lined_up)
+                        # Verified: leave the retry loop.
                         break
+                    # MKVToolNix changed the packets of one track (changed.segment is the clip, changed.slot the
+                    # track).
                     except PacketsChanged as changed:
                         # MKVToolNix's own packet handling can take non-picture units out of the video. It is run
                         # once more told to copy packets unchanged, before FFmpeg is tried (#188, D-044).
+                        # Only one retry is made, and only for video; any other change is raised to the outer handler,
+                        # which tries FFmpeg.
                         if passthrough or part_movies[0]['streams'][changed.slot]['codec_type'] != 'video':
+                            # Re-raise the same exception.
                             raise
+                        # Find out what MKVToolNix took out of the video (words, or '' when unknown).
                         found = mkvtoolnix_removed(parts[changed.segment],
                                                    part_movies[changed.segment]['streams'][changed.slot], output,
                                                    changed.slot)
+                        # Tell the user what happened, choosing the sentence by what was found.
                         progress({
                             'delimiters': 'MKVToolNix removed the access unit delimiters inside the video, so it was '
                                           'run again told to copy packets unchanged.',
@@ -23214,35 +23941,60 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                                       'told to copy packets unchanged.'}.get(
                             found, 'MKVToolNix changed the video packets; it was run again told to copy them '
                                    'unchanged.'))
+                        # Delete the unusable output so the retry starts clean (missing_ok avoids an error when it is
+                        # already gone).
                         output.unlink(missing_ok=True)
+                        # Forget the cached facts, which described the deleted file.
                         facts.clear()
+                        # Run the loop again in passthrough mode.
                         passthrough = True
                 # Later checks compare the output with the parts it was made from. A section that was replaced by a
                 # copy is not read again: a join made again starts from the sources.
+                # Look at every earlier staged file.
                 for earlier in staged:
+                    # Files that the append replaced with copies.
                     if earlier not in parts:
+                        # Delete it, unless it is a source or one of the parts (never delete the only good copy).
                         join_space.release_staged(earlier, attempt_folder, [*sources, *parts])
+                # From here on the parts are the staged files and their probes.
                 staged, movies = parts, part_movies
+                # Only an MKV output has a single start skip per sound track.
                 if extension == '.mkv':
+                    # Say what that skip and the full last frames mean at the join points.
                     report_played_priming(primed, movies, ended)
+            # A clip that cannot be joined stops the whole attempt without trying FFmpeg.
             except CannotJoin:
+                # Re-raise it unchanged.
                 raise
+            # The chapter check found that FFmpeg's chapter list is shorter than the file's.
             except ChapterMismatch as error:
                 # FFmpeg's own chapter list is already short, so it would check the join against the wrong list and
                 # publish it with chapters missing (#197). Say which clip, and keep nothing.
+                # Remove the output; nothing may be published with chapters missing.
                 output.unlink(missing_ok=True)
+                # Look at each clip to say which one loses chapters.
                 for source, movie in zip(sources, movies):
+                    # Read the clip's own chapters with mkvextract (only for MKV clips and only when the tools exist).
                     tree = read_matroska_chapters(source, matroska_chapter_tools()[0]) \
                         if source.suffix.lower() == '.mkv' and matroska_chapter_tools() else None
+                    # Walrus: reason is the plain-words description of the loss, None when this clip loses nothing.
                     if reason := matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
+                        # Stop with the reason and say nothing was written.
                         raise ValueError(reason + ' Nothing was written.') from error
+                # No clip explains it: report the original message.
                 raise ValueError(f'{error} Nothing was written.') from error
+            # Any other failure of the MKVToolNix route falls through to FFmpeg's append.
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                # Keep the error for the later messages.
                 failure = error
+                # Say what happened, and that FFmpeg is tried next unless a re-compressed start is in use.
                 progress(f'MKVToolNix join could not be verified: {error}' + (
                     '' if exact_starts.RECOMPRESS in methods else ' Trying FFmpeg stream copy.'))
+                # Remove the unverified output.
                 output.unlink(missing_ok=True)
+        # Only reached when MKVToolNix was not used or failed.
         if not output.exists():
+            # Opus sound cut partway through a clip needs MKVToolNix's start skip.
             if any(movie.get('opus_pre_roll') for movie in movies):
                 # FFmpeg's append was not measured with a raised start skip, so it is not used for such a join.
                 raise CannotJoin(NO_MKVTOOLNIX_FOR_OPUS if not mkvmerge or reordered else (
@@ -23250,21 +24002,30 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     f'video and sound unchanged ({failure}). Nothing was joined. Start the clip at its beginning, or '
                     'choose clips whose video has no delimiter or filler units.')) from failure
             try:
+                # A re-compressed start cannot be appended by FFmpeg (4.3.6); this raises ExactJoinFailed.
                 refuse_ffmpeg_join(methods)
+            # In that case show the MKVToolNix failure as the cause.
             except ExactJoinFailed as refused:
                 # What went wrong with MKVToolNix, where it was tried, is the reason worth giving.
                 raise refused from failure
             # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
             release_append_copies(attempt_folder, [*sources, *staged])
+            # Stop with a clear message if the drive cannot hold twice the staged files.
             require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg')
+            # Tell the progress display that FFmpeg's append has begun.
             job_progress.step(('ffmpeg', 0), 'Appending the sections with FFmpeg', 'write', file_bytes(*staged),
                               watch=attempt_folder)
+            # Tell the user which tool is appending.
             progress('Appending with FFmpeg stream copy…')
+            # Append with FFmpeg's stream copy (no mkvmerge, no re-encoding).
             append_join_clips(staged, output, None, movies, recorded)
+            # Show that the check has begun.
             job_progress.step('check', 'Checking the joined file', 'read', 2 * file_bytes(output))
+            # Verify the output; chapters are restored from the sources unless a clip has a layered chapter structure.
             verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
                                           restore_chapters=0 if layered else 2, check_chapters=not layered,
                                           facts=facts, lined_up=lined_up)
+    # Return everything the later stages need, in one dict.
     return {'output': output, 'verified': verified, 'staged': staged, 'movies': movies, 'templates': templates,
             'baseline': baseline, 'source_ids': source_ids, 'facts': facts, 'lined_up': lined_up,
             'sound_led': sound_led}
@@ -23275,24 +24036,41 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
 # section's own staged clip. The video samples are not touched; the written file is read back and compared before it
 # replaces the joined one.
 def keep_section_shapes(output, parts, movies, work, extension):
+    # Path of ffprobe used for all reads in this function.
     ffprobe = tool('ffprobe')
+    # Lists: the distinct picture-shape runs, the video sample number each starts at, and the running sample count.
     runs, starts, first = [], [], 0
+    # Go through each part with its probe.
     for part, movie in zip(parts, movies):
+        # The part's first moving-picture track.
         video = next(track for track in movie['streams'] if is_motion_video(track))
+        # The part's runs of one picture shape (width, height, aspect).
         found = picture_shapes.runs_of(ffprobe, part, video['index'], Fraction(movie['format'].get('duration') or 0))
+        # A clip that changes shape inside itself cannot be carried.
         if len(found) != 1:
+            # Refuse with a plain message.
             raise ValueError('A clip changes picture shape inside itself, which joining across picture shapes does '
                              'not carry. Nothing was joined.')
+        # A new shape starts a new run only when it differs from the previous run's.
         if not runs or runs[-1]['shape'] != found[0]['shape']:
+            # Record the run with the file it came from and its video stream index.
             runs.append(dict(found[0], source=part, stream=video['index']))
+            # Remember the first video sample of that run.
             starts.append(first)
+        # Add this part's video sample count so the next run starts after it.
         first += packet_counts(part)[video['index']]
+    # The video stream index in the joined file.
     written = next(track['index'] for track in probe(output)['streams'] if is_motion_video(track))
+    # With fewer than two shapes there is nothing to change.
     if len(runs) < 2:
+        # Return the output unchanged.
         return output
+    # Write one sample description per run into the file, switching at each run's first video sample.
     picture_shapes.write_entries(tool('ffmpeg'), ffprobe, None, None, output, extension, written, runs, starts,
                                  Path(work))
+    # Decode every picture of the result to prove it still plays.
     verify_every_picture_decodes(output)
+    # Return the same output path.
     return output
 
 
@@ -23302,55 +24080,94 @@ def keep_section_shapes(output, parts, movies, work, extension):
 # one were wrong). It is let through only when Apple's decoder, which the app ships, shows exactly as many pictures as
 # FFmpeg did, as it does for a clip that starts on a hidden lead-in (R19-A M1). Any other message is a failure.
 ORDER_ONLY_MESSAGES = ('non monotonically increasing dts',)
+# The one decoder message that FFmpeg prints for repeated picture-order numbers.
 DUPLICATE_PICTURE_NUMBER = 'Duplicate POC'
 
 
 # How many pictures Apple's decoder shows for a file, or None where this copy of the app has no decoder helper.
 def apple_picture_count(output, most):
+    # Apple's decoder helper, or None when the app has none.
     helper = lead_in_checks.apple_helper()
+    # No helper means the count is unavailable.
     if helper is None:
+        # Return None: this copy of the app cannot ask Apple's decoder.
         return None
+    # Count the pictures Apple's decoder shows, reading at most 'most + 1' so a surplus is noticed.
     try:
+        # apple_pictures returns the list of pictures Apple's decoder showed; the length is the count.
         return len(lead_in_checks.apple_pictures(helper, str(output), 0, most + 1))
+    # The helper failed.
     except lead_in_checks.CheckFailed:
+        # Log the traceback.
         LOG.warning('Apple\'s decoder could not count the pictures.', exc_info=True)
+        # Return None: the count is unknown because the helper failed.
         return None
 
 
+# Inputs: the joined file path. Output: None. Raises ValueError when FFmpeg reports damage or a repeated picture-order
+# number that Apple's decoder does not account for. Side effects: runs ffmpeg (decodes the whole video track,
+# discarding the pictures) and may log. Used by keep_section_shapes for a join across picture shapes (R18 S1).
 def verify_every_picture_decodes(output):
+    # Decode the first video stream and hash every frame (framemd5); the messages FFmpeg prints on standard error are
+    # collected.
     result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(output), '-map', '0:v:0', '-f', 'framemd5',
                              '-'), capture_output=True, text=True)
+    # Non-blank error lines.
     lines = [line for line in result.stderr.splitlines() if line.strip()]
+    # Lines about a repeated picture-order number.
     repeated = [line for line in lines if DUPLICATE_PICTURE_NUMBER in line]
+    # Messages that matter: ignore the one about time order, and the duplicate-number lines, which are handled below.
     serious = [line for line in lines if not any(text in line for text in ORDER_ONLY_MESSAGES)
                and DUPLICATE_PICTURE_NUMBER not in line]
+    # Number of pictures decoded: output lines that are not blank and not '#' header lines.
     decoded = sum(1 for line in result.stdout.splitlines() if line.strip() and not line.startswith('#'))
+    # Failure exit status or no pictures at all.
     if result.returncode or not decoded:
+        # Refuse and name the first serious message, or the exit status.
         raise ValueError('The joined file has pictures that cannot be decoded (' + (serious[0] if serious else
                          f'FFmpeg exited with status {result.returncode} after {decoded} pictures') + '). Nothing was joined.')
+    # Any other error message means the pictures may be damaged.
     if serious:
+        # Refuse, naming the first message.
         raise ValueError('FFmpeg reported a problem while decoding the joined file, so its pictures may be damaged ('
                          + serious[0] + '). Nothing was joined.')
+    # Only repeated numbers are left; they pass if Apple's decoder shows every stored picture.
     if repeated:
+        # Number of pictures stored in the file.
         stored = 0
         try:
+            # Largest packet count of any track (normally the video).
             stored = max(packet_counts(output))
+        # A failed count is not fatal.
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            # Log the traceback.
             LOG.warning('The pictures of the joined file could not be counted.', exc_info=True)
+        # Ask Apple's decoder how many it shows, allowing a few more than expected.
         shown = apple_picture_count(output, max(stored, decoded) + 16)
+        # No decoder helper here: the check cannot pass.
         if shown is None:
+            # Without Apple's decoder the file cannot be shown to be complete, so it is refused; the text after the
+            # first '] ' of the message is the FFmpeg wording without its tag prefix.
             raise ValueError('FFmpeg did not decode every picture of the joined file (' + repeated[0].split('] ', 1)[-1] +
                              '), and Apple\'s decoder is not available here to show that the pictures are all there. '
                              'Nothing was joined.')
+        # Both decoders must show the same number of pictures; a difference means a picture was lost and later ones
+        # may be wrong.
         if shown != decoded:
+            # Refuse with both counts.
             raise ValueError(f'FFmpeg decoded {decoded} pictures of the joined file, but Apple\'s decoder shows {shown}, '
                              'so pictures that follow a missing one may be wrong. Nothing was joined.')
+    # Only notes about picture order were seen (a non-empty message list that passed every check above).
     if lines:
+        # Record that in the log, with the number of notes and pictures decoded; nothing else is done.
         LOG.info('Decoding the joined file gave only notes about picture order (%d), with %d pictures decoded.',
                  len(lines), decoded)
 
 
 # Dispatch a standalone verified join from the native app.
+# Inputs: the number of hidden lead-in pictures. Output: the text the app shows for a joined file that hides them. No
+# side effects. NOTE: the comment above this function ('Dispatch a standalone verified join from the native app')
+# describes a different function and looks left over; this one only builds a notice.
 def hidden_join_notice(count):
     """What to tell the user about a joined file that hides lead-in pictures (D-065, D-067)."""
     return (f'This file hides {count} lead-in picture{"" if count == 1 else "s"} so that sections start on the frames '
@@ -23367,26 +24184,50 @@ def hidden_join_notice(count):
 # Nothing here can fail the join: on any problem the checked, untagged file is the one that is published.
 def tag_joined_file(output, first_clip, destination, scratch, extension):
     try:
+        # Matroska tools are only needed (and only looked up) for an MKV output.
         matroska = matroska_package_tools() if extension == '.mkv' else None
+        # Read the file's existing tags into a record, using the same probe function and the Matroska tools when there
+        # are any.
         record = library.from_embedded(output, probe, matroska[1] if matroska else None)
+        # Guess the show, season and episode from the first clip's file name.
         hint = library.episode_from_filename(first_clip)
+        # Fill those episode fields in the record.
         apply_filename_episode(record, hint)
+        # A snapshot of the record before the lookup (sorted keys, default=str for non-JSON values) so changes can be
+        # detected.
         before = json.dumps(record, sort_keys=True, default=str)
+        # Look the record up in the catalogs, using the Settings choices; the final False is the batch flag: this is a
+        # single job, so the provider question can still be shown in 'ask' mode.
         lookup_for_job(record, first_clip, hint, destination, False)
+        # Remove any catalog artwork: a join makes no artwork files.
         record.pop('catalog_artwork', None)
+        # If the record is the same as before, the lookup found nothing to add.
         if json.dumps(record, sort_keys=True, default=str) == before:
+            # Say so in the progress output.
             progress('Catalog lookup for the joined file: no tags were added.')
+            # Publish the untagged file as it is.
             return output
+        # Stop with a clear message if the drive cannot hold a tagged copy.
         require_room(scratch, file_bytes(output), 'writing the catalog tags')
+        # The tagged copy goes in a folder of its own under the scratch folder.
         tagged = scratch / 'tagged'
+        # MKV needs no fast-start setting; MP4 and MOV keep whatever layout the joined file already had (fast start
+        # moves the index to the front so playback can begin early).
         faststart = None if matroska else layout_step(keep_fast_start=library.movie_layout(output)['fast_start'])
+        # Write the tags with the same writer as the Metadata tab; media_only=True makes it check that the picture and
+        # sound packets did not change.
         library.package(output, tagged, record, probe, None, faststart=faststart, matroska_tools=matroska,
                         media_only=True)
+        # Tell the user the tags were written.
         progress('Wrote the catalog tags into the joined file. The pictures and sound are unchanged.')
+        # Return the tagged file in place of the untagged one.
         return tagged / output.name
+    # Tagging must never fail the join, so every expected error is caught here.
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, LookupError, subprocess.CalledProcessError) as error:
+        # Say what failed (the error type and message) and that the join is published without tags.
         progress(f'Catalog tags could not be written to the joined file ({type(error).__name__}: {error}). '
                  'The join is published without them.')
+        # Fall back to the checked, untagged file.
         return output
 
 
