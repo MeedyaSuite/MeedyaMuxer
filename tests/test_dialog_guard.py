@@ -20,6 +20,27 @@ class RealDialogGuard(unittest.TestCase):
                 worker.dialog('display dialog (item 1 of argv)', 'hello')
         run.assert_not_called()
 
+    def test_the_test_only_switch_is_off_by_default_and_only_lifts_the_unittest_refusal(self):
+        self.assertFalse(worker.ALLOW_TEST_OSASCRIPT)
+        # Switch off: a dialog script is refused and osascript is never started.
+        with patch.object(worker, 'RUN_TOKEN', 'TOKEN'), patch.object(worker.subprocess, 'run') as run:
+            with self.assertRaises(RuntimeError):
+                worker.dialog('display dialog (item 1 of argv)', 'hello')
+        run.assert_not_called()
+        # Switch on, but no run token: the other rule (dialogs_allowed) still refuses, answering Cancel.
+        with patch.object(worker, 'ALLOW_TEST_OSASCRIPT', True), patch.object(worker, 'RUN_TOKEN', None), \
+                patch.object(worker, 'dialog_refusal_logged', True), patch.object(worker.subprocess, 'run') as run, \
+                patch.dict(worker.os.environ, {'TERM_PROGRAM': 'other'}):
+            self.assertIsNone(worker.dialog('display dialog (item 1 of argv)', 'hello'))
+        run.assert_not_called()
+        # Switch on and a run token: the command is reached (mocked here, so no window).
+        with patch.object(worker, 'ALLOW_TEST_OSASCRIPT', True), patch.object(worker, 'RUN_TOKEN', 'TOKEN'), \
+                patch.object(worker.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = 'OK\n'
+            self.assertEqual(worker.dialog('display dialog (item 1 of argv)', 'hello'), 'OK')
+        run.assert_called_once()
+
     def test_without_the_app_the_dialog_is_refused_and_answers_cancel(self):
         lines = []
         # Hide the test harness so the non-test branch runs: no token and not a watched Terminal.

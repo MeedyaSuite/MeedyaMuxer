@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
@@ -31,7 +32,12 @@ class OsascriptValuesTests(unittest.TestCase):
             for value in hostile:
                 with self.subTest(value=value):
                     # No window: the script only returns the first value it was given.
-                    self.assertEqual(worker.dialog('return item 1 of argv', value, 'second'), value)
+                    # The #433 guard refuses dialogs under unittest; the explicit test-only switch lets this no-window script run,
+                    # and a run token stands in for the app starting the run.
+                    with mock.patch.object(worker, 'ALLOW_TEST_OSASCRIPT', True), \
+                            mock.patch.object(worker, 'RUN_TOKEN', 'test-token'):
+                        answer = worker.dialog('return item 1 of argv', value, 'second')
+                    self.assertEqual(answer, value)
             self.assertFalse(marker.exists())
 
 

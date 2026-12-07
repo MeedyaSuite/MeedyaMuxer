@@ -12613,6 +12613,12 @@ def dialogs_allowed():
             and 'unittest' not in sys.modules)
 
 
+# Test-only switch (#433). Off by default. A test that runs dialog() with a script that shows NO window (it only returns a
+# value) sets this to True for that one call, so the unittest refusal below lets it through. It changes nothing else: the
+# run-token and watched-Terminal rules in dialogs_allowed() still apply. Never set it for a script that shows a window.
+ALLOW_TEST_OSASCRIPT = False
+
+
 # Set after the one Run Log line saying why a dialog was not shown has been written.
 dialog_refusal_logged = False
 
@@ -12636,7 +12642,7 @@ def dialog_refused_note():
 def dialog(script, *values):
     # Guard (D-216, #433): a dialog may only appear for a run the app started, or a Terminal launch the owner is watching.
     # Under a test run any attempt fails loudly, even with a run token set, so a test can never put a window on the screen.
-    if 'unittest' in sys.modules:
+    if 'unittest' in sys.modules and not ALLOW_TEST_OSASCRIPT:
         raise RuntimeError('A test tried to show a real dialog; patch worker.dialog in the test (#433).')
     # Not started by the app and not in a watched Terminal: show nothing, say so once in the Run Log, and answer as Cancel.
     if not dialogs_allowed():
