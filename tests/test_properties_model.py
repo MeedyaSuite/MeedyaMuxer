@@ -203,7 +203,7 @@ class Rules(unittest.TestCase):
         # Both are shown side by side rather than flagged as a difference.
         self.assertNotIn('differs', layout)
 
-    # Scenario: the cover picture (stream 6). A failure means the picture is not matched to its MediaInfo entry or is not classed as a picture. NOTE: the size assertion is weak (see the report).
+    # Scenario: the cover picture (stream 6). A failure means the picture is not matched to its MediaInfo entry, is not classed as a picture, or its size is not confirmed by both tools.
     def test_a_track_matched_by_stream_order_and_the_cover_matched_by_its_name(self):
         # Build the HDR10 case.
         built = build('mkv_hdr10')
@@ -211,10 +211,9 @@ class Rules(unittest.TestCase):
         picture = section(built, 'stream:6')
         # It is classed as a picture.
         self.assertEqual(picture['kind'], 'picture')
-        # NOTE: list.sort() returns None, so this compares None with None and can never fail (a weak assertion); the intended check on the size fact's sources is not made.
-        self.assertEqual([f['sources'] for g in picture['groups'] for f in g['facts'] if f['id'] == 'picture.size'][0].sort(),
-                         # Expected value of the (always None) sort result.
-                         None)
+        # The size fact must name both tools that measured it (FFprobe and MediaInfo), in either order.
+        self.assertEqual(sorted([f['sources'] for g in picture['groups'] for f in g['facts'] if f['id'] == 'picture.size'][0]),
+                         ['ffprobe', 'mediainfo'])
         # The picture's type fact (for example front cover) is present.
         self.assertIn('picture.type', [f['id'] for g in picture['groups'] for f in g['facts']])
 

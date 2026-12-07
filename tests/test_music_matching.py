@@ -327,17 +327,8 @@ class AlbumTests(unittest.TestCase):
         for extra, expected in ((10000, rules.SURE), (10100, rules.POSSIBLE), (-10000, rules.SURE), (-10100, rules.POSSIBLE)):
             # Track lengths with the last one changed.
             lengths = [30000, 382000, 410000 + extra]
-            # NOTE: this chapters value is overwritten a few lines below, so the expression is dead code; only the last chapter assignment decides the outcome.
-            wanted = self.wanted(chapters=[30.0, 382.0, 410.0 + extra / 1000 if abs(extra) <= 10000 else 410.0])
-            # For the two cases beyond 10 s, rebuild the chapters unshifted (also overwritten below for the last chapter).
-            if abs(extra) > 10000:
-                # Reset to the original chapters.
-                wanted = self.wanted(chapters=[30.0, 382.0, 410.0])
-            # Each chapter must also be within tolerance of its track, so the last chapter follows the track.
-            # Make the last chapter follow the track so only the total length is tested.
-            wanted['chapters'][-1] = lengths[-1] / 1000
-            # The file's total stays 822 s in every case.
-            wanted['seconds'] = 822.0
+            # The last chapter follows the track and the file's total stays 822 s in every case, so only the total length is tested.
+            wanted = self.wanted(seconds=822.0, chapters=[30.0, 382.0, lengths[-1] / 1000])
             # Compare the level with what is expected; extra is the failure message.
             self.assertEqual(self.level(wanted, self.candidate(release('a', 'Live Set', lengths))), expected, extra)
 
@@ -506,8 +497,8 @@ class LabelAndKindTests(unittest.TestCase):
         outcome = rules.resolve('track', unsure, [provider], 'hold', None, notes.append, {})
         # Nothing was applied.
         self.assertEqual(applied, [])
-        # NOTE: weak assertion. Because it ends with 'or not outcome.applied' it already passes whenever nothing was applied, so it cannot tell skipped from held.
-        self.assertTrue(outcome.skipped or outcome.held or not outcome.applied)
+        # It was held back (not skipped, not applied), with the reason that nothing matched.
+        self.assertEqual((outcome.applied, outcome.skipped, outcome.held), ([], None, 'nothing found'))
 
 
 # Run the tests when this file is executed directly.

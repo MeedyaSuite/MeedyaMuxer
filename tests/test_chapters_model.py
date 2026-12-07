@@ -343,10 +343,8 @@ class CheckTests(unittest.TestCase):
         self.assertIn('start-before-zero', self.codes(self.doc(self.ch(-5))))
         # Start after the file's end (5 s in a 1 s file).
         self.assertIn('start-after-end', self.codes(self.doc(self.ch(50)), duration=10 * NS // 10))
-        # NOTE: the `... if False else ...` makes the first branch dead code; only the second document (end 1 ms, less
-        # than one 33 ms frame) is ever used.
-        self.assertIn('too-short', self.codes(self.doc(self.ch(0, 0.0001 * 10)) if False else
-                                              self.doc({**self.ch(0), 'end': 1_000_000}), frame_ns=33_000_000))
+        # A chapter ending 1 ms after it starts is shorter than one 33 ms frame.
+        self.assertIn('too-short', self.codes(self.doc({**self.ch(0), 'end': 1_000_000}), frame_ns=33_000_000))
         # Two chapters at the same time.
         self.assertIn('same-start', self.codes(self.doc(self.ch(5, uid=1), self.ch(5, uid=2))))
         # A chapter with no names.
@@ -798,10 +796,9 @@ class ReadingTests(unittest.TestCase):
                     comments += ['-metadata', f'CHAPTER{number:03d}={chapters.format_time(start * 1_000_000)}',
                                  '-metadata', f'CHAPTER{number:03d}NAME={title}']
                 if extension == 'mp3':
-                    # NOTE: the `... 'for-mp3.mkv' if False else 'for-mp3.mp4'` always picks the .mp4 name (dead branch).
                     # MP3 takes its chapters from an MP4 source via -map_chapters 0.
-                    fx.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', fx.flat_mp4(self.folder, 'for-mp3.mkv'
-                           if False else 'for-mp3.mp4'), '-vn', '-map_chapters', '0', '-c:a', codec, target)
+                    fx.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', fx.flat_mp4(self.folder, 'for-mp3.mp4'),
+                           '-vn', '-map_chapters', '0', '-c:a', codec, target)
                 else:
                     # FLAC and Opus take the metadata comments; chapters from the clip are dropped (-map_chapters -1).
                     fx.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', fx.clip(self.folder, f'{extension}.mp4'),

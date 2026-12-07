@@ -324,9 +324,8 @@ class Mp4Tests(unittest.TestCase):
         self.assertEqual(attempts[2][1], ['keyframe', 'keyframe'])
         # Keyframe starts hide nothing.
         self.assertEqual(self.hidden(last), 0)
-        # NOTE: `X if False else Y` always evaluates to Y, so this only checks for the text 'at keyframe'; the
-        # longer phrase is dead code and the assertion is weaker than it looks.
-        self.assertIn('starts at its keyframe' if False else 'at keyframe', text)
+        # The log says the section starts early, at a keyframe (the worker's wording is "starts N frame(s) early, at keyframe M").
+        self.assertIn('at keyframe', text)
         # No leftover temporary folders.
         self.assertFalse(list(first.parent.glob('.meedya-join-*')))
 
@@ -404,7 +403,7 @@ class Mp4Tests(unittest.TestCase):
         # Wrapper for track pairing that raises once.
         def align(*arguments, **options):
             # Only in the first attempt's track pairing, which comes after build_join starts.
-            if failed == [0] and len(failed) == 1 and not getattr(align, 'done', False):
+            if failed == [0] and not getattr(align, 'done', False):
                 # Remember the failure was injected, so a later call works.
                 align.done = True
                 # The injected error text is looked for in the output below.

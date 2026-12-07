@@ -481,8 +481,8 @@ class FromTheWorker(unittest.TestCase):
         check_file.write_text(json.dumps(checked), encoding='utf-8')
         # The Swift model reads the check reply.
         seen = json.loads(self.swift('checked', check_file))
-        # "hasErrors * 0" adds nothing (it is zero); the line only compares counts. Kept as is, see the NOTE list.
-        self.assertEqual(seen['chapters'], checked['hasErrors'] * 0 + chapters.count_chapters(checked['document']))
+        # The Swift model counts the same chapters as the worker's own count of the checked document.
+        self.assertEqual(seen['chapters'], chapters.count_chapters(checked['document']))
         self.assertIn(3_250_000_000, seen['times'])   # {"ms": 3250} became exactly this
         # A checksum of the original file, to prove later it was moved to the Trash untouched.
         before = saving.sha(path)

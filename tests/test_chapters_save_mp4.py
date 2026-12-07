@@ -236,8 +236,8 @@ class SaveQuickTimeTests(unittest.TestCase):
         self.assertLess(len(saved) - size, 200)
         # The chapters read back as intended.
         self.assertEqual([c['names'][0]['name'] for c in self.rows(path)], ['Intro', 'Main', 'Added at three'])
-        # NOTE: this compares a value with itself (x + 0 == x), so it can never fail; it asserts nothing.
-        self.assertEqual(mp4_edits.reserve_after_index(path) + len(boxes_of(path)) * 0, mp4_edits.reserve_after_index(path))
+        # The spare room after the index is still generous for the next save (the writer measured 262,153 bytes after, against 262,144 before).
+        self.assertGreater(mp4_edits.reserve_after_index(path), 100_000)
 
     # Scenario: index in front but no spare room, add 60 chapters. A failure means the file is not rewritten once,
     # loses fast start, or does not leave a fresh reserve for next time.
