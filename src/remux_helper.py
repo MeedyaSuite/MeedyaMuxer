@@ -21289,8 +21289,14 @@ def confirm_plain_chapters(lines, extension):
                   message) == 'Continue'
 
 
+# Ask the user, in a macOS dialog, whether to continue when the chosen output cannot keep some details.
+# Input: names, a list of plain-English lines naming what will be lost. Output: True only for Continue; Cancel (the
+# default button) or closing the dialog gives False, so doing nothing is the safe answer. Side effect: shows the dialog.
 def confirm_lost_details(names):
+    # Build the text shown in the dialog: the list of lost details, one per line, then the question.
     message = 'This output cannot keep these details:\n\n' + '\n'.join(names) + '\n\nContinue without them?'
+    # Show it through the dialog helper; the text is passed as an argument, never spliced into the script, and the answer
+    # is compared with 'Continue'.
     return dialog('return button returned of (display dialog (item 1 of argv) '
                   'buttons {"Cancel", "Continue"} default button "Cancel" cancel button "Cancel")',
                   message) == 'Continue'
@@ -21301,205 +21307,370 @@ OTHER_TARGETS = ('EditionUID', 'ChapterUID', 'AttachmentUID')
 
 
 # The chapters, editions and attachments a tag is aimed at. Empty for a tag about the file or a track.
+# Return the chapters, editions or attachments that a tag is aimed at, as a sorted tuple of (element name, id text).
+# Returns () for a tag about the whole file or about a track, and for a tag with no Targets element. No side effects.
 def tag_targets(tag):
+    # The Targets element says what a Matroska tag applies to.
     targets = tag.find('Targets')
+    # A tag with no Targets, or one that names a track, is not aimed at a chapter, edition or attachment.
     if targets is None or targets.find('TrackUID') is not None:
+        # A tag that names a track (or has no Targets) is not about chapters, editions or attachments, so it has no such targets.
         return ()
+    # Keep only the other-target ids (EditionUID, ChapterUID, AttachmentUID); sorted so equal sets compare equal.
     return tuple(sorted((node.tag, (node.text or '').strip()) for node in targets if node.tag in OTHER_TARGETS))
 
 
+# Tell whether a Matroska tag applies to the whole file: it names no track and none of the other targets.
+# Input: a Tag element. Output: True or False. No side effects.
 def about_whole_file(tag):
+    # The Targets element; a tag without one applies to the whole file.
     targets = tag.find('Targets')
+    # True when Targets is missing, or holds none of TrackUID and the other target ids.
     return targets is None or not any(targets.find(name) is not None for name in ('TrackUID', *OTHER_TARGETS))
 
 
 # The whole-file tags of a Matroska tag document that carry a TITLE, each with only those entries.
 def global_title_tags(root):
+    # Will hold (tag, matching entries) pairs.
     found = []
+    # Go through every Tag of the document (none when there is no document).
     for tag in root.findall('Tag') if root is not None else ():
+        # Tags aimed at a track, chapter, edition or attachment are not whole-file titles and are skipped.
         if not about_whole_file(tag):
+            # Skip tags about a track, chapter, edition or attachment.
             continue
+        # The Simple entries whose name is TITLE, compared without regard to capitals.
         titles = [entry for entry in tag.findall('Simple') if entry.findtext('Name', '').upper() == 'TITLE']
+        # Only tags that carry a title are of interest.
         if titles:
+            # Keep the tag with just its title entries.
             found.append((tag, titles))
+    # The (tag, title entries) pairs, so callers can read or remove just the titles.
     return found
 
 
 # The name and value of one tag entry, with any entries nested inside it. The language code that
 # MKVToolNix adds to every entry is left out.
 def tag_entry(entry):
+    # Reduce one tag entry to a tuple of upper-cased name, string, binary text and nested entries, so entries can be
+    # compared and counted; the language field MKVToolNix adds is not part of it.
     return (entry.findtext('Name', '').upper(), entry.findtext('String'), (entry.findtext('Binary') or '').strip(),
             tuple(map(tag_entry, entry.findall('Simple'))))
 
 
+# Count the entries of tags that are aimed at chapters, editions or attachments.
+# Input: a tag document root or None. Output: a Counter keyed by (targets, entry). Used to compare before and after a
+# copy, since these tags are easily lost. No side effects.
 def targeted_entries(root):
+    # One count for each (targets, entry) pair, over every targeted tag and each of its Simple entries.
     return Counter((tag_targets(tag), tag_entry(entry))
                    for tag in (root.findall('Tag') if root is not None else ()) if tag_targets(tag)
                    for entry in tag.findall('Simple'))
 
 
+# Extract a file's tags to a file with mkvextract and parse them.
+# Inputs: the file path, the mkvextract path, the target XML path. Output: the XML root, or None when the file has no
+# tags (mkvextract writes nothing or an empty file). Side effects: deletes any old target file and writes a new one.
+# Errors: whatever run() raises when mkvextract fails.
 def read_matroska_tags(path, extract, target):
+    # Remove an old result so a stale file cannot be mistaken for this run's output (missing_ok avoids an error if absent).
     target.unlink(missing_ok=True)
+    # Ask mkvextract to write the tags XML to the target file.
     run(extract, str(path), 'tags', str(target))
+    # No file, or an empty one, means the clip has no tags.
     if not target.is_file() or not target.stat().st_size:
+        # None tells the caller the clip has no tags at all, which differs from tags that are empty.
         return None
+    # Parse with the safe XML parser (it refuses external entities) and return the root element.
     return safe_xml.parse(target).getroot()
 
 
+# Format seconds as Matroska chapter time text, hh:mm:ss.nnnnnnnnn.
+# Input: seconds as a number or Fraction. Output: the text. Rounds to the nearest nanosecond. No side effects.
 def chapter_clock(value):
+    # Whole nanoseconds, rounded so a Fraction does not leave an uneven tail.
     nanoseconds = round(value * 1_000_000_000)
+    # Split into whole seconds and the nanoseconds left over.
     seconds, rest = divmod(nanoseconds, 1_000_000_000)
+    # Hours, minutes and seconds as two digits each, then nine digits of nanoseconds.
     return f'{seconds // 3600:02}:{seconds % 3600 // 60:02}:{seconds % 60:02}.{rest:09}'
 
 
 # Rebuild joined chapters from each source's own entries, so languages, identifiers and flags survive.
+# Build the chapters of a joined file from the sources' own chapter entries, so that names, languages, flags and ids are
+# kept (FFmpeg alone would drop some).
+# Inputs: expected (list of (chapter, shift) the joined file should hold), written (the chapters FFmpeg wrote, in the same
+# order), sources, source_ids (per clip, the chapter ids matching each clip's chapter list), movies (probe results),
+# extract (mkvextract path). Output: a Chapters XML element. Reads the source MKV files; writes nothing.
 def joined_chapter_document(expected, written, sources, source_ids, movies, extract):
+    # Will hold (identity of an FFmpeg chapter, its source XML chapter or None) pairs.
     atoms = []
+    # Go through each clip with its probe result.
     for i, (source, movie) in enumerate(zip(sources, movies)):
+        # A clip with no chapters has nothing to look up in its own XML.
         if not movie.get('chapters'):
+            # Skip this clip; the later steps then give its slot no source atom.
             continue
+        # Read the clip's own chapter XML; only MKV files have it.
         root = read_matroska_chapters(source, extract) if source.suffix.lower() == '.mkv' else None
+        # Map each stored chapter UID to its element, for looking chapters up by id.
         known = {} if root is None else {int(a.findtext('ChapterUID') or 0): a for a in root.iter('ChapterAtom')}
+        # Pair each FFmpeg chapter with the id it has in the clip.
         for chapter, uid in zip(movie['chapters'], source_ids[i]):
+            # Key by the object's identity (id()), because the chapters are dicts; the id is masked to an unsigned 64-bit value so it
+            # matches the UID stored in the XML.
             atoms.append((id(chapter), known.get(uid & (2 ** 64 - 1))))
+    # Dictionary from chapter identity to source XML atom (or None) for fast lookup below.
     found = dict(atoms)
+    # The joined document: a Chapters root as Matroska chapter XML requires.
     document = ElementTree.Element('Chapters')
+    # A single edition holds the joined chapters.
     edition = ElementTree.SubElement(document, 'EditionEntry')
     # Keep the first source edition's own identifier and flags.
+    # Search the sources in order for the first MKV that has an edition to borrow settings from.
     for source in sources:
+        # Only MKV sources have an edition to copy.
         if source.suffix.lower() == '.mkv':
+            # Parse that clip's chapter XML (None when the file has none).
             root = read_matroska_chapters(source, extract)
+            # The first EditionEntry supplies the set's UID and flags (default, hidden, ordered).
             first = None if root is None else root.find('EditionEntry')
+            # Only borrow when the clip really has an edition.
             if first is not None:
+                # Copy the edition's own settings (UID and flags) but no chapters, then stop looking.
                 edition.extend(deepcopy(node) for node in first if node.tag != 'ChapterAtom')
+                # One edition is enough: stop after the first source that had one.
                 break
+    # Chapter ids already given out, to keep them unique.
     used = set()
+    # Go through the expected chapters together with what FFmpeg wrote.
     for (chapter, _), output in zip(expected, written):
+        # The source chapter that matches, or None for a chapter that was added (Opening, Closing, Part n).
         original = found.get(id(chapter))
+        # The chapter has no source atom: it was added by the join (Opening, Closing or Part n) or its clip is not MKV.
         if original is None:
+            # A new ChapterAtom (one chapter) appended straight into the edition.
             atom = ElementTree.SubElement(edition, 'ChapterAtom')
+            # ChapterDisplay holds one title and its language.
             display = ElementTree.SubElement(atom, 'ChapterDisplay')
+            # Title text taken from the tags, or empty.
             ElementTree.SubElement(display, 'ChapterString').text = user_tags(chapter).get('title', '')
+            # Language 'und' (undetermined), as the title language is not known.
             ElementTree.SubElement(display, 'ChapterLanguage').text = 'und'
         else:
+            # Copy the source chapter, keeping its names, languages and flags.
             atom = deepcopy(original)
+            # Append the copy so chapters stay in the order of the expected list.
             edition.append(atom)
+        # Write both times from what FFmpeg gave for the joined file, whichever element the chapter lacked is created.
         for tag, key in (('ChapterTimeStart', 'start_time'), ('ChapterTimeEnd', 'end_time')):
+            # The time element in the atom, which the next lines overwrite with FFmpeg's time for the joined file.
             element = atom.find(tag)
+            # A source chapter may lack ChapterTimeEnd, which Matroska makes optional.
             if element is None:
+                # Create the missing element so both times can be written.
                 element = ElementTree.SubElement(atom, tag)
+            # Exact seconds from FFmpeg's text, written as Matroska clock text.
             element.text = chapter_clock(Fraction(output[key]))
+        # The chapter's ChapterUID element, the number that identifies it for tags and links.
         identifier = atom.find('ChapterUID')
+        # Chapters added by the join have no UID yet.
         if identifier is None:
+            # Create it; the value is filled in just below.
             identifier = ElementTree.SubElement(atom, 'ChapterUID')
+        # The UID as a number, or 0 for a new or empty one.
         value = int(identifier.text or 0)
         # Two clips may carry the same identifier. Give repeats a new one.
+        # Zero or an id already used must be replaced because Matroska needs unique non-zero ids.
         while not value or value in used:
+            # A random 56-bit number from the operating system.
             value = int.from_bytes(os.urandom(7), 'big')
+        # Matroska stores the UID as decimal text.
         identifier.text = str(value)
+        # Remember it so a later chapter cannot reuse it.
         used.add(value)
+    # The finished document, ready for mkvpropedit.
     return document
 
 
 # Restore chapter identities and offsets for the joined clip timeline.
+# Rewrite a joined file's chapters from the plan, with names and times moved onto the joined timeline.
+# Inputs: the joined file, expected ((chapter, shift) pairs), keep_times (keep original timestamps instead of letting
+# FFmpeg move them). Output: None. Side effects: writes two helper files beside the output and replaces the output with
+# the revised file. Errors: run() raises when FFmpeg fails.
 def restore_join_chapters(output, expected, keep_times=False):
+    # Where the chapter list in FFmpeg's metadata format goes.
     metadata = output.parent / 'joined-chapters.ffmeta'
+    # Write the plan out as an FFmetadata file, the text form FFmpeg can read chapters from.
     write_chapter_metadata(metadata, expected)
+    # Name of the new file; FFmpeg cannot edit in place, so it writes a copy that then replaces the output.
     revised = output.parent / 'with-chapters.mkv'
+    # Copy all streams from the joined file but take the chapters (-map_chapters 1) from the metadata input; with keep_times
+    # timestamps are kept as they are (-copyts) and no shifting is done.
     run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', *(('-copyts',) if keep_times else ()), '-i', str(output),
         '-f', 'ffmetadata', '-i', str(metadata), '-map', '0', '-map_chapters', '1',
         '-c', 'copy', *(('-avoid_negative_ts', 'disabled') if keep_times else ()), str(revised))
+    # Replace the old output with the revised file in one step (Path.replace overwrites).
     revised.replace(output)
 
 
 # Write chapters in FFmpeg's metadata form, each moved by its own offset.
+# Write the chapters in FFmpeg's metadata file format (a text format with [CHAPTER] sections), each moved by its shift.
+# Inputs: path to write, expected ((chapter, shift) pairs). Output: None. Side effect: writes the file as UTF-8.
 def write_chapter_metadata(path, expected):
+    # Escape a value for the metadata format.
     def escape(value):
+        # Put a backslash before backslash, equals, semicolon, number sign and newline, which have special meaning there.
         return re.sub(r'([\\=;#\n])', r'\\\1', value)
 
+    # The first line must be ';FFMETADATA1'.
     lines = [';FFMETADATA1']
+    # Each chapter with its shift in seconds.
     for chapter, shift in expected:
+        # Times in microseconds (TIMEBASE 1/1000000): seconds plus shift, times 1,000,000, rounded.
         start, end = (round((Fraction(chapter[key]) + shift) * 1_000_000)
                       for key in ('start_time', 'end_time'))
+        # A chapter section: the time base is one microsecond, then the start and end in that unit.
         lines.extend(('[CHAPTER]', 'TIMEBASE=1/1000000', f'START={start}', f'END={end}'))
+        # Then each tag (such as the title) as key=value.
         lines.extend(f'{escape(key)}={escape(value)}' for key, value in user_tags(chapter).items())
+    # Write the whole text with a closing newline.
     path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
 # List every chapter the joined file should have. If any clip has chapters, a clip without
 # them gets one named by its position, and a late first chapter gets an Opening before it.
+# Decide what chapters the joined file should have: for each clip chapter with the shift to apply, plus made-up chapters.
+# Inputs: movies (probe results), shifts (where each clip starts in the joined file), bounds ((start, end) per clip).
+# Output: list of (chapter dict, shift) pairs; [] when no clip has chapters. No side effects.
 def join_chapter_plan(movies, shifts, bounds):
+    # Nothing to plan when no clip has any chapter.
     if not any(movie.get('chapters') for movie in movies):
+        # An empty plan tells the caller that no chapter work is needed.
         return []
+    # Will hold the (chapter, shift) pairs in order.
     plan = []
+    # Visit each clip by position, because shifts and bounds are looked up by the same number.
     for i, movie in enumerate(movies):
+        # The chapters FFmpeg read from this clip; an empty list means it has none.
         chapters = movie.get('chapters', [])
+        # This clip has chapters of its own, which are carried over rather than made up.
         if chapters:
+            # For the first clip, if the first chapter starts at one second or later in the joined file, add an Opening chapter.
             if i == 0 and (start := Fraction(chapters[0]['start_time']) + shifts[0]) >= 1:
+                # Add it from 0 to that start; its own shift is zero.
                 plan.append((added_chapter('Opening', Fraction(0), start), Fraction(0)))
+            # Each of the clip's own chapters is kept with the shift that moves it onto the joined timeline.
             for chapter in chapters:
                 # Sound kept from before the first picture can put a section's timeline before the file's
                 # start. No chapter can start there, so it starts where the file does.
+                # A chapter that would start before zero is moved to start where the file does.
                 if Fraction(chapter['start_time']) + shifts[i] < 0:
+                    # Copy the chapter with the start time changed to cancel the shift (the shift is added back below).
                     chapter = dict(chapter, start_time=str(-shifts[i]))
+                # Keep the chapter with its shift; the shift is applied later when writing times.
                 plan.append((chapter, shifts[i]))
+            # The clip's chapters are done; skip the code that makes up a chapter for clips that have none.
             continue
+        # A clip without chapters gets one: start at the clip's start (0 for the first).
         start = bounds[i][0] if i else Fraction(0)
+        # A made-up chapter must not start before an earlier chapter has finished.
         if plan:
             # Audio lead-in can begin just before the previous chapter ends.
+            # The last planned chapter and the shift that applies to it.
             previous, shift = plan[-1]
+            # Never start before the previous chapter ended.
             start = max(start, Fraction(previous['end_time']) + shift)
+        # For the last clip the made-up chapter runs to the end of the joined file.
         if i + 1 == len(movies):
+            # Name it Closing, or Opening when it is the only clip, and end at the clip's end.
             name, end = 'Closing' if i else 'Opening', bounds[i][1]
         else:
+            # A middle clip: Opening for the first, otherwise Part and its number.
             name = 'Opening' if not i else f'Part {i + 1}'
+            # The next clip's own chapters, if it has any; its first one marks where this made-up chapter must stop.
             following = movies[i + 1].get('chapters')
+            # End where the next clip's first chapter starts, or at the next clip's start when it has none.
             end = Fraction(following[0]['start_time']) + shifts[i + 1] if following else bounds[i + 1][0]
+        # Added chapters have shift 0 because their times are already on the joined timeline.
         plan.append((added_chapter(name, start, end), Fraction(0)))
+    # The plan, in joined-timeline order, for the checks and for writing the chapters.
     return plan
 
 
+# Make a chapter dict for one that the join adds (not from any source).
+# Inputs: title, start and end seconds. Output: a dict shaped like FFprobe's chapter fields with 'added' set to True.
 def added_chapter(title, start, end):
+    # Times are stored as text because the readers convert with Fraction(...).
     return {'start_time': str(start), 'end_time': str(end), 'tags': {'title': title}, 'added': True}
 
 
 # Verify tracks, packets and chapters before publishing the join.
+# Check the joined file against its sources and make its chapters right.
+# Inputs: sources, output, movies (probe results), baseline (the track signatures that must match), scratch folder,
+# restore_chapters (0 do not rewrite, 1 rewrite only if they do not match, 2 always; used as a countdown), check_chapters,
+# primed/facts/ended/lined_up (facts passed on to the packet check). Output: (shifts, bounds) when check_chapters is
+# False, otherwise the expected chapter list. Errors: ValueError for changed track parameters, ChapterMismatch for chapters,
+# and whatever verify_join_packets raises. Side effects: may rewrite the chapters of the output file.
+# NOTE: the return value has two shapes (a (shifts, bounds) pair or the chapter plan), depending on check_chapters.
 def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=0, check_chapters=True,
                        primed=None, facts=None, ended=None, lined_up=()):
+    # Probe the joined file (streams, chapters, format) so it can be compared with the sources.
     movie = join_probe(output)
+    # The track parameters and roles must be the ones expected.
     if [join_track_signature(track) for track in movie['streams']] != baseline:
+        # Refuse a joined file whose tracks are not the ones planned (codec, language, flags): the join must not change them.
         raise ValueError('The joined MKV has different track parameters or roles.')
+    # Packet checking can take a long time, so say what is happening.
     progress('Checking every packet, clip order and within-clip sync…')
+    # Check packets, clip order and sync; it returns where each clip starts and ends in the joined file.
     shifts, bounds = verify_join_packets(sources, output, movies, scratch, primed, facts, ended, lined_up)
+    # Some callers check chapters themselves, so stop after the packet check.
     if not check_chapters:
+        # Return the packet check's results only.
         return shifts, bounds
+    # The chapters the joined file should hold, each with the shift that moves it onto the joined timeline.
     expected = join_chapter_plan(movies, shifts, bounds)
+    # The chapters FFmpeg reads from the joined file.
     written = movie.get('chapters', [])
+    # They match if the count is the same and, for each pair, the tags match and both times differ only by the shift (within
+    # 2 ms, Matroska's clock rounding).
     matches = len(written) == len(expected) and not any(
         user_tags(old) != user_tags(new)
         or any(abs(Fraction(new[key]) - Fraction(old[key]) - shift) > Fraction(2, 1000)
                for key in ('start_time', 'end_time'))
         for (old, shift), new in zip(expected, written))
+    # Rewrite when allowed and the chapters are missing or wrong (or always, with 2).
     if restore_chapters and expected and (restore_chapters == 2 or not matches):
+        # Rewriting is a second FFmpeg pass over the whole file, so say why a wait follows.
         progress('Copying chapter names and shifting chapter times to the joined timeline…')
+        # Write the planned chapters over the joined file's own, with names and times moved to the joined timeline.
         restore_join_chapters(output, expected)
         # The rewrite can move the start of the timeline, so measure the new file again.
+        # Verify again with one fewer rewrite allowed, so this cannot loop forever.
         return verify_join_output(sources, output, movies, baseline, scratch, restore_chapters - 1, primed=primed,
                                   facts=facts, ended=ended, lined_up=lined_up)
+    # Chapters still not right and no rewrite left.
     if not matches:
+        # Refuse with ChapterMismatch (not retried with FFmpeg).
         raise ChapterMismatch('Joining changed or lost source chapter metadata or chapter times.')
+    # After a pass that found the chapters right, return the plan so the caller can compare it with other checks.
     return expected
 
 
 # The joined file's chapters are not the clips' chapters (a kind of ValueError that a join does not retry with FFmpeg).
 class ChapterMismatch(ValueError):
+    # The class adds nothing to ValueError; it exists so code can catch this one case by type with except ChapterMismatch.
     pass
 
 
 # MKVToolNix changed the packets of a track (segment is the clip, slot the track, both counted from 0).
 class PacketsChanged(ValueError):
+    # Store the clip number and track slot with the message so the caller can tell which track to look at.
     def __init__(self, message, segment, slot):
+        # Let ValueError keep the message as usual.
         super().__init__(message)
+        # Keep which clip (segment) and which track (slot), both counted from 0.
         self.segment, self.slot = segment, slot
 
 
@@ -21509,8 +21680,14 @@ class PacketsChanged(ValueError):
 UNIT_KINDS = {'h264': {'delimiters': 9, 'filler': 12}, 'hevc': {'delimiters': 35, 'filler': 38}}
 
 
+# Count the bytes of one kind of non-picture unit in a track's first packets.
+# Inputs: file, track index, codec ('h264' or 'hevc'), kind ('delimiters' or 'filler'), packets to look at (60).
+# Output: the number of bytes; 0 when there are none. Errors: run_bytes raises on FFmpeg failure. Read-only.
 def non_picture_unit_bytes(path, index, codec, kind, packets=60):
+    # The unit type number for this codec and kind.
     number = UNIT_KINDS[codec][kind]
+    # Copy the first packets with the filter_units bitstream filter keeping only that unit type, written raw to the pipe; the
+    # length of what comes out is the answer.
     return len(run_bytes(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{index}', '-c', 'copy',
                          '-frames:v', str(packets), '-bsf:v', f'filter_units=pass_types={number}', '-f', 'data',
                          'pipe:1'))
@@ -21519,77 +21696,144 @@ def non_picture_unit_bytes(path, index, codec, kind, packets=60):
 # MKVToolNix's passthrough handling does not carry a sound track's codec delay (the start-up samples an AAC or Opus
 # track declares), so it is written back from the first clip after the join. The join is then checked as any other,
 # and any difference still sends it to FFmpeg (#188).
+# Put the first clip's audio codec delays back on the joined file with mkvpropedit.
+# Inputs: the first clip, the joined file, the mkvmerge path. Output: None. Errors: RuntimeError when mkvpropedit is
+# missing; run() raises when a command fails. Side effects: edits the output file in place.
 def restore_codec_delays(first, output, mkvmerge):
+    # mkvpropedit edits properties in place, with no re-write of the packets.
     editor = mkv_tool_path('mkvpropedit')
+    # Without it the delay cannot be restored.
     if not editor:
+        # Fail with a plain message; the caller then falls back to the FFmpeg join (see the block comment above).
         raise RuntimeError('MKVToolNix\'s property editor is not installed.')
+    # The codec_delay of each audio track of the first clip (mkvmerge's property, in nanoseconds), in track order.
     delays = [track['properties'].get('codec_delay') for track in json.loads(run(mkvmerge, '-J', str(first)))['tracks']
               if track['type'] == 'audio']
+    # Go through the audio tracks numbered from 1, the way mkvpropedit selects them.
     for number, delay in enumerate(delays, 1):
+        # A track without a codec delay needs nothing set.
         if delay:
+            # Set the codec-delay property of the nth audio track of the output.
+            # NOTE: this assumes the joined file's audio tracks are in the same order as the first clip's.
             run(editor, str(output), '--edit', f'track:a{number}', '--set', f'codec-delay={delay}')
 
 
 # What MKVToolNix took out of the video's packets, in words, or '' when it cannot be told.
+# Find out whether MKVToolNix removed delimiter or filler units from the clip's video packets.
+# Inputs: the part, its video stream, the output and the output's index of the video. Output: 'delimiters' or 'filler' for
+# the first kind that the part has and the output lacks, otherwise ''. Errors from FFmpeg are swallowed and give ''.
 def mkvtoolnix_removed(part, part_stream, output, output_index):
+    # The video's codec name, such as h264 or hevc.
     codec = part_stream.get('codec_name')
+    # The unit numbers are only known for these two codecs, so for others nothing can be said.
     if codec not in UNIT_KINDS:
+        # An empty string means nothing is known to have been removed.
         return ''
     try:
+        # Check delimiters and then filler, the two kinds of unit that MKVToolNix may drop.
         for kind in ('delimiters', 'filler'):
+            # The part has this kind of unit but the output has none, so MKVToolNix removed it.
             if (non_picture_unit_bytes(part, part_stream['index'], codec, kind)
                     and not non_picture_unit_bytes(output, output_index, codec, kind)):
+                # The source had this kind and the output has none: say which kind.
                 return kind
+    # Any failure to look means the answer is unknown, not that nothing was removed.
     except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError):
+        # A failed look means we cannot tell, so say nothing.
         pass
+    # No removal was seen, or it could not be checked.
     return ''
 
 
 # A one-based picture number in display order.
 class FrameNumber(int):
+    # Marks a number as a frame number (counted from 1) rather than a time, so later code can tell them apart with isinstance.
     pass
 
 
+# Read a frame number given by the user.
+# Input: text or None. Output: a FrameNumber, or None for empty text. Errors: ValueError for text that is not a whole
+# number of 1 or more. No side effects.
 def parse_frame_number(value):
+    # Text with spaces trimmed (None becomes empty).
     text = str(value or '').strip()
+    # Nothing typed means no frame was given.
     if not text:
+        # None means the user left the field empty.
         return None
+    # Digits only, and not 0, because frames are counted from 1.
     if not re.fullmatch(r'\d+', text) or not int(text):
+        # Refuse anything that is not a whole number of at least 1, since frames are counted from 1.
         raise ValueError(f'Could not read the frame number "{text}". Frames are counted from 1.')
+    # FrameNumber is an int subclass that marks this value as a frame, not a time.
     return FrameNumber(text)
 
 
 # Turn frame numbers into times from the clip's own picture timestamps.
+# Turn a start and an end that may be frame numbers into times from the clip's own video packets.
+# Inputs: the video packets (each with 'pts' and 'duration' in seconds), start and end (times, FrameNumber or None).
+# Output: (start, end) as times relative to the first picture; end None means to the end of the clip. Errors: ValueError
+# when a frame number is past the last frame. NOTE: an empty packet list would raise IndexError at shown[0].
 def frame_range_times(video, start, end):
+    # Pictures in display order (by presentation time).
     shown = sorted(video, key=lambda packet: packet['pts'])
+    # Check both ends against the clip length.
     for value in (start, end):
+        # A frame number beyond the last picture.
         if isinstance(value, FrameNumber) and value > len(shown):
+            # Refuse, saying how many frames there are.
             raise ValueError(f'Frame {int(value)} is past the end of the clip, which has {len(shown)} frames.')
+    # Presentation time of the first picture; times are measured from there.
     origin = shown[0]['pts']
+    # A frame number is turned into a time; a plain time is left as it is.
     if isinstance(start, FrameNumber):
+        # Time of that picture minus the first one; a result of 0 becomes None (start of the clip).
         start = shown[start - 1]['pts'] - origin or None
+    # The same for the end, where the frame's own length matters.
     if isinstance(end, FrameNumber):
+        # The picture the user named as the last one to keep.
         last = shown[end - 1]
+        # The last picture means no end; otherwise the end is the picture's time plus its duration, so the frame is included.
         end = None if end == len(shown) else last['pts'] + last['duration'] - origin
+    # Times relative to the first picture, ready for the cut.
     return start, end
 
 
 # Read the optional start and end for each clip, as times or frame numbers.
+# Read the optional start and end of each clip from the job.
+# Inputs: job (dict with an optional 'trims' list of {start, end, unit}) and the number of clips. Output: a list of
+# (start, end) per clip, each a time, a FrameNumber or None. Errors: ValueError for a list of the wrong length, bad
+# numbers, an end before the start frame, or an end of zero.
 def join_job_trims(job, count):
+    # One entry per clip, or empty entries when there are none.
     values = job.get('trims') or [{}] * count
+    # Each clip needs its own entry, so the lists must be the same length.
     if len(values) != count:
+        # Refuse with a plain message instead of cutting the wrong clips.
         raise ValueError('The start and end times do not match the clip list.')
+    # The result: one (start, end) per clip.
     trims = []
+    # Each clip's entry has start, end and unit.
     for value in values:
+        # Frames are read as frame numbers, anything else as a time.
         parse = parse_frame_number if value.get('unit') == 'frames' else parse_clip_time
+        # Parse both values with the chosen reader.
         start, end = parse(value.get('start')), parse(value.get('end'))
+        # Frame 1 is the very start, so it is no trim at all.
         if isinstance(start, FrameNumber) and start == 1:
+            # Frame 1 is the first picture, so it is the same as not trimming the start.
             start = None
+        # An end frame before the start frame is nonsense.
         if isinstance(start, FrameNumber) and end is not None and end < start:
+            # Refuse: the range would be empty or backwards.
             raise ValueError('The end frame must not be before the start frame.')
+        # An end of zero would make an empty clip.
         if end == 0:
+            # Refuse and say how to use the whole clip.
             raise ValueError('The end time must be after the start of the clip. Leave End blank to use the whole clip.')
+        # A start of 0 is also no trim; end stays as read.
         trims.append((start or None, end))
+    # One (start, end) pair per clip, in clip order.
     return trims
 
 
@@ -21598,25 +21842,39 @@ def join_job_trims(job, count):
 # list of track numbers, counted as FFmpeg counts them, from 0. A yes or no, the older form of the message, still
 # protects what it protected then: with yes, every audio track of two or more channels.
 def mark_auro_tracks(source, movie, chosen):
+    # Audio tracks of the clip by FFmpeg's index.
     audio = {track['index']: track for track in movie['streams'] if track['codec_type'] == 'audio'}
+    # True is the older answer meaning every audio track.
     if chosen is True:
+        # In that case all audio tracks of two or more channels.
         chosen = [index for index, track in audio.items() if (track.get('channels') or 0) >= 2]
+    # The older yes/no form: False meant no track is Auro-3D.
     elif chosen is False:
+        # No tracks chosen.
         chosen = []
+    # The choice must be a list of plain integers (a bool is not accepted) that name audio tracks.
     if not isinstance(chosen, list) or any(type(index) is not int or index not in audio for index in chosen):
+        # Refuse and ask to choose again: acting on a wrong track number would mark the wrong sound.
         raise ValueError(f'{source.name}: the Auro-3D choice names a track that is not one of its audio tracks. '
                          'Choose the tracks again.')
+    # Every audio track gets its own-file number, and the mark when chosen or recognised.
     for index, track in audio.items():
         # Pairing and staging renumber tracks, so messages use the number the track has in its own file.
+        # The track's number in its own file, from 1.
         track['auro_number'] = index + 1
+        # A chosen track or one recognised as Auro-3D by its name.
         if index in chosen or is_auro_audio(track):
+            # Mark it so it is protected through cutting, pairing and conversion.
             track['auro'] = True
+    # Tell the user about each chosen track.
     for index in sorted(set(chosen)):
+        # Tell the user which tracks were taken as Auro-3D because they chose them.
         progress(f'{source.name}: treating track {index + 1} as Auro-3D, as you chose.')
 
 
 # Examine each clip's tracks for Auro-3D and mark those that have it. Returns the lines to show.
 def detect_join_auro(sources, movies):
+    # Collect the lines that detect_auro reports for each clip, which also marks the tracks.
     return [line for number, (source, movie) in enumerate(zip(sources, movies), 1)
             for line in detect_auro(f'Clip {number} ({source.name})', source, movie,
                                     [t for t in movie['streams'] if t.get('codec_type') == 'audio'])]
@@ -21626,106 +21884,177 @@ def detect_join_auro(sources, movies):
 # as not checked, and whether the file could not be examined at all. These stay protected even if looking again here
 # gives another result. A number that is not an audio track is ignored.
 def mark_found_auro(job, movies):
+    # Pick one list from the job for a name, or a list of None when it is missing or the wrong length.
     def per_clip(name):
+        # The job's list for this name (it holds one entry per clip).
         value = job.get(name)
+        # Use it only if it is a list with one entry per clip.
         return value if isinstance(value, list) and len(value) == len(movies) else [None] * len(movies)
 
+    # Walk the clips together with what the app showed for each.
     for movie, detected, unchecked, unexamined in zip(movies, per_clip('auroDetected'), per_clip('auroUnchecked'),
                                                       per_clip('auroUnexamined')):
+        # Go through the tracks of this clip.
         for track in movie['streams']:
+            # Only sound tracks can be Auro-3D.
             if track.get('codec_type') != 'audio':
+                # Skip tracks that are not audio.
                 continue
+            # The app detected Auro-3D on this track earlier: keep the mark even if looking again says otherwise.
             if isinstance(detected, list) and track['index'] in detected:
+                # Set the mark.
                 track['auro'] = True
+            # Not detected, but could carry it and was either not checked or the file could not be examined.
             elif may_carry_auro(track) and (
                     unexamined is True or isinstance(unchecked, list) and track['index'] in unchecked):
+                # Mark it as unchecked so that it is protected.
                 mark_unchecked_auro(track)
 
 
 # The tracks of each clip that carry this mark.
 def auro_marked(movies, mark):
+    # For each clip the indexes of the audio tracks whose auro mark equals the given one.
     return [[track['index'] for track in movie['streams']
              if track.get('codec_type') == 'audio' and track.get('auro') == mark] for movie in movies]
 
 
 # The job holds one list of track numbers for each clip.
+# Fill the Auro-3D choices of the job into the clips.
+# Input: the job (key 'auro': one list of track numbers per clip, or missing), sources, movies. Output: None; sets marks.
+# Errors: ValueError when the list does not fit the clips.
 def mark_auro_clips(job, sources, movies):
+    # The job's Auro-3D choices: one list of track numbers per clip.
     chosen = job.get('auro')
+    # The job may not have the key (an older message).
     if chosen is None:
+        # Nothing chosen for any clip.
         chosen = [[] for _ in movies]
+    # Must be a list with one entry per clip.
     if not isinstance(chosen, list) or len(chosen) != len(movies):
+        # Refuse: choices for another number of clips would be applied to the wrong clips.
         raise ValueError('The Auro-3D choices do not match the clip list.')
+    # Pair each clip with its list of chosen tracks.
     for source, movie, value in zip(sources, movies, chosen):
+        # Mark that clip's tracks.
         mark_auro_tracks(source, movie, value)
 
 
 # Read each track's regional language code, such as en-GB. FFmpeg drops it when it rewrites a clip.
+# Read the regional language codes (such as en-GB) of each track with mkvmerge.
+# Inputs: file path, mkvmerge path. Output: dict of mkvmerge track id to code, only for codes with a region (containing
+# a hyphen). Errors: the command_failure error when mkvmerge exits above 1 (1 means warnings). Read-only.
 def regional_languages(path, mkvmerge):
+    # mkvmerge -J prints a JSON description of the file; text=True decodes it.
     result = subprocess.run((mkvmerge, '-J', str(path)), text=True, capture_output=True)
+    # mkvmerge exits 0 for success and 1 for warnings, so only 2 and above are failures.
     if result.returncode > 1:
+        # Raise the readable error; mkvmerge writes its messages on standard output.
         raise command_failure(mkvmerge, result.returncode, result.stdout)
+    # Keep tracks whose language_ietf property holds a hyphen, e.g. 'en-GB', not plain 'en'.
     return {track['id']: code for track in json.loads(result.stdout).get('tracks', [])
             if (code := track.get('properties', {}).get('language_ietf')) and '-' in code}
 
 
 # Put regional language codes back on the joined file. Each output track takes its template's code.
 def restore_regional_languages(output, sources, templates, baseline, tools):
+    # Find mkvmerge, which reads the regional (IETF) language code that FFmpeg drops.
     mkvmerge = mkv_tool_path('mkvmerge')
+    # No mkvmerge installed.
     if not mkvmerge:
+        # Do nothing: a regional code is a nicety and the join is already checked.
         return
+    # Codes that the source clips (MKV only) had, keyed by clip index.
     known = {i: regional_languages(sources[i], mkvmerge) for i in {i for i, _ in templates}
              if sources[i].suffix.lower() == '.mkv'}
+    # The codes the joined file holds right now.
     current = regional_languages(output, mkvmerge)
+    # Output tracks whose template had a code that is not already on them.
     wanted = {position: code for position, (i, index) in enumerate(templates)
               if (code := known.get(i, {}).get(index)) and current.get(position) != code}
+    # Every track already has its code.
     if not wanted:
+        # Nothing to restore.
         return
+    # Editing takes a moment, so say why.
     progress('Keeping regional language codes such as en-GB…')
+    # Set language-ietf on each track with mkvpropedit; tracks are numbered from 1.
     run(tools[1], str(output), *(option for position, code in wanted.items() for option in
                                  ('--edit', f'track:{position + 1}', '--set', f'language-ietf={code}')))
+    # Read the output again to confirm the codes were written.
     written = regional_languages(output, mkvmerge)
+    # Every change must have been written and the track parameters must be unchanged.
     if any(written.get(position) != code for position, code in wanted.items()) or [
             join_track_signature(t) for t in join_probe(output)['streams']] != baseline:
+        # Refuse: the codes could not be restored safely.
         raise ValueError('The regional language codes could not be restored safely.')
 
 
+# Refuse a clip that has edit lists the join cannot keep, with a plain message.
+# Inputs: position (clip number from 1), the source path, the problem tracks and the reason text. Output: never returns;
+# always raises ValueError.
 def refuse_join_clip(position, source, tracks, loss):
+    # The default advice for a file the join cannot use.
     advice = 'Join the original clips instead.'
     # A file whose video plays at another speed, or any fragmented one, cannot be remuxed either.
+    # Add advice to remux only when the clip is neither fragmented nor played at a different speed (those cannot be remuxed).
     if not any(track['unknown'] or track['speed_change'] and track['kind'] == 'video' for track in tracks):
+        # A file that can be remuxed also has the option of keeping it in another container.
         advice += ' To keep this file as it is in another container, remux it to MP4 or MOV.'
+    # Refuse with the clip number, its name, what its edit lists do, and why joining cannot use it.
     raise ValueError(f'Clip {position} ({source.name}) {hidden_summary(tracks)} {hidden_cause(tracks)}. Joining '
                      f'cannot use such a file yet: {loss}. {advice}')
 
 
 # Probe the inputs and refuse anything that cannot be part of a join.
+# Probe all inputs and refuse any that cannot be joined.
+# Input: the source paths. Output: the probe results in order. Errors: ValueError with a plain message for the first
+# problem; nothing is written. Side effects: shows each clip name as progress.
 def read_join_inputs(sources):
+    # Describe every clip so the checks below can compare them.
     movies = [join_probe(source) for source in sources]
+    # Go through each clip with its number counted from 1, as the user sees it.
     for position, (source, movie) in enumerate(zip(sources, movies), 1):
+        # Show the user which clip is being checked.
         progress(f'{position}. {source.name}')
+        # This clip's tracks.
         tracks = movie['streams']
+        # Refuse a clip the library check does not allow.
         library.refuse_apac(movie)
+        # The picture edits (edit lists) of the clip.
         pictures = picture_edits(source)
+        # Edits that hide part of the media; players skip it, so the joined file would show it again.
         if hiding := [track for track in pictures or () if mp4_edits.hides(track)]:
+            # Refuse: the join does not carry that edit list.
             refuse_join_clip(position, source, hiding, 'what players skip would come back')
+        # Edits that would not be kept by the join.
         if uneven := [track for track in uneven_edits(source) if track['kind'] != 'other']:
+            # Refuse: the joined file would not play like this clip.
             refuse_join_clip(position, source, uneven, 'it would not keep that, so the joined file would not play as '
                              'this clip does')
+        # Spatial video holds two views, one for each eye; FFmpeg copies only the first.
         if layered := [track for track in tracks if has_second_view(track)]:
+            # Refuse with a plain message instead of silently losing one eye.
             raise ValueError(
                 f'Clip {position} ({source.name}) is spatial video with two views (one for each eye). Joining cannot '
                 'carry the second view yet, so the joined file would show one eye only and nothing was joined. To '
                 'keep this clip as it is in another container, remux it to MP4 or MOV.')
+        # Attached files such as fonts or cover pictures.
         if any(track['codec_type'] == 'attachment' or track.get('disposition', {}).get('attached_pic')
                for track in tracks):
+            # Refuse with a plain message and what to do.
             raise ValueError(f'{source.name} has attached files. Clips with attached files such as fonts '
                              'cannot be joined yet; remove the attachments or use one clip.')
+        # Needs a motion video track and only video, audio and subtitle tracks (no attached pictures).
         if not any(is_motion_video(track) for track in tracks) or any(
                 track['codec_type'] not in {'video', 'audio', 'subtitle'}
                 or track.get('disposition', {}).get('attached_pic') for track in tracks):
+            # Refuse with a plain message.
             raise ValueError(f'{source.name} needs a video track and can only contain video, audio and subtitle tracks.')
+    # All clips must have the same Dolby Vision setting.
     refuse_mixed_dolby_vision(sources, movies)
+    # All clips must have the same placement.
     refuse_mixed_placement(sources, movies)
+    # The probe results, in order, for the later steps.
     return movies
 
 
@@ -21733,9 +22062,13 @@ def read_join_inputs(sources):
 # the first view, so a join made through it would silently lose the other eye (P21, #74 point 3, #60). The sample
 # entry names that Dolby Vision uses (dvh1, dva1) are not a second view.
 def has_second_view(track):
+    # Only a video track can hold more than one view.
     if track.get('codec_type') != 'video':
+        # Not video, so no second view.
         return False
+    # The list of view ids FFmpeg reports, as a comma-separated text.
     views = [view for view in str(track.get('view_ids_available', '')).split(',') if view]
+    # Several views, or a multiview sample entry (mvc1, mvc2), or a multiview profile, or the multilayer flag.
     return (len(views) > 1 or track.get('codec_tag_string') in {'mvc1', 'mvc2'}
             or 'multiview' in (track.get('profile') or '').casefold()
             or bool(track.get('disposition', {}).get('multilayer')))
@@ -21743,27 +22076,42 @@ def has_second_view(track):
 
 # What a clip's picture says about Dolby Vision: None for a plain clip, else its profile, level and compatibility ID.
 def dolby_vision_kind(movie):
+    # The first motion video track, ignoring cover pictures.
     video = next((track for track in movie['streams'] if is_motion_video(track)), None)
+    # Dolby Vision configuration (side data) of that video, if any.
     item = dovi_side_data(video) if video else None
+    # No such data: the clip is not Dolby Vision.
     if item is None:
+        # None stands for a plain clip.
         return None
+    # The three values that make two Dolby Vision settings equal or different.
     return (item.get('dv_profile'), item.get('dv_level'), item.get('dv_bl_signal_compatibility_id'))
 
 
 # Clips that differ in Dolby Vision cannot share one file: the joined file declares one Dolby Vision setting, and a
 # television or player that trusts it would meet pictures that do not match it (#172). When unsure, change nothing.
 def refuse_mixed_dolby_vision(sources, movies):
+    # Dolby Vision kind of each clip.
     kinds = [dolby_vision_kind(movie) for movie in movies]
+    # All clips alike: nothing to refuse.
     if all(kind == kinds[0] for kind in kinds):
+        # Return without raising.
         return
 
+    # Describe a setting in plain words for the message below.
     def words(kind):
+        # A plain clip.
         if kind is None:
+            # Say it has none.
             return 'has no Dolby Vision'
+        # Take the three values out of the tuple.
         profile, level, compatibility = kind
+        # Describe the profile, level and compatibility id.
         return f'is Dolby Vision profile {profile}, level {level}, compatibility ID {compatibility}'
 
+    # First clip that differs from the first one.
     first = next(position for position, kind in enumerate(kinds) if kind != kinds[0])
+    # Refuse, naming the first clip that differs from clip 1.
     raise ValueError(
         f'Clip 1 ({sources[0].name}) {words(kinds[0])}, but clip {first + 1} ({sources[first].name}) '
         f'{words(kinds[first])}. A joined file can declare only one Dolby Vision setting, and a television that '
