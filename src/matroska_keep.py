@@ -291,6 +291,10 @@ def header_edits(source, written, tracks):
             if path[0] in ('Video', 'Audio') and mkv.get(original, path[0]) is None:
                 # Skip it.
                 continue
+            # A StereoMode the job set on purpose (the Stereoscopic choice) is not put back from the source.
+            if path[-1] == 'StereoMode' and 'StereoMode' in plan.edited:
+                # Leave what was written.
+                continue
             # Source and copy values for the path.
             wanted, found = _value(original, path), _value(copy, path)
             # A track cannot be without these; a missing value already means the default.

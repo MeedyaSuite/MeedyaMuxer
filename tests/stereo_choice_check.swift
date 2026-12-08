@@ -1,0 +1,109 @@
+// Checks the Stereoscopic menu rules (src/StereoChoice.swift) with no window.
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
+// Built with src/StereoChoice.swift by tests/test_stereo_choice.py. Prints "FAIL: ..." lines, then PASSED or FAILED;
+// exits non-zero only when a check failed.
+import Foundation // exit(), JSONDecoder
+
+/// The check program.
+@main
+struct StereoChoiceCheck {
+    /// Runs every case and exits with the result.
+    static func main() {
+        // Count of failed checks.
+        var failures = 0
+        /// Records one check: prints a FAIL line and counts a failure when the two values differ.
+        func expect<T: Equatable>(_ got: T, _ want: T, _ name: String) {
+            // Print the failure with both values and count it.
+            if got != want { print("FAIL: \(name): got \(got), wanted \(want)"); failures += 1 }
+        }
+        // The worker's answer for a frame-packed MKV: right eye first is refused into MP4 and MOV, WebM refuses everything.
+        let rightText = "Right eye first cannot go in MP4 or MOV."
+        // The WebM reason.
+        let webm = "A WebM copy keeps the 3D marking as it is."
+        // The same shape as the worker's JSON.
+        let json = """
+        {"kind":"frame-packed","layout":"left_right","leftFirst":true,"choiceErrors":{
+          "off":{"MKV":"","MP4":"","MOV":"","WEBM":"\(webm)"},
+          "left_right":{"MKV":"","MP4":"","MOV":"","WEBM":"\(webm)"},
+          "right_left":{"MKV":"","MP4":"\(rightText)","MOV":"\(rightText)","WEBM":"\(webm)"},
+          "top_bottom":{"MKV":"","MP4":"","MOV":"","WEBM":"\(webm)"},
+          "bottom_top":{"MKV":"","MP4":"\(rightText)","MOV":"\(rightText)","WEBM":"\(webm)"}}}
+        """
+        // The decoding is part of what is checked.
+        guard let info = try? JSONDecoder().decode(StereoInfo.self, from: Data(json.utf8)) else { print("FAIL: decode"); exit(1) }
+        // The kind came through.
+        expect(info.kind, "frame-packed", "kind decoded")
+        // Allowed and refused items, per format.
+        expect(StereoChoice.reason("auto", info: info, format: "MP4"), nil, "auto always allowed")
+        // A left-eye-first layout is allowed into MP4.
+        expect(StereoChoice.reason("left_right", info: info, format: "MP4"), nil, "left_right into MP4")
+        // Right eye first is allowed into MKV.
+        expect(StereoChoice.reason("right_left", info: info, format: "MKV"), nil, "right_left into MKV")
+        // Right eye first into MP4 gives the worker's exact text.
+        expect(StereoChoice.reason("right_left", info: info, format: "MP4"), rightText, "right_left into MP4 gives the worker's text")
+        // Capitals of the format name do not matter.
+        expect(StereoChoice.reason("right_left", info: info, format: "mov"), rightText, "format name capitals do not matter")
+        // WebM refuses.
+        expect(StereoChoice.reason("top_bottom", info: info, format: "WebM"), webm, "WebM refuses")
+        // A format the worker did not list is refused with a plain reason, never allowed by guess.
+        expect(StereoChoice.reason("left_right", info: info, format: "M4A")?.isEmpty == false, true, "unlisted format refused")
+        // Off is offered only for frame-packed files, or when it is already chosen.
+        expect(StereoChoice.isOffered("off", info: info, current: "auto"), true, "off offered when frame-packed")
+        // A file with no 3D marking.
+        let flat = StereoInfo(kind: "none", layout: nil, leftFirst: nil, choiceErrors: [:])
+        // Off is hidden for it.
+        expect(StereoChoice.isOffered("off", info: flat, current: "auto"), false, "off hidden when not packed")
+        // But kept when it is the current choice.
+        expect(StereoChoice.isOffered("off", info: flat, current: "off"), true, "off kept when chosen")
+        // Layouts can mark an unmarked video.
+        expect(StereoChoice.isOffered("left_right", info: flat, current: "auto"), true, "layouts offered on an unmarked video")
+        // Two-view video turns the whole menu off.
+        let two = StereoInfo(kind: "two-view", layout: nil, leftFirst: nil,
+                             choiceErrors: ["left_right": ["MP4": "Separate picture for each eye."]])
+        // The worker's reason is used when there is one.
+        expect(StereoChoice.menuDisabledReason(info: two, format: "MP4"), "Separate picture for each eye.", "two-view reason from worker")
+        // A fallback reason exists when the worker gave none for this format.
+        expect(StereoChoice.menuDisabledReason(info: two, format: "MKV")?.isEmpty == false, true, "two-view fallback reason")
+        // A frame-packed file keeps its menu on.
+        expect(StereoChoice.menuDisabledReason(info: info, format: "MP4"), nil, "frame-packed menu stays on")
+        // Menu shown only for video with an answer from the worker.
+        expect(StereoChoice.isShown(info: info, hasMotionVideo: true, outputIsAudio: false), true, "shown for video")
+        // Not for a file without pictures.
+        expect(StereoChoice.isShown(info: info, hasMotionVideo: false, outputIsAudio: false), false, "hidden without pictures")
+        // Not for an audio output.
+        expect(StereoChoice.isShown(info: info, hasMotionVideo: true, outputIsAudio: true), false, "hidden for audio output")
+        // Not for an older worker.
+        expect(StereoChoice.isShown(info: nil, hasMotionVideo: true, outputIsAudio: false), false, "hidden for an older worker")
+        // What is sent: nothing for Auto or missing.
+        expect(StereoChoice.resolve(choice: nil, info: info, format: "MP4", fileName: "a.mkv"), .init(send: nil, fallbackNote: nil), "missing is Auto")
+        // Auto sends nothing.
+        expect(StereoChoice.resolve(choice: "auto", info: info, format: "MP4", fileName: "a.mkv"), .init(send: nil, fallbackNote: nil), "auto sends nothing")
+        // An allowed choice is sent.
+        expect(StereoChoice.resolve(choice: "left_right", info: info, format: "MP4", fileName: "a.mkv").send, "left_right", "allowed is sent")
+        // A refused choice becomes Auto with a note.
+        let refused = StereoChoice.resolve(choice: "right_left", info: info, format: "MP4", fileName: "a.mkv")
+        // Not sent.
+        expect(refused.send, nil, "refused is not sent")
+        // The note carries the worker's words and says it fell back.
+        expect(refused.fallbackNote?.contains(rightText) == true && refused.fallbackNote?.contains("back to Auto") == true, true, "refusal says so")
+        // With no worker answer nothing is sent.
+        expect(StereoChoice.resolve(choice: "left_right", info: nil, format: "MP4", fileName: "a.mkv").send, nil, "no worker answer is not sent")
+        // Row summary: nothing for a missing choice.
+        expect(StereoChoice.rowPhrase(nil), nil, "row silent for missing")
+        // Nothing for Auto.
+        expect(StereoChoice.rowPhrase("auto"), nil, "row silent for auto")
+        // A phrase for a real choice.
+        expect(StereoChoice.rowPhrase("top_bottom"), "3D: Top and bottom (left eye first)", "row phrase")
+        // Titles and the job key.
+        expect(StereoChoice.title("right_left"), "Side by side (right eye first)", "title")
+        // The key the worker reads.
+        expect(StereoChoice.jobKey, "stereoscopic", "job key")
+        // Six values.
+        expect(StereoChoice.all.count, 6, "six values")
+        // Result line.
+        print(failures == 0 ? "PASSED" : "FAILED")
+        // Non-zero exit on any failure.
+        exit(failures == 0 ? 0 : 1)
+    }
+}
