@@ -366,7 +366,12 @@ struct ChapterSaveReply: Decodable {
 
 /// What `--modify-chapters` prints: the whole list after the bulk change. A struct that conforms to Decodable
 /// can be filled from JSON automatically by `JSONDecoder`.
-struct ChapterModifyReply: Decodable { var document: ChapterDocument }
+struct ChapterModifyReply: Decodable {
+    // The list after the change.
+    var document: ChapterDocument
+    // A plain sentence when part of the change was done a simpler way (for example sub-chapter times rounded instead of lined up with pictures); absent otherwise.
+    var notice: String?
+}
 // What `--import-chapters` prints: the imported list and the kind of file it came from. `private` because
 // only this file uses it.
 /// What `--import-chapters` prints: the imported list and the kind of file it came from.
@@ -1627,6 +1632,8 @@ final class ChapterSession: ObservableObject, Identifiable {
             changed.sortByTime { $0.knownNanoseconds }
             // Show it as one undo step.
             set(changed, name: name)
+            // A notice from the helper (such as "times were rounded instead") goes in the status line, as information not as an error.
+            if let notice = reply.notice, !notice.isEmpty { message = notice; messageIsError = false }
             // nil tells the caller there was no failure to report.
             return nil
         // The helper's failure is returned as text for the caller to show; nothing was changed.
@@ -4080,6 +4087,8 @@ private struct ChapterBulkSheet: View {
             job.pattern = pattern // the name pattern for the new chapters
             // An invalid tag falls back to "und" (undetermined) rather than refusing.
             job.language = ChapterLanguages.isValid(language) ? language : "und"
+            // With a video file open, the helper lines the new times up with its pictures; the first-frames job sends the path the same way.
+            if session.hasVideo { job.source = session.source.path }
             // Either a fixed step in minutes or a number of equal parts.
             if generateBy == "step" {
                 // The step must be a number above zero.

@@ -928,14 +928,40 @@ def generate_sub_chapters(parent, step=None, parts=None, pattern='Chapter {n}', 
                              'sub-chapters would start on the same picture. Use a longer step or fewer parts.')
     # A set of used UIDs, so new chapters get new ones.
     used = used if used is not None else set()
+    # First try with picture snapping (when picture times were given); a result that is not valid falls back to rounded times.
+    notice = None
+    # The planned (start, end, number) rows.
+    rows = _planned_sub_chapters(parent, step, frame_times_ns)
+    # Snapped rows must be valid: every start before its end, starts strictly rising, all inside the parent.
+    if frame_times_ns and not _rows_are_valid(rows, parent):
+        # Redo the whole run with plain rounded times and tell the caller.
+        rows = _planned_sub_chapters(parent, step, None)
+        # The words the app shows.
+        notice = ('The pictures of the media file did not fit these sub-chapters (uneven picture spacing, or the chapter '
+                  'starts or ends off the pictures), so the sub-chapter times were rounded instead.')
+    # Add every planned sub-chapter.
+    for start_ns, end_ns, number in rows:
+        # Fill in the name pattern.
+        text = pattern.replace('{n}', str(number)).replace('{nn}', f'{number:02d}').replace('{nnn}', f'{number:03d}')
+        # Add the sub-chapter.
+        parent['children'].append(new_chapter(start_ns, [{'name': text, 'language': language}],
+                                              new_uid(used), end_ns))
+    # Put all children in time order, including any that were there before.
+    sort_chapters(parent['children'])
+    # None when nothing was skipped, else the plain-words notice.
+    return notice
+
+
+# The (start, end, number) of every sub-chapter of a parent at a step (a Fraction), snapped to pictures when frame_times_ns is given, else rounded. Does not check the result.
+def _planned_sub_chapters(parent, step, frame_times_ns):
+    # The rows made so far.
+    rows = []
     # The first chapter's number and start (exact, so no drift builds up).
     number, at = 1, Fraction(parent['start'])
     # Until the parent's end.
     while at < parent['end']:
         # The chapter ends one step later, or at the parent's end if that is sooner.
         end = min(Fraction(parent['end']), at + step)
-        # Fill in the name pattern.
-        text = pattern.replace('{n}', str(number)).replace('{nn}', f'{number:02d}').replace('{nnn}', f'{number:03d}')
         # The start and end as whole nanoseconds.
         start_ns, end_ns = round(at), round(end)
         # With picture times: put the start, and an end inside the parent, on the nearest picture.
@@ -949,13 +975,32 @@ def generate_sub_chapters(parent, step=None, parts=None, pattern='Chapter {n}', 
                 start_ns = frame_times_ns[later] if later < len(frame_times_ns) else parent['start']
             # The last chapter keeps the parent's own end; the others end where the next one starts, never past the parent's end.
             end_ns = end_ns if end >= parent['end'] else min(snap_to_frame(frame_times_ns, end_ns), parent['end'])
-        # Add the sub-chapter.
-        parent['children'].append(new_chapter(start_ns, [{'name': text, 'language': language}],
-                                              new_uid(used), end_ns))
+        # Keep the row.
+        rows.append((start_ns, end_ns, number))
         # Next number and start.
         number, at = number + 1, at + step
-    # Put all children in time order, including any that were there before.
-    sort_chapters(parent['children'])
+    # All rows.
+    return rows
+
+
+# True when every row starts before it ends, the starts strictly rise, and all lie inside the parent.
+def _rows_are_valid(rows, parent):
+    # The previous start, to catch repeats and going backwards.
+    previous = None
+    # Look at each row.
+    for start_ns, end_ns, _number in rows:
+        # An empty or backwards chapter, or one outside the parent, is not valid.
+        if start_ns >= end_ns or start_ns < parent['start'] or end_ns > parent['end']:
+            # Not valid.
+            return False
+        # A start that does not rise is not valid.
+        if previous is not None and start_ns <= previous:
+            # Not valid.
+            return False
+        # Remember it.
+        previous = start_ns
+    # All fine.
+    return True
 
 
 # ---------------------------------------------------------------- exact times from frames
