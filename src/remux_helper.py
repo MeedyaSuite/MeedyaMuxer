@@ -2026,8 +2026,12 @@ def stereo_state(movie, path=None):
     if kind == stereo_video.SECOND_VIEW_WITHOUT_SETUP:
         # Its own state; no layout or eye order is claimed.
         return {'kind': 'second-view-no-setup', 'layout': stereo_video.stereo_mode(stream), 'leftFirst': None}
+    # What the four-stretch sampler found, asked once (kept per file). Second-view pictures found anywhere win over a first-seconds
+    # reading of one view (a real two-view file may open on a flat intro), so the Queue and Properties agree.
+    sampled = second_view_answer(movie, path)[0] if path is not None and stream is not None else stereo_video.SECOND_VIEWS_UNKNOWN
     # An MKV whose header says two views but whose parts read hold only one eye is its own state (#478, #480).
-    if path is not None and (kind == stereo_video.ONE_VIEW or second_view_answer(movie, path)[0] == stereo_video.SECOND_VIEWS_NONE):
+    if path is not None and sampled != stereo_video.SECOND_VIEWS_FOUND and (
+            kind == stereo_video.ONE_VIEW or sampled == stereo_video.SECOND_VIEWS_NONE):
         # The layout name the file carries (such as 'block_lr'), if any; no eye order is claimed.
         mode = next((stereo_video.stereo_mode(stream) for stream in movie['streams'] if is_motion_video(stream)), None)
         # Both eyes are not there, so there is no layout to state.

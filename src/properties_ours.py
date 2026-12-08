@@ -697,12 +697,74 @@ def stereo_describe(stream, mp4=None, mkv_mode=None, second=None):
     return facts
 
 
+# True for an HEVC track of an MKV whose header lists several views (the only track the second-eye sampler reads).
+def multi_view_track(stream, suffix):
+    # Matroska, HEVC, and more than one view listed.
+    return suffix in MKV_SUFFIXES and stream.get('codec_name') == 'hevc' and \
+        len([v for v in str(stream.get('view_ids_available') or '').split(',') if v.strip()]) > 1
+
+
+# Reads a few short stretches of one track and gives the sampler's (state, words). Input: path, probed movie, worker, stream.
+def sampled_second_views(path, movie, worker, stream):
+    # Lazy import, as in stereo_facts.
+    import video_preservation as preservation
+    # The program that reads them.
+    try:
+        # FFmpeg through the worker.
+        ffmpeg = worker.tool('ffmpeg')
+    # Not installed: the sampler says it did not look.
+    except RuntimeError:
+        # No program.
+        ffmpeg = None
+    # The sampler's answer (kept per file by the sampler).
+    return preservation.sample_second_views(path, (movie.get('format') or {}).get('duration'), ffmpeg, stream.get('index'))
+
+
+# The seconds the second-eye check may take: local files, and a network or cloud file (D-298: 300 s in all, the sampler's own budget).
+SECOND_EYE_LIMIT_LOCAL, SECOND_EYE_LIMIT_REMOTE = 60, 300
+# The notice when the second-eye check on a network or cloud file runs out of time.
+SECOND_EYE_NOTICE = 'The second-eye check did not finish: the file took too long to read from the network or cloud drive.'
+
+
+# The second-eye rows of the stereoscopic facts, as their own check (#478, D-298). Input: path, probed movie, worker. Output:
+# {'streams': {index: {fact id: text}}} with only the rows the sampler decides (video.spatial when no second view was found,
+# video.second_views), so a slow read costs these rows and never the other 3D rows or the Dolby Vision profile.
+def second_eye_facts(path, movie, worker):
+    # The lower-case file extension.
+    suffix = Path(path).suffix.lower()
+    # Rows per stream index.
+    found = {}
+    # Each moving picture track that qualifies.
+    for stream in streams_of(movie):
+        # Only HEVC MKV tracks listing several views, never cover art.
+        if kinds(stream) != 'video' or (stream.get('disposition') or {}).get('attached_pic') or not multi_view_track(stream, suffix):
+            # Next.
+            continue
+        # The sampler's answer.
+        second = sampled_second_views(path, movie, worker, stream)
+        # The rows it decides.
+        facts = {k: v for k, v in stereo_describe(stream, None, None, second).items() if k in ('video.spatial', 'video.second_views')}
+        # Second-view pictures found: say so when the settings to show them are missing, as the Queue and the refusals do.
+        if second[0] == 'found' and hasattr(worker, 'mkv_second_view') and \
+                worker.mkv_second_view(path, stream.get('index')) == 'second-view-without-setup':
+            # The words.
+            facts['video.second_views'] = facts.get('video.second_views', '') + (
+                '; the second eye\'s settings are missing from the file, so it cannot be shown as 3D')
+        # Keep it when there is something.
+        if facts:
+            # Under its index as text.
+            found[str(stream['index'])] = facts
+    # The rows.
+    return {'streams': found}
+
+
 # The stereoscopic check: finds 3D and two-view video.
-def stereo_facts(path, movie, worker=None):
+def stereo_facts(path, movie, worker=None, sample=True):
     """Stereoscopic facts per video stream, from the file's own boxes (MP4/MOV), Matroska elements and FFprobe's output.
 
     Returns {'streams': {index text: {fact id: text}}}. An unreadable container only loses the container facts: FFprobe's
-    own fields are still used."""
+    own fields are still used. `sample` False leaves the second-eye sampling to second_eye_facts, so the header-only rows
+    never wait for it (#478, D-298)."""
     # Lazy import: video_preservation is only needed here, and imports a large module itself.
     import video_preservation as preservation
     # The lower-case file extension, for example '.mov'.
@@ -742,19 +804,10 @@ def stereo_facts(path, movie, worker=None):
         mode = mkv[position] if len(mkv) == len(videos) else None
         # An HEVC MKV track whose header lists several views is sampled to see whether a second view is really there (#478).
         second = None
-        # Only for the worker that knows how to find FFmpeg.
-        if worker is not None and suffix in MKV_SUFFIXES and stream.get('codec_name') == 'hevc' and \
-                len([v for v in str(stream.get('view_ids_available') or '').split(',') if v.strip()]) > 1:
-            # Read a few short stretches; the answer is kept per file by the sampler.
-            try:
-                # The program that reads them.
-                ffmpeg = worker.tool('ffmpeg')
-            # Not installed: the sampler says it did not look.
-            except RuntimeError:
-                # No program.
-                ffmpeg = None
+        # Only for the worker that knows how to find FFmpeg, and only when the caller wants the sampling here.
+        if sample and worker is not None and multi_view_track(stream, suffix):
             # The sampler's answer.
-            second = preservation.sample_second_views(path, (movie.get('format') or {}).get('duration'), ffmpeg, stream.get('index'))
+            second = sampled_second_views(path, movie, worker, stream)
         # Describe this stream from its sources.
         facts = stereo_describe(stream, track, mode, second)
         # Keep it only when something was found.
@@ -880,13 +933,23 @@ def make_checks(worker, run_tool, path, movie, mediainfo=None):
     video = any(kinds(s) == 'video' and not (s.get('disposition') or {}).get('attached_pic') for s in streams_of(movie))
     # Video-only checks.
     if video:
-        # The stereoscopic check reads only the file's index (or Matroska track headers), so 10 seconds; an MKV whose header lists
-        # several views also has a few short stretches sampled (#478), so it gets 75.
-        checks.append(('stereoscopic', lambda: stereo_facts(path, movie, worker), 75 if suffix in MKV_SUFFIXES else 10))
+        # The stereoscopic check reads only the file's index (or Matroska track headers), so 10 seconds. The second-eye sampling of
+        # an MKV whose header lists several views (#478) is its own check below, so it can never cost these rows.
+        checks.append(('stereoscopic', lambda: stereo_facts(path, movie, worker, sample=False), 10))
         # HDR sampling reads parts of the file, so it gets 15 seconds.
         checks.append(('HDR', lambda: hdr_facts(worker, path, movie), 15))
         # The caption scan reads packets, so 20 seconds.
         checks.append(('caption', lambda: caption_facts(worker, path, movie), 20))
+    # The second-eye sampling is its own check with its own clock (60 s, or 300 s for a network or cloud file, D-298).
+    if video and any(multi_view_track(t, suffix) for t in streams_of(movie)):
+        # Where the file is decides the limit and the notice.
+        import video_preservation as preservation
+        # The reason, or '' for a local file.
+        remote = preservation.remote_reason(path)
+        # Name, function, limit and the options properties_read understands.
+        checks.append(('second eye', lambda: second_eye_facts(path, movie, worker),
+                       SECOND_EYE_LIMIT_REMOTE if remote else SECOND_EYE_LIMIT_LOCAL,
+                       {'own_clock': True, 'notice': SECOND_EYE_NOTICE if remote else None}))
     # Matroska files get the mkvmerge check.
     if suffix in MKV_SUFFIXES:
         # Find mkvmerge; it may not be installed.
