@@ -28,6 +28,8 @@ import re
 
 # The shared chapter module: its `units` and `format_time` give the one agreed rounding of chapter times (D-235).
 import chapters
+# audio_export reads a picture's colour depth for the FLAC picture block.
+import audio_export
 
 # The size of one read when copying sound bytes: 1 MiB (1 << 20), so a long file is never held whole in memory.
 COPY_BLOCK = 1 << 20
@@ -807,6 +809,12 @@ def chapter_frames(rows, old_frames, version, say=None, elements=None, pictures=
                     converted = convert_frame_to_23(name, raw) if version == 3 else None
                     # Keep the converted frames, if any.
                     extra.extend(converted or [])
+        # Two old chapters can share one id (#264): the second keeps its content but gets a fresh id, so the table of contents lists each id once, and the Run Log says so.
+        if element is not None and element in ids:
+            # Tell the person which id was repeated and what happened.
+            say(f'Two chapters had the same id "{element}"; the later one was given a new id so the table of contents lists each id once.')
+            # Fall through to the fresh-id branch.
+            element = None
         # A new chapter needs a fresh element id.
         if element is None:
             # Start from the row number.
@@ -1278,6 +1286,33 @@ def _apic_type(raw):
     return body[end + 1] if 0 < end < len(body) - 1 else None
 
 
+# Copies `names` and, for a track or disc number given without its total, adds the total the old TRCK or TPOS frame holds ("3/12" gives 12). Input: names {NAME: [values]}, old frames [(id, full bytes)]. Output: a new dict; the argument is not changed.
+def _keep_old_totals(names, frames):
+    """`names` with the total of an existing "n/total" TRCK or TPOS kept when a number is given without a total."""
+    # Work on a copy so the caller's dict stays as it was.
+    names = dict(names)
+    # Each pair: number name, total name, frame id.
+    for number, total, frame in (('TRACKNUMBER', 'TOTALTRACKS', 'TRCK'), ('DISCNUMBER', 'TOTALDISCS', 'TPOS')):
+        # Only when a number is given and no total is.
+        if names.get(number) and not names.get(total):
+            # The first old frame of this id, if any.
+            for identifier, raw in frames:
+                # Not this frame.
+                if identifier != frame:
+                    # Next.
+                    continue
+                # The old text, for example "3/12"; '' when it cannot be decoded.
+                found = re.fullmatch(r'\s*\d+\s*/\s*(\d+)\s*', _decode_text(raw[10:]))
+                # A total was held: carry it over.
+                if found:
+                    # Keep it.
+                    names[total] = [found.group(1)]
+                # Only the first frame counts.
+                break
+    # Done.
+    return names
+
+
 # Builds the new ID3 frames for the music tags. Input: names {NAME: [values]}, tag version, cover bytes or None. Output: (frames, ids replaced, TXXX descriptions replaced (lower case), whether a front cover is replaced).
 def _id3_music_frames(names, version, cover):
     """([new frames (full bytes)], {frame ids replaced}, {TXXX descriptions replaced, lower case}, replace a front cover?)
@@ -1433,9 +1468,12 @@ def write_music_mp3(source, target, names, cover=None):
     with open(source, 'rb') as file:
         # Header bytes.
         head = file.read(10)
+        # A header that starts with ID3 but whose size is not valid (a short header, or a size byte with its top bit set) is damaged: refuse rather than put a new tag in front of it (#435).
+        if head[:3] == b'ID3' and (len(head) < 10 or any(byte & 0x80 for byte in head[6:10])):
+            # Refuse; nothing has been written yet.
+            raise ValueError('The tag of this file is damaged (its size is not valid), so it was not rewritten. Nothing was changed.')
         # Tag length if there is a valid header.
-        size = _syncsafe(head[6:10]) + 10 if head[:3] == b'ID3' and len(head) == 10 and not any(
-            byte & 0x80 for byte in head[6:10]) else 0
+        size = _syncsafe(head[6:10]) + 10 if head[:3] == b'ID3' else 0
         # Too large.
         if size > MAX_TAG_BYTES:
             # Refuse.
@@ -1446,6 +1484,8 @@ def write_music_mp3(source, target, names, cover=None):
         old_version, frames, end = read_tag(file.read(size))
         # Keep the version; a file with no tag gets 2.4.
         version = old_version or 4
+        # A track or disc number given with no total keeps the total the file already holds (D-246: when unsure change nothing).
+        names = _keep_old_totals(names, frames)
         # Build the new frames.
         made, replaced, descriptions, with_cover = _id3_music_frames(names, version, cover)
         # Keep every old frame not rewritten.
@@ -1547,8 +1587,8 @@ def _picture_block(cover):
     mime = b'image/png' if cover[:8] == b'\x89PNG\r\n\x1a\n' else b'image/jpeg'
     # Type 3, mime length and mime, description length 0.
     return (struct.pack('>I', 3) + struct.pack('>I', len(mime)) + mime + struct.pack('>I', 0)
-            # Width, height, colour depth 24, colours 0 (not indexed), data length and data.
-            + struct.pack('>IIII', width, height, 24, 0) + struct.pack('>I', len(cover)) + cover)
+            # Width, height, colour depth (read from the picture), colours 0 (not indexed), data length and data.
+            + struct.pack('>IIII', width, height, audio_export.picture_depth(cover), 0) + struct.pack('>I', len(cover)) + cover)
 
 
 # Writes music comments into a FLAC. Input: source, target (new file), names {NAME: [values]}, optional cover. Output: {'written': [names], 'notes': [lines]}. Errors: ValueError with the target deleted for a file it cannot rewrite or a result that does not match.

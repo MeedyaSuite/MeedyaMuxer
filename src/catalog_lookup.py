@@ -27,6 +27,8 @@ catalog_number, and for an album also chapters (a list of each chapter's length 
 """
 # re: regular expressions, used for name matching and tidying (https://docs.python.org/3/library/re.html).
 import re
+# copy.deepcopy takes a snapshot of the record, to tell whether a failed apply had already changed it (https://docs.python.org/3/library/copy.html).
+import copy
 
 # The three match levels a candidate can get. The strings are returned to callers and shown in logs, so keep them stable.
 SURE, POSSIBLE, NO = 'sure', 'possible', 'no'
@@ -752,6 +754,8 @@ class Outcome:
 def _apply(provider, record, candidate, note):
     """Apply one entry; a failure (a network call to fetch details can fail) is logged and counts as not applied, so
     it never fails the job."""
+    # A snapshot of the record before the apply, so a failure part-way can say honestly whether anything was already written (#435).
+    before = copy.deepcopy(record)
     # Applying may fetch more details over the network, which can fail.
     try:
         # The provider changes `record` in place.
@@ -760,8 +764,14 @@ def _apply(provider, record, candidate, note):
         return True
     # Network, data-shape and lookup problems are expected here; anything else is a program fault and is allowed to stop the job.
     except (OSError, ValueError, TypeError, KeyError, LookupError) as error:
-        # Say what happened without detail that could leak.
-        note(f'{provider.name}: the entry could not be applied ({type(error).__name__}); nothing from it was used.')
+        # Say what happened without detail that could leak; "nothing used" only when the record is exactly as it was.
+        if record == before:
+            # Nothing was written.
+            note(f'{provider.name}: the entry could not be applied ({type(error).__name__}); nothing from it was used.')
+        # The record was already changed before the failure.
+        else:
+            # Say so, so the Run Log does not claim the record is untouched.
+            note(f'{provider.name}: the entry could not be fully applied ({type(error).__name__}); some of its values were already in the record.')
         # Not applied.
         return False
 
