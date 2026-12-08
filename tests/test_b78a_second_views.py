@@ -107,29 +107,59 @@ class SamplerLogicTests(unittest.TestCase):
         # Unknown, with the reason.
         self.assertEqual((state, 'shorter' in words), ('unknown', True))
 
-    # Scenario: files on a cloud drive or a network disk. Failure means the app would download or read a remote file.
-    def test_remote_files_are_not_read(self):
-        # Reading anything would be a fault.
-        with patch.object(preservation.subprocess, 'Popen', side_effect=AssertionError('must not read')):
-            # A path inside the cloud drives folder (it need not exist: the path alone decides).
-            cloud = Path.home() / 'Library' / 'CloudStorage' / 'GoogleDrive-x' / 'film.mkv'
+    # Scenario: a file on a network disk is checked, with the longer limit and the note (D-298). Failure means it is skipped, or not said.
+    def test_remote_files_are_read_and_say_so(self):
+        # The limits the timer is given.
+        limits = []
+        # Real Timer, recorded.
+        real_timer = preservation.threading.Timer
+        # Stand-in that records the limit.
+        def timer(seconds, function):
+            # Keep it.
+            limits.append(seconds)
+            # The real one.
+            return real_timer(seconds, function)
+        # A network file system, fake FFmpeg with a second view in the output.
+        with patch('output_names.filesystem_type', return_value='smbfs'), patch.object(
+                preservation.threading, 'Timer', timer), patch.object(
+                preservation.subprocess, 'Popen', lambda command, **options: self.fake_process(nal(1, 0) + nal(1, 1))):
             # The answer.
-            state, words = preservation.sample_second_views(cloud, 5000, '/x/ffmpeg')
-            # Unknown, naming the cloud.
-            self.assertEqual((state, 'cloud' in words), ('unknown', True))
-            # A local-looking file on a network file system.
+            state, words = preservation.sample_second_views(self.path, 5000, '/x/ffmpeg')
+        # Found, and the note is there.
+        self.assertEqual((state, preservation.REMOTE_NOTE in words), ('found', True))
+        # The long limit was used.
+        self.assertTrue(limits and max(limits) > 100)
+
+    # Scenario: the Settings switch is off. Failure means the switch is ignored or a local file is affected.
+    def test_switch_off_skips_only_remote_files(self):
+        # Off.
+        with patch.dict(preservation.os.environ, {preservation.REMOTE_CHECK_KEY: '0'}), patch.object(
+                preservation.subprocess, 'Popen', side_effect=AssertionError('must not read')):
+            # A remote file.
             with patch('output_names.filesystem_type', return_value='smbfs'):
                 # The answer.
                 state, words = preservation.sample_second_views(self.path, 5000, '/x/ffmpeg')
-            # Unknown, naming the disk.
-            self.assertEqual((state, 'not on a local disk' in words), ('unknown', True))
-            # A file whose data is only in the cloud.
-            with patch('output_names.filesystem_type', return_value='apfs'), patch.object(
-                    preservation.Path, 'stat', return_value=MagicMock(st_flags=preservation.DATALESS_FLAG, st_mtime_ns=1, st_size=1)):
-                # The answer (the second path differs so the saved answer is not used).
-                state, words = preservation.sample_second_views(self.path.with_name('b.mkv'), 5000, '/x/ffmpeg')
-            # Unknown, naming the cloud.
-            self.assertEqual(state, 'unknown')
+            # Unknown, with the reason.
+            self.assertEqual((state, words), ('unknown', 'switched off in Settings'))
+        # Off but local: still read.
+        with patch.dict(preservation.os.environ, {preservation.REMOTE_CHECK_KEY: '0'}), patch(
+                'output_names.filesystem_type', return_value='apfs'), patch.object(
+                preservation.subprocess, 'Popen', lambda command, **options: self.fake_process(nal(1, 0) + nal(1, 1))):
+            # The answer (the saved answers are cleared so the earlier one is not used).
+            preservation._SAMPLE_ANSWERS.clear()
+            # Read.
+            state, words = preservation.sample_second_views(self.path, 5000, '/x/ffmpeg')
+        # Found.
+        self.assertEqual(state, 'found')
+
+    # Scenario: the time limit on a remote file is used up. Failure means it says the wrong thing.
+    def test_remote_time_limit(self):
+        # No time at all, and a remote file system.
+        with patch.object(preservation, 'REMOTE_SAMPLE_BUDGET', 0), patch('output_names.filesystem_type', return_value='smbfs'):
+            # The answer.
+            state, words = preservation.sample_second_views(self.path, 5000, '/x/ffmpeg')
+        # Unknown, in the agreed words.
+        self.assertEqual((state, words), ('unknown', 'the file took too long to read from the network or cloud drive'))
 
     # Scenario: four stretches are read, spread through the clip and inside it. Failure means the stretches bunch up or run past the end.
     def test_stretches_are_spread_and_found_is_reported(self):
@@ -347,10 +377,11 @@ class RealClipTests(unittest.TestCase):
             inspection = worker.stereo_inspection(movie, str(self.one_eye))
             # Kind and the Off cell for MKV.
             self.assertEqual((inspection['kind'], inspection['choiceErrors']['off']['MKV']), ('header-only', ''))
-            # The genuine clip stays two-view and refuses everything.
+            # FFmpeg's copy of the genuine clip keeps both eyes' pictures but not the second eye's settings (#480, D-297), so it
+            # is the 'second-view-no-setup' state (it was 'two-view' before that was measured).
             genuine = worker.probe(self.genuine)
             # Its state.
-            self.assertEqual(worker.stereo_state(genuine, str(self.genuine))['kind'], 'two-view')
+            self.assertEqual(worker.stereo_state(genuine, str(self.genuine))['kind'], 'second-view-no-setup')
 
     # Scenario: Properties for the owner-like file. Failure means the sentence the owner asked for is not shown.
     def test_properties_says_one_eye(self):

@@ -12,8 +12,9 @@ import Foundation // Decodable, String
 /// What the worker says about a file's 3D (the "stereo" entry of the Queue inspection).
 struct StereoInfo: Decodable, Equatable {
     /// "none" (no 3D marking), "frame-packed" (both eyes in one picture), "two-view" (a separate picture for each eye) or
-    /// "header-only" (the header lists two views but the parts read held one eye, so Off can clear the false label; #478).
-    let kind: String // one of the four kind words
+    /// "header-only" (the header lists two views but the parts read held one eye, so Off can clear the false label; #478) or
+    /// "second-view-no-setup" (an MKV holding both eyes' pictures but not the settings to show the second eye; #480).
+    let kind: String // one of the five kind words
     /// The layout the file is marked with, or nil when it has none.
     let layout: String? // nil when the file has no layout marking
     /// True when the left eye comes first, false when the right does, nil when the file does not say.

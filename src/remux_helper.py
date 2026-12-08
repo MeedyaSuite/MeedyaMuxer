@@ -1914,6 +1914,103 @@ def second_view_answer(movie, path):
     return stereo_video.SECOND_VIEWS_UNKNOWN, 'the file has no HEVC track whose header lists several views'
 
 
+# What an MKV's second eye is like, read from its first seconds (#480). Input: the path and the video track number in the file.
+# Output: one of 'one-view', 'second-view-without-setup', 'second-view-with-setup' or 'unknown' (not read, not reliable, or not
+# local: fail closed). Reads the first seconds only, bounded; the answer is kept per file and track.
+def mkv_second_view(path, stream_index):
+    # The status of the file keys the saved answer.
+    try:
+        # Time and size.
+        info = Path(path).stat()
+    # Unreadable.
+    except OSError:
+        # Nothing to say.
+        return 'unknown'
+    # The key.
+    key = (str(path), info.st_mtime_ns, info.st_size, stream_index)
+    # Already worked out.
+    if key in stereo_video._CLASSIFY_ANSWERS:
+        # Same answer.
+        return stereo_video._CLASSIFY_ANSWERS[key]
+    # Work it out; anything that goes wrong is 'unknown'.
+    try:
+        # The track's decoder settings and the program that reads it.
+        setup = video_extradata(path, stream_index)
+        # FFmpeg.
+        ffmpeg = tool('ffmpeg')
+        # The length size is in byte 21 of an hvcC record; without one the samples cannot be read.
+        if len(setup) < 23 or setup[0] != 1:
+            # Not usable.
+            answer = 'unknown'
+        else:
+            # Bytes per unit length.
+            size = (setup[21] & 3) + 1
+            # The first seconds as stored.
+            samples = stereo_video.read_stored_samples(path, ffmpeg, stream_index, size)
+            # Nothing reliable.
+            answer = 'unknown' if samples is None else stereo_video.classify_second_view(setup, samples, size)
+    # The tools missing, a probe that failed, or samples that did not parse.
+    except (RuntimeError, ValueError, KeyError, IndexError, OSError):
+        # Fail closed.
+        answer = 'unknown'
+    # Keep it.
+    stereo_video._CLASSIFY_ANSWERS[key] = answer
+    # Done.
+    return answer
+
+
+# The first video track of an MKV whose header lists several views, or None. Input: the probed source. Output: the stream.
+def multi_view_hevc_stream(movie):
+    # Each moving picture track.
+    for stream in movie['streams']:
+        # An HEVC track whose header lists more than one view.
+        if is_motion_video(stream) and stream.get('codec_name') == 'hevc' and len(
+                [view for view in str(stream.get('view_ids_available', '')).split(',') if view.strip()]) > 1:
+            # This one.
+            return stream
+    # None.
+    return None
+
+
+# Why an MKV with two views in its header cannot be saved as MP4 or MOV, or None (#480). Input: the probed source, its path (or
+# None) and the output extension. Output: the reason, always ending 'Nothing was saved.', or None. Nothing is written from guesses
+# (D-288, D-290): the file is only classified.
+def mkv_second_view_reason(movie, path, extension):
+    # Only an MKV going to MP4 or MOV.
+    if extension not in QUICKTIME_EXTENSIONS or not same_container(movie, '.mkv'):
+        # Not this case.
+        return None
+    # The track whose header lists two views.
+    stream = multi_view_hevc_stream(movie)
+    # None: another reason may apply elsewhere.
+    if stream is None:
+        # Not this case.
+        return None
+    # The path: the one given, or the one the probe recorded.
+    path = path or movie.get('format', {}).get('filename')
+    # Without a file nothing can be read.
+    kind = mkv_second_view(path, stream['index']) if path else 'unknown'
+    # Second eye's pictures without the settings to show them.
+    if kind == stereo_video.SECOND_VIEW_WITHOUT_SETUP:
+        # The reason and the way out.
+        return ("This MKV holds both eyes' pictures but not the settings needed to show the second eye; the program that made it "
+                'left them out and they cannot be rebuilt without guessing. An MP4 or MOV made from it would show the left eye to '
+                'both eyes. Make the MP4 or MOV from the original 3D MP4 or MOV instead. Nothing was saved.')
+    # One eye's pictures only.
+    if kind == stereo_video.ONE_VIEW:
+        # The reason and the way out.
+        return ("This MKV says it is 3D but holds one eye's pictures only, so an MP4 or MOV made from it would show the same "
+                'picture to both eyes. Make the MP4 or MOV from the original 3D MP4 or MOV instead, or keep it as MKV. Nothing was saved.')
+    # Both eyes with their settings: the writer is not built.
+    if kind == stereo_video.SECOND_VIEW_WITH_SETUP:
+        # Plain words.
+        return ('This MKV holds both eyes with their settings, but saving it as MP4 or MOV is not supported yet (#480). '
+                'Keep it as MKV. Nothing was saved.')
+    # Could not be read.
+    return ('This MKV says it is 3D with two views, and it could not be checked whether the second eye is really there, so '
+            'an MP4 or MOV made from it could show the same picture to both eyes. Keep it as MKV. Nothing was saved.')
+
+
 # What a file's 3D says, for the Queue and for the Stereoscopic choice (#447). Input: the probed source (movie) and its
 # path (or None). Output: {'kind': 'two-view' | 'frame-packed' | 'none', 'layout': the layout name or None, 'leftFirst':
 # True, False or None}. 'two-view' is video with a separate picture for each eye; 'header-only' is an MKV whose header lists two
@@ -1921,8 +2018,16 @@ def second_view_answer(movie, path):
 # picture (side by side, top and bottom and so on); 'layout' uses FFmpeg's names (left_right, right_left, top_bottom,
 # bottom_top, or another layout's own name); 'leftFirst' is None when the layout does not say or there is none.
 def stereo_state(movie, path=None):
-    # An MKV whose header says two views but whose sampled parts hold only one eye is its own state (#478).
-    if path is not None and second_view_answer(movie, path)[0] == stereo_video.SECOND_VIEWS_NONE:
+    # The first seconds of an MKV that lists two views say whether the second eye is there and can be shown (#480).
+    stream = multi_view_hevc_stream(movie) if path is not None and same_container(movie, '.mkv') else None
+    # What the first seconds hold.
+    kind = mkv_second_view(path, stream['index']) if stream is not None else 'unknown'
+    # Both eyes' pictures but not the settings to show the second eye (a program such as FFmpeg 9.1 left them out).
+    if kind == stereo_video.SECOND_VIEW_WITHOUT_SETUP:
+        # Its own state; no layout or eye order is claimed.
+        return {'kind': 'second-view-no-setup', 'layout': stereo_video.stereo_mode(stream), 'leftFirst': None}
+    # An MKV whose header says two views but whose parts read hold only one eye is its own state (#478, #480).
+    if path is not None and (kind == stereo_video.ONE_VIEW or second_view_answer(movie, path)[0] == stereo_video.SECOND_VIEWS_NONE):
         # The layout name the file carries (such as 'block_lr'), if any; no eye order is claimed.
         mode = next((stereo_video.stereo_mode(stream) for stream in movie['streams'] if is_motion_video(stream)), None)
         # Both eyes are not there, so there is no layout to state.
@@ -1995,6 +2100,11 @@ def stereo_choice_reason(movie, path, extension, choice, whole_copy=False):
         # The reason and the ways out.
         return ('A WebM copy keeps the 3D marking as it is, so the Stereoscopic choice cannot be used. Set it to Auto, or save '
                 'as MKV, MP4 or MOV. Nothing was saved.')
+    # Both eyes' pictures without the settings to show the second eye: no layout can be put on it (#480).
+    if state['kind'] == 'second-view-no-setup':
+        # The reason and the way out.
+        return ("This MKV holds both eyes' pictures but not the settings needed to show the second eye, so the Stereoscopic "
+                'choice cannot be used. Set it to Auto. Nothing was saved.')
     # A header that says two views over one eye only: Off clears the false 3D label while saving as MKV (#478).
     if state['kind'] == 'header-only':
         # Off in an MKV is the one choice that applies.
@@ -2084,6 +2194,12 @@ def check_native_video_compatibility(path, movie, extension):
     refuse_two_views(path, extension)
     # The source is an MKV and the output is MP4 or MOV.
     if extension in QUICKTIME_EXTENSIONS and same_container(movie, '.mkv'):
+        # A header that lists two views: say what the second eye is like (#480).
+        view_reason = mkv_second_view_reason(movie, path, extension)
+        # A reason means refuse.
+        if view_reason:
+            # Stop with it.
+            raise RuntimeError(view_reason)
         # A projection that only turns or mirrors the picture is carried across and checked as orientation.
         if any(relationships or 0x53b9 in fields
                or (0x7670 in fields and not stereo_video.only_orientation(fields[0x7670]))
@@ -2447,6 +2563,12 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=
     if extension in QUICKTIME_EXTENSIONS:
         # The name used in messages, such as 'MP4'.
         container = extension[1:].upper()
+        # An MKV that lists two views: say what its second eye is like, before anything else (#480).
+        view_reason = mkv_second_view_reason(movie, None, extension)
+        # A reason means refuse.
+        if view_reason:
+            # Stop with it.
+            raise RuntimeError(view_reason)
         # A packed layout MP4 or MOV cannot state or cannot be written there: the plain reason, before anything is copied.
         layout_reason = stereo_layout_reason(movie, extension, writes_layout, stereoscopic)
         # A reason means refuse.
@@ -2458,7 +2580,8 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=
         # Any such track blocks the output.
         if stereo:
             # Name the tracks and suggest MKV, which can keep the layout.
-            raise RuntimeError(f'{container} cannot preserve the verified stereoscopic layout for video track(s) {", ".join(stereo)}. Use MKV.')
+            raise RuntimeError(f'{container} cannot preserve the verified stereoscopic layout for video track(s) {", ".join(stereo)}. '
+                               + ('Keep it as MKV.' if same_container(movie, '.mkv') else 'Save it in a format that can keep it.'))
         # Subtitle formats these containers cannot hold.
         unsupported = BITMAP_SUBTITLE_CODECS | {'dvb_teletext'}
         # Tracks that cannot go in: a listed subtitle format (unless it is carried as a separate file), or an attachment
