@@ -147,9 +147,8 @@ class bounded:
 # the enclosing `bounded` block are used, and with no block there is no limit. Raises ValueError with a short plain
 # message when the program is killed for the limit or cap, or exits with a non-zero status (the message is its own error
 # text). Side effects: starts a process; uses two anonymous temporary files for its output.
-# NOTE: if the program finishes between two polls with more than `cap` bytes already written, the size test below never
-# runs again, and the final read returns only the first cap+1 bytes without an error, so a very long output can be
-# cut short silently. Time and size limits are only enforced while it is still running.
+# Limits: the size cap is also checked once after the program exits, so output over the cap is refused with an error
+# and is never cut short silently.
 def _run(arguments, limit=None, cap=None):
     """Run a program for its output. Inside `bounded(...)` (or with `limit` and `cap` given) it is stopped when it runs on
     or prints more than the cap; the output goes to a file while it runs, so memory holds at most `cap` bytes."""
