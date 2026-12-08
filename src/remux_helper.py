@@ -1833,9 +1833,10 @@ def refuse_two_views(path, extension):
 
 # The plain reason an MKV's packed 3D layout cannot be written into MP4 or MOV, or None.
 # Input: the probed source (movie) and the output extension. Output: None or the reason text.
-# MP4 and MOV can state side by side or top and bottom with the left eye first; MOV also has no layout box that this app
-# can write and check yet (an MKV's layout is not kept there), so it is refused before anything is copied (#445, D-287 item 7).
-def stereo_layout_reason(movie, extension):
+# MP4 and MOV can state side by side or top and bottom with the left eye first. MOV states it in a 'pack' box that the main
+# save route writes and checks (decision 290, #462); `writes_layout` says the caller is that route. Other routes (joins) do not
+# write it yet, so for them the MOV is still refused before anything is copied (#445, D-287 item 7).
+def stereo_layout_reason(movie, extension, writes_layout=False):
     # Only an MKV source going to MP4 or MOV can have a layout that the output cannot state.
     if extension not in QUICKTIME_EXTENSIONS or not same_container(movie, '.mkv'):
         # Nothing to say.
@@ -1857,8 +1858,8 @@ def stereo_layout_reason(movie, extension):
             # The limit, the reason it matters and the way out.
             return (f'{about} MP4 and MOV can only say side by side or top and bottom with the left eye first'
                     + (', so the new file would show the eyes swapped' if swapped else '') + '. Keep it as MKV. Nothing was saved.')
-        # A left-first layout into MOV: no layout box can be written and checked there yet.
-        if extension == '.mov' and mode in stereo_video.PACKED_MP4_MODES:
+        # A left-first layout into MOV from a route that does not write the 'pack' box.
+        if extension == '.mov' and mode in stereo_video.PACKED_MP4_MODES and not writes_layout:
             # Say so, and name the formats that keep the layout.
             return ('MOV has no layout box this app can write and check for side-by-side or top-and-bottom 3D yet. '
                     'Choose MP4 or MKV, which keep the layout. Nothing was saved.')
@@ -2129,6 +2130,13 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                                             for entry in written_boxes):
                     # The st3d layout box is missing or wrong, so refuse.
                     raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box.')
+                # A MOV states the layout in a 'pack' box inside 'vexu' as well (decision 290); macOS reads only that one. Each
+                # description must hold the eyes marker followed by the pack box for this layout.
+                if Path(destination).suffix.lower() == '.mov' and any(
+                        (b'vexu', stereo_video.bare_eyes_box() + stereo_video.frame_packing_box(stereo_video.stereo_mode(original)))
+                        not in entry for entry in written_boxes):
+                    # The box is missing or wrong, so refuse rather than save a file macOS shows as flat.
+                    raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box (the MOV frame-packing box).')
                 # The expected description of this track.
                 predicted = expected['streams'][written['index']]
                 # Drop the stereo_mode tag from it, because MP4 states the layout in a box instead.
@@ -2146,7 +2154,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
 
 
 # Reject unsupported track and container combinations before staging the export.
-def check_mux_compatibility(movie, extension, pgs_sidecars=False):
+def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=True):
     # APAC (Apple spatial audio) is refused because FFmpeg and MKVToolNix lose its decoder settings.
     library.refuse_apac(movie)
     # Closed captions in CEA-608 or CEA-708 form ('c608', 'c708') cannot be put in Matroska this way.
@@ -2159,7 +2167,7 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
         # The name used in messages, such as 'MP4'.
         container = extension[1:].upper()
         # A packed layout MP4 or MOV cannot state or cannot be written there: the plain reason, before anything is copied.
-        layout_reason = stereo_layout_reason(movie, extension)
+        layout_reason = stereo_layout_reason(movie, extension, writes_layout)
         # A reason means refuse.
         if layout_reason:
             # Stop with it.
@@ -8004,6 +8012,19 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Write them by track id.
             library.write_mp4_track_dates(partial, {int(staged[index]['id'], 0): when
                                                     for index, when in track_dates.items()})
+        # Left-first side by side or top and bottom video from an MKV going into MOV: write the 'pack' layout box that macOS reads
+        # (decision 290). st3d and the eyes marker are written with it; FFmpeg writes neither into a MOV.
+        if extension == '.mov' and same_container(before, '.mkv'):
+            # The written tracks, to learn the ids FFmpeg gave them.
+            staged = probe(partial)['streams']
+            # Output track id -> layout name, for each motion video track whose layout MOV can state.
+            packing = {int(staged[index]['id'], 0): stereo_video.stereo_mode(original)
+                       for index, (original, _, _) in enumerate(planned)
+                       if is_motion_video(original) and stereo_video.stereo_mode(original) in stereo_video.PACKED_MP4_MODES}
+            # Only when there is such a track.
+            if packing:
+                # Write the boxes into the finished file's index; the check after the copy reads them back.
+                stereo_video.add_frame_packing(partial, packing)
         # Stereo signals to restore.
         if restore_stereo:
             # Probe the staged file to learn the track ids FFmpeg gave it, since they can differ from the source's.
@@ -27803,7 +27824,7 @@ def join_formats_keeping_all(job, sources, movies, trees):
                 # Check every clip.
                 for movie in movies:
                     # Raises ValueError when a clip's codecs cannot go in this container.
-                    check_mux_compatibility(movie, f'.{extension}')
+                    check_mux_compatibility(movie, f'.{extension}', writes_layout=False)
             # No loss items at all means this format keeps everything.
             if not join_loss_items(other, sources, movies, trees):
                 # Record the format name in capitals for the dialog.
@@ -29368,7 +29389,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             for source, movie in zip(sources, movies):
                 try:
                     # Raises RuntimeError when a codec cannot go in this container.
-                    check_mux_compatibility(movie, extension)
+                    check_mux_compatibility(movie, extension, writes_layout=False)
                 # Turn it into a ValueError that names the clip.
                 except RuntimeError as error:
                     # Raise it so the join stops with a plain message.

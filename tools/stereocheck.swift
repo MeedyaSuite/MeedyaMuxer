@@ -7,6 +7,7 @@
 // the app writes. The output is one block per video track:
 //   track N stereoMultiview=true|false
 //   format M width=W height=H cleanAperture=WxH leftEye=true|false|missing rightEye=true|false|missing
+//   packing M SideBySide|OverUnder|none|unavailable   (one line after each format line: how two eyes share one picture)
 // Exit code 0 when every file could be read, 1 when one could not (the line says which and why), 2 for no file named.
 // AVFoundation is Apple's media framework: https://developer.apple.com/documentation/avfoundation
 import AVFoundation // AVFoundation opens the file and reads its tracks.
@@ -26,6 +27,17 @@ if paths.isEmpty {
 let finished = DispatchSemaphore(value: 0)
 // Set to 1 when any file cannot be read.
 var status: Int32 = 0
+
+/// Prints the frame-packing word (how two eyes share one picture) the Mac reads from a picture description.
+/// SideBySide and OverUnder come from a 'pack' box in the file; none means the file states nothing; unavailable means this macOS is older than 15.
+func packingWord(_ description: CMFormatDescription) -> String {
+    // The frame-packing key was added in macOS 15, so an older system cannot answer.
+    guard #available(macOS 15.0, *) else { return "unavailable" }
+    // The extension is a string such as SideBySide when the file states it, and absent when it does not.
+    guard let value = CMFormatDescriptionGetExtension(description, extensionKey: kCMFormatDescriptionExtension_ViewPackingKind) else { return "none" }
+    // Print the word the Mac gives, or none when it is not text.
+    return (value as? String) ?? "none"
+}
 
 /// Prints a yes/no/missing word for one boolean format-description extension (HasLeftStereoEyeView and its pair).
 func eyeWord(_ description: CMFormatDescription, _ key: CFString) -> String {
@@ -69,6 +81,8 @@ Task {
                     let right = eyeWord(description, kCMFormatDescriptionExtension_HasRightStereoEyeView)
                     // One line per description; with no aperture box in the file, the whole picture size is printed.
                     print("format \(index + 1) width=\(size.width) height=\(size.height) cleanAperture=\(Int(aperture.width))x\(Int(aperture.height)) leftEye=\(left) rightEye=\(right)")
+                    // One more line for the frame-packing word, so the format line above keeps its shape for older tests.
+                    print("packing \(index + 1) \(packingWord(description))")
                 }
             }
         } catch { // The file is damaged or not a movie.

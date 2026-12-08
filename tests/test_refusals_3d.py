@@ -1,9 +1,8 @@
 # Tests for the plain-words refusals of 3D video (issue #445, plan D-287 items 5 to 8, D-280, work package P3).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Proves that 3D video the chosen container cannot keep is refused BEFORE anything is written, with the real reason in plain
-words: two-view video (Apple spatial video, MV-HEVC) into MKV or WebM, both eyes in one picture into MOV (no layout box
-can be written there yet), and layouts MP4 and MOV cannot state (right eye first, checkerboard and so on). It also proves
-that the layouts that already work (side by side and top and bottom, left eye first, into MP4; MP4 into MKV) still do.
+words: two-view video (Apple spatial video, MV-HEVC) into MKV or WebM, and layouts MP4 and MOV cannot state (right eye first, checkerboard and so on). It also proves
+that the layouts that work (side by side and top and bottom, left eye first, into MP4 and, since decision 290, MOV; MP4 into MKV) still do.
 The Matroska clips are made with FFmpeg and mkvmerge --stereo-mode; the two-view clips come from tests/two_view_fixtures.py.
 A test whose tool is missing is skipped with the reason."""
 # Why this test exists: build 74 refused a 3D file for the owner with the wrong advice ("Save it as MKV", which would drop
@@ -160,16 +159,18 @@ class FramePackedTests(Refusals):
         # It must say side by side, left eye first.
         self.assertEqual(tag, 'left_right')
 
-    # Scenario: side by side or top and bottom with the left eye first into MOV. MOV has no layout box this app can write, so the job is refused before anything is copied. Failure means the copy is made first and then fails with a message about a missing box.
-    def test_left_first_layouts_into_mov_are_refused_before_copying(self):
+    # Scenario: side by side or top and bottom with the left eye first into MOV. Since decision 290 the job saves, with the layout box written (tests/test_frame_packed_mov.py checks the boxes). Failure means MOV is refused again.
+    def test_left_first_layouts_into_mov_are_saved(self):
         # The two left-first layouts.
         for name in ('left_right', 'top_bottom'):
             # Name the layout in a failure.
             with self.subTest(layout=name):
                 # Try it.
-                result = self.attempt(self.clips[name], 'mov')
-                # The reason, in plain words, naming the ways out; and not the message that only appears after the copy was made.
-                self.assert_refused(result, ('MOV has no layout box', 'Choose MP4 or MKV'), absent=('lost its MP4 stereo layout box',))
+                message, output, _ = self.attempt(self.clips[name], 'mov')
+                # It must be saved.
+                self.assertIsNone(message)
+                # The file exists.
+                self.assertTrue(output.is_file())
 
     # Scenario: right eye first (side by side and top and bottom) into MP4 or MOV. The MP4 layout box cannot say which eye comes first, so writing it would swap the eyes; the job is refused with that reason. Failure means the eyes would be swapped or the advice is "Use MKV." with no reason.
     def test_right_eye_first_is_refused_into_mp4_and_mov(self):
@@ -192,14 +193,12 @@ class FramePackedTests(Refusals):
         self.assert_refused(result, ('checkerboard', 'MP4 and MOV can only say side by side or top and bottom with the left eye first', 'Keep it as MKV'),
                             absent=('verified stereoscopic layout',))
 
-    # Scenario: the queue greys out MOV for a side-by-side MKV with the same reason, and leaves MP4 open. Failure means the screen offers a format that then fails.
-    def test_the_queue_greys_out_mov_for_side_by_side(self):
+    # Scenario: the queue leaves MOV and MP4 open for a left-first side by side MKV (MOV since decision 290). Failure means the screen hides a format that works.
+    def test_the_queue_offers_mov_and_mp4_for_side_by_side(self):
         # What the app is sent when the file joins the queue.
         info = worker.queue_inspection(worker.probe(self.clips['left_right']), str(self.clips['left_right']))
-        # MOV has the reason, for both the keep and the leave-out cases.
-        self.assertIn('MOV has no layout box', info['formatErrors']['MOV']['keep'])
-        # MP4 has no reason.
-        self.assertEqual(info['formatErrors']['MP4'], {})
+        # Neither format has a reason.
+        self.assertEqual((info['formatErrors']['MOV'], info['formatErrors']['MP4']), ({}, {}))
 
 
 # Protects the guarantee that 3D video with two views is never offered, or written, as MKV or WebM, and that the reason is the first thing the person is told. Failure means the person gets advice that would lose the second eye, or a reason that is not the real one.

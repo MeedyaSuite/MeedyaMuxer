@@ -529,6 +529,105 @@ def normalized_hevc_configuration(data):
     return data if cleared is None else cleared
 
 
+# The 24-byte 'pack' box that tells macOS how two eyes share one picture.
+# Input: 'left_right' (side by side) or 'top_bottom'. Output: the whole box, size and name included. Pure function.
+# Measured on macOS 15 (decision 290): the box is 'pack' holding a 'pkin' full box, whose 4 zero bytes are version and flags
+# (without them macOS refuses the whole file) followed by 'side' or 'over'. It sits inside the 'vexu' box after 'eyes'.
+def frame_packing_box(mode):
+    # 'side' means side by side, 'over' means one picture over the other (top and bottom).
+    word = {'left_right': b'side', 'top_bottom': b'over'}[mode]
+    # pkin = packing kind; version/flags word first, then the four-letter word.
+    return box(b'pack', box(b'pkin', b'\x00\x00\x00\x00' + word))
+
+
+# Write the frame-packing boxes into video tracks of a finished MOV or MP4 whose index is at the end of the file.
+# Input: path, and `kinds` mapping an output track ID to 'left_right' or 'top_bottom'. Side effects: rewrites the 'moov' box
+# in place (media data is not moved). In each video sample entry of those tracks the old 'st3d' and 'vexu' boxes are dropped
+# and rebuilt as 'st3d' straight after the codec setup box (FFmpeg's reader rejects it after 'pasp') and 'vexu' (eyes, then
+# pack) at the end. Raises ValueError when the index is not last, a track is missing, or an entry is too short.
+def add_frame_packing(path, kinds):
+    """Add the 'pack' box macOS reads for side by side and top and bottom layouts (decision 290)."""
+    # Walk down the path of box names and change the box at its end, returning the rebuilt payload.
+    def visit(payload, names, change):
+        # Rebuilt (type, payload) pairs.
+        result = []
+        # Each child box.
+        for kind, data in atoms(payload):
+            # On the path: go deeper, or change it at the last name.
+            if kind == names[0]:
+                # Descend or apply.
+                data = visit(data, names[1:], change) if len(names) > 1 else change(data)
+            # Keep the box.
+            result.append((kind, data))
+        # Rebuild this level.
+        return encode_boxes(result)
+
+    # Read and write without truncating, so the index can be rewritten in place.
+    with Path(path).open('r+b') as file:
+        # Where the index starts, whether it is last, and its children.
+        offset, at_end, movie = mp4_movie_index(file)
+        # A longer index may only overwrite the end of the file.
+        if not at_end:
+            # Refuse rather than damage media data.
+            raise ValueError('The frame-packed layout box needs a staged tail index.')
+        # The tracks still waiting to be changed.
+        pending = dict(kinds)
+        # Each box of the movie, with its position.
+        for i, (kind, payload) in enumerate(movie):
+            # Only tracks matter.
+            if kind != b'trak':
+                # Not a track box: leave it as it is.
+                continue
+            # The track's ID.
+            track_id, _ = mp4_track_header(list(atoms(payload)))
+            # Tracks not asked for are left alone.
+            if track_id not in pending:
+                # This track was not asked for: leave it as it is.
+                continue
+            # The layout for this track; popping lets leftovers be reported.
+            mode = pending.pop(track_id)
+
+            # Rebuild the sample descriptions of this track.
+            def descriptions(data):
+                # The rebuilt entries.
+                updated = []
+                # Skip the 8 bytes of version and entry count.
+                for entry_type, entry in atoms(data[8:]):
+                    # A video entry has 78 fixed bytes before its child boxes.
+                    if len(entry) < 78:
+                        # Too short to hold the fixed video fields: refuse.
+                        raise ValueError('Invalid video sample entry.')
+                    # Keep every box except the old layout boxes.
+                    others = [(key, value) for key, value in atoms(entry[78:]) if key not in (b'st3d', b'vexu')]
+                    # The codec setup box is the first of these; st3d goes straight after it.
+                    others.insert(1 if others else 0, (b'st3d', bytes([0, 0, 0, 0, PACKED_MP4_MODES[mode]])))
+                    # vexu: the eyes marker then the pack box.
+                    others.append((b'vexu', bare_eyes_box() + frame_packing_box(mode)))
+                    # Fixed part and the rebuilt children.
+                    updated.append((entry_type, entry[:78] + encode_boxes(others)))
+                # Re-attach version and count.
+                return data[:8] + encode_boxes(updated)
+
+            # Follow mdia -> minf -> stbl -> stsd to the descriptions.
+            movie[i] = kind, visit(payload, (b'mdia', b'minf', b'stbl', b'stsd'), descriptions)
+        # A named track that is not in the file is an error.
+        if pending:
+            # A requested track is missing from the file: refuse.
+            raise ValueError('Could not find every video track for the frame-packed layout box.')
+        # Write the new index over the old one.
+        file.seek(offset)
+        # The new movie box.
+        file.write(box(b'moov', encode_boxes(movie)))
+        # Cut off any leftover bytes.
+        file.truncate()
+
+
+# The 'eyes' box as it sits inside 'vexu': 'stri' holds a version/flags word then flag byte 3 (left and right eye views).
+def bare_eyes_box():
+    # 'eyes' wraps 'stri'.
+    return box(b'eyes', box(b'stri', b'\x00\x00\x00\x00\x03'))
+
+
 # Identify the basic stereo arrangement that can be represented in an MP4 output.
 # Input: (stereo boxes per sample entry, track references) from mp4_video_signals. Output:
 # 'top_bottom', 'left_right', or None when the track is anything more complicated (extra boxes,
@@ -550,14 +649,19 @@ def plain_mp4_stereo_mode(signal):
     for entry in entries:
         # The 'st3d' payloads of this entry; exactly one is required.
         layout = [data for key, data in entry if key == b'st3d']
-        # Reject unless there is one st3d and nothing else except the bare vexu marker.
-        if len(layout) != 1 or any(key != b'st3d' and (key, data) != (b'vexu', bare_eyes)
+        # st3d payload = 4 bytes version/flags + 1 mode byte; match it against the known packed modes.
+        mode = next((name for name, code in PACKED_MP4_MODES.items()
+                     if layout and layout[0] == bytes([0, 0, 0, 0, code])), None)
+        # The vexu payloads the entry may hold: the bare marker, or the marker followed by the 'pack' box that
+        # states the same layout as st3d (macOS reads the frame-packed layout only from there; decision 290).
+        allowed = {bare_eyes} | ({bare_eyes + frame_packing_box(mode)} if mode else set())
+        # Reject unless there is one st3d and nothing else except an allowed vexu.
+        if len(layout) != 1 or any(key != b'st3d' and (key, data) not in {(b'vexu', item) for item in allowed}
                                    for key, data in entry):
             # More than one layout box, or any other box: not plain.
             return None
-        # st3d payload = 4 bytes version/flags + 1 mode byte; match it against the known packed modes.
-        modes.append(next((name for name, mode in PACKED_MP4_MODES.items()
-                           if layout[0] == bytes([0, 0, 0, 0, mode])), None))
+        # The mode found from the st3d payload.
+        modes.append(mode)
     # All sample entries must agree; otherwise there is no single plain mode.
     return modes[0] if len(set(modes)) == 1 else None
 
