@@ -26496,7 +26496,8 @@ def packet_time_lists(text):
     # Put each stream in start order (B-frame and interleaved files list packets out of order).
     for packets in streams.values():
         # Sort by start.
-        packets.sort()
+        # Sort by start time only: two packets with the same start, one with a length and one without, must not be compared.
+        packets.sort(key=lambda packet: packet[0])
     return streams
 
 
