@@ -1789,6 +1789,83 @@ AUDIO_INPUTS = plain_copy.AUDIO_FILES
 BITMAP_SUBTITLE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
 
 
+# The ways a packed 3D layout is said in words, by the name FFprobe gives its Matroska StereoMode. The first group has the
+# right eye first, which the MP4 layout box cannot say; the rest are layouts MP4 has no box for at all (#445).
+STEREO_LAYOUT_WORDS = {
+    'right_left': 'side by side with the right eye first', 'bottom_top': 'top and bottom with the right eye first',
+    'checkerboard_lr': 'a checkerboard of both eyes', 'checkerboard_rl': 'a checkerboard of both eyes',
+    'row_interleaved_lr': 'both eyes in alternate rows', 'row_interleaved_rl': 'both eyes in alternate rows',
+    'col_interleaved_lr': 'both eyes in alternate columns', 'col_interleaved_rl': 'both eyes in alternate columns',
+    'anaglyph_cyan_red': 'a red and cyan picture for coloured glasses', 'anaglyph_green_magenta': 'a green and magenta picture for coloured glasses',
+    'block_lr': 'both eyes laced in blocks', 'block_rl': 'both eyes laced in blocks'}
+
+
+# The plain reason a two-view file cannot be saved in a container that cannot hold the second view, or None.
+# Input: path of the source and the output extension. Output: None, or the reason text. Raises nothing itself.
+# Only MKV and WebM are refused here: MP4 and MOV outputs are handled by the whole copy (D-287, D-280).
+def two_view_reason(path, extension):
+    # Only a container without room for the second view; the others are not refused for this.
+    if extension not in ('.mkv', '.webm'):
+        # Nothing to say.
+        return None
+    # A file without a second view (or that is not an MP4 or MOV) is not refused for this.
+    if not stereo_video.has_two_views(path):
+        # Nothing to say.
+        return None
+    # The format as the person knows it.
+    label = 'WebM' if extension == '.webm' else 'Matroska (MKV)'
+    # Plain words: what the file is, what the container cannot do, and the ways out.
+    return ('This is 3D video with two views, one for each eye (Apple spatial video, MV-HEVC). '
+            f'{label} cannot hold the second view, so the new file would show one eye only. '
+            'Save it as MP4 or MOV, which keep both views, or keep the original file. Nothing was saved.')
+
+
+# Refuse a two-view source for an output that cannot hold it. Input: source path and output extension. Output: None.
+# Raises RuntimeError with the plain reason from two_view_reason.
+def refuse_two_views(path, extension):
+    # The reason, if any.
+    reason = two_view_reason(path, extension)
+    # A reason means refuse.
+    if reason:
+        # Stop with it.
+        raise RuntimeError(reason)
+
+
+# The plain reason an MKV's packed 3D layout cannot be written into MP4 or MOV, or None.
+# Input: the probed source (movie) and the output extension. Output: None or the reason text.
+# MP4 and MOV can state side by side or top and bottom with the left eye first; MOV also has no layout box that this app
+# can write and check yet (an MKV's layout is not kept there), so it is refused before anything is copied (#445, D-287 item 7).
+def stereo_layout_reason(movie, extension):
+    # Only an MKV source going to MP4 or MOV can have a layout that the output cannot state.
+    if extension not in QUICKTIME_EXTENSIONS or not same_container(movie, '.mkv'):
+        # Nothing to say.
+        return None
+    # Look at each moving picture track.
+    for stream in movie['streams']:
+        # Cover pictures carry no layout.
+        if not is_motion_video(stream):
+            # Go on.
+            continue
+        # The layout name FFprobe gives, such as 'left_right'.
+        mode = stereo_video.stereo_mode(stream)
+        # A layout MP4 cannot state: right eye first, or one with no MP4 box at all.
+        if mode in STEREO_LAYOUT_WORDS:
+            # Name it in words; the right-eye-first ones would be written with the eyes swapped.
+            swapped = mode in ('right_left', 'bottom_top')
+            # The sentence about the file.
+            about = f'This 3D video is {STEREO_LAYOUT_WORDS[mode]}.' if swapped else f'This 3D video holds both eyes in one picture as {STEREO_LAYOUT_WORDS[mode]}.'
+            # The limit, the reason it matters and the way out.
+            return (f'{about} MP4 and MOV can only say side by side or top and bottom with the left eye first'
+                    + (', so the new file would show the eyes swapped' if swapped else '') + '. Keep it as MKV. Nothing was saved.')
+        # A left-first layout into MOV: no layout box can be written and checked there yet.
+        if extension == '.mov' and mode in stereo_video.PACKED_MP4_MODES:
+            # Say so, and name the formats that keep the layout.
+            return ('MOV has no layout box this app can write and check for side-by-side or top-and-bottom 3D yet. '
+                    'Choose MP4 or MKV, which keep the layout. Nothing was saved.')
+    # No such layout.
+    return None
+
+
 # Explain which native stereoscopic signals cannot survive the chosen container.
 def stereo_export_blockers(movie, extension):
     # Only MP4 and MOV outputs can lose stereo signals; also nothing is lost when the source is already MP4 or MOV.
@@ -1820,6 +1897,8 @@ def stereo_export_blockers(movie, extension):
 
 # Reject exports that would silently lose native video relationships.
 def check_native_video_compatibility(path, movie, extension):
+    # Two-view video cannot go into MKV (or WebM): say so first, in plain words.
+    refuse_two_views(path, extension)
     # The source is an MKV and the output is MP4 or MOV.
     if extension in QUICKTIME_EXTENSIONS and same_container(movie, '.mkv'):
         # A projection that only turns or mirrors the picture is carried across and checked as orientation.
@@ -2079,6 +2158,12 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False):
     if extension in QUICKTIME_EXTENSIONS:
         # The name used in messages, such as 'MP4'.
         container = extension[1:].upper()
+        # A packed layout MP4 or MOV cannot state or cannot be written there: the plain reason, before anything is copied.
+        layout_reason = stereo_layout_reason(movie, extension)
+        # A reason means refuse.
+        if layout_reason:
+            # Stop with it.
+            raise RuntimeError(layout_reason)
         # Track numbers whose stereo layout MP4 and MOV cannot keep.
         stereo = stereo_export_blockers(movie, extension)
         # Any such track blocks the output.
@@ -5614,6 +5699,8 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     if os.path.lexists(destination):
         # Refuse; the user must choose a new name.
         raise RuntimeError('That output already exists. Choose a new name.')
+    # 3D video with two views cannot go into MKV or WebM; the real reason comes first (D-280).
+    refuse_two_views(source, extension)
     # The recording whose channel names and guide are written (a temporary stream made from it has FFmpeg's own).
     # Use tags_from when given, else the source itself.
     tag_source = Path(tags_from).resolve() if tags_from else source
@@ -6237,6 +6324,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     if replace_revision is None and (destination.exists() or destination.is_symlink()):
         # Ask for a new name.
         raise RuntimeError('That output already exists. Choose a new name.')
+    # 3D video with two views (one picture for each eye) is refused first, before any other check, so the person is told the
+    # real reason (D-280, D-287). MKV and WebM cannot hold the second view.
+    refuse_two_views(source, extension)
+    # MP4 and MOV keep both views only through the whole copy made by macOS; this route would lose them.
+    if extension in QUICKTIME_EXTENSIONS and stereo_video.has_two_views(source):
+        # Say so plainly (reached only by callers that bypass the job route).
+        raise RuntimeError('This 3D video is copied whole so that both views and their details are kept; this route would '
+                           'lose them. Nothing was saved.')
     # Probe the source.
     before = probe(source)
     # Refuse Apple APAC audio which this route cannot read.
@@ -18660,6 +18755,10 @@ def queue_inspection(movie, path=None):
     errors, left_out = audio_format_choices(movie, path)
     # try: WebM planning raises RuntimeError.
     try:
+        # Two-view 3D video cannot go into WebM: the plain reason comes first.
+        if path is not None:
+            # Raises RuntimeError with the reason.
+            refuse_two_views(path, '.webm')
         # refuse_apac raises RuntimeError when any track is APAC (Apple spatial audio), which this app cannot rewrite safely.
         library.refuse_apac(movie)
         # Record what a WebM copy leaves out.
@@ -18683,6 +18782,10 @@ def queue_inspection(movie, path=None):
                 stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
             # try: the checks raise RuntimeError.
             try:
+                # Two-view 3D video is refused first, whatever else is in the file (the reason shown must be the real one).
+                if path is not None:
+                    # Raises RuntimeError for MKV with the plain reason; MP4 and MOV are not refused here.
+                    refuse_two_views(path, extension)
                 # Check the container can hold these streams (a copy of movie with only the relevant streams).
                 check_mux_compatibility(dict(movie, streams=relevant), extension, pgs_sidecars=True)
                 # The video check needs the real file, not just the probe result.
