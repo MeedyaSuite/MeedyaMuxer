@@ -80,6 +80,17 @@ struct StereoChoiceCheck {
         expect(StereoChoice.menuDisabledReason(info: two, format: "MP4"), "Separate picture for each eye.", "two-view reason from worker")
         // A fallback reason exists when the worker gave none for this format.
         expect(StereoChoice.menuDisabledReason(info: two, format: "MKV")?.isEmpty == false, true, "two-view fallback reason")
+        // A header that says two views over one eye only (#478): Off is offered and used, the layouts are refused with the worker's words, the menu stays on.
+        let oneEye = StereoInfo(kind: "header-only", layout: "block_lr", leftFirst: nil,
+                                choiceErrors: ["off": ["MKV": "", "MP4": "Only in MKV."], "left_right": ["MKV": "Only Off or Auto."]])
+        // Off is offered although the file is not frame-packed.
+        expect(StereoChoice.isOffered("off", info: oneEye, current: "auto"), true, "off offered for a header with one eye")
+        // The menu as a whole is not switched off.
+        expect(StereoChoice.menuDisabledReason(info: oneEye, format: "MKV"), nil, "header-only menu stays on")
+        // Off into MKV is sent.
+        expect(StereoChoice.resolve(choice: "off", info: oneEye, format: "MKV", fileName: "a.mkv").send, "off", "off sent for MKV")
+        // A layout is set back to Auto with the worker's words.
+        expect(StereoChoice.resolve(choice: "left_right", info: oneEye, format: "MKV", fileName: "a.mkv").send, nil, "layout not sent")
         // A frame-packed file keeps its menu on.
         expect(StereoChoice.menuDisabledReason(info: info, format: "MP4"), nil, "frame-packed menu stays on")
         // Menu shown only for video with an answer from the worker.

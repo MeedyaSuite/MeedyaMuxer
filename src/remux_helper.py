@@ -1800,7 +1800,8 @@ STEREO_LAYOUT_WORDS = {
     'block_lr': 'both eyes laced in blocks', 'block_rl': 'both eyes laced in blocks'}
 
 
-# The plain reason a two-view file cannot be saved in a container that cannot hold the second view, or None.
+# The plain reason a two-view file is not saved as MKV or WebM, or None. WebM cannot hold the second view; MKV can, but a copy
+# would lose Apple's details and the Dolby Vision 20 record and Apple devices cannot play it (D-296, which refines D-280).
 # Input: path of the source and the output extension. Output: None, or the reason text. Raises nothing itself.
 # Only MKV and WebM are refused here: MP4 and MOV outputs are handled by the whole copy (D-287, D-280).
 def two_view_reason(path, extension):
@@ -1814,10 +1815,17 @@ def two_view_reason(path, extension):
         return None
     # The format as the person knows it.
     label = 'WebM' if extension == '.webm' else 'Matroska (MKV)'
-    # Plain words: what the file is, what the container cannot do, and the ways out.
+    # WebM cannot hold the second view at all.
+    if extension == '.webm':
+        # Plain words: what the file is, what the container cannot do, and the ways out.
+        return ('This is 3D video with two views, one for each eye (Apple spatial video, MV-HEVC). '
+                f'{label} cannot hold the second view, so the new file would show one eye only. '
+                'Save it as MP4 or MOV, which keep both views, or keep the original file. Nothing was saved.')
+    # MKV can hold two views; what a copy into it loses is Apple's details and the Dolby Vision record (D-296, #479 c).
     return ('This is 3D video with two views, one for each eye (Apple spatial video, MV-HEVC). '
-            f'{label} cannot hold the second view, so the new file would show one eye only. '
-            'Save it as MP4 or MOV, which keep both views, or keep the original file. Nothing was saved.')
+            f'{label} can hold two views, but the new file would lose the details Apple stores with them (which eye is which, '
+            'the field of view and the depth adjustment) and any Dolby Vision profile 20 record, and Apple devices cannot play MKV. '
+            'Save it as MP4 or MOV, which keep both views and those details, or keep the original file. Nothing was saved.')
 
 
 # Refuse a two-view source for an output that cannot hold it. Input: source path and output extension. Output: None.
@@ -1850,6 +1858,12 @@ def stereo_layout_reason(movie, extension, writes_layout=False, choice='auto'):
             continue
         # The layout name FFprobe gives, such as 'left_right'.
         mode = stereo_video.stereo_mode(stream)
+        # Two views in one MKV (its StereoMode says both eyes are in one block, and the header lists two views) are not a
+        # packed layout: they get the two-view wording (#479 a).
+        if len([view for view in str(stream.get('view_ids_available', '')).split(',') if view.strip()]) > 1:
+            # The sentence about the file, the limit and the way out.
+            return ('This 3D video has two views, one for each eye, stored together in the MKV. This app cannot copy both views '
+                    'from an MKV into MP4 or MOV, so the new file would show one eye only. Keep it as MKV. Nothing was saved.')
         # A layout MP4 cannot state: right eye first, or one with no MP4 box at all.
         if mode in STEREO_LAYOUT_WORDS:
             # Name it in words; the right-eye-first ones would be written with the eyes swapped.
@@ -1873,12 +1887,46 @@ STEREO_CHOICE_WORDS = {'off': 'flat (2D)', 'left_right': 'side by side with the 
                        'top_bottom': 'top and bottom with the left eye first', 'bottom_top': STEREO_LAYOUT_WORDS['bottom_top']}
 
 
+# Whether an MKV that says two views really holds a second view, from a few short stretches (#478). Input: the probed source and
+# its path. Output: (state, words) as video_preservation.sample_second_views gives them; ('unknown', ...) when the file is not an
+# HEVC MKV with a header that lists several views, so nothing was read. Reads parts of the file only; the answer is kept per file.
+def second_view_answer(movie, path):
+    # Only a Matroska file is sampled; an MP4 or MOV with a second layer is copied whole by macOS.
+    if not same_container(movie, '.mkv'):
+        # Not read.
+        return stereo_video.SECOND_VIEWS_UNKNOWN, 'the file is not an MKV'
+    # The first moving picture track whose header lists several views.
+    for stream in movie['streams']:
+        # Cover pictures and flat video are passed over.
+        if is_motion_video(stream) and stream.get('codec_name') == 'hevc' and len(
+                [view for view in str(stream.get('view_ids_available', '')).split(',') if view.strip()]) > 1:
+            # Read the stretches of this track.
+            try:
+                # The program that reads them.
+                ffmpeg = tool('ffmpeg')
+            # FFmpeg is missing.
+            except RuntimeError:
+                # Not read.
+                return stereo_video.SECOND_VIEWS_UNKNOWN, 'FFmpeg was not found'
+            # The sampler's answer.
+            return stereo_video.sample_second_views(path, movie.get('format', {}).get('duration'), ffmpeg, stream['index'])
+    # No such track.
+    return stereo_video.SECOND_VIEWS_UNKNOWN, 'the file has no HEVC track whose header lists several views'
+
+
 # What a file's 3D says, for the Queue and for the Stereoscopic choice (#447). Input: the probed source (movie) and its
 # path (or None). Output: {'kind': 'two-view' | 'frame-packed' | 'none', 'layout': the layout name or None, 'leftFirst':
-# True, False or None}. 'two-view' is video with a separate picture for each eye; 'frame-packed' holds both eyes in one
+# True, False or None}. 'two-view' is video with a separate picture for each eye; 'header-only' is an MKV whose header lists two
+# views but whose sampled parts hold one eye only (#478); 'frame-packed' holds both eyes in one
 # picture (side by side, top and bottom and so on); 'layout' uses FFmpeg's names (left_right, right_left, top_bottom,
 # bottom_top, or another layout's own name); 'leftFirst' is None when the layout does not say or there is none.
 def stereo_state(movie, path=None):
+    # An MKV whose header says two views but whose sampled parts hold only one eye is its own state (#478).
+    if path is not None and second_view_answer(movie, path)[0] == stereo_video.SECOND_VIEWS_NONE:
+        # The layout name the file carries (such as 'block_lr'), if any; no eye order is claimed.
+        mode = next((stereo_video.stereo_mode(stream) for stream in movie['streams'] if is_motion_video(stream)), None)
+        # Both eyes are not there, so there is no layout to state.
+        return {'kind': 'header-only', 'layout': mode, 'leftFirst': None}
     # Two views: a second-view box in the file, or a path-less probe that says several views.
     if (path is not None and stereo_video.has_two_views(path)) or any(
             is_motion_video(stream) and len(str(stream.get('view_ids_available', '')).split(',')) > 1 for stream in movie['streams']):
@@ -1947,6 +1995,15 @@ def stereo_choice_reason(movie, path, extension, choice, whole_copy=False):
         # The reason and the ways out.
         return ('A WebM copy keeps the 3D marking as it is, so the Stereoscopic choice cannot be used. Set it to Auto, or save '
                 'as MKV, MP4 or MOV. Nothing was saved.')
+    # A header that says two views over one eye only: Off clears the false 3D label while saving as MKV (#478).
+    if state['kind'] == 'header-only':
+        # Off in an MKV is the one choice that applies.
+        if choice == 'off' and extension == '.mkv':
+            # Allowed.
+            return None
+        # Off for another format, or a layout: the reason and the way out.
+        return ('The header of this video says two views, but no second-view pictures were found in the parts read; this file shows '
+                'one eye. Only Off (clear the 3D label) when saving as MKV, or Auto, can be used. Nothing was saved.')
     # Off marks flat video as flat, so it only means something for video that holds both eyes in one picture.
     if choice == 'off' and state['kind'] != 'frame-packed':
         # The reason and the way out.
@@ -27959,9 +28016,9 @@ def refuse_join_clip(position, source, tracks, loss):
 
 # Probe the inputs and refuse anything that cannot be part of a join.
 # Probe all inputs and refuse any that cannot be joined.
-# Input: the source paths. Output: the probe results in order. Errors: ValueError with a plain message for the first
+# Input: the source paths, and whether the job is a trim of one clip (only the wording of the two-view refusal changes). Output: the probe results in order. Errors: ValueError with a plain message for the first
 # problem; nothing is written. Side effects: shows each clip name as progress.
-def read_join_inputs(sources):
+def read_join_inputs(sources, trimming=False):
     # Describe every clip so the checks below can compare them.
     movies = [join_probe(source) for source in sources]
     # Go through each clip with its number counted from 1, as the user sees it.
@@ -27987,9 +28044,13 @@ def read_join_inputs(sources):
         if layered := [track for track in tracks if has_second_view(track)]:
             # Refuse with a plain message instead of silently losing one eye.
             raise ValueError(
-                f'Clip {position} ({source.name}) is spatial video with two views (one for each eye). Joining cannot '
-                'carry the second view yet, so the joined file would show one eye only and nothing was joined. To '
-                'keep this clip as it is in another container, remux it to MP4 or MOV.')
+                f'Clip {position} ({source.name}) is spatial video with two views (one for each eye). '
+                + ('Trimming cannot carry the second view yet, so the trimmed file would show one eye only and nothing was trimmed. '
+                   if trimming else 'Joining cannot carry the second view yet, so the joined file would show one eye only and '
+                   'nothing was joined. ')
+                # MP4 and MOV clips can be copied whole; for any other container the original is the way to keep both views (#479 b).
+                + ('To keep this clip as it is in another container, remux it to MP4 or MOV.'
+                   if source.suffix.lower() in ('.mp4', '.m4v', '.mov') else 'To keep both views, keep the original file.'))
         # Attached files such as fonts or cover pictures.
         if any(track['codec_type'] == 'attachment' or track.get('disposition', {}).get('attached_pic')
                for track in tracks):
@@ -29310,7 +29371,7 @@ def run_join_check(job):
         # Read each clip's optional start and end (seconds or frame numbers).
         trims = join_job_trims(job, len(sources))
         # Probe every clip with ffprobe and refuse anything unreadable.
-        movies = read_join_inputs(sources)
+        movies = read_join_inputs(sources, trimming=len(sources) == 1)
         # Refuse MP2 sound going into MP4 now rather than at the join's last check (#203).
         refuse_sound_mp4_cannot_hold(sources, movies, Path(job.get('destination') or 'x.mkv').suffix.lower(), job)
         # Refuse clips whose HDR kinds conflict (D-097).
@@ -30409,7 +30470,7 @@ def run_join_job(job, nested=False, staged=False):
             # Write the note to the log only, not to the user.
             LOG.info(note)
         # Probe every clip and run the basic join refusals.
-        movies = read_join_inputs(sources)
+        movies = read_join_inputs(sources, trimming=len(sources) == 1)
         # Keep the first clip's description for the approval checks that run later.
         detail_approval['movie'] = movies[0]
         # Show the approved loss items for the first clip, one line each; with no shown ids there is nothing to list.

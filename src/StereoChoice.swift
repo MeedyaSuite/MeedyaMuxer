@@ -11,8 +11,9 @@ import Foundation // Decodable, String
 
 /// What the worker says about a file's 3D (the "stereo" entry of the Queue inspection).
 struct StereoInfo: Decodable, Equatable {
-    /// "none" (no 3D marking), "frame-packed" (both eyes in one picture) or "two-view" (a separate picture for each eye).
-    let kind: String // one of the three kind words
+    /// "none" (no 3D marking), "frame-packed" (both eyes in one picture), "two-view" (a separate picture for each eye) or
+    /// "header-only" (the header lists two views but the parts read held one eye, so Off can clear the false label; #478).
+    let kind: String // one of the four kind words
     /// The layout the file is marked with, or nil when it has none.
     let layout: String? // nil when the file has no layout marking
     /// True when the left eye comes first, false when the right does, nil when the file does not say.
@@ -92,13 +93,13 @@ enum StereoChoice {
         return text.isEmpty ? nil : text
     }
 
-    /// Whether an item is offered in the menu at all. Off is offered only for a video that holds both eyes in one picture
-    /// (or when it is the current choice, so the menu never hides what is selected).
+    /// Whether an item is offered in the menu at all. Off is offered only for a video that holds both eyes in one picture, or
+    /// whose header says two views but holds one eye (or when it is the current choice, so the menu never hides what is selected).
     static func isOffered(_ choice: String, info: StereoInfo, current: String) -> Bool {
         // Only Off is ever hidden.
         if choice != "off" { return true }
         // Off makes sense only when there is a layout to turn off.
-        return info.kind == "frame-packed" || current == "off"
+        return info.kind == "frame-packed" || info.kind == "header-only" || current == "off"
     }
 
     /// The reason the whole menu is off, or nil when it can be used. For two-view video every choice has the same kind of

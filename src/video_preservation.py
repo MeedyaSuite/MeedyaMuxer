@@ -32,6 +32,11 @@ import io
 from pathlib import Path
 # struct decodes big-endian floats/doubles stored in Matroska projection elements.
 import struct
+# subprocess runs FFmpeg for the second-view sampler; threading gives it a time limit.
+import subprocess
+import threading
+# time.monotonic keeps the sampler's total time.
+import time
 
 # Low-level MP4 box helpers shared with the rest of the project:
 # atoms() iterates (type, payload) pairs, box() builds one box, encode_boxes() builds many,
@@ -139,6 +144,218 @@ def has_two_views(path):
     except (ValueError, KeyError, OSError, struct.error):
         # Say no; the older checks decide what happens.
         return False
+
+
+# The answers of the second-view sampler (#478): 'found' (at least one second-view picture was seen), 'none' (the parts read held
+# none) and 'unknown' (the file was not read, or the reading was not reliable).
+SECOND_VIEWS_FOUND, SECOND_VIEWS_NONE, SECOND_VIEWS_UNKNOWN = 'found', 'none', 'unknown'
+# How the sampler reads: this many short stretches of this many seconds each, spread through the file (#478).
+SAMPLE_STRETCHES, SAMPLE_SECONDS = 4, 8.0
+# The most bytes read from one stretch before it is stopped, and the most seconds one stretch may take.
+SAMPLE_BYTE_LIMIT, SAMPLE_TIME_LIMIT = 512 * 1024 * 1024, 20
+# The most seconds the whole sampling may take; stretches not started by then are left out.
+SAMPLE_BUDGET = 60
+# macOS file system names that are local disks. Anything else (a network share, a cloud drive's helper, a FUSE mount) is not read.
+LOCAL_FILE_SYSTEMS = {'apfs', 'hfs', 'exfat', 'msdos', 'ntfs', 'udf', 'cd9660'}
+# The flag macOS sets on a file whose data is in the cloud and not on this disk (SF_DATALESS).
+DATALESS_FLAG = 0x40000000
+# Answers already worked out in this run, by file, time and size and the sampling shape, so a repeat question reads nothing.
+_SAMPLE_ANSWERS = {}
+
+
+# Count the HEVC pictures of the first layer and of the later layers in a stream of Annex B data (start codes 00 00 01).
+# Input: an iterable of byte chunks. Output: (pictures in layer 0, pictures in a later layer). A picture here is a coded
+# picture data unit (NAL unit types 0 to 31); nuh_layer_id is the 6-bit layer number in the second header byte, and a layer
+# above 0 is a second view in MV-HEVC. Chunk edges may fall anywhere; the last four bytes of each chunk are carried over.
+def count_layer_units(chunks):
+    # The two counts.
+    base = layered = 0
+    # Bytes kept from the previous chunk.
+    carry = b''
+    # Walk the chunks as they come.
+    for chunk in chunks:
+        # Joined data to scan.
+        data = carry + chunk
+        # First start code.
+        at = data.find(b'\x00\x00\x01')
+        # Only a start code with its two header bytes complete can be read now.
+        while at >= 0 and at + 5 <= len(data):
+            # The NAL unit type: bits 1 to 6 of the first header byte.
+            kind = (data[at + 3] >> 1) & 63
+            # Types 0 to 31 hold picture data.
+            if kind < 32:
+                # The layer number: the last bit of the first byte and the top five bits of the second.
+                if ((data[at + 3] & 1) << 5) | (data[at + 4] >> 3):
+                    # A later layer: a second view.
+                    layered += 1
+                else:
+                    # The first layer.
+                    base += 1
+            # Next start code.
+            at = data.find(b'\x00\x00\x01', at + 3)
+        # Keep the unread tail (a start code whose header is not all here yet starts in these four bytes).
+        carry = data[-4:]
+    # The counts.
+    return base, layered
+
+
+# Why a file must not be sampled, or '' when it may be. Input: the path. Output: plain words or ''.
+# A seek read of a cloud or network file downloads the whole file, so only files on a local disk are read (#478).
+def sample_skip_reason(path):
+    # Where the file is.
+    text = str(Path(path).expanduser().resolve())
+    # Cloud drives that live inside the home folder.
+    if '/Library/CloudStorage/' in text or '/Library/Mobile Documents/' in text:
+        # Plain words.
+        return 'the file is on a cloud drive, and reading parts of it would download all of it'
+    # A file whose data is not on this disk yet.
+    try:
+        # The status flags of the file.
+        flags = getattr(Path(text).stat(), 'st_flags', 0)
+    # Unreadable.
+    except OSError:
+        # Plain words.
+        return 'the file could not be read'
+    # Data held in the cloud only.
+    if flags & DATALESS_FLAG:
+        # Plain words.
+        return 'the file is stored in the cloud and not on this disk'
+    # The file system holding it.
+    import output_names
+    # Its name, such as 'apfs'.
+    kind = output_names.filesystem_type(Path(text).parent)
+    # Not known to be a local disk.
+    if kind not in LOCAL_FILE_SYSTEMS:
+        # Plain words.
+        return 'the file is not on a local disk' + (f' ({kind})' if kind else '')
+    # May be read.
+    return ''
+
+
+# Read a few short stretches of an HEVC video track and count its second-view pictures, read only (#478).
+# Input: path, the clip length in seconds, the FFmpeg program, the video track number in the file (or None for the first),
+# and the sampling shape. Output: (state, words): state is SECOND_VIEWS_FOUND, SECOND_VIEWS_NONE or SECOND_VIEWS_UNKNOWN and
+# the words say what was done. The whole file is never read; a file off a local disk, or shorter than the stretches, is not read.
+def sample_second_views(path, duration, ffmpeg, index=None, stretches=SAMPLE_STRETCHES, seconds=SAMPLE_SECONDS):
+    # The status of the file keys the saved answer; an unreadable file gets no key numbers and is refused below.
+    try:
+        # Time and size.
+        info = Path(path).stat()
+        # The key numbers.
+        marks = (info.st_mtime_ns, info.st_size)
+    # Unreadable.
+    except OSError:
+        # No numbers.
+        marks = (None, None)
+    # Saved answer for this very file and shape.
+    key = (str(path), *marks, index, stretches, seconds)
+    # Use it.
+    if key in _SAMPLE_ANSWERS:
+        # Same answer, nothing read.
+        return _SAMPLE_ANSWERS[key]
+    # Work it out.
+    answer = _sample_second_views(path, duration, ffmpeg, index, stretches, seconds)
+    # Keep it for the next question.
+    _SAMPLE_ANSWERS[key] = answer
+    # Done.
+    return answer
+
+
+# The work behind sample_second_views, without the saved answers. Same input and output.
+def _sample_second_views(path, duration, ffmpeg, index, stretches, seconds):
+    # The clip length must be a usable number.
+    try:
+        # Seconds as a number.
+        length = float(duration)
+    # Not a number.
+    except (TypeError, ValueError):
+        # Nothing to place the stretches in.
+        return SECOND_VIEWS_UNKNOWN, 'the length of the clip is not known'
+    # The stretches must fit with room to spare.
+    if not length >= stretches * seconds:
+        # Plain words.
+        return SECOND_VIEWS_UNKNOWN, 'the clip is shorter than the parts that would be read'
+    # A file that may not be read.
+    reason = sample_skip_reason(path)
+    # Stop with it.
+    if reason:
+        # Plain words.
+        return SECOND_VIEWS_UNKNOWN, reason
+    # No FFmpeg, no reading.
+    if not ffmpeg:
+        # Plain words.
+        return SECOND_VIEWS_UNKNOWN, 'FFmpeg was not found'
+    # The moment after which no new stretch is started.
+    deadline = time.monotonic() + SAMPLE_BUDGET
+    # Totals over the stretches that gave a usable reading.
+    base = layered = good = 0
+    # Spread the stretches evenly, none touching the very start or end.
+    for number in range(stretches):
+        # Where this stretch starts.
+        start = (length - seconds) * (number + 0.5) / stretches
+        # Out of time: leave the rest.
+        if time.monotonic() >= deadline:
+            # Stop starting stretches.
+            break
+        # Copy the video track as Annex B data to standard output; the second view's pictures stay in it.
+        command = [ffmpeg, '-v', 'error', '-nostdin', '-ss', f'{start:.3f}', '-t', f'{seconds:g}', '-i', str(path), '-map',
+                   '0:v:0' if index is None else f'0:{index}', '-c', 'copy', '-bsf:v', 'hevc_mp4toannexb', '-f', 'hevc', '-']
+        # Start it, reading its output in pieces.
+        try:
+            # The process.
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        # Cannot run.
+        except OSError:
+            # Next stretch.
+            continue
+        # Stop a stretch that runs too long.
+        timer = threading.Timer(min(SAMPLE_TIME_LIMIT, max(1.0, deadline - time.monotonic())), process.kill)
+        # Start the clock.
+        timer.start()
+        # Read it, up to the byte limit.
+        try:
+            # Pieces of output, stopped at the limit.
+            def pieces(limit=SAMPLE_BYTE_LIMIT):
+                # Bytes read so far.
+                taken = 0
+                # Until the program ends or the limit is reached.
+                while taken < limit:
+                    # One piece.
+                    piece = process.stdout.read(1 << 20)
+                    # The end.
+                    if not piece:
+                        # Stop.
+                        return
+                    # Count it.
+                    taken += len(piece)
+                    # Give it out.
+                    yield piece
+            # Count the pictures of this stretch.
+            first, later = count_layer_units(pieces())
+        # Always stop the clock and the program.
+        finally:
+            # Stop the clock.
+            timer.cancel()
+            # Close the pipe.
+            process.stdout.close()
+            # End the program if it is still running.
+            process.kill()
+            # Collect it.
+            process.wait()
+        # A stretch with no pictures at all gave nothing to go on.
+        if first + later:
+            # Add it up.
+            base, layered, good = base + first, layered + later, good + 1
+    # Any second-view picture settles it.
+    if layered:
+        # Plain words.
+        return SECOND_VIEWS_FOUND, f'{layered} second-view pictures were found in {good} parts read'
+    # Needs at least two readable stretches to say "none" at all.
+    if good >= 2 and base:
+        # Plain words.
+        return SECOND_VIEWS_NONE, f'no second-view pictures were found in {good} parts read ({base} pictures of the first view)'
+    # Not reliable.
+    return SECOND_VIEWS_UNKNOWN, 'too few of the parts could be read'
 
 
 # Walk bounded EBML elements to inspect Matroska track metadata.

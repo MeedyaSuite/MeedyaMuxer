@@ -183,7 +183,10 @@ class StereoFacts(unittest.TestCase):
         # Dolby Vision profile 8 (ordinary single-view HDR) in a dvh1 entry with dvvC level 6.
         facts = self.mp4_facts(entry(b'dvh1', dvvc(8, 6)))
         # The only fact is the profile text; no stereo or spatial row may appear.
-        self.assertEqual(facts, {'video.dolby_vision_profile': 'Profile 8, level 6'})
+        # The test's configuration box states compatibility ID 0, so that row appears too (#479 e); nothing stereoscopic does.
+        self.assertEqual(set(facts), {'video.dolby_vision_profile', 'video.dolby_vision_compat'})
+        # The profile text.
+        self.assertEqual(facts['video.dolby_vision_profile'], 'Profile 8, level 6')
 
     # Scenario: FFprobe's own Stereo 3D side data on a file with no container boxes (for example a transport stream). A failure means those files lose the 3D row.
     def test_ffprobe_side_data_only(self):
