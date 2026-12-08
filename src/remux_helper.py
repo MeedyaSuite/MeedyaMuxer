@@ -22763,6 +22763,9 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         # Joins into FFmpeg's own append cannot carry this pre-roll cleanly (see build_join).
         # Record pre-roll lengths in seconds.
         result['opus_pre_roll'] = {index: float(length) for index, length in opus_rolled.items()}
+        # How far each cut Opus track's start skip was raised above the source's own, in seconds (#467).
+        result['opus_delay_raised'] = {index: float(Fraction(samples - skips.get(index, 0), OPUS_RATE))
+                                       for index, samples in opus_skips.items()}
     # Remember window start and length.
     result['trim_window'] = (zero, until - from_time)
     # Where the section really begins and ends on the source's own timeline (seconds), for a job that cuts one section
@@ -23710,7 +23713,7 @@ def mark_slots(movie):
 # What is known about a clip and must follow it through each staged copy.
 # Keys of a clip's probe dict that arrange_join_clip copies onto its result.
 CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in', 'run', 'opus_pre_roll', 'cut_seen',
-                      'cut_until')
+                      'cut_until', 'opus_delay_raised')
 
 
 # Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
@@ -26291,6 +26294,9 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
         inputs = []
         # Opus codec delay of each clip's audio tracks (nanoseconds), keyed by MKVToolNix track number.
         delays = [opus_delays(mkvmerge, source, movie) for source, movie in zip(sources, movies)]
+        # A cut first section's raised Opus codec delay makes MKVToolNix append each later clip that much after its sound
+        # ends (#467): the raise in ms, or 0.
+        lift = round(max(movies[0].get('opus_delay_raised', {}).values(), default=0) * 1000)
         # Go through the clips in order.
         for number, source in enumerate(sources):
             # moves collects, for each track, the extra shift in milliseconds that this clip needs.
@@ -26303,6 +26309,15 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
                              if track['type'] == 'video')
                 # Add the requested shift to the video track.
                 moves[video] += video_sync[number]
+            # Pull this clip back by the part of the raise that decided where MKVToolNix appends it (#467).
+            if number and lift and delays[0]:
+                # The previous clip's latest sound end and latest other end, in ms.
+                sound_end, other_end = clip_track_ends(sources[number - 1], movies[number - 1])
+                # How much earlier, in ms.
+                back = append_pull_back(other_end, sound_end, max(delays[0].values()) / 10 ** 6, lift)
+                # Every track of the clip together.
+                if back:
+                    moves.update({track['id']: -back for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']})
             # Later clips with an Opus codec delay need the correction explained below; the first clip sets the reference.
             if number and delays[number]:
                 # A later section's Opus blocks are placed for the codec delay of the first section's track, which
@@ -26437,6 +26452,56 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
     for filename in filenames:
         # Release it, never touching the sources.
         join_space.release_staged(output.parent / filename, output.parent, sources)
+
+
+# How many milliseconds earlier a later clip must be placed because the first section's Opus codec delay was raised (#467).
+# MKVToolNix appends the next clip after the latest block end, and an Opus block's end includes the codec delay.
+# Inputs: the latest end of any other track (None when there is none), the latest Opus end, the delay the joined file
+# states, and how far that delay was raised, all in ms. Output: whole ms, never negative; 0 when there is no Opus sound.
+def append_pull_back(other_end_ms, sound_end_ms, delay_ms, lift_ms):
+    """The extra gap the raised delay adds before the next clip: the append point with the delay minus the append point
+    it would have had without the raise."""
+    # No sound, nothing was delayed.
+    if sound_end_ms is None:
+        return 0
+    # No other track: the sound alone decides.
+    other = float('-inf') if other_end_ms is None else other_end_ms
+    # Append point now, minus append point without the raise.
+    return max(0, round(max(other, sound_end_ms + delay_ms) - max(other, sound_end_ms + delay_ms - lift_ms)))
+
+
+# The latest Opus block end and the latest end of any other track of a clip, in ms (None for a kind with no packets).
+# Reads only the last 3 seconds when the length is stated. Inputs: the clip path and its probe. Output: a pair.
+def clip_track_ends(path, movie):
+    """(latest Opus end, latest end of any other track) of a clip in milliseconds, from its packet times."""
+    # Numbers of the Opus streams.
+    opus = {track['index'] for track in movie['streams'] if track.get('codec_name') == 'opus'}
+    try:
+        # Only the last three seconds.
+        window = ('-read_intervals', f"{max(float(movie['format']['duration']) - 3, 0):.3f}%")
+    # No length stated: read everything.
+    except (KeyError, ValueError):
+        window = ()
+    # Packet times and lengths of every stream.
+    text = run(tool('ffprobe'), '-v', 'error', *window, '-show_entries', 'packet=stream_index,pts_time,duration_time',
+               '-of', 'compact=p=0', str(path))
+    # Latest ends so far.
+    sound, other = None, None
+    # Each packet line.
+    for line in text.splitlines():
+        fields = packet_fields(line)
+        # A packet with no time says nothing.
+        if fields.get('pts_time') in (None, 'N/A') or 'stream_index' not in fields:
+            continue
+        # End of the packet in ms; a missing length counts as 0.
+        length = fields.get('duration_time')
+        end = float(fields['pts_time']) * 1000 + (float(length) * 1000 if length not in (None, 'N/A') else 0)
+        # Opus or other.
+        if int(fields['stream_index']) in opus:
+            sound = end if sound is None else max(sound, end)
+        else:
+            other = end if other is None else max(other, end)
+    return sound, other
 
 
 # The codec delay (nanoseconds) of each Opus track of a clip, by MKVToolNix's number for the track.
