@@ -46,18 +46,52 @@ RATE = 48000
 
 
 # Helper: make a 25 pictures-a-second H.264 clip with Opus (or another codec) sound and return its path. A different 'number' gives different picture colour and different noise, so no two clips are alike.
-def make_opus(path, number=0, seconds=6, frame_ms=20, channels=1, extra=(), codec='libopus', video_params=''):
+def make_opus(path, number=0, seconds=6, frame_ms=20, channels=1, extra=(), codec='libopus', video_params='', sound_seconds=None):
     """H.264 at 25 pictures a second with a keyframe each second, and noisy sound that does not repeat."""
     # Sound options: the codec at 64 kbit/s, plus the Opus packet length in milliseconds (the -frame_duration option exists for libopus only).
     sound = ['-c:a', codec, '-b:a', '64k'] + (['-frame_duration', str(frame_ms)] if codec == 'libopus' else [])
     # Run ffmpeg with a test picture source, a seeded noise source, H.264 with a key picture each 25 frames (one a second), and no open GOP so every cut starts cleanly.
     media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
               f'testsrc2=s=320x180:r=25:d={seconds},hue=h={number * 67 % 360}', '-f', 'lavfi', '-i',
-              f'anoisesrc=r={RATE}:a=0.3:seed={number + 3}:d={seconds}', '-c:v', 'libx264', '-g', '25',
+              f'anoisesrc=r={RATE}:a=0.3:seed={number + 3}:d={sound_seconds or seconds}', '-c:v', 'libx264', '-g', '25',
               '-keyint_min', '25', '-sc_threshold', '0', '-x264-params', video_params or 'open-gop=0', *sound,
               '-ac', str(channels), *extra, '-fflags', '+bitexact', path)
     # Return the path as a Path object.
     return Path(path)
+
+
+# Helper: the end padding (samples the decoder must drop) on the LAST sound packet of a clip, 0 when there is none.
+def last_sound_padding(path):
+    # Ask ffprobe for every sound packet with its side data, as JSON, so the last packet's own side data is read.
+    text = media.run(shutil.which('ffprobe'), '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+                     'packet=pts_time:packet_side_data=discard_padding', '-of', 'json', path).decode()
+    # The packets in file order; a clip with no sound has none.
+    packets = json.loads(text).get('packets', [])
+    # No sound packets means no padding.
+    if not packets:
+        return 0
+    # Only the discard_padding entry counts; the start-of-stream skip entry has no such key.
+    return max([int(item.get('discard_padding', 0)) for item in packets[-1].get('side_data_list', [])] or [0])
+
+
+# Helper: True when this MKVToolNix, told to copy packets unchanged, changes the length of the clip's last (padded) sound packet by more than 2 ms (the fault of #454 in MKVToolNix 104).
+def copy_mode_changes_padded_sound(clip, folder):
+    # Copy the clip through mkvmerge in copy-unchanged mode.
+    copy = Path(folder) / 'copy-probe.mkv'
+    media.run(shutil.which('mkvmerge'), '-q', '--engage', 'force_passthrough_packetizer', '-o', str(copy), str(clip))
+    # The last sound packet's length in the clip and in the copy.
+    lengths = []
+    # Read both files in the same way.
+    for path in (clip, copy):
+        # ffprobe lists the sound packet lengths in file order.
+        text = media.run(shutil.which('ffprobe'), '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+                         'packet=duration_time', '-of', 'json', str(path)).decode()
+        # Keep the last one.
+        lengths.append(float(json.loads(text)['packets'][-1]['duration_time']))
+    # The copy probe is not needed again.
+    copy.unlink(missing_ok=True)
+    # A change of more than 2 ms is the fault.
+    return abs(lengths[0] - lengths[1]) > 0.002
 
 
 # Helper: decode one audio stream to a list of mono 32-bit float samples at 48 kHz.
@@ -132,18 +166,21 @@ class Base(unittest.TestCase):
             job['trims'] = trims
         # Patch out the run log and capture stdout, so the test sees the job's messages and writes no log.
         with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
-                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as printed:
+                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as printed, \
+                patch('sys.stderr', new_callable=io.StringIO) as errors:
             # The job finishes with sys.exit on failure, which raises SystemExit.
             try:
                 # Run the join.
                 worker.run_join_job(job)
             # A refusal ends with SystemExit, which is caught here.
             except SystemExit:
-                # Remember the text for debugging.
+                # Remember the text for debugging, and the refusal wording, which goes to stderr.
                 self.last = printed.getvalue()
+                self.errors = errors.getvalue()
                 # Return the output path (which will not exist) and the text.
                 return output, printed.getvalue()
-        # A successful join returns normally.
+        # A successful join returns normally; the error text is kept too.
+        self.errors = errors.getvalue()
         return output, printed.getvalue()
 
 
@@ -488,20 +525,58 @@ class DelimiterTests(Base):
         # The cut section still has delimiters.
         self.assertTrue(worker.non_picture_unit_bytes(section, 0, 'h264', 'delimiters'))
 
-    # Scenario: when a join cannot keep both the Opus sound and the video unchanged it is refused in plain words and nothing is written. A failure means a changed video could be joined while saying verified.
-    def test_a_join_that_cannot_keep_opus_and_the_video_unchanged_is_refused_in_words(self):
-        # First clip with delimiters.
+    # Scenario: a cut Opus join with delimiters whose first clip's sound ends on a whole packet is made by MKVToolNix told to copy packets unchanged, and verified (#454: MKVToolNix 104 only misplaces packets that carry end padding). A failure means the one route that works for this join has broken.
+    def test_a_cut_opus_join_with_delimiters_is_made_by_mkvtoolnix_when_the_sound_ends_on_a_whole_packet(self):
+        # First clip with delimiters and sound that ends exactly on a packet (3.9935 s is 191688 samples).
+        first = make_opus(self.folder / 'aud0w.mkv', 0, 4, video_params='aud=1', sound_seconds='3.9935')
+        # Second clip with delimiters.
+        second = make_opus(self.folder / 'aud1w.mkv', 1, 6, video_params='aud=1')
+        # Precondition: no end padding on the first clip (#454: MKVToolNix 104 copy mode changes end-padded packets).
+        self.assertEqual(last_sound_padding(first), 0)
+        # Join with the second clip cut from 2 s.
+        output, text = self.join([first, second], 'audw.mkv', trims=[{}, {'start': '2'}])
+        # The join was written.
+        self.assertTrue(output.exists(), text + self.errors)
+        # It was verified, by MKVToolNix run again in copy-unchanged mode.
+        self.assertIn('Joined and verified 2 clip(s)', text)
+        self.assertIn('run again told to copy packets unchanged', text)
+        # FFmpeg's append was not used.
+        self.assertNotIn('FFmpeg stream copy', text)
+        # The pictures are clip 1's all, then clip 2's after the cut (25 pictures a second, 2 s is 50 pictures).
+        self.assertEqual(media.picture_hashes(output), media.picture_hashes(first) + media.picture_hashes(second)[50:])
+
+    # Scenario: a cut Opus join with delimiters whose first clip ends in padded sound cannot be made correctly by any route here, so it is refused in plain words naming the cut clip and the cause, saves nothing, and never claims FFmpeg is being tried (#454). A failure means a misplaced file is saved, or the user is told something untrue.
+    def test_a_cut_opus_join_whose_clip_ends_in_padded_sound_is_refused_in_words_not_misplaced(self):
+        # First clip with delimiters and the default sound, which ends partway through a packet.
         first = make_opus(self.folder / 'aud0.mkv', 0, 4, video_params='aud=1')
         # Second clip with delimiters.
         second = make_opus(self.folder / 'aud1.mkv', 1, 6, video_params='aud=1')
-        # Try the join with the second clip cut from 2 s.
+        # An FFmpeg that writes no end padding cannot show the fault.
+        if last_sound_padding(first) == 0:
+            # Reported as a skip.
+            self.skipTest('this FFmpeg writes no end padding')
+        # Whether the installed MKVToolNix has the fault.
+        broken = copy_mode_changes_padded_sound(first, self.folder)
+        # Join with the second clip cut from 2 s.
         output, text = self.join([first, second], 'aud.mkv', trims=[{}, {'start': '2'}])
-        # Nothing written.
-        self.assertFalse(output.exists())
-        # The message names Opus.
-        self.assertIn('Opus', text)
-        # It must not claim the join was verified.
-        self.assertNotIn('Joined and verified', text)
+        # With the fault the join stops.
+        if broken:
+            # Nothing written and nothing called verified.
+            self.assertFalse(output.exists())
+            self.assertNotIn('Joined and verified', text)
+            # The refusal says nothing was joined, why, and which clip.
+            self.assertIn('Nothing was joined', self.errors)
+            self.assertIn('copy every packet unchanged', self.errors)
+            self.assertIn('clip 2 (aud1.mkv)', self.errors)
+            # No false line saying FFmpeg is tried.
+            self.assertNotIn('Trying FFmpeg stream copy', text)
+            self.assertNotIn('Appending with FFmpeg stream copy', text)
+        # A fixed MKVToolNix makes the join.
+        else:
+            # It is verified and the pictures are in order.
+            self.assertIn('Joined and verified 2 clip(s)', text)
+            self.assertEqual(media.picture_hashes(output),
+                             media.picture_hashes(first) + media.picture_hashes(second)[50:])
 
 
 # The late-start message for non-Opus sound: the worker tells how late the sound starts after the picture, and the number must be true.

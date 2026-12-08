@@ -29667,6 +29667,9 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     # The error from the MKVToolNix attempt, kept so a later message or a raised error can name the cause; None while
     # nothing has failed.
     failure = None
+    # True once MKVToolNix was told to copy packets unchanged; the Opus refusal below reads it, so it is set here and
+    # always exists even when a refusal comes before the append loop.
+    passthrough = False
     # Level 2 (4.4): with a re-compressed start, any failure from here on makes the whole join again without it.
     with falling_back(methods), explained_by_leading(leaving, methods):
         # MKVToolNix is tried first, but only when it is installed and no clip needs its tracks reordered (only
@@ -29691,9 +29694,6 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 job_progress.step('append', size=file_bytes(*parts))
                 # Tell the user which tool is appending.
                 progress('Appending with MKVToolNix…')
-                # True once MKVToolNix has been told to copy packets unchanged (set after it removed something from
-                # the video).
-                passthrough = False
                 # Loop that runs again in passthrough mode if the first result changed the video packets.
                 while True:
                     # Append the parts into the output with mkvmerge; in passthrough mode the extra option tells it
@@ -29789,9 +29789,10 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                 # Keep the error for the later messages.
                 failure = error
-                # Say what happened, and that FFmpeg is tried next unless a re-compressed start is in use.
+                # Say what happened, and that FFmpeg is tried next only when FFmpeg really will be (not for a
+                # re-compressed start and not for a cut Opus section, which are refused further down).
                 progress(f'MKVToolNix join could not be verified: {error}' + (
-                    '' if exact_starts.RECOMPRESS in methods else ' Trying FFmpeg stream copy.'))
+                    ' Trying FFmpeg stream copy.' if ffmpeg_join_reachable(methods, movies) else ''))
                 # Remove the unverified output.
                 output.unlink(missing_ok=True)
         # Only reached when MKVToolNix was not used or failed.
@@ -29799,10 +29800,29 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             # Opus sound cut partway through a clip needs MKVToolNix's start skip.
             if any(movie.get('opus_pre_roll') for movie in movies):
                 # FFmpeg's append was not measured with a raised start skip, so it is not used for such a join.
-                raise CannotJoin(NO_MKVTOOLNIX_FOR_OPUS if not mkvmerge or reordered else (
-                    'This join cuts Opus sound partway through a clip, and MKVToolNix could not append it with the '
-                    f'video and sound unchanged ({failure}). Nothing was joined. Start the clip at its beginning, or '
-                    'choose clips whose video has no delimiter or filler units.')) from failure
+                # The clips whose sound is cut, named so the user knows which one to change.
+                cut = ', '.join(f'clip {number + 1} ({source.name})' for number, (source, movie)
+                                in enumerate(zip(sources, movies)) if movie.get('opus_pre_roll'))
+                # Without MKVToolNix, or with the clips reordered, the old fixed message is the right one.
+                if not mkvmerge or reordered:
+                    # Refuse with that message.
+                    raise CannotJoin(NO_MKVTOOLNIX_FOR_OPUS) from failure
+                # After a copy-unchanged run, say why it failed: MKVToolNix 104 gets the length of a sound packet
+                # that ends partway through wrong in that mode (#454).
+                if passthrough:
+                    # Refuse naming the cut clip(s), the cause and the two ways round it.
+                    raise CannotJoin(
+                        f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
+                        'holds delimiter or filler units, so MKVToolNix had to copy every packet unchanged, and the '
+                        f'result failed the check ({failure}). MKVToolNix 104 does this when a clip\'s sound ends '
+                        f'partway through a sound packet, which is common. Nothing was joined. Start {cut} at its '
+                        'beginning, so that the join can be made another way, or use clips whose video has no '
+                        'delimiter or filler units.') from failure
+                # Otherwise the earlier wording, with the clip named.
+                raise CannotJoin(
+                    f'This join cuts Opus sound partway through {cut}, and MKVToolNix could not append it with the '
+                    f'video and sound unchanged ({failure}). Nothing was joined. Start {cut} at its beginning, or '
+                    'choose clips whose video has no delimiter or filler units.') from failure
             try:
                 # A re-compressed start cannot be appended by FFmpeg (4.3.6); this raises ExactJoinFailed.
                 refuse_ffmpeg_join(methods)
