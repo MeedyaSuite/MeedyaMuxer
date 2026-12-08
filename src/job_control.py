@@ -81,13 +81,13 @@ _active = {}
 # destination is the file this job will publish; committed is True once a publication a new file cannot show has
 # happened; protected counts the steps now holding back a stop; waiting is True when a stop arrived during one;
 # stopping is True once the stop has begun.
-_state = {'destination': None, 'committed': False, 'protected': 0, 'waiting': False, 'stopping': False}
+_state = {'destination': None, 'committed': False, 'protected': 0, 'waiting': False, 'stopping': False, 'saved': None}
 
 
 # Put the stop state back to its start values. Called by enable() so a second job in the same process begins clean.
 def reset():
     # dict.update with keyword arguments replaces each named entry.
-    _state.update(destination=None, committed=False, protected=0, waiting=False, stopping=False)
+    _state.update(destination=None, committed=False, protected=0, waiting=False, stopping=False, saved=None)
 
 
 # Listen for a request to stop. The worker leads its own process group, so its tools can be ended together.
@@ -131,6 +131,20 @@ def watched():
 def commit():
     # After this, a stop request no longer stops the job.
     _state['committed'] = True
+
+
+# Record that a finished, checked result is already in place at a path although the job could still be stopped (a package
+# folder in the person's chosen folder), so that a stop carried out afterwards says what exists instead of 'Nothing was saved'.
+# Parameter path: the finished file or folder. It does not make the job unstoppable.
+def note_saved(path):
+    # Remember the path as text.
+    _state['saved'] = str(path)
+
+
+# The path given to note_saved, or None when nothing finished is in place. Used to word the message after a stop.
+def saved_path():
+    # The remembered path.
+    return _state['saved']
 
 
 # Whether it is too late to stop: a publication was declared, or the watched file now exists. Returns True or False.

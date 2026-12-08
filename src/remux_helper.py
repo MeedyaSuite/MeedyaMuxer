@@ -17589,6 +17589,8 @@ def trash_original_and_publish(staged, source, revision):
 def _trash_original_and_publish(staged, source, revision):
     # Move the original to the Trash first and remember where it went.
     trashed = trash_original(source, revision)
+    # The working folder with the checked copy now holds the only good copy outside the Trash, and says so.
+    job_control.note_original_moved()
     # try: so a failure in the next step can be undone.
     try:
         # Move the staged file into the original path without overwriting anything that has appeared there.
@@ -17609,6 +17611,8 @@ def _trash_original_and_publish(staged, source, revision):
                 pass
             # Restoring worked.
             else:
+                # The original is back in its place, so the working folder holds only copies again.
+                job_control.note_original_in_place()
                 # An OSError cause is turned into a plain message saying the original is unchanged.
                 if isinstance(error, OSError):
                     # Message for the user; "from error" keeps the original error in the traceback chain.
@@ -31483,8 +31487,21 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
     output = destination / (source.stem + ' - library package')
     # Show progress for writing into the destination.
     with job_progress.writing('Writing and checking the library package', source, destination, output.name):
-        # Write the package; the result holds quality and picture size, which the completion dialog shows.
-        res = write(output)
+        # A stop that waited for the last step is carried out as that step ends, after the package folder is in place; the
+        # job is then stopped, but the finished package stays, and the message must say so.
+        # A folder that was there before the job is not its result.
+        existed = output.exists()
+        try:
+            # Write the package; the result holds quality and picture size, which the completion dialog shows.
+            res = write(output)
+        # The stop arrived while the package was being put in place.
+        except job_control.Cancelled:
+            # The package folder is only ever made as the very last step, so a folder here is the finished package.
+            if not existed and output.is_dir():
+                # Let the final message name it.
+                job_control.note_saved(output)
+            # The stop goes on.
+            raise
     # Say where the package was saved, so the run log and the app show it.
     progress(f'Saved tagged copy and sidecars: {output}')
     # Show the completion dialog: the quality label and picture size on one line, then the path.
@@ -31899,6 +31916,19 @@ def dispatch():
 
 
 
+# The sentence printed when a stop has been carried out (no input). A finished package that was already in place when a waiting
+# stop was carried out stays, so the sentence names it; otherwise nothing was written and it says so. Output: the text.
+def stopped_message():
+    # The path a finished save recorded, or None.
+    saved = job_control.saved_path()
+    # Something finished exists: say what, so the person is not told it is missing.
+    if saved:
+        # The kept result.
+        return f'Stopped at your request. The finished file was already saved and has been kept: {saved}'
+    # Nothing was written.
+    return 'Stopped at your request. Nothing was saved.'
+
+
 # Run only when the file is started as a program, not when another module imports it.
 if __name__ == '__main__':
     try:
@@ -31913,7 +31943,7 @@ if __name__ == '__main__':
     # A user stop: Cancelled is not an Exception, so it is caught on its own.
     except job_control.Cancelled:
         # Tell the user, without a traceback.
-        print('Stopped at your request. Nothing was saved.', flush=True)
+        print(stopped_message(), flush=True)
         # Exit with the agreed status for a stopped worker (130).
         raise SystemExit(job_control.STOPPED)
     # Any other failure that dispatch() did not handle.
