@@ -198,7 +198,52 @@ def picture_type(stream):
     return 3
 
 
-# Builds the FLAC PICTURE metadata block body (RFC 9639 section 8.8, https://www.rfc-editor.org/rfc/rfc9639.html) for a cover image. All numbers are big-endian 32-bit unsigned (struct format '>I'). Layout: picture type, length of the MIME text, MIME text, length of the description (0: none), width, height, colour depth (24 bits), number of colours (0: not indexed), length of the picture data, the data. Returns bytes.
+# Reads the colour depth (bits per pixel) of a JPEG or PNG from its header, for the FLAC picture block. JPEG: sample precision times the number of colour components. PNG: bit depth times the channels of its colour type (an indexed PNG counts its bit depth). Returns 24 when the picture cannot be read (the older fixed value), so a bad header never stops a write. Pure.
+def picture_depth(data):
+    """Bits per pixel of a JPEG or PNG read from its header, or 24 when it cannot be read."""
+    # struct.unpack reads the PNG header numbers (https://docs.python.org/3/library/struct.html).
+    import struct
+    # PNG: the IHDR chunk follows the 8-byte signature; its bit depth is at offset 24 and its colour type at offset 25.
+    if data[:8] == b'\x89PNG\r\n\x1a\n' and len(data) >= 26:
+        # Channels per colour type: 0 grey, 2 colour, 3 indexed (one index), 4 grey and alpha, 6 colour and alpha.
+        channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(data[25])
+        # A known colour type gives bit depth times channels.
+        if channels and data[24] in (1, 2, 4, 8, 16):
+            # Return it.
+            return data[24] * channels
+        # Unknown colour type: the old value.
+        return 24
+    # JPEG starts with FF D8; walk the segments to the start-of-frame segment.
+    if data[:2] == b'\xff\xd8':
+        # Scan from after the start marker.
+        at = 2
+        # A start-of-frame segment needs at least 10 bytes to hold precision and components.
+        while at + 10 < len(data):
+            # Not a marker: stop looking (damaged).
+            if data[at] != 0xFF:
+                # Give up.
+                break
+            # The marker type.
+            marker = data[at + 1]
+            # Markers without a length, or fill bytes: step over them.
+            if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
+                # Fill byte FF advances by one; the others by two.
+                at += 1 if marker == 0xFF else 2
+                # Next.
+                continue
+            # Start-of-frame markers C0 to CF except C4, C8, CC: precision at +4, components at +9.
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                # Bits per sample times components.
+                depth = data[at + 4] * data[at + 9]
+                # A sane value, else the old one.
+                return depth if depth > 0 else 24
+            # Skip this segment (length includes its own two bytes).
+            at += 2 + int.from_bytes(data[at + 2:at + 4], 'big')
+    # Unreadable: the old fixed value.
+    return 24
+
+
+# Builds the FLAC PICTURE metadata block body (RFC 9639 section 8.8, https://www.rfc-editor.org/rfc/rfc9639.html) for a cover image. All numbers are big-endian 32-bit unsigned (struct format '>I'). Layout: picture type, length of the MIME text, MIME text, length of the description (0: none), width, height, colour depth (read from the picture by picture_depth; 24 when unreadable), number of colours (0: not indexed), length of the picture data, the data. Returns bytes.
 def flac_picture_block(data, width, height, mime, kind=3):
     """The FLAC picture block (RFC 9639 section 8.8): what an OGG file carries, base64 coded, in its METADATA_BLOCK_PICTURE
     comment. `kind` is the picture type (3, front cover, unless the source said another)."""
@@ -206,9 +251,9 @@ def flac_picture_block(data, width, height, mime, kind=3):
     import struct
     # The MIME type text (for example image/jpeg) as ASCII bytes.
     mime = mime.encode('ascii')
-    # Join the fields in the order the specification gives. The depth is fixed at 24 bits and the colour count at 0 whatever the image really has; reason not recorded.
+    # Join the fields in the order the specification gives. The colour depth is read from the picture; the colour count stays 0 (not indexed).
     return (struct.pack('>I', kind) + struct.pack('>I', len(mime)) + mime + struct.pack('>I', 0)
-            + struct.pack('>IIII', width, height, 24, 0) + struct.pack('>I', len(data)) + data)
+            + struct.pack('>IIII', width, height, picture_depth(data), 0) + struct.pack('>I', len(data)) + data)
 
 
 # Writes the FFmpeg metadata file (format ffmetadata) holding the cover as a base64 METADATA_BLOCK_PICTURE line, because the value is too large for a command line. Side effect: creates or replaces the file at path.
