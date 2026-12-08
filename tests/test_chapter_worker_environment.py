@@ -35,13 +35,15 @@ SETTING = re.compile(r'environment\["MEEDYA_WEB_OPTIMISED"\]\s*=\s*(?:RemuxSetti
 # being silently dropped on the way to a helper process. The app is Swift and cannot be launched in a test, so the
 # class reads the Swift source for the launch code, and runs the Python worker's own reader of the value.
 class WebOptimisedReachesTheWorkers(unittest.TestCase):
-    # Helper (not a test): return up to 4000 characters of source from where a function signature starts, which is
-    # enough to cover that function's body without parsing Swift.
+    # Helper (not a test): return the source from where a function signature starts to where the next static function
+    # starts (or the end of the file), so the whole body is covered however long it grows, without parsing Swift.
     def function_body(self, source, signature):
         # Position of the signature text; ValueError here means the Swift function was renamed.
         start = source.index(signature)
-        # Slice from the signature onwards: long enough to contain the whole function body, no Swift parser needed.
-        return source[start:start + 4000]
+        # Where the next static function begins after this signature, or -1 when this is the last one.
+        stop = source.find('static func ', start + len(signature))
+        # Slice up to that point, or to the end of the file.
+        return source[start:] if stop == -1 else source[start:stop]
 
     # Scenario: the main worker launch must pass the setting; the checks are in the body below.
     def test_the_main_worker_launch_passes_the_setting(self):
@@ -67,7 +69,7 @@ class WebOptimisedReachesTheWorkers(unittest.TestCase):
     def test_the_chapter_helper_launch_passes_the_setting_before_it_starts_the_process(self):
         # Read the chapter editor's Swift source, which holds the helper launch code.
         source = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
-        # Text of the reply function (about 4000 characters from its signature).
+        # Text of the reply function (up to the next static function).
         body = self.function_body(source, 'static func reply(script: URL, mode: String')
         # Find the line that sets the variable, or None if the launch forgot it.
         match = SETTING.search(body)

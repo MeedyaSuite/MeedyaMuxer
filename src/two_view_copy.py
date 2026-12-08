@@ -114,15 +114,27 @@ def two_view_tracks(path):
     return video, meta
 
 
-# The chapter list box ('chpl', the Nero style used by MP4 files such as the Avatar film) held in the user data of a movie index. Input: the movie's child boxes. Output: the 'chpl' payload, or None when the movie has no user data or no such box.
+# The chapter list box ('chpl', the Nero style used by MP4 files such as the Avatar film) held in the user data of a movie index. Every user data box of the movie is looked at, not only the first. Input: the movie's child boxes. Output: the 'chpl' payload, or None when the movie has no such box or its user data cannot be read as a clean list of boxes (then no chapters can be read, and the other checks remain the net).
 def chapter_box(movie):
-    # The first user data box of the movie, if any.
+    # Each user data box of the movie, in order.
     for kind, payload in movie:
         # Only the movie's own user data holds the chapter box.
-        if kind == b'udta':
-            # The first chapter box inside it, or None.
-            return next((inner for name, inner in atoms(payload) if name == b'chpl'), None)
-    # No user data at all.
+        if kind != b'udta':
+            # Next child.
+            continue
+        # Stray bytes or a bad size make the list unreadable.
+        try:
+            # The first chapter box inside this user data box, if any.
+            found = next((inner for name, inner in atoms(payload) if name == b'chpl'), None)
+        # An unreadable user data box holds no chapters that can be read.
+        except ValueError:
+            # Look at the next user data box.
+            continue
+        # Stop at the first chapter box found.
+        if found is not None:
+            # Return its payload.
+            return found
+    # No readable chapter box anywhere.
     return None
 
 
@@ -136,17 +148,25 @@ def put_back_chapters(source_movie, copy_movie):
         return False
     # The new chapter box, byte for byte.
     new = box(b'chpl', wanted)
-    # Each child of the copy, to find its user data.
+    # Each child of the copy, to find a readable user data box.
     for place, (kind, payload) in enumerate(copy_movie):
-        # Only the first user data box is changed.
-        if kind == b'udta':
+        # Only user data boxes are candidates.
+        if kind != b'udta':
+            # Next child.
+            continue
+        # A user data box that cannot be read is left alone.
+        try:
             # Keep every other box in it, replacing the chapter box or adding one at the end.
             inner = [(name, body) for name, body in atoms(payload) if name != b'chpl']
-            # Re-encode with the chapter box last.
-            copy_movie[place] = kind, encode_boxes(inner) + new
-            # Done.
-            return True
-    # The copy has no user data: add some holding only the chapter box.
+        # Skip it and try the next one.
+        except ValueError:
+            # Next child.
+            continue
+        # Re-encode with the chapter box last.
+        copy_movie[place] = kind, encode_boxes(inner) + new
+        # Done.
+        return True
+    # The copy has no readable user data: add some holding only the chapter box.
     copy_movie.append((b'udta', new))
     # Done.
     return True
