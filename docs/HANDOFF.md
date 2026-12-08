@@ -4,7 +4,7 @@ Current state only, overwritten each time; about one screen. Written for any mod
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 8 December 2026.
 
 - **Branch `wip`** is the one shared work branch (D-222, D-223): protected from deletion, takes direct pushes. Version
-  0.26.0, build 75 (D-225: the build number counts up for ever) is set in `BuildApp.command`.
+  0.27.0, build 76 (D-225: the build number counts up for ever) is set in `BuildApp.command`.
 - **Build 73 (v0.24.1)** goes from `wip` to `alpha` by an ordinary merge the owner approved on 7 December 2026, is built
   from `alpha`, notarised and published as a GitHub pre-release with tag `v0.24.1-build73-alpha` (D-134, D-175).
   What is new over build 72: the window label shows the version and the build number, the build time moved to the
@@ -22,6 +22,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 8 Decem
   default, sent as `music`), the per-file **Look Up Music (MusicBrainz)** tick for audio exports (ticked by default, to turn it off; greyed when
   Settings is unticked and for OGG, #395; sent as `lookup`), the credit links, and the User Guide section. Not yet done: the Metadata tab "Look Up & Tag…" for music,
   concert-video tagging in joins (both listed in #435), an Opus review, and launching the app.
+- **Build 76 (v0.27.0)** (owner approval D-289, same two conditions as 74 and 75; not yet built): per-file Stereoscopic choice in the Queue (#447; worker e0146b5, menu eabd7da), frame-packed layouts into MOV with the `pack` box (D-290, #462), Opus join refusal wording and test fix (#454, D-291), Qt record and #364 already in 75. Menu never seen on screen. Not done: #455 (needs owner), #467, #468.
 - **Alpha build 75 (v0.26.0) is published** as the pre-release `v0.26.0-build75-alpha` (source `60cd6b1` on `alpha`, PR #466, D-285: one-build approval, not reusable; build 74 was `v0.25.0-build74-alpha`, D-283). Notarised and stapled DMG and `.sha256` only; the release record carries the Qt Core version (6.11.2). What it holds: 3D two-view video to MP4/MOV copied whole with descriptions and track names put back and checked (D-287, D-288; #456, #457), plain 3D refusals (#445), mixed-3D join refusals (#446), the #364 test fix (D-286), many #440 fixes. Tested on generated two-view files and a faithful slice only; the 58.6 GiB film was not copied (#463); nobody has launched the app GUI. **Next, build 76** needs a new owner approval to go from `wip` to `alpha`; scope: per-file Stereoscopic menu (#447), MOV frame-pack measurement (P5, #445/#462), Opus minor notes on #445 and #440, #454 (Opus joins with end padding, may affect users), click-through feedback.
 - **3D 4K support (#442, D-280, D-281):** only #443 is in build 74. #444 (keep MV-HEVC, Dolby Vision profile 20 and the Apple stereo boxes on MP4/MOV remux), #445, #446, #447 and #448 move to the build after 74. An unfinished first attempt sits uncommitted in the local scratchpad worktree `wp2-3d`; never commit it as it stands; the next build starts from it. Future options #449 to #451.
 - **Cut Opus join refusal (#454, D-291):** a cut Opus join whose copy-unchanged MKVToolNix run fails stays refused; the message now names the clip and the cause and no false FFmpeg line is shown. Not yet reviewed.
