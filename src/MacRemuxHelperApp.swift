@@ -2998,7 +2998,7 @@ final class Workflow: ObservableObject {
         // Whole-file copy outputs (Apple spatial audio, timed data) are not re-muxed track by track, so no section can be taken.
         if info.copiesWhole(selected.format) {
             // The message names the format and both ways out.
-            return "This file is copied whole to \(selected.format) (Apple spatial audio or timed data), which cannot be trimmed here. Clear the trim or choose another format."
+            return "This file is copied whole to \(selected.format) (Apple spatial audio, 3D video with two views or timed data), which cannot be trimmed here. Clear the trim or choose another format."
         }
         // Trim is usable.
         return nil
@@ -3039,7 +3039,7 @@ final class Workflow: ObservableObject {
         let selected = stored.isAudio || info.copiesWhole(stored.format) ? stored
             // effective() switches off options (captions, HDR...) the file cannot use.
             : stored.effective(for: info, trimmed: trimRange(source) != nil)
-        // Whole-file copy path (Apple spatial audio or timed data): tracks are copied as they are.
+        // Whole-file copy path (Apple spatial audio, 3D video with two views or timed data): tracks are copied as they are.
         if info.copiesWhole(selected.format) {
             // Start the list of phrases to join with middle dots.
             var choices = [selected.format, "Tracks copied as they are"]

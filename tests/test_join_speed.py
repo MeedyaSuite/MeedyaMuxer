@@ -13,6 +13,8 @@ import contextlib
 from fractions import Fraction
 # io.StringIO stands in for stdout so the printed progress text of a join can be read back.
 import io
+# json reads ffprobe's JSON answers (packet times and padding).
+import json
 # logging is used to listen for warnings from the worker's logger.
 import logging
 # os reads the MEEDYA_BIG_TESTS switch for the large-file test.
@@ -84,14 +86,17 @@ READY = bool(media.FFMPEG) and bool(shutil.which('mkvmerge')) and media.has_enco
 # Test helper: make a small H.264 clip (320x180, 30 frames a second, a key picture every 30 frames) at `path`.
 # `number` varies the picture colour and noise seed so two clips differ; `extra` adds x264 options (for example aud=1 to
 # add access unit delimiters, which are small marker units in the stream); `picture` is the FFmpeg test source; `sound`
-# adds a mono AAC track. Returns `path`. Side effect: runs FFmpeg and writes the file.
-def make_h264(path, number=0, seconds=4, extra=(), picture='testsrc2', sound=True):
+# adds a mono AAC track; `sound_seconds` is how long that sound is (it defaults to `seconds`; a length that ends on a whole
+# AAC frame gives a last sound packet with no end padding, see #364). Returns `path`. Side effect: runs FFmpeg and writes the file.
+def make_h264(path, number=0, seconds=4, extra=(), picture='testsrc2', sound=True, sound_seconds=None):
+    # The sound is as long as the picture unless the caller asks for another length.
+    sound_seconds = seconds if sound_seconds is None else sound_seconds
     # Build the FFmpeg command: quiet, never read stdin, overwrite, and take the picture from a generated lavfi test source.
     command = [media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
                f'{picture}' + ('=s=320x180:r=30:d=' if picture == 'testsrc2' else ':s=320x180:r=30:d=') + f'{seconds}' + (f',hue=h={number * 67 % 360}' if picture == 'testsrc2' else '')]
     # Add a generated noise sound source as a second input when sound is wanted; the seed differs by clip so the sounds differ.
     if sound:
-        command += ['-f', 'lavfi', '-i', f'anoisesrc=r=48000:a=0.3:seed={number + 11}:d={seconds}']
+        command += ['-f', 'lavfi', '-i', f'anoisesrc=r=48000:a=0.3:seed={number + 11}:d={sound_seconds}']
     # Video options: libx264 with a fixed key-picture spacing (keyint=30, no scene-cut keys) so cut points are predictable.
     command += ['-c:v', 'libx264', '-x264-params', ':'.join(['keyint=30', 'min-keyint=30', 'scenecut=0', *extra])]
     # Audio is encoded as mono AAC only when a sound input was added.
@@ -101,6 +106,53 @@ def make_h264(path, number=0, seconds=4, extra=(), picture='testsrc2', sound=Tru
     media.run(*command, '-fflags', '+bitexact', path)
     # Return the path so callers can build lists of clips in one expression.
     return path
+
+
+# Test helper: the end padding (samples FFmpeg says to drop from the end) of the LAST sound packet of `path`, or 0 when there is
+# none. Newer FFmpeg writes this padding when the sound does not end on a whole AAC frame; #364 is about what that does to a join.
+def last_sound_padding(path):
+    # Ask ffprobe for every sound packet with its side data, as JSON, so the last packet's own side data is read (not the first's).
+    text = media.run(shutil.which('ffprobe'), '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+                     'packet=pts_time:packet_side_data=discard_padding', '-of', 'json', path).decode()
+    # The packets in file order; a clip with no sound has none.
+    packets = json.loads(text).get('packets', [])
+    # No sound packets means no padding.
+    if not packets:
+        return 0
+    # Only the discard_padding entry counts; the start-of-stream skip entry has no such key.
+    return max([int(item.get('discard_padding', 0)) for item in packets[-1].get('side_data_list', [])] or [0])
+
+
+# Test helper: how many packets of one kind ('a' sound, 'v' picture) `path` holds, counted by ffprobe.
+def packet_count(path, kind):
+    # One line per packet of the first stream of that kind.
+    text = media.run(shutil.which('ffprobe'), '-v', 'error', '-select_streams', f'{kind}:0', '-show_entries', 'packet=pts_time',
+                     '-of', 'csv=p=0', path).decode()
+    # Count the non-empty lines.
+    return len([line for line in text.splitlines() if line.strip()])
+
+
+# Test helper: asks the installed mkvmerge directly whether its 'copy packets unchanged' mode puts the second clip's pictures
+# earlier than its normal mode does when `second` is appended to `first` (the #364 fault with end-padded sound).
+# Returns True when the copy-mode start of the second clip is more than 1 ms earlier. Writes two files into `folder`.
+def passthrough_misplaces(first, second, folder):
+    # The first picture time of the second clip's part, for each of the two modes.
+    starts = []
+    # Normal mode, then copy-unchanged mode.
+    for label, extra in (('normal', ()), ('copy', ('--engage', 'force_passthrough_packetizer'))):
+        # Where this probe file goes.
+        target = folder / f'probe-{label}.mkv'
+        # Append the second clip to the first, quietly; run() raises if mkvmerge fails badly.
+        media.run('mkvmerge', '-q', '--append-mode', 'file', *extra, '-o', target, first, f'+{second}')
+        # Every picture packet in file order with its time.
+        text = media.run(shutil.which('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time',
+                         '-of', 'json', target).decode()
+        # The times as exact fractions.
+        times = [Fraction(item['pts_time']) for item in json.loads(text)['packets']]
+        # The second clip's first picture is the packet right after the first clip's pictures.
+        starts.append(times[packet_count(first, 'v')])
+    # Misplaced when copy mode starts the second clip more than a thousandth of a second earlier.
+    return starts[0] - starts[1] > Fraction(1, 1000)
 
 
 # Shared base for the tests below: makes one scratch folder for each test class, deletes it afterwards, and provides
@@ -361,22 +413,33 @@ class QuickCutTests(Base):
 class MkvToolNixPassthroughTests(Base):
     # Test helper: make two clips named `name`0 and `name`1 with the given x264 options and test picture.
     # Clips with the colour source get no sound.
-    def made(self, name, extra, picture='testsrc2'):
+    # `sound_seconds` optionally sets the sound length (the picture stays 4 s).
+    def made(self, name, extra, picture='testsrc2', sound_seconds=None):
         # One H.264 MKV for each of the two numbers; sound only for the testsrc2 picture.
-        return [make_h264(self.folder / f'{name}{n}.mkv', n, 4, extra, picture, sound=picture == 'testsrc2')
+        return [make_h264(self.folder / f'{name}{n}.mkv', n, 4, extra, picture, sound=picture == 'testsrc2',
+                          sound_seconds=sound_seconds)
                 for n in range(2)]
 
     # Scenario: two clips with access unit delimiters (aud) and two with filler data are each joined. A failure means the join went
     # to FFmpeg instead of MKVToolNix, did not say what MKVToolNix removed, or changed any picture.
     def test_delimiters_and_filler_no_longer_send_the_join_to_ffmpeg(self):
         # Two cases: delimiters, and filler data (from a constant-rate HRD stream).
+        # The delimiter clips use 3.989333 s of sound (187 * 1024 / 48000): with the 1024 start-up samples that is exactly 188 AAC
+        # frames, so the last sound packet has no end padding (#364: MKVToolNix 104 copy mode misplaces end-padded sound; the
+        # next test covers that case). The filler clips have no sound.
         for name, extra, picture in (('aud', ('aud=1',), 'testsrc2'),
                                      ('filler', ('nal-hrd=cbr', 'bitrate=2000', 'vbv-maxrate=2000', 'vbv-bufsize=2000'),
                                       'color=c=blue')):
+            # Only the delimiter case gets the whole-frame sound length.
+            sound_seconds = f'{187 * 1024 / 48000:.6f}' if name == 'aud' else None
             # Report each case separately.
             with self.subTest(name=name):
                 # Make the two clips for this case.
-                clips = self.made(name, extra, picture)
+                clips = self.made(name, extra, picture, sound_seconds)
+                # No clip may end with padded sound, or this test would silently stop testing what it says (#364).
+                for clip in clips:
+                    # Padding 0 means the last sound packet is a whole frame.
+                    self.assertEqual(last_sound_padding(clip), 0, clip)
                 # Join them.
                 output, text = self.join(clips, f'{name}.mkv')
                 # The text must say MKVToolNix did the append.
@@ -391,6 +454,42 @@ class MkvToolNixPassthroughTests(Base):
                 # Every picture hash of the joined file must equal the clips' hashes in order.
                 self.assertEqual(media.picture_hashes(output),
                                  [h for clip in clips for h in media.picture_hashes(clip)])
+
+    # Scenario (#364): two clips with delimiters and 4 s of sound, which ends part-way through an AAC frame, so newer FFmpeg
+    # writes end padding on the last sound packet. MKVToolNix 104's copy-unchanged mode takes that padding off the block
+    # length a second time and starts the next section early, so the sound overlaps; the app's overlap check must catch it
+    # and the join must go to FFmpeg's stream copy. A failure means a misplaced file was published (the check was weakened),
+    # the fallback broke, or the result is not verified and identical in pictures. (The filler case has no sound, so it never
+    # met this.) If a fixed MKVToolNix does not misplace, the join must stay on MKVToolNix.
+    def test_end_padded_sound_is_never_published_misplaced(self):
+        # Two delimiter clips with 4 s of sound (the default length).
+        clips = self.made('padded', ('aud=1',))
+        # This FFmpeg must write the end padding, or there is nothing to test.
+        if last_sound_padding(clips[0]) == 0:
+            # Reported as skipped with this reason.
+            self.skipTest('this FFmpeg writes no end padding')
+        # Ask mkvmerge itself whether copy mode misplaces the second section for these clips.
+        misplaced = passthrough_misplaces(clips[0], clips[1], self.folder)
+        # Join them the way the app does.
+        output, text = self.join(clips, 'padded.mkv')
+        # MKVToolNix is tried first and the result must be verified, whichever route finished the job.
+        self.assertIn('Appending with MKVToolNix', text)
+        # The job must say it joined and verified both clips.
+        self.assertIn('Joined and verified 2 clip(s)', text)
+        # Every picture hash must equal the clips' hashes in order.
+        self.assertEqual(media.picture_hashes(output), [h for clip in clips for h in media.picture_hashes(clip)])
+        # No sound packet may be lost or added.
+        self.assertEqual(packet_count(output, 'a'), sum(packet_count(clip, 'a') for clip in clips))
+        # Misplaced by mkvmerge: the check must have caught it and FFmpeg must have done the join.
+        if misplaced:
+            # The overlap message names the boundary.
+            self.assertIn('Video or audio overlaps at the boundary from', text)
+            # The fallback route's name.
+            self.assertIn('FFmpeg stream copy', text)
+        # Not misplaced (a fixed MKVToolNix): the join must have stayed on MKVToolNix.
+        else:
+            # The fallback must not have been used.
+            self.assertNotIn('FFmpeg stream copy', text)
 
     # Scenario: clips with nothing to remove are joined. A failure means the extra 'copy packets unchanged' mkvmerge run happens
     # when it is not needed, which is wasted time.

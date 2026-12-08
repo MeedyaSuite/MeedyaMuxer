@@ -237,6 +237,23 @@ class NotariseScriptTests(unittest.TestCase):
         # The record says NOT VERIFIED.
         self.assertIn('NOT VERIFIED', self.record.read_text())
 
+    # Scenario: an extra --note line (the bundled Qt Core version) is written to the record whatever the outcome (run plan section 7 step 4). A failure means a missing profile or a refused submission would leave the record without it.
+    def test_a_note_line_reaches_the_record_in_every_outcome(self):
+        # The line the build passes.
+        note = 'Qt Core (bundled with MKVToolNix): 6.11.2'
+        # Two outcomes: no profile (nothing submitted) and a normal accepted run.
+        for settings in ({'SHIM_PROFILE': 'no'}, {}):
+            # Same near-empty environment as run_script, plus this outcome's switch.
+            env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.folder), 'TMPDIR': str(self.folder),
+                   'MEEDYA_TOOL_DIR': str(self.tools), 'SHIM_LOG': str(self.log), **settings}
+            # Run the script with the note added after the usual arguments.
+            result = subprocess.run([str(SCRIPT), '--bundle', str(self.bundle), '--record', str(self.record), '--note', note],
+                                    capture_output=True, text=True, env=env)
+            # Exit 0 in both outcomes.
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # The note is in the record.
+            self.assertIn(note + '\n', self.record.read_text())
+
     # Scenario: the script never reads, asks for or stores the password (A16). A failure means a command that handles
     # credentials was added to the script.
     def test_no_password_is_read_or_asked_for(self):
@@ -339,6 +356,47 @@ class BuildScriptTests(unittest.TestCase):
         self.assertIn('-notarisation.txt', BUILD)
         # Notarisation must come before the zip command.
         self.assertLess(BUILD.index('tools/notarize_release.zsh'), BUILD.index('--keepParent "$destination"'))
+
+    # Scenario: the release record carries the bundled Qt Core version (run plan section 7 step 4), in the notarised and the ad hoc case. A failure means the record loses the line again.
+    def test_the_record_carries_the_qt_core_version_in_both_cases(self):
+        # The line is built once, from the library file name.
+        self.assertIn('qt_line="Qt Core (bundled with MKVToolNix): ', BUILD)
+        # It is built before the notary call.
+        self.assertLess(BUILD.index('qt_line='), BUILD.index('tools/notarize_release.zsh'))
+        # Notarised case: passed to the script with --note, which writes it for every outcome.
+        self.assertIn('--record "$notary_record" --note "$qt_line"', BUILD)
+        # Ad hoc case: appended to the record by the build itself.
+        self.assertIn('print -r -- "$qt_line" >> "$notary_record"', BUILD)
+
+    # Scenario: run the version-extraction lines of the build alone on a stand-in file (never the build). A failure means 6.X.Y is no longer read from libQt6Core.6.X.Y.dylib, or a disagreement with the library's own number is no longer shown.
+    def test_the_qt_version_lines_read_the_file_name(self):
+        # Cut the block out of the build text: from its first comment to the line before the signature check.
+        block = BUILD[BUILD.index('# Qt Core version for the release record'):BUILD.index('# Same signature check for the Qt Core library.')]
+        # A scratch folder holding a stand-in that is not a real library (otool finds nothing in it).
+        folder = Path(tempfile.mkdtemp(prefix='MWBMPartners-Qt-test-'))
+        # Delete it afterwards.
+        self.addCleanup(shutil.rmtree, folder, True)
+        # The stand-in file, named as the official build names it.
+        fake = folder / 'libQt6Core.6.9.9.dylib'
+        # Any text will do.
+        fake.write_text('not a library')
+        # Helper: run the block with the build's shell options on one file and return the process.
+        def run(path):
+            # zsh -c with the file as $1; the block then prints the line it built.
+            return subprocess.run(['/bin/zsh', '-c', 'set -eu; mkv_core="$1"; ' + block + ' print -r -- "$qt_line"', 'zsh', str(path)],
+                                  capture_output=True, text=True, env={'PATH': '/usr/bin:/bin', 'HOME': str(folder)})
+        # It ran cleanly and gave the version from the name.
+        result = run(fake)
+        # Check status and text together.
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, 'Qt Core (bundled with MKVToolNix): 6.9.9'), result.stderr)
+        # The real official library, when this Mac has it: its own number agrees with its name, so no disagreement is shown.
+        real = sorted(Path('/Applications/MKVToolNix.app/Contents/MacOS/libs').glob('libQt6Core.6.*.*.dylib'))
+        # Only when present.
+        if real:
+            # Same block on the real file.
+            result = run(real[0])
+            # Exactly the name's version.
+            self.assertEqual(result.stdout.strip(), 'Qt Core (bundled with MKVToolNix): ' + real[0].name[len('libQt6Core.'):-len('.dylib')], result.stderr)
 
     # Scenario: every module the worker imports is copied by the build. A failure means the packaged app would crash on a missing import.
     def test_the_build_copies_every_worker_module(self):

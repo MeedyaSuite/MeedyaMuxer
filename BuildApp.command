@@ -269,6 +269,18 @@ for mkv_file in mkvmerge mkvpropedit mkvextract; do
     # Fail unless it supports this CPU.
     /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$mkv_stage/$mkv_file"
 done
+# Qt Core version for the release record (run plan section 7 step 4). First from the file name: libQt6Core.6.X.Y.dylib gives 6.X.Y.
+# ${mkv_core:t} is the file name; the sed keeps only the digits between "libQt6Core." and ".dylib".
+qt_version=$(print -r -- "${mkv_core:t}" | /usr/bin/sed -n 's/^libQt6Core\.\([0-9][0-9.]*\)\.dylib$/\1/p')
+# Cross-check by reading the library's own "current version" from its load commands. otool -L only reads; no bundled program is run.
+qt_inner=$(/usr/bin/otool -L "$mkv_core" 2>/dev/null | /usr/bin/sed -n '2s/.*current version \([0-9][0-9.]*\)).*/\1/p')
+# The line the record carries; an unreadable name shows as "unknown" rather than stopping the build.
+qt_line="Qt Core (bundled with MKVToolNix): ${qt_version:-unknown}"
+# If the library's own number is readable and differs from the file name, say so in the record too.
+if [[ -n "$qt_inner" && "$qt_inner" != "$qt_version" ]]; then
+    # Both numbers, so a reader can see the disagreement.
+    qt_line="$qt_line (file name) / $qt_inner (library's own current version)"
+fi
 # Same signature check for the Qt Core library.
 /usr/bin/codesign --verify --strict "$mkv_core"
 # Same origin check for the library.
@@ -383,7 +395,7 @@ if [[ "$release_build" == false ]]; then
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
 # Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.
-cp "$sources"/{remux_helper.py,audio_flags.py,flac_streaminfo.py,mp4_audio_boxes.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,flac_streaminfo.py,mp4_audio_boxes.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 # Create the notices folder.
@@ -423,8 +435,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>74</string>
-    <key>CFBundleShortVersionString</key><string>0.25.0</string>
+    <key>CFBundleVersion</key><string>75</string>
+    <key>CFBundleShortVersionString</key><string>0.26.0</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -527,10 +539,12 @@ if [[ "$release_build" == true ]]; then
         print 'NOT NOTARISED: this build is signed ad hoc (no Developer ID certificate), which Apple cannot notarise.'
         # Record it too, so the archive notes carry it.
         print 'MeedyaMuxer: NOT NOTARISED (signed ad hoc)' > "$notary_record"
+        # The Qt Core version goes into this record too.
+        print -r -- "$qt_line" >> "$notary_record"
     # A Developer ID signature exists.
     else
-        # Submit to Apple, wait, staple the ticket, and write the result to the record file.
-        "$repo/tools/notarize_release.zsh" --bundle "$bundle" --record "$notary_record"
+        # Submit to Apple, wait, staple the ticket, and write the result to the record file. --note adds the Qt Core line whatever the outcome.
+        "$repo/tools/notarize_release.zsh" --bundle "$bundle" --record "$notary_record" --note "$qt_line"
     fi
 fi
 # Use the signed-bundle publication helper after verification succeeds.
