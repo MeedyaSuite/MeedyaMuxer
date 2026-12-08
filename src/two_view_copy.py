@@ -114,6 +114,44 @@ def two_view_tracks(path):
     return video, meta
 
 
+# The chapter list box ('chpl', the Nero style used by MP4 files such as the Avatar film) held in the user data of a movie index. Input: the movie's child boxes. Output: the 'chpl' payload, or None when the movie has no user data or no such box.
+def chapter_box(movie):
+    # The first user data box of the movie, if any.
+    for kind, payload in movie:
+        # Only the movie's own user data holds the chapter box.
+        if kind == b'udta':
+            # The first chapter box inside it, or None.
+            return next((inner for name, inner in atoms(payload) if name == b'chpl'), None)
+    # No user data at all.
+    return None
+
+
+# Put the source's chapter box into the movie children of the copy, in place in the list. macOS keeps it for MP4 to MP4 but drops the whole user data when it writes MOV or reads a MOV, so the chapters would vanish (#481). Input: the source's movie children and the copy's (a list that is changed). Output: True when the list was changed.
+def put_back_chapters(source_movie, copy_movie):
+    # What the source holds, and what the copy holds now.
+    wanted, have = chapter_box(source_movie), chapter_box(copy_movie)
+    # Nothing to put back, or the copy is already exact.
+    if wanted is None or wanted == have:
+        # Leave the list as it is.
+        return False
+    # The new chapter box, byte for byte.
+    new = box(b'chpl', wanted)
+    # Each child of the copy, to find its user data.
+    for place, (kind, payload) in enumerate(copy_movie):
+        # Only the first user data box is changed.
+        if kind == b'udta':
+            # Keep every other box in it, replacing the chapter box or adding one at the end.
+            inner = [(name, body) for name, body in atoms(payload) if name != b'chpl']
+            # Re-encode with the chapter box last.
+            copy_movie[place] = kind, encode_boxes(inner) + new
+            # Done.
+            return True
+    # The copy has no user data: add some holding only the chapter box.
+    copy_movie.append((b'udta', new))
+    # Done.
+    return True
+
+
 # Put the source's picture descriptions into the copy's two-view tracks, in place. Input: the source path and the copy path. The copy's movie index must be the last box of the file. Output: the number of tracks changed. Raises ValueError, in plain words, when the copy cannot be matched with the source (index not last, different number of tracks, a different handler type or a different number of descriptions); nothing is written then.
 def carry_descriptions(source, copy):
     # The source's two-view video tracks and the metadata tracks tied to them.
@@ -166,6 +204,8 @@ def carry_descriptions(source, copy):
                 raise ValueError(f'Track {position + 1} of the copy has a different number of picture or data descriptions than the original.')
             # Put the track back in the movie with the source's description box.
             movie[place] = kind, encode_boxes(swap_descriptions(children, replacement))
+        # Chapters in a 'chpl' box are dropped by some macOS copies; write the source's back (#481).
+        put_back_chapters(read_movie(source)[2], movie)
         # Go back to where the index began.
         file.seek(offset)
         # Write the new index over the old one.
@@ -349,6 +389,10 @@ def verify_two_view_copy(source, copy):
     if len(s_tracks) != len(c_tracks):
         # Refuse.
         raise RuntimeError('The copy of the 3D video does not have the same number of tracks as the original. Nothing was saved.')
+    # The chapter list ('chpl' box) must be the source's, byte for byte, when the source has one (#481).
+    if chapter_box(s_movie) is not None and chapter_box(s_movie) != chapter_box(c_movie):
+        # Refuse in plain words.
+        raise RuntimeError('The chapters of the 3D video are different in the copy. Nothing was saved.')
     # Track ID to position in the copy, for reading its links.
     c_place = {mp4_track_header(children)[0]: number for number, children in enumerate(c_tracks)}
     # Track ID to position in the source.
