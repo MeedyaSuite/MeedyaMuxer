@@ -650,7 +650,8 @@ def ff_level(stream):
 
 
 # Pixel formats that are 8-bit although the name carries no 'p<digits>' (FFmpeg's own names for them).
-EIGHT_BIT_FORMATS = frozenset({'nv12', 'nv21', 'rgb24', 'bgr24', 'rgba', 'bgra', 'argb', 'abgr', 'gray', 'pal8', 'yuyv422', 'uyvy422'})
+EIGHT_BIT_FORMATS = frozenset({'nv12', 'nv21', 'rgb24', 'bgr24', 'rgba', 'bgra', 'argb', 'abgr', 'gray', 'pal8', 'yuyv422', 'uyvy422',
+                             'bgr0', 'rgb0', '0rgb', '0bgr', 'nv16', 'nv24', 'nv42'})
 
 
 # Video bit depth from an FFprobe stream. Tries bits_per_raw_sample, then bits_per_sample, then reads the digits of the

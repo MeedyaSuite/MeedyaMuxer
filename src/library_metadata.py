@@ -5421,10 +5421,12 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         if media_only:
             # The checks are over.
             steps.done()
-            # Create the output folder (refuses if it appeared meanwhile).
-            output.mkdir()
-            # Move the media file in; rename is cheap because both are on the same drive.
-            target.rename(output / target.name)
+            # A request to stop waits while the folder is made and the file moved in, so a stop cannot leave an empty folder.
+            with job_control.unstoppable():
+                # Create the output folder (refuses if it appeared meanwhile).
+                output.mkdir()
+                # Move the media file in; rename is cheap because both are on the same drive.
+                target.rename(output / target.name)
             # Report the video size.
             return resolution
         # The sidecars are the next step.

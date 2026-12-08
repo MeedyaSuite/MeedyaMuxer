@@ -159,7 +159,7 @@ class Clips(unittest.TestCase):
     # The layout boxes a choice must leave in each description. Input: the choice and the output extension. Output: a list with one tuple.
     def boxes(self, choice, extension):
         # Off leaves none; a layout leaves the layout box and 'vexu' (with the pack box in a MOV).
-        return [preservation.choice_boxes(choice, extension == 'mov')]
+        return [preservation.choice_boxes(choice)]
 
     # Check that a refusal happened with the wanted words, and that nothing was written.
     def assert_refused(self, result, words):
@@ -277,8 +277,8 @@ class QuickTimeTests(Clips):
                     message, _ = self.attempt(source, output, choice)
                     # It must be saved.
                     self.assertIsNone(message)
-                    # Every description holds the layout box and the bare eye marker, and nothing else about layout.
-                    self.assertEqual(self.layout(output), [((b'st3d', bytes([0, 0, 0, 0, mode])), (b'vexu', preservation.BARE_VEXU))])
+                    # Every description holds the layout box, the eye marker and the pack box, and nothing else about layout.
+                    self.assertEqual(self.layout(output), [((b'st3d', bytes([0, 0, 0, 0, mode])), (b'vexu', preservation.BARE_VEXU + preservation.frame_packing_box(choice)))])
                     # The box matches the helper's own account of the choice.
                     self.assertEqual(self.layout(output), self.boxes(choice, 'mp4'))
 
@@ -509,6 +509,59 @@ class InspectionTests(Clips):
                 with self.subTest(choice=choice, format=name):
                     # The same reason everywhere.
                     self.assertIn('separate picture for each eye', reason)
+
+
+# Protects #469: a file that is not an MKV, MP4, M4V or MOV is copied track for track, so a Stereoscopic choice is refused for it and the Queue is told why. Failure means the choice is ignored and a flat file is saved as if it had worked.
+class PlainCopySourceTests(Clips):
+    # A copy of the flat MKV under another extension; FFprobe reads the content, not the name.
+    def renamed(self, extension):
+        # The new path.
+        path = self.folder / f'copy{extension}'
+        # Same bytes.
+        path.write_bytes(self.mkv['flat'].read_bytes())
+        # The file.
+        return path
+
+    # Scenario: .mk3d, .ts and .avi sources with a choice on the job route. Failure means a flat file is saved with success.
+    def test_the_job_refuses_a_choice_for_a_plain_copy_source(self):
+        # Each extension that takes the plain-copy route.
+        for extension in ('.mk3d', '.ts', '.avi'):
+            # Each output format.
+            for output in ('mkv', 'mp4'):
+                # Name the case in a failure.
+                with self.subTest(source=extension, output=output):
+                    # Run with a layout choice.
+                    failure, written = self.run_job(self.renamed(extension), output, stereoscopic='left_right')
+                    # Refused in plain words.
+                    self.assertIsNotNone(failure)
+                    # The reason names the copy and the way out.
+                    self.assertIn('copied track for track', failure)
+                    # Nothing was written.
+                    self.assertEqual([item.name for item in written.parent.iterdir()], [])
+
+    # Scenario: the same files and Auto. Failure means Auto is refused too.
+    def test_auto_is_still_allowed_for_a_plain_copy_source(self):
+        # A .mk3d file with no choice.
+        failure, written = self.run_job(self.renamed('.mk3d'), 'mkv')
+        # It is saved.
+        self.assertIsNone(failure)
+        # The file exists.
+        self.assertTrue(written.exists())
+
+    # Scenario: the Queue's answer for such a file. Failure means the menu would offer a choice the job refuses.
+    def test_the_inspection_gives_a_reason_for_every_choice(self):
+        # The worker's answer for a .ts file.
+        path = self.renamed('.ts')
+        # The 3D answer.
+        stereo = worker.stereo_inspection(worker.probe(path), path)
+        # Every choice and format has a reason.
+        for choice, reasons in stereo['choiceErrors'].items():
+            # Every format.
+            for name, reason in reasons.items():
+                # Name the case in a failure.
+                with self.subTest(choice=choice, format=name):
+                    # A reason is given.
+                    self.assertIn('copied track for track', reason)
 
 
 # Protects the job route the app uses: the value comes from the job's `stereoscopic` key, a missing key is Auto, and a refused choice reports a failure with nothing written. Failure means the app's setting never reaches the worker.

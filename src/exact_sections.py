@@ -329,7 +329,8 @@ def verify_section(host, source, movie, packets, planned, made):
     # Skip this block when no other track has packets.
     if held:
         # Check packet data: host.verify_staged_packets compares each section packet's hash with the source's.
-        host.verify_staged_packets(held, output, positions, written)
+        host.verify_staged_packets(held, output, positions, written,
+                                   sound={track['index'] for track in tracks if track['codec_type'] == 'audio'})
         # Read the packets of the plain FFmpeg cut (others.mkv), the reference for start-up packet marks.
         cut = host.read_clip_packets(made['others'])
         # Track number and kept packets, with its slot in the plain cut (slots follow expected's order).

@@ -240,18 +240,27 @@ class RefusalTests(unittest.TestCase):
         self.assertIn('damaged', said[0])
 
     # Scenario: a normal rewrite with os.fsync wrapped to count calls. Failure means the new file or its folder is not
-    # forced to disk before and after the swap, so a power cut could lose the file. Exactly two fsyncs are expected.
+    # forced to disk before and after the swap, so a power cut could lose the file. Exactly two full flushes are expected.
     def test_the_new_file_and_its_folder_are_flushed_to_disk_before_and_after_the_swap(self):
         # Output path.
         path = self.folder / 'flush.mp4'
         # Start from a copy of the tail-index clip.
         shutil.copyfile(self.tail, path)
-        # Records each real fsync (the call that forces data to disk).
+        # Records each real full flush request (F_FULLFSYNC asks the drive itself; fsync is only its fallback, #239).
         calls = []
-        # Keep the real fsync so the test still flushes; the wrapper records one entry per call.
-        real = web_optimised.os.fsync
-        # Wrap fsync: each call still really flushes, and the result is recorded.
-        with patch.object(web_optimised.os, 'fsync', side_effect=lambda fd: calls.append(real(fd))):
+        # Keep the real fcntl so the test still flushes; the wrapper records one entry per full-sync request.
+        real = web_optimised.fcntl.fcntl
+
+        # Wrap fcntl: each call still really runs, and F_FULLFSYNC requests are recorded.
+        def counting(descriptor, request, *rest):
+            # Only the full-sync request counts.
+            if request == web_optimised.fcntl.F_FULLFSYNC:
+                # One entry per request.
+                calls.append(request)
+            # The real call.
+            return real(descriptor, request, *rest)
+        # Wrap it.
+        with patch.object(web_optimised.fcntl, 'fcntl', side_effect=counting):
             # The rewrite must complete.
             self.assertEqual(web_optimised.optimise(path, setting=True), 'done')
         # Exactly two flushes: the new file's data, and its folder entry after the swap.

@@ -1862,8 +1862,8 @@ def stereo_layout_reason(movie, extension, writes_layout=False, choice='auto'):
         # A left-first layout into MOV from a route that does not write the 'pack' box.
         if extension == '.mov' and mode in stereo_video.PACKED_MP4_MODES and not writes_layout:
             # Say so, and name the formats that keep the layout.
-            return ('MOV has no layout box this app can write and check for side-by-side or top-and-bottom 3D yet. '
-                    'Choose MP4 or MKV, which keep the layout. Nothing was saved.')
+            return ('A join or a trim cannot yet write and check the MOV layout box for side-by-side or top-and-bottom 3D. '
+                    'Choose MP4 or MKV, which keep the layout, or save without joining or trimming. Nothing was saved.')
     # No such layout.
     return None
 
@@ -1922,6 +1922,14 @@ def stereo_choice_reason(movie, path, extension, choice, whole_copy=False):
     if choice == 'auto':
         # Nothing to say.
         return None
+    # A file that is not an MKV, MP4, M4V or MOV is copied track for track and never reaches the 3D writing (#469).
+    if path is not None and Path(path).suffix.lower() not in VIDEO_INPUTS:
+        # The reason and the way out.
+        # The plural reads the same whatever letter the extension starts with (no 'a' or 'an' to choose).
+        kind = f'{Path(path).suffix.lower()} files are' if Path(path).suffix else 'Files of this kind are'
+        # The reason and the way out.
+        return (f'{kind} copied track for track, so the Stereoscopic choice cannot '
+                'be used. Set it to Auto. Nothing was saved.')
     # What the file says now.
     state = stereo_state(movie, path)
     # Video with a separate picture for each eye keeps its 3D as it is.
@@ -2249,7 +2257,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                 # A Stereoscopic choice replaces the layout boxes of every description.
                 if choice != 'auto':
                     # What each description of the source holds after the choice.
-                    original_boxes = [stereo_video.boxes_after_choice(entry, choice, Path(destination).suffix.lower() == '.mov')
+                    original_boxes = [stereo_video.boxes_after_choice(entry, choice)
                                       for entry in original_boxes] or original_boxes
                 # A track given one description per picture shape (keep_picture_shapes) has more descriptions than its
                 # source; each one must carry what the source's single description carried (R19-A S1).
@@ -2291,13 +2299,13 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                                             for entry in written_boxes):
                     # The st3d layout box is missing or wrong, so refuse.
                     raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box.')
-                # A MOV states the layout in a 'pack' box inside 'vexu' as well (decision 290); macOS reads only that one. Each
-                # description must hold the eyes marker followed by the pack box for this layout.
-                if Path(destination).suffix.lower() == '.mov' and any(
+                # An MP4 or MOV states the layout in a 'pack' box inside 'vexu' as well (decisions 290 and 294); macOS reads only
+                # that one. Each description must hold the eyes marker followed by the pack box for this layout.
+                if any(
                         (b'vexu', stereo_video.bare_eyes_box() + stereo_video.frame_packing_box(stereo_video.stereo_mode(original)))
                         not in entry for entry in written_boxes):
                     # The box is missing or wrong, so refuse rather than save a file macOS shows as flat.
-                    raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box (the MOV frame-packing box).')
+                    raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box (the MP4 or MOV frame-packing box).')
                 # The expected description of this track.
                 predicted = expected['streams'][written['index']]
                 # Drop the stereo_mode tag from it, because MP4 states the layout in a box instead.
@@ -2339,7 +2347,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                 # This track's boxes in the output, one tuple per description.
                 entries = written_boxes.get(int(written.get('id', '0'), 0), ([], ()))[0]
                 # What the layout pair of each description must be.
-                wanted = stereo_video.choice_boxes(choice, Path(destination).suffix.lower() == '.mov')
+                wanted = stereo_video.choice_boxes(choice)
                 # The layout pair found in each description.
                 if not entries or any(tuple((key, data) for key, data in entry if key in (b'st3d', b'vexu')) != wanted for entry in entries):
                     # The boxes are missing or wrong, so refuse.
@@ -8246,9 +8254,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Write them by track id.
             library.write_mp4_track_dates(partial, {int(staged[index]['id'], 0): when
                                                     for index, when in track_dates.items()})
-        # Left-first side by side or top and bottom video from an MKV going into MOV: write the 'pack' layout box that macOS reads
-        # (decision 290). st3d and the eyes marker are written with it; FFmpeg writes neither into a MOV.
-        if extension == '.mov' and same_container(before, '.mkv') and choice == 'auto':
+        # Left-first side by side or top and bottom video from an MKV going into MP4 or MOV: write the 'pack' layout box that
+        # macOS reads (decisions 290 and 294). st3d and the eyes marker are written with it; FFmpeg writes neither.
+        if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv') and choice == 'auto':
             # The written tracks, to learn the ids FFmpeg gave them.
             staged = probe(partial)['streams']
             # Output track id -> layout name, for each motion video track whose layout MOV can state.
@@ -8278,7 +8286,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             layout_ids = [int(staged[index]['id'], 0) for index, (original, _, _) in enumerate(planned)
                           if is_motion_video(original) and staged[index].get('id')]
             # Write the boxes (or remove them, for Off).
-            stereo_video.set_mp4_layout(partial, layout_ids, choice, extension == '.mov')
+            stereo_video.set_mp4_layout(partial, layout_ids, choice)
         # Audio start edits to write.
         if audio_start_edits:
             # Probe the staged file again for the start time and id of each audio track.
@@ -17584,6 +17592,8 @@ def trash_original_and_publish(staged, source, revision):
 def _trash_original_and_publish(staged, source, revision):
     # Move the original to the Trash first and remember where it went.
     trashed = trash_original(source, revision)
+    # The working folder with the checked copy now holds the only good copy outside the Trash, and says so.
+    job_control.note_original_moved()
     # try: so a failure in the next step can be undone.
     try:
         # Move the staged file into the original path without overwriting anything that has appeared there.
@@ -17592,6 +17602,31 @@ def _trash_original_and_publish(staged, source, revision):
     except BaseException as error:
         # Whatever went wrong, even a request to stop that slipped through, the original is put back if nothing is at
         # its place, and the checked copy is not deleted while the original is only in the Trash.
+        # Publishing may have put the new file in place and THEN raised. When the checked copy is gone from its folder, or is
+        # the very same file as the one in place, the folder holds nothing that is needed; it is then not kept and the
+        # "only copy" sentence is not said. Anything else (a different file at the place, the checked copy still there) leaves
+        # the folder kept, because it could hold the only copy.
+        placed = False
+        # A check that fails leaves placed False, the safe side.
+        try:
+            # Something is at the place.
+            if os.path.lexists(source):
+                # The checked copy is gone (it was moved in) or is the same file as the one in place (a link).
+                placed = (not os.path.lexists(staged)) or os.path.samefile(staged, source)
+        # Cannot tell.
+        except OSError:
+            # Treat as not placed.
+            placed = False
+        # The new file is in place.
+        if placed:
+            # The working folder may go; the original stays in the Trash.
+            job_control.note_replacement_in_place()
+            # An OSError cause is turned into a plain message that says what is where.
+            if isinstance(error, OSError):
+                # Message with the Trash location.
+                raise RuntimeError(f'The replacement was put in place, but an error followed. The original is in Trash at {trashed}.') from error
+            # Not an OSError: re-raise as is.
+            raise
         # Only restore the original if the path is still empty (lexists is true even for a broken symlink).
         if not os.path.lexists(source):
             # try: restoring may itself fail.
@@ -17604,6 +17639,8 @@ def _trash_original_and_publish(staged, source, revision):
                 pass
             # Restoring worked.
             else:
+                # The original is back in its place, so the working folder holds only copies again.
+                job_control.note_original_in_place()
                 # An OSError cause is turned into a plain message saying the original is unchanged.
                 if isinstance(error, OSError):
                     # Message for the user; "from error" keeps the original error in the traceback chain.
@@ -20188,6 +20225,9 @@ def run_native_job(job, batch=False):
         statistics(stage_name)
         # Probe the source.
         movie = probe(source)
+        # The file the person chose and its probe. The Queue decides the Stereoscopic choice from this original, so the job
+        # does too, even when a cut or a temporary MKV later replaces source and movie (#475 d).
+        stereo_source, stereo_movie = source, movie
         # Keep the original path (the source variable may change to a staged file).
         original = source
         # Replace in place only when asked, with the same extension and a real same container.
@@ -20360,7 +20400,8 @@ def run_native_job(job, batch=False):
         choice = stereo_video.normalise_choice(job.get('stereoscopic'))
         # A choice that this file or format cannot take (two-view video, a whole copy, WebM, Off on flat video, a layout that
         # MP4 and MOV cannot state) is refused before anything is written.
-        refuse_stereo_choice(movie, source, extension, choice, extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie))
+        refuse_stereo_choice(stereo_movie, stereo_source, extension, choice,
+                             extension in QUICKTIME_EXTENSIONS and needs_whole_copy(stereo_source, stereo_movie))
         # Spatial video or timed data for MP4/MOV: copy by macOS.
         if extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie):
             # Stage.
@@ -22023,9 +22064,11 @@ def fill_missing_durations(packets, video_indices):
 # with the same relative timing. Inputs: expected (source track to its packets), staged (path), output_indices
 # (source track to staged track), actual (an already read table) and rounded (Opus tracks). Raises ValueError
 # with a plain message on any difference. Side effect: runs ffprobe unless actual is given.
-def verify_staged_packets(expected, staged, output_indices, actual=None, rounded=()):
+def verify_staged_packets(expected, staged, output_indices, actual=None, rounded=(), sound=()):
     """rounded names source tracks (Opus) whose packets may each be re-timed by up to 1 ms more, because MKVToolNix
-    rounds the times of packets as short as 2.5 ms (#205)."""
+    rounds the times of packets as short as 2.5 ms (#205). sound names source sound tracks whose packet lengths are
+    compared too: a length that is zero or differs by more than 2 ms (3 ms for rounded) is refused, so the length
+    MKVToolNix 104 writes wrongly for a sound packet that ends partway through cannot pass (#468)."""
     # Read the staged file unless a table was passed in.
     actual = read_clip_packets(staged) if actual is None else actual
     # The first shift becomes the reference for all.
@@ -22048,6 +22091,15 @@ def verify_staged_packets(expected, staged, output_indices, actual=None, rounded
             if abs(shift - delta) > Fraction(3 if source_index in rounded else 2, 1000):
                 # Refuse.
                 raise ValueError(f'Preparing the clip changed timing or sync in track {source_index + 1}.')
+            # A sound packet's length must stay what the source says; a source that states none is not compared (#468).
+            # A packet that carries end padding may be stated shorter or longer by one writer than by another (measured:
+            # 7 ms in the source, 20 ms in FFmpeg's cut), so it only has to keep a length above zero; any other
+            # sound packet keeps its length within the allowance.
+            if source_index in sound and before['duration'] > 0 and (
+                    after['duration'] <= 0 if before['padding'] or after['padding'] else
+                    abs(after['duration'] - before['duration']) > Fraction(3 if source_index in rounded else 2, 1000)):
+                # Refuse: a length of zero, or any other change beyond the allowance, is a changed packet.
+                raise ValueError(f'Preparing the clip changed the length of a sound packet in track {source_index + 1}.')
 
 
 # Remove track statistics that stop being true once a clip is cut, converted or appended.
@@ -22666,7 +22718,8 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             # Compare each kept packet list; Opus tracks get a 1 ms allowance for MKVToolNix rounding.
             verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()
                                    if index not in converted}, output, positions, table,
-                                  rounded={track['index'] for track in tracks if track.get('codec_name') == 'opus'})
+                                  rounded={track['index'] for track in tracks if track.get('codec_name') == 'opus'},
+                                  sound={track['index'] for track in tracks if track['codec_type'] == 'audio'})
             # Return the table for later checks.
             return table
 
@@ -22746,6 +22799,9 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         # Joins into FFmpeg's own append cannot carry this pre-roll cleanly (see build_join).
         # Record pre-roll lengths in seconds.
         result['opus_pre_roll'] = {index: float(length) for index, length in opus_rolled.items()}
+        # How far each cut Opus track's start skip was raised above the source's own, in seconds (#467).
+        result['opus_delay_raised'] = {index: float(Fraction(samples - skips.get(index, 0), OPUS_RATE))
+                                       for index, samples in opus_skips.items()}
     # Remember window start and length.
     result['trim_window'] = (zero, until - from_time)
     # Where the section really begins and ends on the source's own timeline (seconds), for a job that cuts one section
@@ -23693,7 +23749,7 @@ def mark_slots(movie):
 # What is known about a clip and must follow it through each staged copy.
 # Keys of a clip's probe dict that arrange_join_clip copies onto its result.
 CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_in', 'run', 'opus_pre_roll', 'cut_seen',
-                      'cut_until')
+                      'cut_until', 'opus_delay_raised')
 
 
 # Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
@@ -26213,6 +26269,43 @@ def correct_join_timing(parts, output, mkvmerge, movies, recorded):
     append_join_clips(parts, output, mkvmerge, movies, recorded, [-offset for offset in offsets])
 
 
+# True when MKVToolNix, told to copy every packet unchanged, cannot give a correct join, so that run is not worth making (#468).
+# Input: the mkvmerge path, the staged parts and their probes, and the clips' probes (for the cut Opus sound). Output: True or False.
+# It is True only when the join cuts Opus sound, the installed MKVToolNix is version 104 (measured, #454 and D-291) and some
+# Opus sound track's last packet carries end padding in a part that a later part follows. Any doubt gives False, so the run is made and checked as before.
+def copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
+    # Only a join that cuts Opus sound is refused for this cause.
+    if not any(movie.get('opus_pre_roll') for movie in movies):
+        # Make the run.
+        return False
+    # Only the version that was measured is trusted to have the fault.
+    version = mkv_tool_version(mkvmerge)
+    # An unknown or other version is not assumed to be broken.
+    if not version or version[0] != 104:
+        # Make the run.
+        return False
+    # Look at each Opus sound track of each part but the last: the last part's end is no join point, and a join whose only
+    # padded sound is at its very end is made and verified (measured, #454).
+    for part, movie in zip(parts[:-1], part_movies[:-1]):
+        # The tracks of the part.
+        for track in movie['streams']:
+            # Only Opus sound counts.
+            if track['codec_type'] != 'audio' or track.get('codec_name') != 'opus':
+                # Next track.
+                continue
+            try:
+                # A padded last packet is the case that cannot pass.
+                if last_end_padding(part, track['index'])[1] > 0:
+                    # Skip the run.
+                    return True
+            # A file that cannot be read is not a reason to skip anything.
+            except (RuntimeError, ValueError, OSError):
+                # Make the run.
+                return False
+    # Nothing is padded.
+    return False
+
+
 # Stage a copy-only Matroska append before checking the joined output.
 # Join the clips into one Matroska file, either with MKVToolNix (mkvmerge, the normal path) or, when mkvmerge is not
 # given, with FFmpeg's concat copy.
@@ -26237,6 +26330,9 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
         inputs = []
         # Opus codec delay of each clip's audio tracks (nanoseconds), keyed by MKVToolNix track number.
         delays = [opus_delays(mkvmerge, source, movie) for source, movie in zip(sources, movies)]
+        # A cut first section's raised Opus codec delay makes MKVToolNix append each later clip that much after its sound
+        # ends (#467): the raise in ms, or 0.
+        lift = round(max(movies[0].get('opus_delay_raised', {}).values(), default=0) * 1000)
         # Go through the clips in order.
         for number, source in enumerate(sources):
             # moves collects, for each track, the extra shift in milliseconds that this clip needs.
@@ -26249,6 +26345,15 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
                              if track['type'] == 'video')
                 # Add the requested shift to the video track.
                 moves[video] += video_sync[number]
+            # Pull this clip back by the part of the raise that decided where MKVToolNix appends it (#467).
+            if number and lift and delays[0]:
+                # The previous clip's latest sound end and latest other end, in ms.
+                sound_end, other_end = clip_track_ends(sources[number - 1], movies[number - 1])
+                # How much earlier, in ms.
+                back = append_pull_back(other_end, sound_end, max(delays[0].values()) / 10 ** 6, lift)
+                # Every track of the clip together.
+                if back:
+                    moves.update({track['id']: -back for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']})
             # Later clips with an Opus codec delay need the correction explained below; the first clip sets the reference.
             if number and delays[number]:
                 # A later section's Opus blocks are placed for the codec delay of the first section's track, which
@@ -26383,6 +26488,114 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
     for filename in filenames:
         # Release it, never touching the sources.
         join_space.release_staged(output.parent / filename, output.parent, sources)
+
+
+# How many milliseconds earlier a later clip must be placed because the first section's Opus codec delay was raised (#467).
+# MKVToolNix appends the next clip after the latest block end, and an Opus block's end includes the codec delay.
+# Inputs: the latest end of any other track (None when there is none), the latest Opus end, the delay the joined file
+# states, and how far that delay was raised, all in ms. Output: whole ms, never negative; 0 when there is no Opus sound.
+def append_pull_back(other_end_ms, sound_end_ms, delay_ms, lift_ms):
+    """The extra gap the raised delay adds before the next clip: the append point with the delay minus the append point
+    it would have had without the raise."""
+    # No sound, nothing was delayed.
+    if sound_end_ms is None:
+        return 0
+    # No other track: the sound alone decides.
+    other = float('-inf') if other_end_ms is None else other_end_ms
+    # Append point now, minus append point without the raise.
+    return max(0, round(max(other, sound_end_ms + delay_ms) - max(other, sound_end_ms + delay_ms - lift_ms)))
+
+
+# The packets of a stream listing as {stream number: [(start ms, length ms or None), ...]}, in start order.
+# Input: ffprobe's compact packet text. A packet with no time is left out; a length that is missing or N/A is None.
+def packet_time_lists(text):
+    # Result, one list per stream.
+    streams = {}
+    # Each packet line.
+    for line in text.splitlines():
+        fields = packet_fields(line)
+        # A packet with no time says nothing.
+        if fields.get('pts_time') in (None, 'N/A') or 'stream_index' not in fields:
+            continue
+        # The length, or None when ffprobe gave none.
+        length = fields.get('duration_time')
+        # Keep start and length in ms.
+        streams.setdefault(int(fields['stream_index']), []).append(
+            (float(fields['pts_time']) * 1000, float(length) * 1000 if length not in (None, 'N/A') else None))
+    # Put each stream in start order (B-frame and interleaved files list packets out of order).
+    for packets in streams.values():
+        # Sort by start.
+        # Sort by start time only: two packets with the same start, one with a length and one without, must not be compared.
+        packets.sort(key=lambda packet: packet[0])
+    return streams
+
+
+# The latest end of a stream's packets in ms. A missing length is worked out from the next packet's start (or the last
+# known length for the final packet) when infer is True, and counts as 0 otherwise or when nothing can be worked out.
+def latest_packet_end(packets, infer):
+    # Latest end so far, and the last length known.
+    latest, known = None, None
+    # Each packet with the one after it.
+    for number, (start, length) in enumerate(packets):
+        # A stated length is used as it is.
+        if length is not None:
+            known = length
+        # A missing length is the gap to the next packet; the last packet takes the last length seen.
+        elif infer and number + 1 < len(packets):
+            length = max(packets[number + 1][0] - start, 0)
+            # The gap becomes the length the final packet falls back on.
+            known = length
+        elif infer and known is not None:
+            length = known
+        # Nothing to go on: 0.
+        end = start + (length or 0)
+        latest = end if latest is None else max(latest, end)
+    return latest
+
+
+# The latest Opus block end and the latest end of any other track of a clip, in ms (None for a kind with no packets).
+# Reads the last 3 seconds when the length is stated, and the last 60 seconds of subtitle tracks, so a cue that starts
+# earlier but runs past the end is counted. A missing packet length is worked out from the next packet (not for subtitles,
+# where the gap to the next cue is not the cue's length). Inputs: the clip path and its probe. Output: a pair.
+def clip_track_ends(path, movie):
+    """(latest Opus end, latest end of any other track) of a clip in milliseconds, from its packet times."""
+    # Numbers of the Opus streams and of the subtitle streams.
+    opus = {track['index'] for track in movie['streams'] if track.get('codec_name') == 'opus'}
+    texts = {track['index'] for track in movie['streams'] if track.get('codec_type') == 'subtitle'}
+    # Reading windows: the last 3 seconds, and a wider one for subtitle tracks.
+    window, wide = (), ()
+    try:
+        # Where the clip ends.
+        duration = float(movie['format']['duration'])
+        # Only the last three seconds.
+        window = ('-read_intervals', f"{max(duration - 3, 0):.3f}%")
+        # Subtitle cues can be long, so look further back for them.
+        wide = ('-read_intervals', f"{max(duration - 60, 0):.3f}%")
+    # No length stated: read everything.
+    except (KeyError, ValueError):
+        pass
+    # Packet times and lengths of every stream.
+    streams = packet_time_lists(run(tool('ffprobe'), '-v', 'error', *window, '-show_entries',
+                               'packet=stream_index,pts_time,duration_time', '-of', 'compact=p=0', str(path)))
+    # Subtitle tracks again over the wider window, replacing what the short window saw of them.
+    if texts and window:
+        # Only the subtitle streams, so little is read.
+        more = packet_time_lists(run(tool('ffprobe'), '-v', 'error', '-select_streams', 's', *wide, '-show_entries',
+                                'packet=stream_index,pts_time,duration_time', '-of', 'compact=p=0', str(path)))
+        # Take the wider reading for each subtitle stream.
+        streams.update({number: packets for number, packets in more.items() if number in texts})
+    # Latest ends so far.
+    sound, other = None, None
+    # Each stream.
+    for number, packets in streams.items():
+        # End of the stream's last packet.
+        end = latest_packet_end(packets, infer=number not in texts)
+        # Opus or other.
+        if number in opus:
+            sound = end if sound is None else max(sound, end)
+        else:
+            other = end if other is None else max(other, end)
+    return sound, other
 
 
 # The codec delay (nanoseconds) of each Opus track of a clip, by MKVToolNix's number for the track.
@@ -29670,6 +29883,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     # True once MKVToolNix was told to copy packets unchanged; the Opus refusal below reads it, so it is set here and
     # always exists even when a refusal comes before the append loop.
     passthrough = False
+    # True when the copy-unchanged run was left out because it could not pass (#468); the Opus refusal below reads it.
+    copy_run_skipped = False
     # Level 2 (4.4): with a re-compressed start, any failure from here on makes the whole join again without it.
     with falling_back(methods), explained_by_leading(leaving, methods):
         # MKVToolNix is tried first, but only when it is installed and no clip needs its tracks reordered (only
@@ -29731,6 +29946,14 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         if passthrough or part_movies[0]['streams'][changed.slot]['codec_type'] != 'video':
                             # Re-raise the same exception.
                             raise
+                        # A cut Opus join with a padded last sound packet cannot pass the copy-unchanged run (#454, D-291), so
+                        # that run, which writes and checks the whole join again, is not made (#468).
+                        if copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
+                            # Remember it for the refusal's wording, then stop this route with the reason.
+                            copy_run_skipped = True
+                            # The message is shown as the cause by the lines below.
+                            raise RuntimeError('MKVToolNix 104 gets the length of a sound packet that ends partway through wrong '
+                                               'when it copies every packet unchanged')
                         # Find out what MKVToolNix took out of the video (words, or '' when unknown).
                         found = mkvtoolnix_removed(parts[changed.segment],
                                                    part_movies[changed.segment]['streams'][changed.slot], output,
@@ -29809,6 +30032,16 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     raise CannotJoin(NO_MKVTOOLNIX_FOR_OPUS) from failure
                 # After a copy-unchanged run, say why it failed: MKVToolNix 104 gets the length of a sound packet
                 # that ends partway through wrong in that mode (#454).
+                if copy_run_skipped:
+                    # Refuse naming the cut clip(s), the cause and the two ways round it; nothing was written.
+                    raise CannotJoin(
+                        f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
+                        'holds delimiter or filler units, so MKVToolNix would have to copy every packet unchanged, and '
+                        'MKVToolNix 104 gets the length of sound that ends partway through a packet wrong when it does '
+                        f'(a clip here ends that way), so it was not tried. Nothing was joined. Start {cut} at its '
+                        'beginning, so that the join can be made another way, or use clips whose video has no '
+                        'delimiter or filler units.') from failure
+                # After a copy-unchanged run, say why it failed.
                 if passthrough:
                     # Refuse naming the cut clip(s), the cause and the two ways round it.
                     raise CannotJoin(
@@ -31344,8 +31577,23 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
     output = destination / (source.stem + ' - library package')
     # Show progress for writing into the destination.
     with job_progress.writing('Writing and checking the library package', source, destination, output.name):
-        # Write the package; the result holds quality and picture size, which the completion dialog shows.
-        res = write(output)
+        # A stop that waited for the last step is carried out as that step ends, after the package folder is in place; the
+        # job is then stopped, but the finished package stays, and the message must say so.
+        # A folder that was there before the job is not its result.
+        existed = output.exists()
+        try:
+            # Write the package; the result holds quality and picture size, which the completion dialog shows.
+            res = write(output)
+            # The package is now in place; a stop pressed while the completion dialog waits must say so.
+            job_control.note_saved(output)
+        # The stop arrived while the package was being put in place.
+        except job_control.Cancelled:
+            # The package folder is only ever made as the very last step, so a folder here is the finished package.
+            if not existed and output.is_dir():
+                # Let the final message name it.
+                job_control.note_saved(output)
+            # The stop goes on.
+            raise
     # Say where the package was saved, so the run log and the app show it.
     progress(f'Saved tagged copy and sidecars: {output}')
     # Show the completion dialog: the quality label and picture size on one line, then the path.
@@ -31760,6 +32008,19 @@ def dispatch():
 
 
 
+# The sentence printed when a stop has been carried out (no input). A finished package that was already in place when a waiting
+# stop was carried out stays, so the sentence names it; otherwise nothing was written and it says so. Output: the text.
+def stopped_message():
+    # The path a finished save recorded, or None.
+    saved = job_control.saved_path()
+    # Something finished exists: say what, so the person is not told it is missing.
+    if saved:
+        # The kept result.
+        return f'Stopped at your request. The finished file was already saved and has been kept: {saved}'
+    # Nothing was written.
+    return 'Stopped at your request. Nothing was saved.'
+
+
 # Run only when the file is started as a program, not when another module imports it.
 if __name__ == '__main__':
     try:
@@ -31774,7 +32035,7 @@ if __name__ == '__main__':
     # A user stop: Cancelled is not an Exception, so it is caught on its own.
     except job_control.Cancelled:
         # Tell the user, without a traceback.
-        print('Stopped at your request. Nothing was saved.', flush=True)
+        print(stopped_message(), flush=True)
         # Exit with the agreed status for a stopped worker (130).
         raise SystemExit(job_control.STOPPED)
     # Any other failure that dispatch() did not handle.

@@ -76,18 +76,20 @@ FINISHED = 'a finished, checked file that was not yet saved'
 # The folders this worker holds now: {path: lock file descriptor}.
 # Folders this worker has made and still holds; the lock descriptor must stay open for the lock to stay held.
 _active = {}
+# The working folders made by staging that are still open (whether or not their marker could be written).
+_open = set()
 
 # The worker's stop state, one dict because signal handlers cannot easily share plain globals:
 # destination is the file this job will publish; committed is True once a publication a new file cannot show has
 # happened; protected counts the steps now holding back a stop; waiting is True when a stop arrived during one;
 # stopping is True once the stop has begun.
-_state = {'destination': None, 'committed': False, 'protected': 0, 'waiting': False, 'stopping': False}
+_state = {'destination': None, 'committed': False, 'protected': 0, 'waiting': False, 'stopping': False, 'saved': None}
 
 
 # Put the stop state back to its start values. Called by enable() so a second job in the same process begins clean.
 def reset():
     # dict.update with keyword arguments replaces each named entry.
-    _state.update(destination=None, committed=False, protected=0, waiting=False, stopping=False)
+    _state.update(destination=None, committed=False, protected=0, waiting=False, stopping=False, saved=None)
 
 
 # Listen for a request to stop. The worker leads its own process group, so its tools can be ended together.
@@ -133,6 +135,20 @@ def commit():
     _state['committed'] = True
 
 
+# Record that a finished, checked result is already in place at a path although the job could still be stopped (a package
+# folder in the person's chosen folder), so that a stop carried out afterwards says what exists instead of 'Nothing was saved'.
+# Parameter path: the finished file or folder. It does not make the job unstoppable.
+def note_saved(path):
+    # Remember the path as text.
+    _state['saved'] = str(path)
+
+
+# The path given to note_saved, or None when nothing finished is in place. Used to word the message after a stop.
+def saved_path():
+    # The remembered path.
+    return _state['saved']
+
+
 # Whether it is too late to stop: a publication was declared, or the watched file now exists. Returns True or False.
 def published():
     # The path being watched, if any.
@@ -171,7 +187,8 @@ def unstoppable():
 # Parameter folder: the folder to make it in.
 # Yields the new folder's path. Raises ValueError for a prefix that is not in KINDS.
 # Side effects: creates a folder with a marker and lock; records it in the registry; removes it afterwards unless it
-# holds the only good copy (ORIGINAL).
+# holds the only good copy (ORIGINAL). While it is open it is also listed in _open, so precious can refuse to start a risky
+# step when the folder's marker cannot be written.
 # A staging folder that a stop cannot strand: one arriving while it is made waits until it is cleaned up for.
 @contextmanager
 def staging(prefix, folder):
@@ -187,6 +204,8 @@ def staging(prefix, folder):
         holder = tempfile.TemporaryDirectory(prefix=prefix, dir=folder)
         # Mark it as the app's own and in use (marker, lock, registry entry).
         _hold(holder.name, prefix)
+        # List it as open, whether or not marking worked, so precious can see a folder whose marker is missing.
+        _open.add(holder.name)
     # Release the protection whether or not that worked.
     finally:
         # Step the counter back down.
@@ -204,16 +223,25 @@ def staging(prefix, folder):
         yield holder.name
     # Whatever happened, tidy up.
     finally:
+        # No longer open.
+        _open.discard(holder.name)
         # Release the lock this process held on the folder.
         _release(holder.name)
         # Read its marker to see what the folder holds now.
         marker = read_marker(holder.name)
         # If the folder holds the only good copy while an original is being replaced, it must not be removed.
         if marker and marker.get('holds') == ORIGINAL:
-            # The original is only in the Trash and this folder holds the checked copy: it is kept, and said so.
-            # Tell the person (and the log) that the folder was kept.
-            _say(f'The folder {holder.name} was kept: it holds the only copy of the saved file until the original is put '
-                 'back. The app offers to move it to the Trash when it next starts.')
+            # Only when the original really is in the Trash (note_original_moved) is the strong sentence true. When nothing
+            # reported where the original is, the folder is still kept, in case it is the only copy, and the wording says so.
+            if marker.get('inTrash') is True:
+                # The original is only in the Trash and this folder holds the checked copy: it is kept, and said so.
+                _say(f'The folder {holder.name} was kept: it holds the only copy of the saved file until the original is put '
+                     'back. The app offers to move it to the Trash when it next starts.')
+            # The state was not reported: keep the folder, but do not claim what is not known.
+            else:
+                # Neutral wording.
+                _say(f'The folder {holder.name} was kept in case it holds the only copy of the saved file. '
+                     'The app offers to move it to the Trash when it next starts.')
         # Otherwise remove the folder; remove_folder reports plainly if it cannot.
         elif remove_folder(holder.name):
             # Removed: drop it from the registry of working folders.
@@ -372,13 +400,29 @@ def in_use(path, marker):
 # what they now hold (ORIGINAL or FINISHED). Parameter containing: if given, only the folder that contains this file
 # is marked; otherwise every folder this worker holds. Side effects: rewrites markers. If the block fails with the
 # original only in the Trash (why == ORIGINAL) the mark stays; otherwise it goes back to COPIES afterwards.
+# Fails closed for ORIGINAL: when a folder in scope cannot be marked (no readable marker, or the marker cannot be
+# rewritten), RuntimeError is raised BEFORE the block runs, so nothing is moved while the folder with the checked copy
+# could still be deleted as a mere copy. For FINISHED a folder that cannot be marked is left alone (the block still runs).
 @contextmanager
 def precious(why, containing=None):
     """While this runs, the working folders (or the one containing a file) hold more than copies, so an interrupted
     job's folder is kept. When the block fails with the original only in the Trash, the mark stays and the folder is
-    not removed; for any other kind, a failure puts the mark back, as the checked file was not yet in use."""
+    not removed; for any other kind, a failure puts the mark back, as the checked file was not yet in use. For ORIGINAL a
+    folder that cannot be marked stops the job before anything is moved."""
     # The folders whose marker was changed, so they can be put back.
     changed = []
+    # Whether a folder could not be marked.
+    unmarked = False
+    # A folder of this job that has no readable marker cannot be protected, so it would be deleted as a mere copy.
+    if why == ORIGINAL:
+        # Copy of the set, because it might change while looping.
+        for path in list(_open):
+            # Same scope test as below.
+            if containing is None or str(Path(containing)).startswith(path + os.sep):
+                # No usable marker means it cannot be marked.
+                if read_marker(path) is None:
+                    # Fail closed.
+                    unmarked = True
     # Copy of the keys, because the dict might change while looping.
     for path in list(_active):
         # All folders when containing is None; otherwise only the folder holding that file (path prefix test with a separator).
@@ -393,10 +437,29 @@ def precious(why, containing=None):
                     _write_marker(path, dict(marker, holds=why))
                     # Remember that this one was changed.
                     changed.append(path)
-                # Cannot write: leave that folder alone.
+                # Cannot write: that folder stays unmarked.
                 except OSError:
-                    # It then stays unmarked, which only means it will not be cleared automatically.
+                    # For ORIGINAL that is a refusal (below); for FINISHED it only means it will not be cleared automatically.
+                    unmarked = True
+    # Fail closed: put back what was changed and stop before the block moves anything.
+    if unmarked and why == ORIGINAL:
+        # Put each changed folder back to copies (best effort).
+        for path in changed:
+            # Read the current marker.
+            marker = read_marker(path)
+            # Only if still valid.
+            if marker:
+                # Best effort.
+                try:
+                    # Back to copies.
+                    _write_marker(path, dict(marker, holds=COPIES))
+                # Cannot write.
+                except OSError:
+                    # Stays protected, the safe side.
                     pass
+        # Plain message; nothing has been moved yet.
+        raise RuntimeError('The working folder could not be marked as protected, so nothing was changed. '
+                           'Check that the drive can be written to and try again.')
     # Whether the block failed, used below.
     failed = False
     # try/finally so the marks are handled whatever happens.
@@ -427,6 +490,53 @@ def precious(why, containing=None):
                     except OSError:
                         # Leave it; it stays protected, which is the safe side.
                         pass
+
+
+# Report that the original has been moved to the Trash, so the working folder with the checked copy holds the only copy.
+# Parameter containing: as for precious. Side effects: adds inTrash=True to the markers of folders that hold ORIGINAL.
+def note_original_moved(containing=None):
+    """The original is now only in the Trash: the folder holding the checked copy is kept, and the message may say so."""
+    # Mark the folders (a marker that cannot be written leaves the neutral wording and the folder kept).
+    _set_in_trash(True, containing)
+
+
+# Report that the original is back in place (or nothing was moved), so the working folder holds only copies again.
+# Parameter containing: as for precious. Side effects: puts folders that hold ORIGINAL back to COPIES, so the folder is
+# cleaned up as usual and the "holds the only copy" sentence is not shown.
+def note_original_in_place(containing=None):
+    """The original is in its place: the working folder holds only copies again and may be removed."""
+    # Put the folders back.
+    _set_in_trash(False, containing)
+
+
+# Report that the new file is now in place although publishing then raised an error, so the working folder holds only a
+# duplicate (or nothing). Parameter containing: as for precious. Side effects: puts folders that hold ORIGINAL back to
+# COPIES, so the folder is cleaned up as usual and no "only copy" sentence is shown. Call it only when the new file is
+# really at its place (the checked copy is the same file or is gone); the original stays in the Trash.
+def note_replacement_in_place(containing=None):
+    """The new file is at its place: the working folder holds no needed copy and may be removed."""
+    # Same marker change as for an original that is back in place.
+    _set_in_trash(False, containing)
+
+
+# Shared worker for the two functions above. Parameter in_trash: True or False. Parameter containing: folder filter.
+def _set_in_trash(in_trash, containing):
+    # Copy of the keys, because the dict might change while looping.
+    for path in list(_active):
+        # All folders when containing is None; otherwise only the folder holding that file.
+        if containing is None or str(Path(containing)).startswith(path + os.sep):
+            # Read the folder's marker.
+            marker = read_marker(path)
+            # Only a folder marked as holding the original is changed.
+            if marker and marker.get('holds') == ORIGINAL:
+                # Writing may fail on a drive that cannot take it.
+                try:
+                    # In the Trash: keep the mark and say so. In place: back to copies only.
+                    _write_marker(path, dict(marker, inTrash=True) if in_trash else dict(marker, holds=COPIES, inTrash=False))
+                # Cannot write: the folder stays marked ORIGINAL, which is the safe side (it is kept).
+                except OSError:
+                    # Nothing more to do.
+                    pass
 
 
 # Where the registry of working folders is: a JSON list kept in the person's Library/Application Support folder, so the

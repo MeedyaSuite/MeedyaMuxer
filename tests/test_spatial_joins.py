@@ -94,7 +94,7 @@ class SpatialJoinTests(unittest.TestCase):
         # MP4 writes its own layout box (st3d), which the join's check reads; FFprobe shows it as unspecified.
         self.assertIn('Stereo 3D', self.kinds(self.join('stereo', 'mp4')))
         # MOV must be refused before the join starts, with the plain reason (it used to fail only after the copy, naming a lost box; #445).
-        self.assertIn('MOV has no layout box', self.refused('stereo', 'mov'))
+        self.assertIn('cannot yet write and check the MOV layout box', self.refused('stereo', 'mov'))
 
     # Scenario: join the spherical clips into MKV, MP4 and MOV. Failure: MKV loses the projection or its 20 degree
     # yaw, or MP4/MOV are saved without telling the person to use MKV.

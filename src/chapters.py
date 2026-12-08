@@ -21,6 +21,8 @@ so that they survive an edit.
 This module never runs a program and never reads a file; the files are read and written in chapter_files.py.
 Everything that parses text refuses bad input with a plain ValueError (D-092) and reads XML only through safe_xml.
 """
+# bisect finds the nearest picture time by binary search (snap_to_frame, #427).
+import bisect
 # copy.deepcopy makes an independent copy of a chapter or set (duplicate), so editing the copy never changes the original.
 import copy
 # Fraction does exact arithmetic: times given as seconds or ratios are never rounded by floating point.
@@ -153,7 +155,7 @@ def tag_from_iso(code):
 def parse_time(text):
     """Nanoseconds from 'h:mm:ss', 'h:mm:ss.mmm' (up to nine decimals) or 'mm:ss.mmm'. ValueError otherwise."""
     # One regular expression: optional hours (1-4 digits and ':'), minutes (1-2 digits), seconds (2 digits), optional fraction (1-9 digits after '.' or ',') across the whole trimmed text.
-    found = re.fullmatch(r'(?:(\d{1,4}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,9}))?', str(text).strip())
+    found = re.fullmatch(r'(?:(\d{1,4}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,9}))?', str(text).strip(), re.ASCII)
     # No match: not a time.
     if not found:
         # D-235: the parser takes up to nine decimal places, so the message says so.
@@ -893,9 +895,12 @@ def renumber(chapters, pattern, first=1):
 
 
 # Add sub-chapters (see the docstring). Raises ValueError for a parent without an end, a step and parts both given or both missing, or a step that makes none or more than 10,000.
-def generate_sub_chapters(parent, step=None, parts=None, pattern='Chapter {n}', language='und', used=None):
+def generate_sub_chapters(parent, step=None, parts=None, pattern='Chapter {n}', language='und', used=None,
+                          frame_times_ns=None):
     """Add sub-chapters inside parent at a regular step (nanoseconds) or as a count of equal parts. The parent needs
-    an end. Replaces nothing; existing children stay and the list is put in time order."""
+    an end. Replaces nothing; existing children stay and the list is put in time order. With `frame_times_ns` (the
+    sorted picture times in nanoseconds) each new start and end goes to the nearest picture, the earlier on a tie (#426,
+    D-267), except an end at the parent's own end; without it times are rounded to whole nanoseconds."""
     # The parent needs a usable end.
     if parent.get('end') is None or parent['end'] <= parent['start']:
         # Refuse in plain words.
@@ -912,23 +917,90 @@ def generate_sub_chapters(parent, step=None, parts=None, pattern='Chapter {n}', 
     if step <= 0 or length / step > 10_000:
         # Refuse.
         raise ValueError('That step would make no sub-chapters, or more than 10 000.')
+    # With picture times a step shorter than the shortest gap between two pictures would give starts on the same picture.
+    if frame_times_ns and len(frame_times_ns) > 1:
+        # The shortest positive gap between neighbouring pictures, in nanoseconds.
+        period = min((b - a for a, b in zip(frame_times_ns, frame_times_ns[1:]) if b > a), default=None)
+        # Refuse a step shorter than that, saying how long a picture lasts.
+        if period is not None and step < period:
+            # Plain words with the picture length in milliseconds.
+            raise ValueError(f'That step is shorter than one picture ({period / 1_000_000:g} ms), so several '
+                             'sub-chapters would start on the same picture. Use a longer step or fewer parts.')
     # A set of used UIDs, so new chapters get new ones.
     used = used if used is not None else set()
+    # First try with picture snapping (when picture times were given); a result that is not valid falls back to rounded times.
+    notice = None
+    # The planned (start, end, number) rows.
+    rows = _planned_sub_chapters(parent, step, frame_times_ns)
+    # Snapped rows must be valid: every start before its end, starts strictly rising, all inside the parent.
+    if frame_times_ns and not _rows_are_valid(rows, parent):
+        # Redo the whole run with plain rounded times and tell the caller.
+        rows = _planned_sub_chapters(parent, step, None)
+        # The words the app shows.
+        notice = ('The pictures of the media file did not fit these sub-chapters (uneven picture spacing, or the chapter '
+                  'starts or ends off the pictures), so the sub-chapter times were rounded instead.')
+    # Add every planned sub-chapter.
+    for start_ns, end_ns, number in rows:
+        # Fill in the name pattern.
+        text = pattern.replace('{n}', str(number)).replace('{nn}', f'{number:02d}').replace('{nnn}', f'{number:03d}')
+        # Add the sub-chapter.
+        parent['children'].append(new_chapter(start_ns, [{'name': text, 'language': language}],
+                                              new_uid(used), end_ns))
+    # Put all children in time order, including any that were there before.
+    sort_chapters(parent['children'])
+    # None when nothing was skipped, else the plain-words notice.
+    return notice
+
+
+# The (start, end, number) of every sub-chapter of a parent at a step (a Fraction), snapped to pictures when frame_times_ns is given, else rounded. Does not check the result.
+def _planned_sub_chapters(parent, step, frame_times_ns):
+    # The rows made so far.
+    rows = []
     # The first chapter's number and start (exact, so no drift builds up).
     number, at = 1, Fraction(parent['start'])
     # Until the parent's end.
     while at < parent['end']:
         # The chapter ends one step later, or at the parent's end if that is sooner.
         end = min(Fraction(parent['end']), at + step)
-        # Fill in the name pattern.
-        text = pattern.replace('{n}', str(number)).replace('{nn}', f'{number:02d}').replace('{nnn}', f'{number:03d}')
-        # Add the sub-chapter (the times are rounded to whole nanoseconds).
-        parent['children'].append(new_chapter(round(at), [{'name': text, 'language': language}],
-                                              new_uid(used), round(end)))
+        # The start and end as whole nanoseconds.
+        start_ns, end_ns = round(at), round(end)
+        # With picture times: put the start, and an end inside the parent, on the nearest picture.
+        if frame_times_ns:
+            # The start goes to the nearest picture.
+            start_ns = snap_to_frame(frame_times_ns, start_ns)
+            # A start must not fall before its parent: take the first picture at or after the parent's start instead.
+            if start_ns < parent['start']:
+                # The first picture not before the parent's start; none left means the parent's own start is kept.
+                later = bisect.bisect_left(frame_times_ns, parent['start'])
+                start_ns = frame_times_ns[later] if later < len(frame_times_ns) else parent['start']
+            # The last chapter keeps the parent's own end; the others end where the next one starts, never past the parent's end.
+            end_ns = end_ns if end >= parent['end'] else min(snap_to_frame(frame_times_ns, end_ns), parent['end'])
+        # Keep the row.
+        rows.append((start_ns, end_ns, number))
         # Next number and start.
         number, at = number + 1, at + step
-    # Put all children in time order, including any that were there before.
-    sort_chapters(parent['children'])
+    # All rows.
+    return rows
+
+
+# True when every row starts before it ends, the starts strictly rise, and all lie inside the parent.
+def _rows_are_valid(rows, parent):
+    # The previous start, to catch repeats and going backwards.
+    previous = None
+    # Look at each row.
+    for start_ns, end_ns, _number in rows:
+        # An empty or backwards chapter, or one outside the parent, is not valid.
+        if start_ns >= end_ns or start_ns < parent['start'] or end_ns > parent['end']:
+            # Not valid.
+            return False
+        # A start that does not rise is not valid.
+        if previous is not None and start_ns <= previous:
+            # Not valid.
+            return False
+        # Remember it.
+        previous = start_ns
+    # All fine.
+    return True
 
 
 # ---------------------------------------------------------------- exact times from frames
@@ -1000,23 +1072,25 @@ def end_of_frame(frame_times, frame, duration=None):
 
 # The nearest picture time to a time (both in nanoseconds). The earlier time wins a tie. Returns the time itself when there are no pictures.
 def snap_to_frame(frame_times_ns, time):
-    """The nearest picture time to a time (the earlier one when two are equally near)."""
-    # No candidate yet; no distance yet.
-    best, distance = None, None
-    # The candidates are in time order, so the gap shrinks until the nearest one and then grows.
-    for candidate in frame_times_ns:
-        # Distance from this picture time to the wanted time.
-        gap = abs(candidate - time)
-        # A new nearest (strictly nearer, so ties keep the earlier one).
-        if distance is None or gap < distance:
-            # Remember it.
-            best, distance = candidate, gap
-        # The gap is growing and the picture is after the time: every later one is further, so stop.
-        elif candidate > time:
-            # Leave the loop early.
-            break
-    # The nearest picture time, or the time unchanged when the list was empty.
-    return best if best is not None else time
+    """The nearest picture time to a time (the earlier one when two are equally near). Binary search (#427)."""
+    # No pictures: the time itself.
+    if not frame_times_ns:
+        # Unchanged.
+        return time
+    # The first position whose time is not before the wanted time (the list is in time order).
+    at = bisect.bisect_left(frame_times_ns, time)
+    # Past the last picture: the last one is nearest.
+    if at == len(frame_times_ns):
+        # The last picture time.
+        return frame_times_ns[-1]
+    # Before or at the first picture, or exactly on one: that picture is nearest.
+    if at == 0 or frame_times_ns[at] == time:
+        # The picture at that position.
+        return frame_times_ns[at]
+    # Between two pictures: the earlier one wins a tie (the later must be strictly nearer).
+    before, after = frame_times_ns[at - 1], frame_times_ns[at]
+    # Compare the two gaps.
+    return after if after - time < time - before else before
 
 
 # The checks (section 6.5 of docs/plans/chapter-editor-and-release-items.md): the problems that block a save (errors) or only warn.
@@ -1037,6 +1111,12 @@ def _label(chapter, path):
     where = '.'.join(str(number + 1) for number in path)
     # Add the name in quotes when there is one.
     return f'Chapter {where}' + (f' "{name}"' if name else '')
+
+
+# True when a text holds a control character (category Cc, except a tab) or a line or paragraph break (Zl, Zp), which would break the file formats. Input: the text.
+def _has_bad_character(text):
+    # Any one such character is enough.
+    return any((unicodedata.category(c) == 'Cc' and c != '\t') or unicodedata.category(c) in ('Zl', 'Zp') for c in text)
 
 
 def check(document, output='mkv', duration=None, frame_ns=None, frame_times=None):
@@ -1095,6 +1175,15 @@ def check(document, output='mkv', duration=None, frame_ns=None, frame_times=None
             # A simple set: check its chapters from the top level, which has no parent.
             _check_list(problems, edition['chapters'], (), number, plain_output, output, shortest, duration, uids,
                         on_frame, None)
+        # #263: a set name must not hold a line break, a paragraph break or a control character, like a chapter name.
+        for entry in edition.get('names', []):
+            # The same test as for chapter names, in the helper below.
+            if _has_bad_character(entry.get('name', '')):
+                # Error against this set; say what kind of character is wrong.
+                problems.append(_problem('error', 'bad-name', f'Chapter set {number + 1} has a name with a line break, '
+                                         'a paragraph break or a control character.', edition=number))
+                # One error per set is enough.
+                break
         # Two names for the set in one language cannot both be written.
         if (len(edition['names']) != len({primary_key(n) for n in edition['names']})):
             # An error in plain words.
@@ -1150,8 +1239,10 @@ def _rounding_collisions(problems, document, output):
     # The saved start of each written chapter, in units. MP4 files start their first chapter at 0 (D-090).
     keys = [0 if output in MP4_FAMILY and position == 0 else units(chapter['start'], per_sec)
             for position, chapter in enumerate(written)]
-    # Where each written chapter sits in the written set's own list, for the "Chapter 3" numbers shown to the person.
-    own = (plain_edition(document)[1] or {'chapters': []})['chapters']
+    # Which set is written (D-241: the first one that is not a play list) and where each written chapter sits in its own list, for the "Chapter 3" numbers shown to the person.
+    written_number, written_set = plain_edition(document)
+    # The written set's chapters (an empty list when none).
+    own = (written_set or {'chapters': []})['chapters']
     # Compare each chapter with the one before it (rounding keeps order, so equal keys are always neighbours).
     for position in range(1, len(written)):
         # The chapter and the one just before it, in the order they are written.
@@ -1171,7 +1262,7 @@ def _rounding_collisions(problems, document, output):
                 'error', 'same-start-after-rounding',
                 f'{first_label} and {second_label[0].lower()}{second_label[1:]} would both start at {shown} in '
                 f'{OUTPUT_NAMES[output]} files, which keep {plural}. Move one of them by at least {unit}.',
-                (second_at,), edition=0))
+                (second_at,), edition=written_number))
     # MP3 is the one format with its own end times: an end that rounds onto its start is a chapter of no length.
     if output == 'mp3':
         # Look at each chapter that is written.
@@ -1186,7 +1277,7 @@ def _rounding_collisions(problems, document, output):
                 problems.append(_problem(
                     'error', 'same-start-after-rounding',
                     f'{_label(chapter, (at,))} would start and end at {format_time(saved_time(end, output), 3)} in MP3 '
-                    f'files, which keep {plural}. Move its end by at least {unit}.', (at,), edition=0))
+                    f'files, which keep {plural}. Move its end by at least {unit}.', (at,), edition=written_number))
 
 
 # Formats with no place for a picture that belongs to one chapter (D-125): MKV by the owner's answer (an attached picture
@@ -2032,8 +2123,21 @@ def export_ogm(document):
     job tells the person when anything moved, using `export_notes`."""
     # The output lines.
     lines = []
+    # The chapters to write, in start order.
+    rows = _top_rows(document)
+    # Two starts that differ but round to the same thousandth would be written as one time: refuse, as Save does (#439).
+    for number in range(1, len(rows)):
+        # The chapter and the one before it.
+        before, chapter = rows[number - 1], rows[number]
+        # Different stored starts, same saved start.
+        if chapter['start'] != before['start'] and units(chapter['start'], 1000) == units(before['start'], 1000):
+            # Name both chapters in plain words.
+            raise ValueError(f'{_label(before, (number - 1,))} and {_label(chapter, (number,))[0].lower()}'
+                             f'{_label(chapter, (number,))[1:]} would both start at '
+                             f'{format_time(saved_time(chapter["start"], "ogm"))} in an OGM file, which keeps '
+                             'thousandths of a second. Move one of them by at least a thousandth of a second.')
     # Each top-level chapter, counted from 1 (the two-digit numbers match the OGM format).
-    for number, chapter in enumerate(_top_rows(document), 1):
+    for number, chapter in enumerate(rows, 1):
         # saved_time rounds to the thousandth with halves going later; format_time then cuts nothing off.
         lines.append(f'CHAPTER{number:02d}={format_time(saved_time(chapter["start"], "ogm"))}')
         # The name line is written even when the name is empty.

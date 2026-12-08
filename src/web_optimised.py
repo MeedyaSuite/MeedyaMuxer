@@ -15,6 +15,8 @@ the Run Log says why, and the job does not fail: the optimisation is a convenien
 """
 # os: environment variable, file descriptors, rename and delete (https://docs.python.org/3/library/os.html).
 import os
+# fcntl gives F_FULLFSYNC (macOS), which asks the drive itself to write its cache.
+import fcntl
 # pathlib: file paths as objects (https://docs.python.org/3/library/pathlib.html).
 from pathlib import Path
 # secrets: random hex for the temporary file name (https://docs.python.org/3/library/secrets.html).
@@ -76,13 +78,19 @@ def plain(error):
 # short file under the real name.
 def flush_to_disk(path):
     """Make the bytes of a file (or the entry in a folder) reach the disk before the next step relies on them."""
-    # A read-only descriptor is enough for fsync, and works for folders too.
+    # A read-only descriptor is enough for a flush, and works for folders too.
     descriptor = os.open(path, os.O_RDONLY)
     # try/finally guarantees the descriptor is closed.
     try:
-        # Ask the system to write everything for this file to the physical disk (on macOS this reaches the drive, though not necessarily its cache).
-        os.fsync(descriptor)
-    # Runs whether or not fsync raised.
+        # Try the strong form first: on macOS F_FULLFSYNC reaches the drive itself, not just the system's cache.
+        try:
+            # Not every file system supports it.
+            fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)
+        # No such request on this system, or this file system refuses it: fall back to the ordinary flush.
+        except (OSError, AttributeError):
+            # Ordinary fsync; a failure here is a real failure and is raised to the caller.
+            os.fsync(descriptor)
+    # Runs whether or not the flush raised.
     finally:
         # Release the descriptor.
         os.close(descriptor)
@@ -184,9 +192,15 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
         flush_to_disk(temporary)
         # One atomic rename over the original: at every moment the path holds a complete file, old or new.
         os.replace(temporary, path)
-        # Make the rename itself durable by flushing the folder entry.
-        flush_to_disk(path.parent)
-    # Any failure leaves the original in place because os.replace never ran, or ran completely.
+        # The new file is now in place. Flushing the folder entry only makes the rename durable; it cannot undo it.
+        try:
+            # Make the rename itself durable by flushing the folder entry.
+            flush_to_disk(path.parent)
+        # The swap happened; only the flush failed, so say that rather than claiming the old file is still there.
+        except OSError as error:
+            # The new file is in place and complete.
+            say(f'The web-optimised file is in place. Only the final flush of the folder to the disk failed: {plain(error)}.')
+    # Any failure before the swap leaves the original in place because os.replace never ran.
     except (ValueError, OSError, *DAMAGE) as error:
         # Report it.
         say(f'Not web-optimised: {plain(error)}. The file was saved with its index at the end.')

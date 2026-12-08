@@ -147,9 +147,8 @@ class bounded:
 # the enclosing `bounded` block are used, and with no block there is no limit. Raises ValueError with a short plain
 # message when the program is killed for the limit or cap, or exits with a non-zero status (the message is its own error
 # text). Side effects: starts a process; uses two anonymous temporary files for its output.
-# NOTE: if the program finishes between two polls with more than `cap` bytes already written, the size test below never
-# runs again, and the final read returns only the first cap+1 bytes without an error, so a very long output can be
-# cut short silently. Time and size limits are only enforced while it is still running.
+# Limits: the size cap is also checked once after the program exits, so output over the cap is refused with an error
+# and is never cut short silently.
 def _run(arguments, limit=None, cap=None):
     """Run a program for its output. Inside `bounded(...)` (or with `limit` and `cap` given) it is stopped when it runs on
     or prints more than the cap; the output goes to a file while it runs, so memory holds at most `cap` bytes."""
@@ -245,10 +244,22 @@ def probe_summary(path, tools):
 NS_PER_SECOND = Fraction(chapters.NS)
 
 
+# Most pictures the sub-chapter snapping will list: 1,500,000, more than twice a 3-hour film at 60 frames a second (about 650,000).
+SNAP_MAX_PICTURES = 1_500_000
+# Longest the sub-chapter snapping lets ffprobe run: five minutes.
+SNAP_LIMIT_SECONDS = 300
+
+
+# Raised when a file has more pictures than the limit asked for.
+class TooManyPictures(ValueError):
+    # (A plain ValueError subclass.)
+    pass
+
+
 # List the presentation time of every picture of the first video track, in seconds as exact Fractions, smallest first.
 # Inputs: the file, the tools, and optionally the stream number (skips an extra probe). Output: a sorted list; [] when the file has
-# no picture track. Raises ValueError when ffprobe fails. This can take a long time for a big file because ffprobe has to read every packet.
-def frame_times(path, tools, index=None):
+# no picture track. Raises ValueError when ffprobe fails, and TooManyPictures (a ValueError) when max_pictures is given and exceeded. This can take a long time for a big file because ffprobe has to read every packet.
+def frame_times(path, tools, index=None, max_pictures=None):
     """The exact presentation time of every picture of the first picture track, as sorted Fractions of a second,
     from the file's own packet timestamps and time base (never from a rounded display value)."""
     # Find the video track number with a probe, unless the caller already knows it (index).
@@ -259,9 +270,13 @@ def frame_times(path, tools, index=None):
         return []
     # Ask ffprobe for only that stream's time base and each packet's pts (presentation time stamp, an integer count of time-base units).
     data = json.loads(_run([tools['ffprobe'], '-v', 'error', '-select_streams', str(info['videoIndex']),
-                            '-show_entries', 'stream=time_base:packet=pts', '-of', 'json', path]))
+                            '-show_entries', 'stream=time_base:packet=pts', '-of', 'json=compact=1', path]))
     # The time base is a fraction of a second per tick, for example '1/90000'.
     base = Fraction(data['streams'][0]['time_base'])
+    # Too many pictures for the caller: refuse before building the big list.
+    if max_pictures is not None and len(data.get('packets', [])) > max_pictures:
+        # Say so in plain words.
+        raise TooManyPictures('The media file has too many pictures to line sub-chapters up with them.')
     # Multiply each tick count by the time base to get seconds, skip packets with no pts, and sort because B-frame files store packets in decode order, not display order.
     return sorted(Fraction(packet['pts']) * base for packet in data.get('packets', []) if packet.get('pts') not in
                   (None, 'N/A'))
@@ -1488,6 +1503,8 @@ def modify_job(job):
     validate_shape(document)
     # Which action to do.
     action = job.get('action')
+    # A plain-words note for the app; only the generate action sets it.
+    notice = None
     # The list of chapter sets.
     editions = document['editions']
     # Which set the change applies to (the first by default).
@@ -1551,9 +1568,44 @@ def modify_job(job):
             raise ValueError('Choose the chapter to add sub-chapters to.')
         # The step in ms as an exact number, converted to nanoseconds; None when parts are used instead.
         step = round(_exact(job['stepMs'], 'The step') * 1_000_000) if job.get('stepMs') else None
+        # Picture times, when the job names a media file with pictures (#426); otherwise None and times are only rounded.
+        grid = None
+        # Set when the pictures could not be read, so the answer can say times were only rounded.
+        notice = None
+        # The media file, if one was given and exists.
+        source = Path(job.get('source') or '').expanduser().absolute() if job.get('source') else None
+        # Only a real file can give picture times.
+        if source is not None and source.is_file():
+            # The tools to read it with.
+            tools = _tools(job)
+            # Reading the pictures may fail (a damaged or unreadable file); the sub-chapters are then still made, rounded.
+            try:
+                # Does it have a picture track.
+                info = probe_summary(str(source), tools)
+                # List the exact picture times, in nanoseconds.
+                if info['hasVideo']:
+                    # A time limit and output cap keep a very long film from tying the app up; beyond them the times are rounded.
+                    with bounded(SNAP_LIMIT_SECONDS, RUN_CAP):
+                        # Listing is capped at SNAP_MAX_PICTURES pictures.
+                        grid = [chapters.seconds_to_ns(time) for time in
+                                frame_times(str(source), tools, info['videoIndex'], SNAP_MAX_PICTURES)]
+            # Too many pictures (or too slow): rounded times, said plainly.
+            except TooManyPictures:
+                # No picture times.
+                grid = None
+                # The words the app shows.
+                notice = 'The media file has too many pictures to line sub-chapters up with them, so the times were rounded instead.'
+            # ffprobe failed or printed something unreadable.
+            except (ValueError, KeyError, IndexError, OSError, ZeroDivisionError, TypeError):
+                # No picture times; say so in the answer.
+                grid = None
+                notice = 'The pictures of the media file could not be read, so the sub-chapter times were rounded instead.'
         # Generate them, using unused UIDs so no identifier repeats.
-        chapters.generate_sub_chapters(node, step, job.get('parts'), job.get('pattern', 'Chapter {n}'),
-                                       job.get('language', 'und'), chapters.used_uids(document, _target_list(job)))
+        fallback = chapters.generate_sub_chapters(node, step, job.get('parts'), job.get('pattern', 'Chapter {n}'),
+                                                  job.get('language', 'und'), chapters.used_uids(document, _target_list(job)),
+                                                  grid)
+        # Snapping that did not fit the chapter is reported too (the first notice wins when both apply).
+        notice = notice or fallback
     # Remove every chapter picture.
     elif action == 'remove-pictures':
         # Let the model apply the 'remove-pictures' fix to the whole document.
@@ -1598,5 +1650,5 @@ def modify_job(job):
     else:
         # Refuse in plain words.
         raise ValueError('Unknown chapter action.')
-    # Return the changed document for the app to show.
-    return {'document': document}
+    # Return the changed document for the app to show, with a notice when picture snapping was skipped.
+    return {'document': document, 'notice': notice} if notice else {'document': document}

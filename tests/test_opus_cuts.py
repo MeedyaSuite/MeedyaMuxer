@@ -568,6 +568,10 @@ class DelimiterTests(Base):
             self.assertIn('Nothing was joined', self.errors)
             self.assertIn('copy every packet unchanged', self.errors)
             self.assertIn('clip 2 (aud1.mkv)', self.errors)
+            # The copy-unchanged run is not made: MKVToolNix appended once, not twice (#468).
+            self.assertEqual(text.count('Appending with MKVToolNix'), 1)
+            # The refusal says that run was not tried.
+            self.assertIn('was not tried', self.errors)
             # No false line saying FFmpeg is tried.
             self.assertNotIn('Trying FFmpeg stream copy', text)
             self.assertNotIn('Appending with FFmpeg stream copy', text)
@@ -608,6 +612,100 @@ class LateStartLineTests(Base):
         measured = (first_sound_time(section) - first_picture_time(section)) * 1000
         # They agree within 1 ms.
         self.assertAlmostEqual(stated, measured, delta=1.0)
+
+
+# Helper: the holes in a stream of a joined file, in ms: each place where a packet starts later than the one before it ends.
+def stream_holes(path, stream):
+    """[(time the earlier packet ends, hole in ms)] for every hole above 1 ms."""
+    # Packet start times and lengths, as exact numbers.
+    rows = media.run('ffprobe', '-v', 'error', '-select_streams', stream, '-show_entries', 'packet=pts_time,duration_time',
+                     '-of', 'csv=p=0', path).decode().split()
+    # Sorted (start, length) pairs.
+    packets = sorted((Fraction(row.split(',')[0]), Fraction(row.split(',')[1] or 0)) for row in rows)
+    # A hole is a start later than the previous end by more than a millisecond.
+    return [(float(packets[i - 1][0] + packets[i - 1][1]), float(packets[i][0] - packets[i - 1][0] - packets[i - 1][1]) * 1000)
+            for i in range(1, len(packets)) if packets[i][0] - packets[i - 1][0] - packets[i - 1][1] > Fraction(1, 1000)]
+
+
+# Scenario: a join whose FIRST clip is cut partway through its Opus sound (#467). The cut raises that track's codec delay
+# to the pre-roll, and MKVToolNix appends the next clip after the latest block end, so the next clip used to land 80 to
+# 190 ms late. A failure means a later clip's sound and pictures are out of step, or the join is refused.
+class FirstSectionCutTests(Base):
+    # Helper: join a cut first clip with whole later clips and return the output path; fails the test when nothing was written.
+    def cut_join(self, frame_ms, start, lengths, name):
+        # The clips: the first is 6 s, the others as given.
+        clips = [make_opus(self.folder / f'{name}-{n}.mkv', n, seconds, frame_ms) for n, seconds in enumerate(lengths)]
+        # Cut the first clip only.
+        output, text = self.join(clips, f'{name}.mkv', trims=[{'start': start}] + [{}] * (len(clips) - 1))
+        # The file must exist; the text and refusal say why not.
+        self.assertTrue(output.exists(), text + self.errors)
+        return output
+
+    # Helper: no sound gap and no picture hole above 10 ms anywhere in the file.
+    def assertNoBigHoles(self, output):
+        # Check sound and pictures.
+        for stream in ('a:0', 'v:0'):
+            # Every hole must be under 10 ms.
+            self.assertTrue(all(hole < 10 for _, hole in stream_holes(output, stream)), (stream, stream_holes(output, stream)))
+
+    # 60 ms packets were refused with the wrong reason before the fix.
+    def test_sixty_millisecond_packets_cut_at_three_seconds_join_without_holes(self):
+        self.assertNoBigHoles(self.cut_join(60, '3', [6, 4], 'p60'))
+
+    # 20 ms packets, cut at 2 s.
+    def test_twenty_millisecond_packets_cut_at_two_seconds_join_without_holes(self):
+        self.assertNoBigHoles(self.cut_join(20, '2', [6, 4], 'p20'))
+
+    # Three clips: both joins are right, not just the first.
+    def test_three_clips_with_the_first_cut_have_no_holes_at_either_join(self):
+        self.assertNoBigHoles(self.cut_join(20, '2', [6, 4, 4], 'three'))
+
+    # The second clip's sound plays with its own pictures (within 1 ms) when the file is decoded straight through.
+    def test_the_second_clips_sound_is_in_step_with_its_pictures(self):
+        output = self.cut_join(20, '2', [6, 4], 'step')
+        # Where the second clip starts in the file: its first picture, the 101st of 4 s after the first section's 4 s.
+        joined = decoded(output, by_time=True)
+        second = decoded(self.folder / 'step-1.mkv')
+        # The second clip's picture start: the first picture after the first section's pictures.
+        pictures = sorted(float(t.split(',')[0]) for t in media.run(
+            'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0',
+            output).decode().split())
+        # The first section has 4 s of pictures (6 s clip cut at 2 s): 100 pictures.
+        start = pictures[100]
+        # A 10 ms window of the second clip's sound, taken from its 2nd second.
+        window = RATE // 100
+        wanted = second[2 * RATE:2 * RATE + window]
+        # Where that sound should be if sound and picture agree.
+        # The decoded list starts at the time of the first sound the decoder gives; the second clip's own sound starts at its own first picture time less its picture start.
+        sound_origin = first_sound_time(output)
+        expected = round((start + 2 + first_sound_time(self.folder / 'step-1.mkv') - first_picture_time(self.folder / 'step-1.mkv') - sound_origin) * RATE)
+        # Search 5 ms either side for where it really is.
+        found = max(range(expected - 240, expected + 241), key=lambda place: snr(wanted, joined[place:place + window]))
+        # Within 1 ms (48 samples).
+        self.assertLessEqual(abs(found - expected), 48)
+
+
+# Scenario: append_pull_back, the pure rule for how far a later clip is pulled back (#467). No media files are needed.
+class AppendPullBackTests(unittest.TestCase):
+    # Sound ends 80 ms after the other tracks and the delay was raised by 80 ms: the whole raise is taken back.
+    def test_the_full_raise_is_taken_back_when_the_sound_decides_the_append_point(self):
+        self.assertEqual(worker.append_pull_back(1000, 1000, 80, 80), 80)
+
+    # Sound ends 40 ms short of the other tracks: the raise only partly decides the append point.
+    def test_part_of_the_raise_is_taken_back_when_the_sound_ends_40_ms_short(self):
+        self.assertEqual(worker.append_pull_back(1040, 1000, 80, 80), 40)
+
+    # Sound ends 200 ms short: the other tracks decide, nothing is taken back.
+    def test_nothing_is_taken_back_when_the_sound_ends_200_ms_short(self):
+        self.assertEqual(worker.append_pull_back(1200, 1000, 80, 80), 0)
+
+    # No Opus track: nothing to take back.
+    def test_nothing_is_taken_back_without_an_opus_track(self):
+        self.assertEqual(worker.append_pull_back(1000, None, 80, 80), 0)
+
+    # No other track: the sound alone decides, so the full raise.
+    def test_the_full_raise_is_taken_back_when_there_is_no_other_track(self):
+        self.assertEqual(worker.append_pull_back(None, 1000, 80, 80), 80)
 
 
 # Run the tests when the file is executed directly.

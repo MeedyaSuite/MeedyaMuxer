@@ -30,6 +30,9 @@ enum StereoChoice {
     /// Every value, in the order the menu shows them.
     static let all = ["auto", "off", "left_right", "right_left", "top_bottom", "bottom_top"] // menu order, Auto first
 
+    /// The output formats that hold sound only (the same four as the app's audio outputs). Upper case, as the worker names formats.
+    static let soundOnlyFormats: Set<String> = ["M4A", "MP3", "OGG", "FLAC"] // no picture, so no 3D
+
     /// The words the menu and the row summary use for one value.
     static func title(_ choice: String) -> String {
         // One plain-English title per value; anything unknown reads as Auto.
@@ -70,6 +73,17 @@ enum StereoChoice {
         if choice == auto { return nil }
         // The worker names formats in capitals.
         guard let byFormat = info.choiceErrors[choice], let text = byFormat[format.uppercased()] else {
+            // The sound-only formats hold no picture, so there is no 3D to choose (#469). Only these are said to hold no picture; any
+            // other format the worker gave no answer for gets a neutral reason below (#475 f).
+            if soundOnlyFormats.contains(format.uppercased()) {
+                // Say so, rather than blaming an old worker.
+                return "This format holds no picture, so there is no 3D to choose. Set it to Auto."
+            }
+            // Not known to hold no picture, and the worker gave no answer for it: neutral wording, nothing guessed.
+            if info.choiceErrors[choice]?["MKV"] != nil {
+                // The worker answered for the video formats but not this one.
+                return "The Stereoscopic choice is not available for this file in \(format). Set it to Auto."
+            }
             // An answer this worker did not give is not guessed: the item stays off, with a plain reason.
             return "This version of the worker did not say whether this choice can be used for \(format). Set it to Auto."
         }
