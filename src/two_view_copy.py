@@ -401,3 +401,106 @@ def verify_two_view_copy(source, copy):
             if read_samples(source, s_table[0], s_table[1]) != read_samples(copy, c_table[0], c_table[1]):
                 # Refuse.
                 raise RuntimeError(f'{name} holds different data in the copy. Nothing was saved.')
+
+
+# What a track's name is, as bytes, from the payload of its media handler box ('hdlr'). Input: the payload. Output: the name bytes, without any length byte or zero byte. A QuickTime handler (component type 'mhlr') holds a length byte then the name; an MP4 handler holds the name then a zero byte.
+def handler_name(payload):
+    # The name starts after version/flags (4), component type (4), handler type (4), manufacturer, flags and mask (12).
+    text = payload[24:]
+    # A QuickTime media handler stores the name behind a length byte.
+    if payload[4:8] == b'mhlr' and text:
+        # The length byte says how long the name is; a length that runs past the box is read as "the rest".
+        return text[1:1 + text[0]]
+    # An MP4 name ends at the first zero byte (or at the end of the box).
+    return text.split(b'\x00', 1)[0]
+
+
+# The media handler box payload for a name, in the form the file already uses. Input: the file's existing payload (its first 24 bytes are kept) and the name bytes. Output: the new payload, or None when the name cannot be written in that form (a QuickTime name is limited to 255 bytes by its length byte).
+def handler_payload(payload, name):
+    # QuickTime form: length byte then the name.
+    if payload[4:8] == b'mhlr':
+        # A name over 255 bytes does not fit the length byte; the caller reports it as lost.
+        return None if len(name) > 255 else payload[:24] + bytes([len(name)]) + name
+    # MP4 form: the name then a zero byte.
+    return payload[:24] + name + b'\x00'
+
+
+# The media handler box payload of a track. Input: track children. Output: bytes, or b'' when the track has none.
+def media_handler(children):
+    # The media box holds the handler box (the data handler inside 'minf' is a different box and is not looked at).
+    return dict(atoms(dict(children).get(b'mdia', b''))).get(b'hdlr', b'')
+
+
+# Put the source's track names (media handler names) into the copy, in place, for every track whose name differs. The macOS copy renames every track ("Core Media Audio"), which is a silent loss for the person (#456, build 74). Tracks are matched by position. Input: the source and copy paths. Output: the list of track numbers (counted from 1) whose name is still different afterwards because it could not be put back (a QuickTime name over 255 bytes, an unreadable index or a different number of tracks); the caller names those to the person. Nothing is written when no name differs. Never raises for a file it cannot match; the reason is logged.
+def carry_handler_names(source, copy):
+    # Reading may fail for damaged or odd files.
+    try:
+        # The source's tracks and their media handler boxes, in file order.
+        wanted = [media_handler(children) for children in track_list(read_movie(source)[2])]
+        # Open the copy for reading and writing without truncating.
+        with Path(copy).open('r+b') as file:
+            # Where the index starts, whether it is last, and its children.
+            offset, at_end, movie = mp4_movie_index(file)
+            # The copy's tracks in file order.
+            found = [place for place, (kind, _) in enumerate(movie) if kind == b'trak']
+            # A different number of tracks cannot be matched by position.
+            if len(found) != len(wanted):
+                # Say so in the log; the caller then asks the person about every name that differs.
+                LOG.info('The track names of %s could not be matched: %d tracks, %d in the original.', copy, len(found), len(wanted))
+                # Every track is left as it is and counted as not put back.
+                return list(range(1, len(found) + 1))
+            # Tracks whose name could not be put back, counted from 1.
+            unwritten = []
+            # Whether the index must be written again.
+            changed = False
+            # Each track of the copy with its number from 0.
+            for number, place in enumerate(found):
+                # The copy's track children and its handler box.
+                children = list(atoms(movie[place][1]))
+                have = media_handler(children)
+                # A track without a handler box on either side has no name to carry.
+                if not have or not wanted[number]:
+                    # Next track.
+                    continue
+                # The name is already right.
+                if handler_name(have) == handler_name(wanted[number]):
+                    # Leave the box exactly as it is.
+                    continue
+                # The new box in the copy's own form.
+                new = handler_payload(have, handler_name(wanted[number]))
+                # A name that does not fit the copy's form is reported, not guessed.
+                if new is None:
+                    # Count it from 1 as a person would.
+                    unwritten.append(number + 1)
+                    # Next track.
+                    continue
+                # Rebuild the track with the new handler box, keeping every other box byte for byte.
+                media = [(inner, new if inner == b'hdlr' else content) for inner, content in atoms(dict(children)[b'mdia'])]
+                # Put the media box back in the track.
+                movie[place] = b'trak', encode_boxes([(kind, encode_boxes(media) if kind == b'mdia' else payload) for kind, payload in children])
+                # Remember to write the index.
+                changed = True
+            # Nothing to write: the file is not touched.
+            if not changed:
+                # Report only the names that could not be written.
+                return unwritten
+            # Rewriting the index in place is only safe when nothing follows it.
+            if not at_end:
+                # Log it; every changed name stays lost, so the caller asks the person.
+                LOG.info('The track names of %s could not be put back: the movie index is not at the end.', copy)
+                # Every track whose name differs is reported by the caller's comparison; say all were not written.
+                return list(range(1, len(found) + 1))
+            # Go back to where the index began.
+            file.seek(offset)
+            # Write the new index over the old one.
+            file.write(box(b'moov', encode_boxes(movie)))
+            # The new index may be shorter; cut off what is left.
+            file.truncate()
+            # Report the names that did not fit.
+            return unwritten
+    # Anything unreadable leaves the names as they are; the comparison afterwards reports each difference.
+    except (ValueError, KeyError, struct.error, RuntimeError, OSError):
+        # Log it with the stack for the maintainer.
+        LOG.info('The track names of %s could not be put back.', copy, exc_info=True)
+        # The caller cannot tell which tracks; None means "unknown".
+        return None

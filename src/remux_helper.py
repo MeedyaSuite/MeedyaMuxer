@@ -3347,6 +3347,16 @@ def apple_copy_losses(source, before, partial, after):
             # Record the regional-language loss.
             lost.append(f'the regional language of audio track {number}')
 
+    # Track names (the handler name tag): pair every track of the original with the copy's by position and name each one
+    # whose name differs, counting from 1 as the user would. A track name a player shows is lost silently otherwise.
+    for number, (old, new) in enumerate(zip(before['streams'], after['streams']), 1):
+        # The old name, and the new one; a track with no name counts as empty on both sides.
+        old_name, new_name = user_tags(old).get('handler_name', ''), user_tags(new).get('handler_name', '')
+        # Only a real, different name is a loss.
+        if old_name != new_name:
+            # Say which track and what it was called, so the question is understandable.
+            lost.append(f"the name of track {number} ('{old_name}')")
+
     # Inner helper: the chapters of one movie as a list of (start second, title) pairs that can be compared.
     def chapter_list(movie):
         # Round each start time to 2 decimals (a Fraction is exact, so tiny format differences do not count) and pair it
@@ -3427,6 +3437,10 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
                 except ValueError as error:
                     # Plain words, ending as every refusal does.
                     raise RuntimeError(f'{error} Nothing was saved.') from error
+            # Every whole copy: macOS renames every track ("Core Media Audio"), so the original's track names are put
+            # back, in the copy's own form (MP4 or QuickTime). Any name that cannot be put back is found by the
+            # comparison below and put to the person (D-287, #456).
+            two_view_copy.carry_handler_names(source, partial)
         # Carry over the recording details (such as date and device tags) that a plain copy does not keep.
         keep_recording_details(source, partial, report)
         # Compare the two files, and ask the user to agree to anything lost (agree_to_losses raises if they do not).
