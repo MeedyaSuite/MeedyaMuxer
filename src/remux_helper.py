@@ -1925,7 +1925,10 @@ def stereo_choice_reason(movie, path, extension, choice, whole_copy=False):
     # A file that is not an MKV, MP4, M4V or MOV is copied track for track and never reaches the 3D writing (#469).
     if path is not None and Path(path).suffix.lower() not in VIDEO_INPUTS:
         # The reason and the way out.
-        return (f'A {Path(path).suffix.lower() or "this kind of"} file is copied track for track, so the Stereoscopic choice cannot '
+        # The plural reads the same whatever letter the extension starts with (no 'a' or 'an' to choose).
+        kind = f'{Path(path).suffix.lower()} files are' if Path(path).suffix else 'Files of this kind are'
+        # The reason and the way out.
+        return (f'{kind} copied track for track, so the Stereoscopic choice cannot '
                 'be used. Set it to Auto. Nothing was saved.')
     # What the file says now.
     state = stereo_state(movie, path)
@@ -26474,34 +26477,91 @@ def append_pull_back(other_end_ms, sound_end_ms, delay_ms, lift_ms):
     return max(0, round(max(other, sound_end_ms + delay_ms) - max(other, sound_end_ms + delay_ms - lift_ms)))
 
 
-# The latest Opus block end and the latest end of any other track of a clip, in ms (None for a kind with no packets).
-# Reads only the last 3 seconds when the length is stated. Inputs: the clip path and its probe. Output: a pair.
-def clip_track_ends(path, movie):
-    """(latest Opus end, latest end of any other track) of a clip in milliseconds, from its packet times."""
-    # Numbers of the Opus streams.
-    opus = {track['index'] for track in movie['streams'] if track.get('codec_name') == 'opus'}
-    try:
-        # Only the last three seconds.
-        window = ('-read_intervals', f"{max(float(movie['format']['duration']) - 3, 0):.3f}%")
-    # No length stated: read everything.
-    except (KeyError, ValueError):
-        window = ()
-    # Packet times and lengths of every stream.
-    text = run(tool('ffprobe'), '-v', 'error', *window, '-show_entries', 'packet=stream_index,pts_time,duration_time',
-               '-of', 'compact=p=0', str(path))
-    # Latest ends so far.
-    sound, other = None, None
+# The packets of a stream listing as {stream number: [(start ms, length ms or None), ...]}, in start order.
+# Input: ffprobe's compact packet text. A packet with no time is left out; a length that is missing or N/A is None.
+def packet_time_lists(text):
+    # Result, one list per stream.
+    streams = {}
     # Each packet line.
     for line in text.splitlines():
         fields = packet_fields(line)
         # A packet with no time says nothing.
         if fields.get('pts_time') in (None, 'N/A') or 'stream_index' not in fields:
             continue
-        # End of the packet in ms; a missing length counts as 0.
+        # The length, or None when ffprobe gave none.
         length = fields.get('duration_time')
-        end = float(fields['pts_time']) * 1000 + (float(length) * 1000 if length not in (None, 'N/A') else 0)
+        # Keep start and length in ms.
+        streams.setdefault(int(fields['stream_index']), []).append(
+            (float(fields['pts_time']) * 1000, float(length) * 1000 if length not in (None, 'N/A') else None))
+    # Put each stream in start order (B-frame and interleaved files list packets out of order).
+    for packets in streams.values():
+        # Sort by start.
+        packets.sort()
+    return streams
+
+
+# The latest end of a stream's packets in ms. A missing length is worked out from the next packet's start (or the last
+# known length for the final packet) when infer is True, and counts as 0 otherwise or when nothing can be worked out.
+def latest_packet_end(packets, infer):
+    # Latest end so far, and the last length known.
+    latest, known = None, None
+    # Each packet with the one after it.
+    for number, (start, length) in enumerate(packets):
+        # A stated length is used as it is.
+        if length is not None:
+            known = length
+        # A missing length is the gap to the next packet; the last packet takes the last length seen.
+        elif infer and number + 1 < len(packets):
+            length = max(packets[number + 1][0] - start, 0)
+            # The gap becomes the length the final packet falls back on.
+            known = length
+        elif infer and known is not None:
+            length = known
+        # Nothing to go on: 0.
+        end = start + (length or 0)
+        latest = end if latest is None else max(latest, end)
+    return latest
+
+
+# The latest Opus block end and the latest end of any other track of a clip, in ms (None for a kind with no packets).
+# Reads the last 3 seconds when the length is stated, and the last 60 seconds of subtitle tracks, so a cue that starts
+# earlier but runs past the end is counted. A missing packet length is worked out from the next packet (not for subtitles,
+# where the gap to the next cue is not the cue's length). Inputs: the clip path and its probe. Output: a pair.
+def clip_track_ends(path, movie):
+    """(latest Opus end, latest end of any other track) of a clip in milliseconds, from its packet times."""
+    # Numbers of the Opus streams and of the subtitle streams.
+    opus = {track['index'] for track in movie['streams'] if track.get('codec_name') == 'opus'}
+    texts = {track['index'] for track in movie['streams'] if track.get('codec_type') == 'subtitle'}
+    # Reading windows: the last 3 seconds, and a wider one for subtitle tracks.
+    window, wide = (), ()
+    try:
+        # Where the clip ends.
+        duration = float(movie['format']['duration'])
+        # Only the last three seconds.
+        window = ('-read_intervals', f"{max(duration - 3, 0):.3f}%")
+        # Subtitle cues can be long, so look further back for them.
+        wide = ('-read_intervals', f"{max(duration - 60, 0):.3f}%")
+    # No length stated: read everything.
+    except (KeyError, ValueError):
+        pass
+    # Packet times and lengths of every stream.
+    streams = packet_time_lists(run(tool('ffprobe'), '-v', 'error', *window, '-show_entries',
+                               'packet=stream_index,pts_time,duration_time', '-of', 'compact=p=0', str(path)))
+    # Subtitle tracks again over the wider window, replacing what the short window saw of them.
+    if texts and window:
+        # Only the subtitle streams, so little is read.
+        more = packet_time_lists(run(tool('ffprobe'), '-v', 'error', '-select_streams', 's', *wide, '-show_entries',
+                                'packet=stream_index,pts_time,duration_time', '-of', 'compact=p=0', str(path)))
+        # Take the wider reading for each subtitle stream.
+        streams.update({number: packets for number, packets in more.items() if number in texts})
+    # Latest ends so far.
+    sound, other = None, None
+    # Each stream.
+    for number, packets in streams.items():
+        # End of the stream's last packet.
+        end = latest_packet_end(packets, infer=number not in texts)
         # Opus or other.
-        if int(fields['stream_index']) in opus:
+        if number in opus:
             sound = end if sound is None else max(sound, end)
         else:
             other = end if other is None else max(other, end)
@@ -31494,6 +31554,8 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
         try:
             # Write the package; the result holds quality and picture size, which the completion dialog shows.
             res = write(output)
+            # The package is now in place; a stop pressed while the completion dialog waits must say so.
+            job_control.note_saved(output)
         # The stop arrived while the package was being put in place.
         except job_control.Cancelled:
             # The package folder is only ever made as the very last step, so a folder here is the finished package.

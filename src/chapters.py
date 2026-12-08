@@ -917,6 +917,15 @@ def generate_sub_chapters(parent, step=None, parts=None, pattern='Chapter {n}', 
     if step <= 0 or length / step > 10_000:
         # Refuse.
         raise ValueError('That step would make no sub-chapters, or more than 10 000.')
+    # With picture times a step shorter than the shortest gap between two pictures would give starts on the same picture.
+    if frame_times_ns and len(frame_times_ns) > 1:
+        # The shortest positive gap between neighbouring pictures, in nanoseconds.
+        period = min((b - a for a, b in zip(frame_times_ns, frame_times_ns[1:]) if b > a), default=None)
+        # Refuse a step shorter than that, saying how long a picture lasts.
+        if period is not None and step < period:
+            # Plain words with the picture length in milliseconds.
+            raise ValueError(f'That step is shorter than one picture ({period / 1_000_000:g} ms), so several '
+                             'sub-chapters would start on the same picture. Use a longer step or fewer parts.')
     # A set of used UIDs, so new chapters get new ones.
     used = used if used is not None else set()
     # The first chapter's number and start (exact, so no drift builds up).
@@ -933,8 +942,13 @@ def generate_sub_chapters(parent, step=None, parts=None, pattern='Chapter {n}', 
         if frame_times_ns:
             # The start goes to the nearest picture.
             start_ns = snap_to_frame(frame_times_ns, start_ns)
-            # The last chapter keeps the parent's own end; the others end where the next one starts.
-            end_ns = end_ns if end >= parent['end'] else snap_to_frame(frame_times_ns, end_ns)
+            # A start must not fall before its parent: take the first picture at or after the parent's start instead.
+            if start_ns < parent['start']:
+                # The first picture not before the parent's start; none left means the parent's own start is kept.
+                later = bisect.bisect_left(frame_times_ns, parent['start'])
+                start_ns = frame_times_ns[later] if later < len(frame_times_ns) else parent['start']
+            # The last chapter keeps the parent's own end; the others end where the next one starts, never past the parent's end.
+            end_ns = end_ns if end >= parent['end'] else min(snap_to_frame(frame_times_ns, end_ns), parent['end'])
         # Add the sub-chapter.
         parent['children'].append(new_chapter(start_ns, [{'name': text, 'language': language}],
                                               new_uid(used), end_ns))

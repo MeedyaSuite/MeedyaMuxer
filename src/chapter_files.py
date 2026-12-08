@@ -1487,6 +1487,8 @@ def modify_job(job):
     validate_shape(document)
     # Which action to do.
     action = job.get('action')
+    # A plain-words note for the app; only the generate action sets it.
+    notice = None
     # The list of chapter sets.
     editions = document['editions']
     # Which set the change applies to (the first by default).
@@ -1552,17 +1554,26 @@ def modify_job(job):
         step = round(_exact(job['stepMs'], 'The step') * 1_000_000) if job.get('stepMs') else None
         # Picture times, when the job names a media file with pictures (#426); otherwise None and times are only rounded.
         grid = None
+        # Set when the pictures could not be read, so the answer can say times were only rounded.
+        notice = None
         # The media file, if one was given and exists.
         source = Path(job.get('source') or '').expanduser().absolute() if job.get('source') else None
         # Only a real file can give picture times.
         if source is not None and source.is_file():
             # The tools to read it with.
             tools = _tools(job)
-            # Does it have a picture track.
-            info = probe_summary(str(source), tools)
-            # List the exact picture times, in nanoseconds.
-            if info['hasVideo']:
-                grid = [chapters.seconds_to_ns(time) for time in frame_times(str(source), tools, info['videoIndex'])]
+            # Reading the pictures may fail (a damaged or unreadable file); the sub-chapters are then still made, rounded.
+            try:
+                # Does it have a picture track.
+                info = probe_summary(str(source), tools)
+                # List the exact picture times, in nanoseconds.
+                if info['hasVideo']:
+                    grid = [chapters.seconds_to_ns(time) for time in frame_times(str(source), tools, info['videoIndex'])]
+            # ffprobe failed or printed something unreadable.
+            except (ValueError, KeyError, IndexError, OSError):
+                # No picture times; say so in the answer.
+                grid = None
+                notice = 'The pictures of the media file could not be read, so the sub-chapter times were rounded instead.'
         # Generate them, using unused UIDs so no identifier repeats.
         chapters.generate_sub_chapters(node, step, job.get('parts'), job.get('pattern', 'Chapter {n}'),
                                        job.get('language', 'und'), chapters.used_uids(document, _target_list(job)),
@@ -1611,5 +1622,5 @@ def modify_job(job):
     else:
         # Refuse in plain words.
         raise ValueError('Unknown chapter action.')
-    # Return the changed document for the app to show.
-    return {'document': document}
+    # Return the changed document for the app to show, with a notice when picture snapping was skipped.
+    return {'document': document, 'notice': notice} if notice else {'document': document}
