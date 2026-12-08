@@ -1551,9 +1551,23 @@ def modify_job(job):
             raise ValueError('Choose the chapter to add sub-chapters to.')
         # The step in ms as an exact number, converted to nanoseconds; None when parts are used instead.
         step = round(_exact(job['stepMs'], 'The step') * 1_000_000) if job.get('stepMs') else None
+        # Picture times, when the job names a media file with pictures (#426); otherwise None and times are only rounded.
+        grid = None
+        # The media file, if one was given and exists.
+        source = Path(job.get('source') or '').expanduser().absolute() if job.get('source') else None
+        # Only a real file can give picture times.
+        if source is not None and source.is_file():
+            # The tools to read it with.
+            tools = _tools(job)
+            # Does it have a picture track.
+            info = probe_summary(str(source), tools)
+            # List the exact picture times, in nanoseconds.
+            if info['hasVideo']:
+                grid = [chapters.seconds_to_ns(time) for time in frame_times(str(source), tools, info['videoIndex'])]
         # Generate them, using unused UIDs so no identifier repeats.
         chapters.generate_sub_chapters(node, step, job.get('parts'), job.get('pattern', 'Chapter {n}'),
-                                       job.get('language', 'und'), chapters.used_uids(document, _target_list(job)))
+                                       job.get('language', 'und'), chapters.used_uids(document, _target_list(job)),
+                                       grid)
     # Remove every chapter picture.
     elif action == 'remove-pictures':
         # Let the model apply the 'remove-pictures' fix to the whole document.
