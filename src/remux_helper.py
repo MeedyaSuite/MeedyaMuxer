@@ -1835,10 +1835,11 @@ def refuse_two_views(path, extension):
 # Input: the probed source (movie) and the output extension. Output: None or the reason text.
 # MP4 and MOV can state side by side or top and bottom with the left eye first. MOV states it in a 'pack' box that the main
 # save route writes and checks (decision 290, #462); `writes_layout` says the caller is that route. Other routes (joins) do not
-# write it yet, so for them the MOV is still refused before anything is copied (#445, D-287 item 7).
-def stereo_layout_reason(movie, extension, writes_layout=False):
+# write it yet, so for them the MOV is still refused before anything is copied (#445, D-287 item 7). A Stereoscopic choice
+# replaces the file's own layout and is checked by stereo_choice_reason instead.
+def stereo_layout_reason(movie, extension, writes_layout=False, choice='auto'):
     # Only an MKV source going to MP4 or MOV can have a layout that the output cannot state.
-    if extension not in QUICKTIME_EXTENSIONS or not same_container(movie, '.mkv'):
+    if extension not in QUICKTIME_EXTENSIONS or not same_container(movie, '.mkv') or choice != 'auto':
         # Nothing to say.
         return None
     # Look at each moving picture track.
@@ -1867,8 +1868,122 @@ def stereo_layout_reason(movie, extension, writes_layout=False):
     return None
 
 
+# The words for each Stereoscopic choice, as the Run Log says it (#447).
+STEREO_CHOICE_WORDS = {'off': 'flat (2D)', 'left_right': 'side by side with the left eye first', 'right_left': STEREO_LAYOUT_WORDS['right_left'],
+                       'top_bottom': 'top and bottom with the left eye first', 'bottom_top': STEREO_LAYOUT_WORDS['bottom_top']}
+
+
+# What a file's 3D says, for the Queue and for the Stereoscopic choice (#447). Input: the probed source (movie) and its
+# path (or None). Output: {'kind': 'two-view' | 'frame-packed' | 'none', 'layout': the layout name or None, 'leftFirst':
+# True, False or None}. 'two-view' is video with a separate picture for each eye; 'frame-packed' holds both eyes in one
+# picture (side by side, top and bottom and so on); 'layout' uses FFmpeg's names (left_right, right_left, top_bottom,
+# bottom_top, or another layout's own name); 'leftFirst' is None when the layout does not say or there is none.
+def stereo_state(movie, path=None):
+    # Two views: a second-view box in the file, or a path-less probe that says several views.
+    if (path is not None and stereo_video.has_two_views(path)) or any(
+            is_motion_video(stream) and len(str(stream.get('view_ids_available', '')).split(',')) > 1 for stream in movie['streams']):
+        # No layout applies; both eyes have their own picture.
+        return {'kind': 'two-view', 'layout': None, 'leftFirst': None}
+    # The words FFprobe uses for the two layouts MP4 states, by side data type.
+    side_names = {'side by side': 'left_right', 'top and bottom': 'top_bottom'}
+    # Look at the first moving picture track.
+    for stream in movie['streams']:
+        # Cover pictures carry no layout.
+        if not is_motion_video(stream):
+            # Go on.
+            continue
+        # The layout tag (Matroska), such as 'left_right'; 'mono' means flat.
+        mode = stereo_video.stereo_mode(stream)
+        # The side data (MP4 and Matroska both give it).
+        side = stereo_video.stereo_data(stream)
+        # A flat marking is not 3D.
+        if mode == 'mono' or (mode is None and (side is None or side.get('type') in ('2D', None))):
+            # Nothing is packed.
+            return {'kind': 'none', 'layout': None, 'leftFirst': None}
+        # Without a tag, the side data names the layout; an inverted one has the right eye first.
+        if mode is None:
+            # The type in FFmpeg's names (or its own words when there is no name for it).
+            mode = side_names.get(side.get('type'), side.get('type'))
+            # Swap to the right-first name when the side data says inverted.
+            mode = {'left_right': 'right_left', 'top_bottom': 'bottom_top'}.get(mode, mode) if side.get('inverted') else mode
+        # Left first or right first is known only for the four layouts.
+        left_first = True if mode in ('left_right', 'top_bottom') else False if mode in ('right_left', 'bottom_top') else None
+        # The answer.
+        return {'kind': 'frame-packed', 'layout': mode, 'leftFirst': left_first}
+    # No moving picture at all.
+    return {'kind': 'none', 'layout': None, 'leftFirst': None}
+
+
+# The plain reason a Stereoscopic choice cannot be used, or None. Input: the probed source, its path (or None), the output
+# extension (such as '.mp4'), the choice (already normalised), and whole_copy (True when the job is copied whole by macOS).
+# Output: None or the reason text, always ending 'Nothing was saved.' Raises nothing itself. Auto is never refused (D-280).
+def stereo_choice_reason(movie, path, extension, choice, whole_copy=False):
+    # Keeping what the file says is always allowed.
+    if choice == 'auto':
+        # Nothing to say.
+        return None
+    # What the file says now.
+    state = stereo_state(movie, path)
+    # Video with a separate picture for each eye keeps its 3D as it is.
+    if state['kind'] == 'two-view':
+        # The reason and the way out.
+        return ('This video holds a separate picture for each eye; its 3D is kept as it is, so the Stereoscopic choice cannot '
+                'be used. Set it to Auto. Nothing was saved.')
+    # A whole copy by macOS keeps everything as it is.
+    if whole_copy:
+        # The reason and the way out.
+        return ('This file is copied whole by macOS so that everything in it is kept as it is, so the Stereoscopic choice '
+                'cannot be used. Set it to Auto. Nothing was saved.')
+    # A WebM copy is a plain copy of the tracks.
+    if extension == '.webm':
+        # The reason and the ways out.
+        return ('A WebM copy keeps the 3D marking as it is, so the Stereoscopic choice cannot be used. Set it to Auto, or save '
+                'as MKV, MP4 or MOV. Nothing was saved.')
+    # Off marks flat video as flat, so it only means something for video that holds both eyes in one picture.
+    if choice == 'off' and state['kind'] != 'frame-packed':
+        # The reason and the way out.
+        return ('Off turns off the 3D marking of a video that holds both eyes in one picture (side by side or top and bottom). '
+                'This video is not marked as 3D, so there is nothing to turn off. Set it to Auto. Nothing was saved.')
+    # The two right-eye-first layouts cannot be stated by MP4 or MOV (D-287 item 7).
+    if choice in ('right_left', 'bottom_top') and extension in QUICKTIME_EXTENSIONS:
+        # Name the layout, the limit and the way out (the same words as the refusal of such a file, #445).
+        return (f'The chosen 3D layout is {STEREO_LAYOUT_WORDS[choice]}. MP4 and MOV can only say side by side or top and '
+                'bottom with the left eye first, so the new file would show the eyes swapped. Keep it as MKV, or choose a '
+                'layout with the left eye first. Nothing was saved.')
+    # The choice can be used.
+    return None
+
+
+# Refuse an unusable Stereoscopic choice. Same input as stereo_choice_reason. Output: None. Raises RuntimeError with the reason.
+def refuse_stereo_choice(movie, path, extension, choice, whole_copy=False):
+    # The reason, if any.
+    reason = stereo_choice_reason(movie, path, extension, choice, whole_copy)
+    # A reason means refuse.
+    if reason:
+        # Stop with it.
+        raise RuntimeError(reason)
+
+
+# What the Queue is told about a file's 3D: its state and, for each choice, the reason it cannot be used for each output
+# format (empty when it can). Input: the probed source and its path (or None). Output: a dict for the inspection JSON.
+def stereo_inspection(movie, path=None):
+    # The state, as the Queue shows it.
+    state = stereo_state(movie, path)
+    # The whole copy is offered for MP4 and MOV only, and only for a file that needs it.
+    whole = bool(path is not None and needs_whole_copy(path, movie) and Path(path).suffix.lower() in audio_export.APPLE_SOURCES)
+    # Reasons by choice and then by format name (MKV, MP4, MOV, WEBM).
+    reasons = {}
+    # Every choice except auto, which is never refused.
+    for choice in stereo_video.STEREO_CHOICES[1:]:
+        # Each output format: whole copies exist only for MP4 and MOV.
+        reasons[choice] = {name: stereo_choice_reason(movie, path, f'.{name.lower()}', choice, whole and name in ('MP4', 'MOV')) or ''
+                           for name in ('MKV', 'MP4', 'MOV', 'WEBM')}
+    # The inspection entry; 'kind' and 'layout' say what the file holds.
+    return dict(state, choiceErrors=reasons)
+
+
 # Explain which native stereoscopic signals cannot survive the chosen container.
-def stereo_export_blockers(movie, extension):
+def stereo_export_blockers(movie, extension, choice='auto'):
     # Only MP4 and MOV outputs can lose stereo signals; also nothing is lost when the source is already MP4 or MOV.
     if extension not in QUICKTIME_EXTENSIONS or any(same_container(movie, ext) for ext in QUICKTIME_EXTENSIONS):
         # Nothing can be lost, so there are no blocking tracks.
@@ -1881,6 +1996,8 @@ def stereo_export_blockers(movie, extension):
         if not is_motion_video(stream):
             # Go on to the next track.
             continue
+        # A Stereoscopic choice replaces the file's own layout, so the track is looked at as it will be written.
+        stream = stereo_video.stream_after_choice(stream, choice)
         # The stereo layout tag (side by side, top and bottom and so on), or None.
         mode = stereo_video.stereo_mode(stream)
         # The 'Stereo 3D' side data, or None.
@@ -1994,11 +2111,50 @@ def video_track_streams(movie):
             and not stream.get('disposition', {}).get('attached_pic')]
 
 
+# The Matroska StereoMode number of each layout choice (Off has none: flat is the default, which is not written).
+MATROSKA_STEREO_NUMBERS = {'left_right': 1, 'bottom_top': 2, 'top_bottom': 3, 'right_left': 11}
+
+
+# How much a 3D layout changes the pixel shape FFprobe reports for a Matroska picture: 2 for side by side (each eye is half
+# the width), 1/2 for top and bottom, 1 for anything else. Input: a layout name or None. Output: a Fraction. Pure function.
+def stereo_shape_factor(mode):
+    # Side by side, either eye first.
+    if mode in ('left_right', 'right_left'):
+        # Each eye is half as wide as the picture.
+        return Fraction(2)
+    # Top and bottom, either eye first.
+    if mode in ('top_bottom', 'bottom_top'):
+        # Each eye is half as tall as the picture.
+        return Fraction(1, 2)
+    # Flat or another layout: the pixel shape is read as it is.
+    return Fraction(1)
+
+
+# A source track's Matroska signals as they are expected after a Stereoscopic choice. Input: (video settings, relationships)
+# and the choice. Output: the same shape; the StereoMode number set to the choice's, or removed for Off. Pure function.
+def stereo_signal_after_choice(signal, choice):
+    # Nothing changes for auto.
+    if choice == 'auto':
+        # The same signal.
+        return signal
+    # The video settings and the relationships.
+    video, relationships = signal
+    # Without the old StereoMode number...
+    video = {key: value for key, value in video.items() if key != 0x53b8}
+    # ...and with the chosen one, unless the choice is flat.
+    if choice in MATROSKA_STEREO_NUMBERS:
+        # The number the muxer must write.
+        video[0x53b8] = MATROSKA_STEREO_NUMBERS[choice]
+    # The expected pair.
+    return video, relationships
+
+
 # Compare decoder configuration and presentation signals for copied video tracks.
-def verify_video_signals(source, destination, before, after, planned, expected, shape_tracks=()):
+def verify_video_signals(source, destination, before, after, planned, expected, shape_tracks=(), choice='auto'):
     # Pair each planned track with the written track at the same position, keeping only motion video (the plan items are
-    # triples; only the first part, the source track, is used).
-    pairs = [(original, written) for (original, _, _), written in zip(planned, after['streams'])
+    # triples; only the first part, the source track, is used). A Stereoscopic choice changes what the source track is
+    # expected to say about its 3D (the probed source itself is not changed).
+    pairs = [(stereo_video.stream_after_choice(original, choice), written) for (original, _, _), written in zip(planned, after['streams'])
              if is_motion_video(original)]
     # Compare the source and the written track of every pair.
     for original, written in pairs:
@@ -2033,8 +2189,8 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
         source_video = video_track_streams(before)
         # The output's video tracks, in file order.
         dest_video = video_track_streams(after)
-        # Source signals by the track's stream index.
-        old_by_index = {stream['index']: signal for stream, signal in zip(source_video, old_signals)}
+        # Source signals by the track's stream index; a Stereoscopic choice sets the expected StereoMode number.
+        old_by_index = {stream['index']: stereo_signal_after_choice(signal, choice) for stream, signal in zip(source_video, old_signals)}
         # Output signals by stream index.
         new_by_index = {stream['index']: signal for stream, signal in zip(dest_video, new_signals)}
         # Each video track must have exactly one set of signals.
@@ -2090,6 +2246,11 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
             if source_mp4 and dest_mp4:
                 # Translate the track ids inside the source's references to the ids the output uses.
                 refs = stereo_video.mapped_references(original_refs, mapped_ids)
+                # A Stereoscopic choice replaces the layout boxes of every description.
+                if choice != 'auto':
+                    # What each description of the source holds after the choice.
+                    original_boxes = [stereo_video.boxes_after_choice(entry, choice, Path(destination).suffix.lower() == '.mov')
+                                      for entry in original_boxes] or original_boxes
                 # A track given one description per picture shape (keep_picture_shapes) has more descriptions than its
                 # source; each one must carry what the source's single description carried (R19-A S1).
                 if original['index'] in shape_tracks and len(original_boxes) == 1 and written_boxes:
@@ -2101,7 +2262,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                     # They differ, so the stereo boxes or references were changed; refuse.
                     raise RuntimeError(f'Video track {original["index"] + 1} changed its MP4 stereoscopic boxes or references.')
             # MP4 or MOV to something else (MKV) with stereo information.
-            elif source_mp4 and (any(original_boxes) or original_refs):
+            elif source_mp4 and (any(original_boxes) or original_refs) and choice == 'auto':
                 # Find the plain layout the boxes mean.
                 mode = stereo_video.plain_mp4_stereo_mode(source_signal)
                 # It must be a plain one, and the output must state the same layout.
@@ -2151,10 +2312,65 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                 if side and old_side and side.get('type') == 'unspecified':
                     # ...take the type that the written file states.
                     side['type'] = old_side['type']
+    # A Stereoscopic choice is checked on its own: the written file must say exactly what was chosen, whatever the source said.
+    if choice != 'auto':
+        # The StereoMode numbers of the output's video tracks, when it is Matroska.
+        written_signals = dict(zip((stream['index'] for stream in video_track_streams(after)), stereo_video.mkv_video_signals(destination))) if dest_mkv else {}
+        # The layout boxes of the output's tracks by track id, when it is MP4 or MOV.
+        written_boxes = stereo_video.mp4_video_signals(destination) if dest_mp4 else {}
+        # Each video track.
+        for original, written in pairs:
+            # Which track, counted from 1, for the words of a refusal.
+            number = original['index'] + 1
+            # Matroska: the StereoMode number must be the chosen one (no number means flat).
+            if dest_mkv:
+                # The output's signal for this track, or none when it could not be matched.
+                signal = written_signals.get(written['index'])
+                # What the choice means as a number (None for flat).
+                wanted = MATROSKA_STEREO_NUMBERS.get(choice)
+                # The number written, or None.
+                found = signal[0].get(0x53b8) if signal else None
+                # They must agree.
+                if signal is None or found != wanted:
+                    # The muxer did not write the choice, so refuse.
+                    raise RuntimeError(f'Video track {number} did not take the Stereoscopic choice.')
+            # MP4 or MOV: every description must hold the chosen layout boxes and no other layout box.
+            if dest_mp4:
+                # This track's boxes in the output, one tuple per description.
+                entries = written_boxes.get(int(written.get('id', '0'), 0), ([], ()))[0]
+                # What the layout pair of each description must be.
+                wanted = stereo_video.choice_boxes(choice, Path(destination).suffix.lower() == '.mov')
+                # The layout pair found in each description.
+                if not entries or any(tuple((key, data) for key, data in entry if key in (b'st3d', b'vexu')) != wanted for entry in entries):
+                    # The boxes are missing or wrong, so refuse.
+                    raise RuntimeError(f'Video track {number} did not take the Stereoscopic choice.')
+            # The expected description of this track.
+            predicted = expected['streams'][written['index']]
+            # FFprobe reads a Matroska picture's pixel shape through its 3D layout (side by side halves the width, top and bottom
+            # the height), so a changed layout changes the shape it reports even though nothing in the picture changed. The
+            # Matroska details put back from an MKV source keep its own display size; from MP4 the muxer works it out itself.
+            if dest_mkv and source_mkv and predicted.get('sample_aspect_ratio') not in (None, '0:1'):
+                # The source's layout as probed (its own tag, before the choice).
+                raw = next(item for item, _, _ in planned if item['index'] == original['index'])
+                # The shape factor of the source layout and of the chosen one.
+                old_factor = stereo_shape_factor(stereo_video.stereo_mode(raw))
+                # The chosen layout's.
+                new_factor = stereo_shape_factor(choice)
+                # The source's reported ratio, taken back to the plain pixel shape and then given the new layout's.
+                ratio = Fraction(*map(int, predicted['sample_aspect_ratio'].split(':'))) / old_factor * new_factor
+                # FFprobe writes it as numerator:denominator.
+                predicted['sample_aspect_ratio'] = f'{ratio.numerator}:{ratio.denominator}'
+            # MP4 and MOV state the layout in a box, not as a tag; Matroska keeps the tag the choice set (none for Off).
+            if dest_mp4:
+                # Drop any stereo_mode tag from the expectation.
+                predicted['tags'] = {key: value for key, value in predicted.get('tags', {}).items() if key.casefold() != 'stereo_mode'}
+            # The 3D side data is whatever the written file reports; the exact check is the one above.
+            predicted['side_data_list'] = ([item for item in predicted.get('side_data_list', []) if item.get('side_data_type') != 'Stereo 3D']
+                                           + [item for item in written.get('side_data_list', []) if item.get('side_data_type') == 'Stereo 3D'])
 
 
 # Reject unsupported track and container combinations before staging the export.
-def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=True):
+def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=True, stereoscopic='auto'):
     # APAC (Apple spatial audio) is refused because FFmpeg and MKVToolNix lose its decoder settings.
     library.refuse_apac(movie)
     # Closed captions in CEA-608 or CEA-708 form ('c608', 'c708') cannot be put in Matroska this way.
@@ -2167,13 +2383,13 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=
         # The name used in messages, such as 'MP4'.
         container = extension[1:].upper()
         # A packed layout MP4 or MOV cannot state or cannot be written there: the plain reason, before anything is copied.
-        layout_reason = stereo_layout_reason(movie, extension, writes_layout)
+        layout_reason = stereo_layout_reason(movie, extension, writes_layout, stereoscopic)
         # A reason means refuse.
         if layout_reason:
             # Stop with it.
             raise RuntimeError(layout_reason)
         # Track numbers whose stereo layout MP4 and MOV cannot keep.
-        stereo = stereo_export_blockers(movie, extension)
+        stereo = stereo_export_blockers(movie, extension, stereoscopic)
         # Any such track blocks the output.
         if stereo:
             # Name the tracks and suggest MKV, which can keep the layout.
@@ -2903,7 +3119,7 @@ def match_attachments(expected, actual):
 
 
 # Say, for each track of an MKV made from an MKV, which source track it holds and what changed on purpose.
-def matroska_track_plan(before, planned, written, origins, changed=(), excluded=(), colour_written=()):
+def matroska_track_plan(before, planned, written, origins, changed=(), excluded=(), colour_written=(), stereo_written=()):
     # Position (counted among non-attached tracks) by the source's stream index.
     positions = {stream['index']: position for position, stream in enumerate(
         stream for stream in before['streams'] if not is_attached(stream))}
@@ -2947,7 +3163,8 @@ def matroska_track_plan(before, planned, written, origins, changed=(), excluded=
         # Add the track: source position, kind, changed flags, new name and, for a track whose colour was written, the
         # 'Colour' element marked as edited.
         plan.append(matroska_keep.Track(positions[original['index']], kind, flags, name,
-                                        {'Colour'} if number in colour_written else ()))
+                                        ({'Colour'} if number in colour_written else set())
+                                        | ({'StereoMode'} if number in stereo_written else set())))
     # Return the plan and the positions of the source tracks that were left out on purpose.
     return plan, {positions[index] for index in excluded if index in positions}
 
@@ -6299,7 +6516,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
-          edited_chapters=None, replace_stereo_hints=False):
+          edited_chapters=None, replace_stereo_hints=False, stereoscopic=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -6458,20 +6675,30 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
              before['format']['format_name'],
              [(s['index'], s['codec_type'], s.get('codec_name')) for s in before['streams']],
              len(before.get('chapters', [])))
+    # The per-file Stereoscopic choice (#447): auto keeps what the file says. A value that is not understood is refused.
+    choice = stereo_video.normalise_choice(stereoscopic)
+    # A choice this file or format cannot take is refused now, before anything is written.
+    refuse_stereo_choice(before, source, extension, choice)
+    # Say in the Run Log what was set.
+    if choice != 'auto':
+        # In plain words.
+        report(f'Stereoscopic choice: the video is marked as {STEREO_CHOICE_WORDS[choice]}.')
     # Check the video can be carried by this route.
     check_native_video_compatibility(source, before, extension)
     # Stereoscopic 3D signals in MP4 or MOV sources.
     native_stereo = stereo_video.mp4_video_signals(source) if any(same_container(before, ext) for ext in QUICKTIME_EXTENSIONS) else {}
     # Whether any native stereo metadata must be restored in MP4 or MOV output.
     restore_stereo = extension in QUICKTIME_EXTENSIONS and any(any(entries) or refs for entries, refs in native_stereo.values())
+    # Whether a Stereoscopic choice is written into the layout boxes of an MP4 or MOV after the copy.
+    write_layout = choice != 'auto' and extension in QUICKTIME_EXTENSIONS
     # MKV stereo modes by track.
     mkv_modes = {}
     # Stereo-3D modes are only mapped for MKV output.
     if extension == '.mkv':
         # Each track's signal.
         for track_id, signal in native_stereo.items():
-            # Skip tracks with no stereo metadata.
-            if not (any(signal[0]) or signal[1]):
+            # Skip tracks with no stereo metadata (a Stereoscopic choice states the mode itself below).
+            if choice != 'auto' or not (any(signal[0]) or signal[1]):
                 # This track states no stereo-3D signal, so it needs no mode; go on to the next track.
                 continue
             # The MKV equivalent.
@@ -6552,7 +6779,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     # out of the check).
     check_mux_compatibility(dict(before, streams=[stream for stream in before['streams']
                                                   if stream['index'] not in excluded | replaced]),
-                            extension, pgs_sidecars)
+                            extension, pgs_sidecars, stereoscopic=choice)
     # Map stream index to the stream, for quick lookup later.
     source_streams = {stream['index']: stream for stream in before['streams']}
     # Cover pictures are written separately: FFmpeg turns them into video tracks in MKV and drops them from MP4.
@@ -7268,16 +7495,20 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 command.extend(('-map', f'0:{alac_replacements.get(stream["index"], stream["index"])}'))
             # Copy the track's metadata.
             command.extend((f'-map_metadata:s:{index}', f'0:s:{stream["index"]}'))
-            # The predicted description of this track.
-            predicted = deepcopy(stream)
+            # The predicted description of this track (a Stereoscopic choice changes what a video says about its 3D).
+            predicted = stereo_video.stream_after_choice(deepcopy(stream), choice) if is_motion_video(stream) else deepcopy(stream)
             # A converted HDR track.
             if stream['index'] in hdr_staged:
                 # The expected result shows the converted HDR side data, not the source's.
                 predicted['side_data_list'] = deepcopy(hdr_staged[stream['index']]['side_data_list'])
             # Motion video with a track id.
-            if is_motion_video(stream) and stream.get('id'):
-                # Look up the stereo-3D mode worked out for this track's number, if any.
-                mode = mkv_modes.get(int(stream['id'], 0))
+            if is_motion_video(stream):
+                # Look up the stereo-3D mode worked out for this track's number, if any (an MKV source has no track id).
+                mode = mkv_modes.get(int(stream['id'], 0)) if stream.get('id') else None
+                # A Stereoscopic choice states the mode itself; Off writes mono (flat).
+                if choice != 'auto' and extension == '.mkv':
+                    # FFmpeg's name for the layout, or mono.
+                    mode = 'mono' if choice == 'off' else choice
                 # Only when a mode was found.
                 if mode:
                     # Write the stereo mode as a tag on the output track.
@@ -7761,7 +7992,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     track_metadata[index] = metadata
             # Edit lists are written into an index at the end of the file, which is moved to the front afterwards.
             # Whether the index needs rewriting.
-            rewrite_index = (rewrite_fallbacks or track_characteristics or track_metadata or restore_stereo
+            rewrite_index = (rewrite_fallbacks or track_characteristics or track_metadata or restore_stereo or write_layout
                              or audio_start_edits or restore_dovi or covers or carry)
             # The index is moved to the front, with a reserve, by optimise_layout after the last edit (D-116).
             # Allow FFmpeg to use metadata tags.
@@ -7962,7 +8193,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 before, planned, expected['streams'], origins,
                 changed=set(hdr_staged) | {stream['index'] for stream, _, _ in planned
                                            if remove_added_setup and stream.get('codec_name') in {'hevc', 'h264'}},
-                excluded=excluded, colour_written=set(hdr_writes))
+                excluded=excluded, colour_written=set(hdr_writes),
+                # A Stereoscopic choice states the StereoMode itself, so it is not put back from the source.
+                stereo_written={number for number, stream in enumerate(expected['streams'])
+                                if choice != 'auto' and is_motion_video(stream)})
 
             # Inner function: keeps the MKV details in a given output.
             def keep_matroska(output):
@@ -8014,7 +8248,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                                                     for index, when in track_dates.items()})
         # Left-first side by side or top and bottom video from an MKV going into MOV: write the 'pack' layout box that macOS reads
         # (decision 290). st3d and the eyes marker are written with it; FFmpeg writes neither into a MOV.
-        if extension == '.mov' and same_container(before, '.mkv'):
+        if extension == '.mov' and same_container(before, '.mkv') and choice == 'auto':
             # The written tracks, to learn the ids FFmpeg gave them.
             staged = probe(partial)['streams']
             # Output track id -> layout name, for each motion video track whose layout MOV can state.
@@ -8036,6 +8270,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Write the stereo-3D signals back into the staged MP4 or MOV, using the written track ids worked out
             # above.
             stereo_video.restore_mp4_video_signals(partial, native_stereo, ids)
+        # A Stereoscopic choice goes into the layout boxes of every video track, after the signals above are back.
+        if write_layout:
+            # Probe the staged file to learn the track ids FFmpeg gave it.
+            staged = probe(partial)['streams']
+            # The ids of the written video tracks, by plan position.
+            layout_ids = [int(staged[index]['id'], 0) for index, (original, _, _) in enumerate(planned)
+                          if is_motion_video(original) and staged[index].get('id')]
+            # Write the boxes (or remove them, for Off).
+            stereo_video.set_mp4_layout(partial, layout_ids, choice, extension == '.mov')
         # Audio start edits to write.
         if audio_start_edits:
             # Probe the staged file again for the start time and id of each audio track.
@@ -8243,7 +8486,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Compare track by track only when both lists have the same length.
         if len(expected['streams']) == len(actual['streams']):
             # Check video signals (HDR, colour, picture shape) are the same as the source's.
-            verify_video_signals(source, partial, before, actual, planned, expected, shape_tracks=set(shapes_kept))
+            verify_video_signals(source, partial, before, actual, planned, expected, shape_tracks=set(shapes_kept), choice=choice)
         # Check every track's details against what was expected; returns the written tracks in plan order.
         # The second step: the details of each track against the original.
         checks.next()
@@ -18594,7 +18837,9 @@ def plain_inspection(movie, path):
             'tracks': [f'{stream["index"] + 1}. {stream["codec_type"]} · {stream.get("codec_name", "unknown")}'
                        for stream in movie['streams']], 'videoHdr': [],
             # Include the channel programmes and picture shapes.
-            'programmes': inspection_programmes(movie, path), 'pictureShapes': inspection_shapes(movie, path)}
+            'programmes': inspection_programmes(movie, path), 'pictureShapes': inspection_shapes(movie, path),
+            # No picture to mark as 3D here; the key is always present for the Queue (#447).
+            'stereo': stereo_inspection(movie, path)}
 
 
 # Recordings larger than this are not scanned for picture shape changes when they are added to the list, because that
@@ -18877,7 +19122,9 @@ def queue_inspection(movie, path=None):
                  and (path is None or Path(path).suffix.lower() == ext)), ''),
             'appleCopy': apple_copy,
             # Track list text and HDR summaries.
-            'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams}
+            'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams,
+            # What the file's 3D says and why each Stereoscopic choice cannot be used for a format (#447).
+            'stereo': stereo_inspection(movie, path)}
 
 
 # The words a lossless companion's source goes by in a plan: the format and its speakers.
@@ -20109,6 +20356,11 @@ def run_native_job(job, batch=False):
             source, movie = staged, staged_movie
             # Stage.
             stage_name = 'Inspecting the input and checking compatibility'
+        # The per-file Stereoscopic choice (#447); a missing value is Auto. A value that is not understood is refused.
+        choice = stereo_video.normalise_choice(job.get('stereoscopic'))
+        # A choice that this file or format cannot take (two-view video, a whole copy, WebM, Off on flat video, a layout that
+        # MP4 and MOV cannot state) is refused before anything is written.
+        refuse_stereo_choice(movie, source, extension, choice, extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie))
         # Spatial video or timed data for MP4/MOV: copy by macOS.
         if extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie):
             # Stage.
@@ -20169,7 +20421,7 @@ def run_native_job(job, batch=False):
         compatible_streams = [stream for stream in movie['streams'] if include or (
             stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
         # Check the container can hold these streams.
-        check_mux_compatibility(dict(movie, streams=compatible_streams), extension, bool(include and bitmap))
+        check_mux_compatibility(dict(movie, streams=compatible_streams), extension, bool(include and bitmap), stereoscopic=choice)
         # HDR changes by video stream index.
         hdr_ops = {}
         # HDR requests from the job.
@@ -20484,7 +20736,7 @@ def run_native_job(job, batch=False):
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
-                            replace_stereo_hints=job.get('replace_stereo_dolby') is True)
+                            replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
