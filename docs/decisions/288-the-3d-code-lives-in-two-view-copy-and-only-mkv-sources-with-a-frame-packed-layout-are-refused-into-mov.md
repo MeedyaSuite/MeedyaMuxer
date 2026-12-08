@@ -8,6 +8,6 @@
 **Rules out:** refusing a measured, working MP4-to-MOV layout route; a 3D check that passes when it could not look.
 **Where:** `src/two_view_copy.py` (`verify_two_view_copy`), `src/remux_helper.py`, `tests/test_refusals_3d.py`, `tests/test_two_view_copy.py`; found by the Opus review of build 75 work.
 **Supersedes:** none.
-**Superseded in part by:** none. Refines [D-287](287-3d-two-view-video-to-mp4-and-mov-is-copied-whole-by-macos-with-its-descriptions-and-track-names-put-back-and-checked.md).
+**Refines:** [D-287](287-3d-two-view-video-to-mp4-and-mov-is-copied-whole-by-macos-with-its-descriptions-and-track-names-put-back-and-checked.md).
 
 **Issue:** [#445](https://github.com/MeedyaSuite/MacRemuxHelper/issues/445)
