@@ -50,6 +50,19 @@ struct StereoChoiceCheck {
         expect(StereoChoice.reason("left_right", info: info, format: "M4A")?.isEmpty == false, true, "unlisted format refused")
         // The audio format's reason says it has no picture; it does not blame an old worker (#469).
         expect(StereoChoice.reason("left_right", info: info, format: "M4A")?.contains("no picture"), true, "audio format says it holds no picture")
+        // A format that is not known to be sound-only, with no answer from the worker, gets a neutral reason, never "no picture" (#475 f).
+        let unknown = StereoChoice.reason("left_right", info: info, format: "AVI")
+        // It is a reason.
+        expect(unknown?.isEmpty == false, true, "unlisted video format refused")
+        // It does not claim the format holds no picture.
+        expect(unknown?.contains("no picture"), false, "unlisted video format is not said to hold no picture")
+        // It is neutral.
+        expect(unknown?.contains("not available for this file"), true, "unlisted video format gets the neutral reason")
+        // Every sound-only format still says it holds no picture, whatever the capitals.
+        for name in ["M4A", "mp3", "Ogg", "FLAC"] {
+            // The sound-only wording.
+            expect(StereoChoice.reason("off", info: info, format: name)?.contains("no picture"), true, "\(name) holds no picture")
+        }
         // Off is offered only for frame-packed files, or when it is already chosen.
         expect(StereoChoice.isOffered("off", info: info, current: "auto"), true, "off offered when frame-packed")
         // A file with no 3D marking.
