@@ -12,23 +12,23 @@ import Foundation // Decodable, String
 /// What the worker says about a file's 3D (the "stereo" entry of the Queue inspection).
 struct StereoInfo: Decodable, Equatable {
     /// "none" (no 3D marking), "frame-packed" (both eyes in one picture) or "two-view" (a separate picture for each eye).
-    let kind: String
+    let kind: String // one of the three kind words
     /// The layout the file is marked with, or nil when it has none.
-    let layout: String?
+    let layout: String? // nil when the file has no layout marking
     /// True when the left eye comes first, false when the right does, nil when the file does not say.
-    let leftFirst: Bool?
+    let leftFirst: Bool? // nil when the file does not say which eye is first
     /// For each choice, for each output format (MKV, MP4, MOV, WEBM): empty when allowed, else the exact reason it is refused.
-    let choiceErrors: [String: [String: String]]
+    let choiceErrors: [String: [String: String]] // choice, then format, then the reason (empty means allowed)
 }
 
 /// The rules for the menu, grouped in one type.
 enum StereoChoice {
     /// The job key the worker reads.
-    static let jobKey = "stereoscopic"
+    static let jobKey = "stereoscopic" // the exact key name in the job JSON
     /// The choice that changes nothing; also what a missing choice means.
-    static let auto = "auto"
+    static let auto = "auto" // the worker treats a missing key the same way
     /// Every value, in the order the menu shows them.
-    static let all = ["auto", "off", "left_right", "right_left", "top_bottom", "bottom_top"]
+    static let all = ["auto", "off", "left_right", "right_left", "top_bottom", "bottom_top"] // menu order, Auto first
 
     /// The words the menu and the row summary use for one value.
     static func title(_ choice: String) -> String {
@@ -100,9 +100,9 @@ enum StereoChoice {
     /// What goes in the job and what is said.
     struct Resolved: Equatable {
         /// The value for the job key, or nil to send nothing (Auto).
-        let send: String?
+        let send: String? // nil means send no key at all
         /// A sentence for the status line when the choice had to fall back to Auto, else nil.
-        let fallbackNote: String?
+        let fallbackNote: String? // nil when nothing had to change
     }
 
     /// Decides what to send. A choice the worker refuses for this format (or for a file with no worker answer) is never sent:
