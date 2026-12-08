@@ -17602,6 +17602,31 @@ def _trash_original_and_publish(staged, source, revision):
     except BaseException as error:
         # Whatever went wrong, even a request to stop that slipped through, the original is put back if nothing is at
         # its place, and the checked copy is not deleted while the original is only in the Trash.
+        # Publishing may have put the new file in place and THEN raised. When the checked copy is gone from its folder, or is
+        # the very same file as the one in place, the folder holds nothing that is needed; it is then not kept and the
+        # "only copy" sentence is not said. Anything else (a different file at the place, the checked copy still there) leaves
+        # the folder kept, because it could hold the only copy.
+        placed = False
+        # A check that fails leaves placed False, the safe side.
+        try:
+            # Something is at the place.
+            if os.path.lexists(source):
+                # The checked copy is gone (it was moved in) or is the same file as the one in place (a link).
+                placed = (not os.path.lexists(staged)) or os.path.samefile(staged, source)
+        # Cannot tell.
+        except OSError:
+            # Treat as not placed.
+            placed = False
+        # The new file is in place.
+        if placed:
+            # The working folder may go; the original stays in the Trash.
+            job_control.note_replacement_in_place()
+            # An OSError cause is turned into a plain message that says what is where.
+            if isinstance(error, OSError):
+                # Message with the Trash location.
+                raise RuntimeError(f'The replacement was put in place, but an error followed. The original is in Trash at {trashed}.') from error
+            # Not an OSError: re-raise as is.
+            raise
         # Only restore the original if the path is still empty (lexists is true even for a broken symlink).
         if not os.path.lexists(source):
             # try: restoring may itself fail.
@@ -20200,6 +20225,9 @@ def run_native_job(job, batch=False):
         statistics(stage_name)
         # Probe the source.
         movie = probe(source)
+        # The file the person chose and its probe. The Queue decides the Stereoscopic choice from this original, so the job
+        # does too, even when a cut or a temporary MKV later replaces source and movie (#475 d).
+        stereo_source, stereo_movie = source, movie
         # Keep the original path (the source variable may change to a staged file).
         original = source
         # Replace in place only when asked, with the same extension and a real same container.
@@ -20372,7 +20400,8 @@ def run_native_job(job, batch=False):
         choice = stereo_video.normalise_choice(job.get('stereoscopic'))
         # A choice that this file or format cannot take (two-view video, a whole copy, WebM, Off on flat video, a layout that
         # MP4 and MOV cannot state) is refused before anything is written.
-        refuse_stereo_choice(movie, source, extension, choice, extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie))
+        refuse_stereo_choice(stereo_movie, stereo_source, extension, choice,
+                             extension in QUICKTIME_EXTENSIONS and needs_whole_copy(stereo_source, stereo_movie))
         # Spatial video or timed data for MP4/MOV: copy by macOS.
         if extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie):
             # Stage.
