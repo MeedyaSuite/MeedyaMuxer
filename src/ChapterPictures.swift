@@ -165,6 +165,19 @@ enum WebOptimisedSetting {
     static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 }
 
+/// "Check cloud and network files for a missing second eye" (Settings, Remuxing; D-298). On unless switched off. Every worker
+/// launch that can read a file passes it as MEEDYA_CHECK_REMOTE_SECOND_VIEWS ("0" = off; the worker treats a missing value as on).
+enum RemoteSecondViewSetting {
+    // The UserDefaults key.
+    static let key = "checkRemoteSecondViews"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_CHECK_REMOTE_SECOND_VIEWS"
+    // Whether the check is on; a missing setting counts as on.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+    // The one-entry environment to merge into a worker's environment.
+    static var environment: [String: String] { [environmentKey: isOn ? "1" : "0"] }
+}
+
 // Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in
 // ChapterEditor.swift. This part holds the picture actions: set, remove, take a frame, choose a file, find bars.
 /// Picture actions of a chapter session: set, remove, take a frame, choose a file and find black bars.

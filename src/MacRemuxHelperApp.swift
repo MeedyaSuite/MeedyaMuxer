@@ -329,8 +329,12 @@ private struct RemuxSettings: View {
     static let webOptimisedKey = WebOptimisedSetting.key
     /// Whether new MP4, M4A and MOV files get their index moved to the front (D-116).
     static var makesWebOptimised: Bool { WebOptimisedSetting.isOn }
+    /// The key of the switch that lets the second-eye check read cloud and network files (D-298).
+    static let remoteSecondViewsKey = RemoteSecondViewSetting.key
     // Web-optimised default on: the file can start playing over a network at once.
     @AppStorage(Self.webOptimisedKey) private var webOptimised = true
+    // Check-cloud-and-network-files default on (D-298): a one-eye file must not pass as 3D.
+    @AppStorage(Self.remoteSecondViewsKey) private var checkRemoteSecondViews = true
     // Trash-the-source default off so originals are never removed without opt-in.
     @AppStorage(Self.trashSourceKey) private var trashSource = false
     // Which picture shape an MKV declares when a recording switches between 4:3 and 16:9; "longest" is the default.
@@ -374,6 +378,13 @@ private struct RemuxSettings: View {
                         + "space; without room, the file is saved as it is and the Run Log says why. Saving an edit of an "
                         + "existing file (chapters, Metadata, track titles) follows this setting too, even if that means "
                         + "rewriting the file once; with it off, edits keep the layout. MKV files need no such step.")
+            // Second-eye check on cloud and network files (D-298).
+            Toggle("Check cloud and network files for a missing second eye", isOn: $checkRemoteSecondViews)
+            // Plain caption: what it does and the download warning.
+            SettingNote(summary: "Reading such a file to look for the second eye may download it from the cloud drive or network.",
+                        detail: "A 3D MKV file is read in a few short places to see whether its second eye is really there. On a cloud "
+                        + "drive or a network disk, reading may download the whole file and can take minutes. Switch this off to "
+                        + "leave such files unchecked; the Properties row then says the check was switched off in Settings.")
             // Data sidecar switch.
             Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
             // Explains the "- data" file and that the programme guide becomes tags instead.
@@ -1035,6 +1046,8 @@ private struct AuroTrack: Decodable, Identifiable {
             var environment = ProcessInfo.processInfo.environment
             // ...and add the version line so the worker can put it in its own logs.
             environment["MEEDYA_APP_VERSION"] = appVersionDetail
+            // The second-eye check switch (D-298).
+            environment.merge(RemoteSecondViewSetting.environment) { _, new in new }
             // Apply the environment.
             worker.environment = environment
             // Capture output.
@@ -1083,6 +1096,8 @@ private struct AuroState: Decodable {
         var environment = ProcessInfo.processInfo.environment
         // ...and pass the app version to the worker.
         environment["MEEDYA_APP_VERSION"] = appVersionDetail
+        // The second-eye check switch (D-298).
+        environment.merge(RemoteSecondViewSetting.environment) { _, new in new }
         // Apply it.
         worker.environment = environment
         // Capture output.
@@ -3576,6 +3591,8 @@ final class Workflow: ObservableObject {
                     environment["MEEDYA_APP_VERSION"] = appVersionDetail
                     // Merge picture settings; the closure keeps the new value if a key exists in both.
                     environment.merge(pictureEnvironment) { _, new in new }
+                    // The second-eye check switch (D-298).
+                    environment.merge(RemoteSecondViewSetting.environment) { _, new in new }
                     // Use the combined environment.
                     worker.environment = environment
                     // Collect output.
@@ -6733,6 +6750,8 @@ final class Workflow: ObservableObject {
         environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = AudioSettings.protectsUnchecked ? "1" : "0"
         // Whether MP4 output is arranged for web streaming (moov box first).
         environment["MEEDYA_WEB_OPTIMISED"] = RemuxSettings.makesWebOptimised ? "1" : "0"
+        // The second-eye check switch (D-298): "1" on, "0" off.
+        environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
         // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
         // Apply the environment to the worker.
