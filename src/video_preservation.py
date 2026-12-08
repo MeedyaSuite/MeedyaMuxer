@@ -817,11 +817,11 @@ def normalise_choice(value):
                      'Nothing was saved.')
 
 
-# The stereo boxes a sample description gets for a choice. Input: a choice, and whether the file is a MOV. Output: a tuple of
+# The stereo boxes a sample description gets for a choice. Input: a choice. Output: a tuple of
 # (box type, payload) pairs: empty for 'off'; for the left-eye-first layouts the 'st3d' layout box and 'vexu', which holds
-# the eye marker (and, in a MOV, the 'pack' box macOS reads, decision 290). Right-eye-first layouts are refused by the
+# the eye marker and the 'pack' box macOS reads (decisions 290 and 294), in MP4 and MOV alike. Right-eye-first layouts are refused by the
 # caller (a layout box cannot say which eye is first), so they raise ValueError here.
-def choice_boxes(choice, movie_form=False):
+def choice_boxes(choice):
     # Flat video carries no layout box.
     if choice == 'off':
         # Nothing to write.
@@ -830,17 +830,16 @@ def choice_boxes(choice, movie_form=False):
     if choice not in PACKED_MP4_MODES:
         # A caller bug: right-first layouts must be refused earlier.
         raise ValueError('MP4 and MOV can only say side by side or top and bottom with the left eye first.')
-    # st3d: 4 bytes of version and flags, then the mode byte; then vexu: the eye marker, and in a MOV the pack box too.
+    # st3d: 4 bytes of version and flags, then the mode byte; then vexu: the eye marker and the pack box.
     return ((b'st3d', bytes([0, 0, 0, 0, PACKED_MP4_MODES[choice]])),
-            (b'vexu', bare_eyes_box() + (frame_packing_box(choice) if movie_form else b'')))
+            (b'vexu', bare_eyes_box() + frame_packing_box(choice)))
 
 
 # The stereo boxes of one sample description after a choice, in the order the file holds them: the layout box first, the
-# other stereo boxes, then 'vexu'. Input: the description's stereo boxes (tuple of pairs), the choice and whether the file is
-# a MOV. Output: a tuple of pairs. Pure function.
-def boxes_after_choice(entry, choice, movie_form=False):
+# other stereo boxes, then 'vexu'. Input: the description's stereo boxes (tuple of pairs) and the choice. Output: a tuple of pairs. Pure function.
+def boxes_after_choice(entry, choice):
     # The boxes the choice writes: nothing, or the layout box and 'vexu'.
-    chosen = choice_boxes(choice, movie_form)
+    chosen = choice_boxes(choice)
     # Every stereo box except the old layout box and eye marker.
     others = tuple((key, data) for key, data in entry if key not in (b'st3d', b'vexu'))
     # Layout box, the others, then vexu.
@@ -848,10 +847,10 @@ def boxes_after_choice(entry, choice, movie_form=False):
 
 
 # Write a choice's layout boxes into the sample descriptions of some video tracks of a finished MP4 or MOV, in place.
-# Input: path, the track IDs to change, the choice ('off' or a left-first layout) and whether the file is a MOV. Side effects: rewrites the movie
+# Input: path, the track IDs to change and the choice ('off' or a left-first layout). Side effects: rewrites the movie
 # index (which must be the last box) and truncates the file; the media data is not moved. Raises ValueError when the
 # index is not at the end, a track is missing or an entry is invalid. Other boxes of each description are kept as they are.
-def set_mp4_layout(path, track_ids, choice, movie_form=False):
+def set_mp4_layout(path, track_ids, choice):
     # The wanted track IDs; any left over at the end were not found.
     wanted = set(track_ids)
 
@@ -871,7 +870,7 @@ def set_mp4_layout(path, track_ids, choice, movie_form=False):
             keep = [(key, value) for key, value in atoms(entry[78:]) if key not in (b'st3d', b'vexu')]
             # The chosen boxes: the layout box goes straight after the codec setup box (FFmpeg's reader rejects it after 'pasp')
             # and 'vexu' goes last, as add_frame_packing writes them.
-            chosen = choice_boxes(choice, movie_form)
+            chosen = choice_boxes(choice)
             # The layout box first (when there is one), then the rest, then vexu.
             keep[1 if keep else 0:1 if keep else 0] = chosen[:1]
             # Fixed part and the rebuilt children.

@@ -159,7 +159,7 @@ class Clips(unittest.TestCase):
     # The layout boxes a choice must leave in each description. Input: the choice and the output extension. Output: a list with one tuple.
     def boxes(self, choice, extension):
         # Off leaves none; a layout leaves the layout box and 'vexu' (with the pack box in a MOV).
-        return [preservation.choice_boxes(choice, extension == 'mov')]
+        return [preservation.choice_boxes(choice)]
 
     # Check that a refusal happened with the wanted words, and that nothing was written.
     def assert_refused(self, result, words):
@@ -277,8 +277,8 @@ class QuickTimeTests(Clips):
                     message, _ = self.attempt(source, output, choice)
                     # It must be saved.
                     self.assertIsNone(message)
-                    # Every description holds the layout box and the bare eye marker, and nothing else about layout.
-                    self.assertEqual(self.layout(output), [((b'st3d', bytes([0, 0, 0, 0, mode])), (b'vexu', preservation.BARE_VEXU))])
+                    # Every description holds the layout box, the eye marker and the pack box, and nothing else about layout.
+                    self.assertEqual(self.layout(output), [((b'st3d', bytes([0, 0, 0, 0, mode])), (b'vexu', preservation.BARE_VEXU + preservation.frame_packing_box(choice)))])
                     # The box matches the helper's own account of the choice.
                     self.assertEqual(self.layout(output), self.boxes(choice, 'mp4'))
 

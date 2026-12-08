@@ -2254,7 +2254,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                 # A Stereoscopic choice replaces the layout boxes of every description.
                 if choice != 'auto':
                     # What each description of the source holds after the choice.
-                    original_boxes = [stereo_video.boxes_after_choice(entry, choice, Path(destination).suffix.lower() == '.mov')
+                    original_boxes = [stereo_video.boxes_after_choice(entry, choice)
                                       for entry in original_boxes] or original_boxes
                 # A track given one description per picture shape (keep_picture_shapes) has more descriptions than its
                 # source; each one must carry what the source's single description carried (R19-A S1).
@@ -2296,13 +2296,13 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                                             for entry in written_boxes):
                     # The st3d layout box is missing or wrong, so refuse.
                     raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box.')
-                # A MOV states the layout in a 'pack' box inside 'vexu' as well (decision 290); macOS reads only that one. Each
-                # description must hold the eyes marker followed by the pack box for this layout.
-                if Path(destination).suffix.lower() == '.mov' and any(
+                # An MP4 or MOV states the layout in a 'pack' box inside 'vexu' as well (decisions 290 and 294); macOS reads only
+                # that one. Each description must hold the eyes marker followed by the pack box for this layout.
+                if any(
                         (b'vexu', stereo_video.bare_eyes_box() + stereo_video.frame_packing_box(stereo_video.stereo_mode(original)))
                         not in entry for entry in written_boxes):
                     # The box is missing or wrong, so refuse rather than save a file macOS shows as flat.
-                    raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box (the MOV frame-packing box).')
+                    raise RuntimeError(f'Video track {original["index"] + 1} lost its MP4 stereo layout box (the MP4 or MOV frame-packing box).')
                 # The expected description of this track.
                 predicted = expected['streams'][written['index']]
                 # Drop the stereo_mode tag from it, because MP4 states the layout in a box instead.
@@ -2344,7 +2344,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
                 # This track's boxes in the output, one tuple per description.
                 entries = written_boxes.get(int(written.get('id', '0'), 0), ([], ()))[0]
                 # What the layout pair of each description must be.
-                wanted = stereo_video.choice_boxes(choice, Path(destination).suffix.lower() == '.mov')
+                wanted = stereo_video.choice_boxes(choice)
                 # The layout pair found in each description.
                 if not entries or any(tuple((key, data) for key, data in entry if key in (b'st3d', b'vexu')) != wanted for entry in entries):
                     # The boxes are missing or wrong, so refuse.
@@ -8251,9 +8251,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Write them by track id.
             library.write_mp4_track_dates(partial, {int(staged[index]['id'], 0): when
                                                     for index, when in track_dates.items()})
-        # Left-first side by side or top and bottom video from an MKV going into MOV: write the 'pack' layout box that macOS reads
-        # (decision 290). st3d and the eyes marker are written with it; FFmpeg writes neither into a MOV.
-        if extension == '.mov' and same_container(before, '.mkv') and choice == 'auto':
+        # Left-first side by side or top and bottom video from an MKV going into MP4 or MOV: write the 'pack' layout box that
+        # macOS reads (decisions 290 and 294). st3d and the eyes marker are written with it; FFmpeg writes neither.
+        if extension in QUICKTIME_EXTENSIONS and same_container(before, '.mkv') and choice == 'auto':
             # The written tracks, to learn the ids FFmpeg gave them.
             staged = probe(partial)['streams']
             # Output track id -> layout name, for each motion video track whose layout MOV can state.
@@ -8283,7 +8283,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             layout_ids = [int(staged[index]['id'], 0) for index, (original, _, _) in enumerate(planned)
                           if is_motion_video(original) and staged[index].get('id')]
             # Write the boxes (or remove them, for Off).
-            stereo_video.set_mp4_layout(partial, layout_ids, choice, extension == '.mov')
+            stereo_video.set_mp4_layout(partial, layout_ids, choice)
         # Audio start edits to write.
         if audio_start_edits:
             # Probe the staged file again for the start time and id of each audio track.
