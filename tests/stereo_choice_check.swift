@@ -48,6 +48,8 @@ struct StereoChoiceCheck {
         expect(StereoChoice.reason("top_bottom", info: info, format: "WebM"), webm, "WebM refuses")
         // A format the worker did not list is refused with a plain reason, never allowed by guess.
         expect(StereoChoice.reason("left_right", info: info, format: "M4A")?.isEmpty == false, true, "unlisted format refused")
+        // The audio format's reason says it has no picture; it does not blame an old worker (#469).
+        expect(StereoChoice.reason("left_right", info: info, format: "M4A")?.contains("no picture"), true, "audio format says it holds no picture")
         // Off is offered only for frame-packed files, or when it is already chosen.
         expect(StereoChoice.isOffered("off", info: info, current: "auto"), true, "off offered when frame-packed")
         // A file with no 3D marking.

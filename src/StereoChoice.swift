@@ -70,6 +70,11 @@ enum StereoChoice {
         if choice == auto { return nil }
         // The worker names formats in capitals.
         guard let byFormat = info.choiceErrors[choice], let text = byFormat[format.uppercased()] else {
+            // The worker answered for the video formats but not this one: an audio format, which has no picture and so no 3D (#469).
+            if info.choiceErrors[choice]?["MKV"] != nil {
+                // Say so, rather than blaming an old worker.
+                return "This format holds no picture, so there is no 3D to choose. Set it to Auto."
+            }
             // An answer this worker did not give is not guessed: the item stays off, with a plain reason.
             return "This version of the worker did not say whether this choice can be used for \(format). Set it to Auto."
         }

@@ -1862,8 +1862,8 @@ def stereo_layout_reason(movie, extension, writes_layout=False, choice='auto'):
         # A left-first layout into MOV from a route that does not write the 'pack' box.
         if extension == '.mov' and mode in stereo_video.PACKED_MP4_MODES and not writes_layout:
             # Say so, and name the formats that keep the layout.
-            return ('MOV has no layout box this app can write and check for side-by-side or top-and-bottom 3D yet. '
-                    'Choose MP4 or MKV, which keep the layout. Nothing was saved.')
+            return ('A join or a trim cannot yet write and check the MOV layout box for side-by-side or top-and-bottom 3D. '
+                    'Choose MP4 or MKV, which keep the layout, or save without joining or trimming. Nothing was saved.')
     # No such layout.
     return None
 
@@ -1922,6 +1922,11 @@ def stereo_choice_reason(movie, path, extension, choice, whole_copy=False):
     if choice == 'auto':
         # Nothing to say.
         return None
+    # A file that is not an MKV, MP4, M4V or MOV is copied track for track and never reaches the 3D writing (#469).
+    if path is not None and Path(path).suffix.lower() not in VIDEO_INPUTS:
+        # The reason and the way out.
+        return (f'A {Path(path).suffix.lower() or "this kind of"} file is copied track for track, so the Stereoscopic choice cannot '
+                'be used. Set it to Auto. Nothing was saved.')
     # What the file says now.
     state = stereo_state(movie, path)
     # Video with a separate picture for each eye keeps its 3D as it is.
@@ -22023,9 +22028,11 @@ def fill_missing_durations(packets, video_indices):
 # with the same relative timing. Inputs: expected (source track to its packets), staged (path), output_indices
 # (source track to staged track), actual (an already read table) and rounded (Opus tracks). Raises ValueError
 # with a plain message on any difference. Side effect: runs ffprobe unless actual is given.
-def verify_staged_packets(expected, staged, output_indices, actual=None, rounded=()):
+def verify_staged_packets(expected, staged, output_indices, actual=None, rounded=(), sound=()):
     """rounded names source tracks (Opus) whose packets may each be re-timed by up to 1 ms more, because MKVToolNix
-    rounds the times of packets as short as 2.5 ms (#205)."""
+    rounds the times of packets as short as 2.5 ms (#205). sound names source sound tracks whose packet lengths are
+    compared too: a length that is zero or differs by more than 2 ms (3 ms for rounded) is refused, so the length
+    MKVToolNix 104 writes wrongly for a sound packet that ends partway through cannot pass (#468)."""
     # Read the staged file unless a table was passed in.
     actual = read_clip_packets(staged) if actual is None else actual
     # The first shift becomes the reference for all.
@@ -22048,6 +22055,15 @@ def verify_staged_packets(expected, staged, output_indices, actual=None, rounded
             if abs(shift - delta) > Fraction(3 if source_index in rounded else 2, 1000):
                 # Refuse.
                 raise ValueError(f'Preparing the clip changed timing or sync in track {source_index + 1}.')
+            # A sound packet's length must stay what the source says; a source that states none is not compared (#468).
+            # A packet that carries end padding may be stated shorter or longer by one writer than by another (measured:
+            # 7 ms in the source, 20 ms in FFmpeg's cut), so it only has to keep a length above zero; any other
+            # sound packet keeps its length within the allowance.
+            if source_index in sound and before['duration'] > 0 and (
+                    after['duration'] <= 0 if before['padding'] or after['padding'] else
+                    abs(after['duration'] - before['duration']) > Fraction(3 if source_index in rounded else 2, 1000)):
+                # Refuse: a length of zero, or any other change beyond the allowance, is a changed packet.
+                raise ValueError(f'Preparing the clip changed the length of a sound packet in track {source_index + 1}.')
 
 
 # Remove track statistics that stop being true once a clip is cut, converted or appended.
@@ -22666,7 +22682,8 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             # Compare each kept packet list; Opus tracks get a 1 ms allowance for MKVToolNix rounding.
             verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()
                                    if index not in converted}, output, positions, table,
-                                  rounded={track['index'] for track in tracks if track.get('codec_name') == 'opus'})
+                                  rounded={track['index'] for track in tracks if track.get('codec_name') == 'opus'},
+                                  sound={track['index'] for track in tracks if track['codec_type'] == 'audio'})
             # Return the table for later checks.
             return table
 
@@ -26213,6 +26230,43 @@ def correct_join_timing(parts, output, mkvmerge, movies, recorded):
     append_join_clips(parts, output, mkvmerge, movies, recorded, [-offset for offset in offsets])
 
 
+# True when MKVToolNix, told to copy every packet unchanged, cannot give a correct join, so that run is not worth making (#468).
+# Input: the mkvmerge path, the staged parts and their probes, and the clips' probes (for the cut Opus sound). Output: True or False.
+# It is True only when the join cuts Opus sound, the installed MKVToolNix is version 104 (measured, #454 and D-291) and some
+# Opus sound track's last packet carries end padding in a part that a later part follows. Any doubt gives False, so the run is made and checked as before.
+def copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
+    # Only a join that cuts Opus sound is refused for this cause.
+    if not any(movie.get('opus_pre_roll') for movie in movies):
+        # Make the run.
+        return False
+    # Only the version that was measured is trusted to have the fault.
+    version = mkv_tool_version(mkvmerge)
+    # An unknown or other version is not assumed to be broken.
+    if not version or version[0] != 104:
+        # Make the run.
+        return False
+    # Look at each Opus sound track of each part but the last: the last part's end is no join point, and a join whose only
+    # padded sound is at its very end is made and verified (measured, #454).
+    for part, movie in zip(parts[:-1], part_movies[:-1]):
+        # The tracks of the part.
+        for track in movie['streams']:
+            # Only Opus sound counts.
+            if track['codec_type'] != 'audio' or track.get('codec_name') != 'opus':
+                # Next track.
+                continue
+            try:
+                # A padded last packet is the case that cannot pass.
+                if last_end_padding(part, track['index'])[1] > 0:
+                    # Skip the run.
+                    return True
+            # A file that cannot be read is not a reason to skip anything.
+            except (RuntimeError, ValueError, OSError):
+                # Make the run.
+                return False
+    # Nothing is padded.
+    return False
+
+
 # Stage a copy-only Matroska append before checking the joined output.
 # Join the clips into one Matroska file, either with MKVToolNix (mkvmerge, the normal path) or, when mkvmerge is not
 # given, with FFmpeg's concat copy.
@@ -29670,6 +29724,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     # True once MKVToolNix was told to copy packets unchanged; the Opus refusal below reads it, so it is set here and
     # always exists even when a refusal comes before the append loop.
     passthrough = False
+    # True when the copy-unchanged run was left out because it could not pass (#468); the Opus refusal below reads it.
+    copy_run_skipped = False
     # Level 2 (4.4): with a re-compressed start, any failure from here on makes the whole join again without it.
     with falling_back(methods), explained_by_leading(leaving, methods):
         # MKVToolNix is tried first, but only when it is installed and no clip needs its tracks reordered (only
@@ -29731,6 +29787,14 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         if passthrough or part_movies[0]['streams'][changed.slot]['codec_type'] != 'video':
                             # Re-raise the same exception.
                             raise
+                        # A cut Opus join with a padded last sound packet cannot pass the copy-unchanged run (#454, D-291), so
+                        # that run, which writes and checks the whole join again, is not made (#468).
+                        if copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
+                            # Remember it for the refusal's wording, then stop this route with the reason.
+                            copy_run_skipped = True
+                            # The message is shown as the cause by the lines below.
+                            raise RuntimeError('MKVToolNix 104 gets the length of a sound packet that ends partway through wrong '
+                                               'when it copies every packet unchanged')
                         # Find out what MKVToolNix took out of the video (words, or '' when unknown).
                         found = mkvtoolnix_removed(parts[changed.segment],
                                                    part_movies[changed.segment]['streams'][changed.slot], output,
@@ -29809,6 +29873,16 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     raise CannotJoin(NO_MKVTOOLNIX_FOR_OPUS) from failure
                 # After a copy-unchanged run, say why it failed: MKVToolNix 104 gets the length of a sound packet
                 # that ends partway through wrong in that mode (#454).
+                if copy_run_skipped:
+                    # Refuse naming the cut clip(s), the cause and the two ways round it; nothing was written.
+                    raise CannotJoin(
+                        f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
+                        'holds delimiter or filler units, so MKVToolNix would have to copy every packet unchanged, and '
+                        'MKVToolNix 104 gets the length of sound that ends partway through a packet wrong when it does '
+                        f'(a clip here ends that way), so it was not tried. Nothing was joined. Start {cut} at its '
+                        'beginning, so that the join can be made another way, or use clips whose video has no '
+                        'delimiter or filler units.') from failure
+                # After a copy-unchanged run, say why it failed.
                 if passthrough:
                     # Refuse naming the cut clip(s), the cause and the two ways round it.
                     raise CannotJoin(

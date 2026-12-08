@@ -568,6 +568,10 @@ class DelimiterTests(Base):
             self.assertIn('Nothing was joined', self.errors)
             self.assertIn('copy every packet unchanged', self.errors)
             self.assertIn('clip 2 (aud1.mkv)', self.errors)
+            # The copy-unchanged run is not made: MKVToolNix appended once, not twice (#468).
+            self.assertEqual(text.count('Appending with MKVToolNix'), 1)
+            # The refusal says that run was not tried.
+            self.assertIn('was not tried', self.errors)
             # No false line saying FFmpeg is tried.
             self.assertNotIn('Trying FFmpeg stream copy', text)
             self.assertNotIn('Appending with FFmpeg stream copy', text)
