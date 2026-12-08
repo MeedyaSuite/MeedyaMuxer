@@ -210,10 +210,17 @@ def staging(prefix, folder):
         marker = read_marker(holder.name)
         # If the folder holds the only good copy while an original is being replaced, it must not be removed.
         if marker and marker.get('holds') == ORIGINAL:
-            # The original is only in the Trash and this folder holds the checked copy: it is kept, and said so.
-            # Tell the person (and the log) that the folder was kept.
-            _say(f'The folder {holder.name} was kept: it holds the only copy of the saved file until the original is put '
-                 'back. The app offers to move it to the Trash when it next starts.')
+            # Only when the original really is in the Trash (note_original_moved) is the strong sentence true. When nothing
+            # reported where the original is, the folder is still kept, in case it is the only copy, and the wording says so.
+            if marker.get('inTrash') is True:
+                # The original is only in the Trash and this folder holds the checked copy: it is kept, and said so.
+                _say(f'The folder {holder.name} was kept: it holds the only copy of the saved file until the original is put '
+                     'back. The app offers to move it to the Trash when it next starts.')
+            # The state was not reported: keep the folder, but do not claim what is not known.
+            else:
+                # Neutral wording.
+                _say(f'The folder {holder.name} was kept in case it holds the only copy of the saved file. '
+                     'The app offers to move it to the Trash when it next starts.')
         # Otherwise remove the folder; remove_folder reports plainly if it cannot.
         elif remove_folder(holder.name):
             # Removed: drop it from the registry of working folders.
@@ -427,6 +434,43 @@ def precious(why, containing=None):
                     except OSError:
                         # Leave it; it stays protected, which is the safe side.
                         pass
+
+
+# Report that the original has been moved to the Trash, so the working folder with the checked copy holds the only copy.
+# Parameter containing: as for precious. Side effects: adds inTrash=True to the markers of folders that hold ORIGINAL.
+def note_original_moved(containing=None):
+    """The original is now only in the Trash: the folder holding the checked copy is kept, and the message may say so."""
+    # Mark the folders (a marker that cannot be written leaves the neutral wording and the folder kept).
+    _set_in_trash(True, containing)
+
+
+# Report that the original is back in place (or nothing was moved), so the working folder holds only copies again.
+# Parameter containing: as for precious. Side effects: puts folders that hold ORIGINAL back to COPIES, so the folder is
+# cleaned up as usual and the "holds the only copy" sentence is not shown.
+def note_original_in_place(containing=None):
+    """The original is in its place: the working folder holds only copies again and may be removed."""
+    # Put the folders back.
+    _set_in_trash(False, containing)
+
+
+# Shared worker for the two functions above. Parameter in_trash: True or False. Parameter containing: folder filter.
+def _set_in_trash(in_trash, containing):
+    # Copy of the keys, because the dict might change while looping.
+    for path in list(_active):
+        # All folders when containing is None; otherwise only the folder holding that file.
+        if containing is None or str(Path(containing)).startswith(path + os.sep):
+            # Read the folder's marker.
+            marker = read_marker(path)
+            # Only a folder marked as holding the original is changed.
+            if marker and marker.get('holds') == ORIGINAL:
+                # Writing may fail on a drive that cannot take it.
+                try:
+                    # In the Trash: keep the mark and say so. In place: back to copies only.
+                    _write_marker(path, dict(marker, inTrash=True) if in_trash else dict(marker, holds=COPIES, inTrash=False))
+                # Cannot write: the folder stays marked ORIGINAL, which is the safe side (it is kept).
+                except OSError:
+                    # Nothing more to do.
+                    pass
 
 
 # Where the registry of working folders is: a JSON list kept in the person's Library/Application Support folder, so the
