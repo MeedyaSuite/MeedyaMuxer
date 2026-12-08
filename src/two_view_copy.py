@@ -28,6 +28,8 @@ import struct
 from library_metadata import atoms, box, encode_boxes, mp4_movie_index, mp4_track_header
 # Sample table reading shared with picture-shape writing: _tables finds the media and sample table boxes; sample_table reads offsets, sizes and description numbers.
 import picture_shapes
+# Whether a file holds a second view, used to fail closed when its tracks cannot be listed.
+from video_preservation import has_two_views
 
 # The module's logger.
 LOG = logging.getLogger(__name__)
@@ -323,8 +325,12 @@ def read_samples(path, offsets, sizes):
 def verify_two_view_copy(source, copy):
     # The source's two-view video tracks and the metadata tracks tied to them.
     video, meta = two_view_tracks(source)
-    # Not two-view: nothing to prove here.
+    # Not two-view: nothing to prove here, unless the file says it has two views and the tracks could not be found (fail closed).
     if not video:
+        # A source with a second-view box whose tracks could not be listed must not pass unchecked.
+        if has_two_views(source):
+            # Refuse in plain words.
+            raise RuntimeError('The 3D video could not be matched with its tracks to check the copy. Nothing was saved.')
         # Return quietly.
         return
     # Read both movie indexes; a file that cannot be read cannot be proved.

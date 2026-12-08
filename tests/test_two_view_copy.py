@@ -332,6 +332,19 @@ class LogicTests(unittest.TestCase):
         # Byte for byte.
         self.assertEqual(descriptions(copy), descriptions(original))
 
+    # Scenario: a source that holds a second-view box but whose two-view tracks cannot be listed (here the listing is forced empty) must be refused, never passed unchecked. Failure means a damaged companion track could make the check do nothing (build 75 review).
+    def test_a_two_view_source_whose_tracks_cannot_be_listed_is_refused(self):
+        # A real two-view source and its copy.
+        original, copy = self.write('a.mp4', tree()), self.write('b.mp4', tree())
+        # Force the track listing to find nothing, as a read error inside it would.
+        with patch.object(two_view_copy, 'two_view_tracks', return_value=(set(), set())):
+            # The check must refuse in plain words.
+            with self.assertRaises(RuntimeError) as caught:
+                # Run it.
+                two_view_copy.verify_two_view_copy(original, copy)
+        # The words say nothing was saved.
+        self.assertIn('Nothing was saved', str(caught.exception))
+
     # Scenario: a copy that cannot be matched is refused before anything is written. Failure means a wrong file could be changed.
     def test_carry_descriptions_refuses_a_copy_it_cannot_match(self):
         # The original.
