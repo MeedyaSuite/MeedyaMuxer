@@ -636,6 +636,9 @@ private struct RemuxJob: Encodable {
     let chapters: ChapterDocument?
     /// An optional section to cut out first (D-154). Nil, and so absent from the job, keeps the whole file.
     let trim: TrimJob?
+    /// The per-file Stereoscopic choice (#447): "off", "left_right", "right_left", "top_bottom" or "bottom_top". Nil, and so
+    /// absent from the job, means Auto: the worker changes nothing. A worker without the key ignores it.
+    let stereoscopic: String?
 }
 
 /// The section of one file a remux job cuts first (D-154). The details the person agreed to leave out travel with it, so
@@ -806,6 +809,9 @@ private struct QueueOptions {
     /// What an MKV declares for this file when it changes picture shape: "longest", "first" or "choose:N". Nil
     /// follows the setting. Set per file only.
     var pictureShape: String? = nil
+    /// The Stereoscopic choice for this file (#447, D-287): nil or "auto" keeps the file's own 3D, otherwise one of
+    /// "off", "left_right", "right_left", "top_bottom", "bottom_top". Set per file only; there is no app-wide setting.
+    var stereoscopic: String? = nil
     /// What to do when ALAC cannot hold a track's speakers, for this file. Nil follows the setting. Per file only.
     var speakerFallback: String? = nil
 
@@ -1345,6 +1351,8 @@ private struct QueueInspection: Decodable {
     let programmes: [ProgrammeChoice]?
     /// The picture shapes of a recording that changes shape, with where each is shown. Empty or absent otherwise.
     let pictureShapes: [ShapeChoice]?
+    /// What the worker says about the file's 3D and about each Stereoscopic choice per format (#447). Absent from an older worker.
+    let stereo: Lenient<StereoInfo>?
     /// The same inspection read for the option rules (OptionRules, #388). Not part of the worker's JSON: the app fills it
     /// in right after decoding, so it is nil only for an inspection built some other way.
     var facts: OptionFacts? = nil
@@ -3102,6 +3110,12 @@ final class Workflow: ObservableObject {
                 // For example "FLAC if needed".
                 choices.append(codec.uppercased() + " if needed")
             }
+        }
+        // The Stereoscopic choice is shown only when it is not Auto and the worker allows it for this format.
+        if let phrase = StereoChoice.rowPhrase(StereoChoice.resolve(choice: selected.stereoscopic, info: info.stereo?.value,
+                                                                    format: selected.format, fileName: "").send) {
+            // Say it.
+            choices.append(phrase)
         }
         // A trim always makes a new file.
         if trimRange(source) != nil {
@@ -5244,6 +5258,11 @@ final class Workflow: ObservableObject {
             let replacesOriginal = output.replaces
             // Trash-after-export only when not replacing, so the two are never both applied.
             let trashesSource = selected.trashSourceAfterExport && !replacesOriginal
+            // The Stereoscopic choice is checked against the worker's answer for the output format chosen now, so a refused combination is never sent.
+            let stereo = StereoChoice.resolve(choice: selected.stereoscopic, info: info.stereo?.value, format: selected.format,
+                                              fileName: source.lastPathComponent)
+            // A choice that had to go back to Auto is said so in the status line and the Run Log.
+            if let note = stereo.fallbackNote { status = note; transcript.append(note + "\n") }
             // Source compared by standardized URL.
             let sourceKey = source.standardizedFileURL
             // Jobs already queued or running.
@@ -5321,7 +5340,9 @@ final class Workflow: ObservableObject {
                                    TrimJob(start: $0.start, end: $0.end, unit: joinUnit,
                                            method: $0.method.isEmpty ? nil : $0.method,
                                            acceptedLosses: LossNotice.ids(agreed), acceptedLossItems: agreed)
-                               } : nil)
+                               } : nil,
+                               // The Stereoscopic choice, only when the worker allows it for this output; else Auto.
+                               stereoscopic: stereo.send)
             // Encode the job as JSON text; failure drops the file.
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 // Not queued.
@@ -8106,8 +8127,65 @@ private struct QueueFileEditor: View {
     let saveName: (String?) -> Void
     // The name typed in the field, if any; only kept when the person types one.
     @State private var typedName: String? = nil
+    /// Set when a format change made the Stereoscopic choice not allowed and it went back to Auto; shown under the menu.
+    @State private var stereoNote: String? = nil
     // Lets the sheet close itself.
     @Environment(\.dismiss) private var dismiss
+
+    /// The Stereoscopic menu of this file (#447): one pop-up with the six choices, shown only for video. Items the worker
+    /// refuses for the chosen output format are greyed out with its exact words as the tooltip; for two-view video the whole
+    /// menu is off with the worker's reason. There is no app-wide setting for it.
+    @ViewBuilder private var stereoscopicMenu: some View {
+        // The worker's 3D answer for this file, or nil for an older worker.
+        let info = inspection.stereo?.value
+        // Only for a file with moving pictures and a video output.
+        if let info = info, StereoChoice.isShown(info: info, hasMotionVideo: inspection.capabilities.contains("motion-video"),
+                                                 outputIsAudio: options.isAudio) {
+            // Why the whole menu is off (two-view video), or nil.
+            let off = StereoChoice.menuDisabledReason(info: info, format: options.format)
+            // One group for the choice.
+            VStack(alignment: .leading, spacing: 4) {
+                // Heading.
+                Text("Stereoscopic").font(.headline)
+                // Says what the choice does, in plain words.
+                Text("Marks a video that holds both eyes in one picture as 3D, or as flat 2D. Auto leaves the file's own 3D as it is.")
+                    .font(.caption).foregroundStyle(.secondary)
+                // The pop-up menu; a missing choice shows as Auto.
+                Picker("3D layout", selection: Binding(
+                    // Get: the saved choice, or Auto.
+                    get: { options.stereoscopic ?? StereoChoice.auto },
+                    // Set: Auto clears this file's choice.
+                    set: { options.stereoscopic = $0 == StereoChoice.auto ? nil : $0; stereoNote = nil })) {
+                    // The six choices; Off is left out unless the file is frame-packed.
+                    ForEach(StereoChoice.all.filter { StereoChoice.isOffered($0, info: info, current: options.stereoscopic ?? StereoChoice.auto) },
+                            id: \.self) { choice in
+                        // The menu words, greyed out with the worker's text as the tooltip when this output cannot take it.
+                        Text(StereoChoice.title(choice))
+                            .help(StereoChoice.reason(choice, info: info, format: options.format) ?? "")
+                            .tag(choice)
+                            .disabled(StereoChoice.reason(choice, info: info, format: options.format) != nil)
+                    }
+                }
+                // Two-view video keeps its 3D as it is, so the menu is off with the worker's reason.
+                .disabled(off != nil)
+                .help(off ?? "")
+                // The reason under the menu, so it is readable without hovering.
+                if let off = off { Text(off).font(.caption).foregroundStyle(.secondary) }
+                // A choice that went back to Auto after a format change says so.
+                if let note = stereoNote { Text(note).font(.caption).foregroundStyle(.orange) }
+            }
+            // A new output format may refuse the saved choice: it goes back to Auto and says why.
+            .onChange(of: options.format) { format in
+                // Nothing to check for Auto.
+                guard let choice = options.stereoscopic, choice != StereoChoice.auto else { return }
+                // Allowed: keep it.
+                guard let why = StereoChoice.reason(choice, info: info, format: format) else { return }
+                // Not allowed: back to Auto, and say so.
+                options.stereoscopic = nil
+                stereoNote = "The Stereoscopic choice \"\(StereoChoice.title(choice))\" was set back to Auto for \(format). \(why)"
+            }
+        }
+    }
 
     /// Output: a function from an option to whether it is on, off or fixed, with a tooltip and caption that say why.
     /// What the option rules say for this file with the choices made so far (OptionRules, #388).
@@ -8333,6 +8411,8 @@ private struct QueueFileEditor: View {
                             .help(judge(.pictureShape).tooltip ?? "")
                         }
                     }
+                    // The per-file Stereoscopic menu (video files only).
+                    stereoscopicMenu
                     // The ordinary option controls shared with the batch options sheet; the HDR block is not repeated here (showsHDR false) because it is shown above per stream.
                     QueueOptionControls(options: $options, mediaTypes: inspection.capabilities,
                                         // The rule function that says which options are on, off or fixed.
