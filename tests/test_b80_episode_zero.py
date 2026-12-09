@@ -18,7 +18,7 @@ class EpisodeZero(unittest.TestCase):
             lm.vsmeta(dict(self.RECORD, episode=-1), {})
 
     def test_plex_hint_accepts_episode_zero(self):
-        self.assertIn('0', lm.plex_hint(dict(self.RECORD), 'x.mp4') or '0')
+        self.assertIn('ep: 0: x.mp4', lm.plex_hint(dict(self.RECORD), 'x.mp4'))
 
 
 if __name__ == '__main__':

@@ -4468,6 +4468,8 @@ def tvdb_episode_by_id(token, episode_id):
     if type(episode_id) is not int or episode_id < 1:
         raise ValueError('Unexpected TheTVDB episode ID.')
     entry = catalog_json(TVDB_API, f'/episodes/{episode_id}/extended', {}, token=token)['data']
+    if not isinstance(entry, dict):
+        raise ValueError('TheTVDB returned an incomplete episode.')
     series_id = entry.get('seriesId')
     if type(series_id) is not int or not entry.get('name') or entry.get('id') != episode_id:
         raise ValueError('TheTVDB returned an incomplete episode.')
@@ -4629,7 +4631,7 @@ def vsmeta_field(tag, value):
 
 # vsmeta(record, artwork): build the bytes of a Synology Video Station .vsmeta sidecar for a movie or an episode.
 # record is the metadata dict; artwork is {sidecar name: bytes} and only 'poster.jpg' is embedded. Returns bytes.
-# Errors: ValueError for an episode with a negative season or an episode number below 1. The field keys follow the layout the
+# Errors: ValueError for an episode with a negative season or an episode number below 0. The field keys follow the layout the
 # public Video Station readers document (reverse-engineered, not an official Synology specification); keys are listed beside use.
 def vsmeta(record, artwork):
     """Encode the Video Station movie and episode layouts documented by the public readers."""

@@ -15886,7 +15886,7 @@ def episode_providers(show, season, number):
         if text.strip().startswith('https://') and urllib.parse.urlsplit(text.strip()).netloc != 'tv.apple.com':
             return []
         # Search Apple for the typed text.
-        rows = library.search_apple(text)
+        rows = library.search_apple(text, episode=True)
         # Build candidates, using the season and episode that were asked for.
         return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')),
                  'names': [e.get('showName') or e.get('trackName') or ''], 'year': '', 'season': season,
