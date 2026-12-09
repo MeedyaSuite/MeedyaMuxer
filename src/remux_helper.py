@@ -3945,8 +3945,11 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
             two_view_copy.carry_handler_names(source, partial)
         # Carry over the recording details (such as date and device tags) that a plain copy does not keep.
         keep_recording_details(source, partial, report)
+        # 3D video: user data boxes (title, name, location...) that are still missing are named as losses, never dropped
+        # silently; the person's answer is passed on to the check below (#482).
+        user_lost = two_view_copy.user_data_losses(source, partial) if stereo_video.has_two_views(source) else []
         # Compare the two files, and ask the user to agree to anything lost (agree_to_losses raises if they do not).
-        agree_to_losses(apple_copy_losses(source, before, partial, probe(partial)), report,
+        agree_to_losses([*apple_copy_losses(source, before, partial, probe(partial)), *user_lost], report,
                         'Choose another output, or agree to leave these out.')
         # Rewrite the layout so playback can start before the whole file is read (the moov atom at the front).
         optimise_layout(partial, report)
@@ -3981,7 +3984,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
         # 3D video with two views: prove the descriptions, which description each picture uses, the sample counts and
         # sizes, each sample's time, the metadata link and the metadata bytes match the original. Any difference stops
         # the job and nothing is saved. It does nothing for a file without a second view.
-        two_view_copy.verify_two_view_copy(source, partial)
+        two_view_copy.verify_two_view_copy(source, partial, user_lost)
         # Check hidden (not shown by default) pictures stayed hidden, by track number.
         check_hidden_output(pictures, partial, [track['track'] for track in pictures or ()])
         # Check the uneven edit lists survived in the copy.
