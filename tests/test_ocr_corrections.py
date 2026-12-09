@@ -35,13 +35,9 @@ NOTE = '♪'
 class RuleTests(unittest.TestCase):
     # Each (input, expected output, expected rule id) the table must produce.
     FIRES = [
-        ('J Happy birthday to you', NOTE + ' Happy birthday to you', 'q-001'),
-        ('& Happy birthday to you', NOTE + ' Happy birthday to you', 'q-001'),
         ('• Somewhere over the rainbow', NOTE + ' Somewhere over the rainbow', 'q-001'),
         ('¿ We will rock you', NOTE + ' We will rock you', 'q-001'),
-        ('Happy birthday to you s', 'Happy birthday to you ' + NOTE, 'q-002'),
-        ('Way up high J', 'Way up high ' + NOTE, 'q-002'),
-        ('Take me home country &', 'Take me home country ' + NOTE, 'q-002'),
+        ('Take me home country •', 'Take me home country ' + NOTE, 'q-002'),
         ('&', NOTE, 'q-003'),
         ('•', NOTE, 'q-003'),
         ('IDOOR SLAMS]', '[DOOR SLAMS]', 'q-004'),
@@ -56,7 +52,8 @@ class RuleTests(unittest.TestCase):
     ]
     # Lines that must come back untouched: names, initials, ampersands in names, real words.
     UNCHANGED = ['J. Smith', 'Mr J Smith is here', 'J Smith', 'S&P 500 fell', 'Q&A starts at nine', 'She works for AT&T now',
-                 'Jack went home', 'I love you', 'Add 8 fl oz of water', 'Thanks, J', 'Hello J', 'Tom & Jerry are on',
+                 'Jack went home', 'I love you', 'Add 8 fl oz of water', 'Thanks, J', 'Hello J', 'Tom & Jerry are on', 'J Smith went home', 'Thank you, Agent J', 'It is spelled with an s', 'Procter &', '& Jerry are here',
+                 'Say the letter r', 'Ich bin s', 'Take me home country &', '& Happy birthday to you',
                  'In case of fire, run', 'In case]', 'Vitamin D and vitamin K', 'Terminal S is closed', 'I think so]',
                  '[DOOR SLAMS]', '(sighs)', 'I am here', 'Smith & Wesson', 'A | B']
 
@@ -93,7 +90,7 @@ class RuleTests(unittest.TestCase):
         table = oc.load_table()
         for rule in table['rules']:
             rule['retired_in'] = 2
-        self.assertEqual(oc.apply_table('J Happy birthday to you', table), ('J Happy birthday to you', []))
+        self.assertEqual(oc.apply_table('• Happy birthday to you', table), ('• Happy birthday to you', []))
 
     # Rule ids are never reused: the shipped table's ids must all appear in the table above in the documented range.
     def test_ids_are_sequential_and_present(self):
@@ -107,6 +104,77 @@ class RuleTests(unittest.TestCase):
         self.assertFalse(oc.cleanup_enabled({'MEEDYA_OCR_CLEANUP': '0'}))
 
 
+# Runs the table on whole cues (lists of lines) with a track language; returns just the texts.
+def cue(lines, language='en'):
+    return [text for text, _ in oc.apply_cue(lines, language)]
+
+
+# The three serious faults found in review of the first table (wrapped brackets, other languages, ordinary letters).
+class CueSafetyTests(unittest.TestCase):
+    # Wrapped sound descriptions: no real letter is eaten and no bracket is invented.
+    def test_wrapped_descriptions_unchanged(self):
+        for lines in (['(both looking away /', 'laughing loudly)'], ['[SPEAKING', 'INAUDIBLE]'], ['(she', 'looks away)'],
+                      ['[SPEAKING HINDI', 'WELL]'], ['[SPEAKING HINDI', 'AND ENGLISH]'], ['(he looks', 'lovingly at her)']):
+            with self.subTest(lines=lines):
+                self.assertEqual(cue(lines), lines)
+                self.assertEqual(cue(lines, None), lines)
+
+    # The repairs still work in a cue where the brackets are genuinely unpaired, also with other lines in the cue.
+    def test_brackets_still_repaired(self):
+        self.assertEqual(cue(['IDOOR SLAMS]']), ['[DOOR SLAMS]'])
+        self.assertEqual(cue(['[DOOR SLAMSI']), ['[DOOR SLAMS]'])
+        self.assertEqual(cue(['IMAN] Come on,', 'we have to go.']), ['[MAN] Come on,', 'we have to go.'])
+        self.assertEqual(cue(['Wait here.', 'IDOOR SLAMS]']), ['Wait here.', '[DOOR SLAMS]'])
+        self.assertEqual(cue(['lsighs)']), ['(sighs)'])
+        # A lower-case description is only repaired on a one-line cue.
+        self.assertEqual(cue(['Wait here.', 'lsighs)']), ['Wait here.', 'lsighs)'])
+        # Two stray closing brackets are not one clear fault: left alone.
+        self.assertEqual(cue(['IDOOR SLAMS]', 'IGUN FIRES]']), ['IDOOR SLAMS]', 'IGUN FIRES]'])
+
+    # Song evidence turns letter lookalikes into notes on English tracks.
+    def test_letters_with_evidence_english(self):
+        self.assertEqual(cue(['J Happy birthday to you']), ['J Happy birthday to you'])
+        self.assertEqual(cue(['J Hello there J']), [NOTE + ' Hello there ' + NOTE])
+        self.assertEqual(cue(['♪ la la la', 'J Happy birthday to you']), ['♪ la la la', NOTE + ' Happy birthday to you'])
+        self.assertEqual(cue(['• Happy birthday', 'to you s']), [NOTE + ' Happy birthday', 'to you ' + NOTE])
+        self.assertEqual(cue(['&', 'Happy birthday to you s']), [NOTE, 'Happy birthday to you ' + NOTE])
+        self.assertEqual(cue(['J', '♪ Happy birthday']), [NOTE, '♪ Happy birthday'])
+        self.assertEqual(cue(['J']), ['J'])
+        self.assertEqual(cue(['& Happy birthday to you &']), [NOTE + ' Happy birthday to you ' + NOTE])
+
+    # Letters are never touched on non-English or unknown tracks, even with evidence; bullet and inverted question mark still are.
+    def test_letters_need_english(self):
+        czech = ['S tebou jsem šťastný.']
+        for language in ('cs', 'hr', 'sk', 'und', None, 'ces'):
+            with self.subTest(language=language):
+                self.assertEqual(cue(czech, language), czech)
+                self.assertEqual(cue(['S tebou jsem šťastný ♪'], language), ['S tebou jsem šťastný ♪'])
+                self.assertEqual(cue(['• Happy birthday', 'to you s'], language), [NOTE + ' Happy birthday', 'to you s'])
+        # The Czech line with song evidence is still safe on a Czech track.
+        self.assertEqual(cue(['S tebou jsem šťastný.', '♪ la la'], 'cs'), ['S tebou jsem šťastný.', '♪ la la'])
+
+    # Ordinary English text with a capital or lower-case letter at the edge is not a song.
+    def test_english_names_and_letters_unchanged(self):
+        for line in ('J Smith went home', 'Thank you, Agent J', 'Say it with an s', 'the letter r', 'J Smith', 'Mr J Smith is here',
+                     'We met Agent J', 'Add the vitamin d', 'Procter &', '& Jerry are here'):
+            with self.subTest(line=line):
+                self.assertEqual(cue([line]), [line])
+        self.assertEqual(cue(['Procter &', 'Gamble make soap']), ['Procter &', 'Gamble make soap'])
+        self.assertEqual(cue(['J Smith went home', 'Agent J']), ['J Smith went home', 'Agent J'])
+
+    # A malformed PGS_OCR_PREP value and the Chinese language mapping are pinned by reading the sources.
+    def test_swift_prep_guard_and_chinese(self):
+        swift = (ROOT / 'src' / 'pgs_ocr.swift').read_text(encoding='utf-8')
+        self.assertIn('if pair.count > 1 { marginFraction', swift)
+        self.assertIn('if pair.count < 2 { break }', swift)
+        for value in ('chi', 'zho', 'zh', 'zh-Hant', 'zh-TW', 'zh_TW'):
+            with self.subTest(value=value):
+                self.assertEqual(worker.vision_language(value), 'zh-Hans,zh-Hant')
+        # The language reaches the table in the draft: English test is by code.
+        self.assertTrue(oc.is_english('eng') and oc.is_english('en-GB'))
+        self.assertFalse(oc.is_english('und') or oc.is_english(None) or oc.is_english('ces'))
+
+
 # Runs draft_pgs_subtitles with the compile and reader steps replaced, to check the three outputs.
 class DraftTests(unittest.TestCase):
     # Make one fake track and run the draft; return (srt text, review list, ttml text).
@@ -118,7 +186,7 @@ class DraftTests(unittest.TestCase):
             # One event with one rectangle, then a clearing event.
             events = '0 1 1 720 480 0 100 400 300 40\n90000 2 0 720 480 0 0 0 0 0\n'
             reading = json.dumps({'file': '00000001.png', 'lines': [
-                {'text': 'J Happy birthday to you', 'x': 0.1, 'y': 0.8, 'w': 0.5, 'h': 0.05},
+                {'text': '• Happy birthday to you', 'x': 0.1, 'y': 0.8, 'w': 0.5, 'h': 0.05},
                 {'text': '| am sure', 'x': 0.1, 'y': 0.9, 'w': 0.5, 'h': 0.05}]})
 
             # A stand-in for run(): the first three calls compile, the decoder prints events, the reader prints the lines.
@@ -141,10 +209,10 @@ class DraftTests(unittest.TestCase):
         srt, review, ttml = self.draft('1')
         self.assertIn(NOTE + ' Happy birthday to you', srt)
         self.assertIn('I am sure', srt)
-        self.assertNotIn('J Happy', srt)
+        self.assertNotIn('• Happy', srt)
         self.assertIn(NOTE + ' Happy birthday to you', ttml)
         lines = review[0]['lines']
-        self.assertEqual(lines[0]['text'], 'J Happy birthday to you')
+        self.assertEqual(lines[0]['text'], '• Happy birthday to you')
         self.assertEqual(lines[0]['corrected_text'], NOTE + ' Happy birthday to you')
         self.assertEqual(lines[0]['corrections'], ['q-001'])
         self.assertEqual(lines[1]['text'], '| am sure')
@@ -154,7 +222,7 @@ class DraftTests(unittest.TestCase):
     # With the setting off, nothing changes and the review carries no corrections.
     def test_switch_off_leaves_text_alone(self):
         srt, review, ttml = self.draft('0')
-        self.assertIn('J Happy birthday to you', srt)
+        self.assertIn('• Happy birthday to you', srt)
         self.assertIn('| am sure', srt)
         self.assertNotIn(NOTE, srt + ttml)
         for line in review[0]['lines']:

@@ -5,31 +5,31 @@
     {
       "id": "q-001", "handler": "note_start", "added_in": 1, "retired_in": null,
       "description": "A lone symbol that Vision read in place of the music note at the very start of a line becomes a music note.",
-      "context": "Only a whole token, separated by a space from the text, at the line start; letters (J, S, s) need at least 3 words in the line so a name such as 'J Smith' is left alone. Never inside a word.",
-      "tokens": ["&", "•", "¿"], "letter_tokens": ["J", "S", "s"], "min_words_for_letters": 3, "replacement": "♪"
+      "context": "Only a whole token, separated by a space from the text, at the line start. Letters (J, S, s) need ALL of: an English track, at least 3 words in the line, and other signs of a song in the same cue (a real note already there, a bullet or inverted question mark at a line edge, a line made only of a symbol, or a lookalike at both ends of one line). The ampersand needs the same song sign (so 'Procter &' and '& Jerry are here' are left alone). Never inside a word.",
+      "tokens": ["&", "•", "¿"], "evidence_tokens": ["&"], "letter_tokens": ["J", "S", "s"], "min_words_for_letters": 3, "replacement": "♪"
     },
     {
       "id": "q-002", "handler": "note_end", "added_in": 1, "retired_in": null,
       "description": "A lone symbol that Vision read in place of the music note at the very end of a line becomes a music note.",
-      "context": "Only a whole token after a space at the line end, not after a comma, colon or dash (so 'Thanks, J' is left alone); letters (J, S, s, f, d, r) need at least 3 words in the line. Never inside a word.",
-      "tokens": ["&", "•", "¿"], "letter_tokens": ["J", "S", "s", "f", "d", "r"], "min_words_for_letters": 3, "replacement": "♪"
+      "context": "Only a whole token after a space at the line end, not after a comma, colon or dash (so 'Thanks, J' is left alone). Letters (J, S, s, f, d, r) and the ampersand need the same conditions as q-001 (English track, at least 3 words for letters, other signs of a song in the cue). Never inside a word.",
+      "tokens": ["&", "•", "¿"], "evidence_tokens": ["&"], "letter_tokens": ["J", "S", "s", "f", "d", "r"], "min_words_for_letters": 3, "replacement": "♪"
     },
     {
       "id": "q-003", "handler": "note_whole_line", "added_in": 1, "retired_in": null,
       "description": "A line made of one such symbol only becomes a music note.",
-      "context": "The whole line, after trimming spaces, is exactly one of the listed tokens.",
-      "tokens": ["&", "•", "¿", "J"], "replacement": "♪"
+      "context": "The whole line, after trimming spaces, is exactly one of the symbols; the letter J alone on a line also needs an English track and other signs of a song in the cue.",
+      "tokens": ["&", "•", "¿"], "letter_tokens": ["J"], "replacement": "♪"
     },
     {
       "id": "q-004", "handler": "open_bracket", "added_in": 1, "retired_in": null,
       "description": "I, l or | read in place of an opening square bracket in a sound description such as [DOOR SLAMS].",
-      "context": "The line starts with I, l or | stuck to a word (I only before a capital), no bracket opens before it, a closing ] follows, the words between are all capitals or all lower case, and the text between holds only letters, digits, spaces, apostrophes, hyphens and commas.",
+      "context": "The line starts with I, l or | stuck to a word (I only before a capital), a closing ] follows, the whole cue has exactly one more closing than opening bracket of that kind (so a description wrapped over two lines is left alone), a lower-case description is only repaired in a one-line cue, the words between are all capitals or all lower case, and the text between holds only letters, digits, spaces, apostrophes, hyphens and commas.",
       "open": "[", "close": "]", "replacement": "["
     },
     {
       "id": "q-005", "handler": "close_bracket", "added_in": 1, "retired_in": null,
       "description": "I, l or | read in place of a closing square bracket at the end of a sound description such as [DOOR SLAMS].",
-      "context": "The line starts with [, has no ] , and ends with I, l or | stuck to a word of capitals (or | stuck to any word).",
+      "context": "The line starts with [, has no ] , the whole cue has exactly one more opening than closing bracket of that kind (so a wrapped description is left alone), and the line ends with I, l or | stuck to a word of capitals (or | stuck to any word).",
       "open": "[", "close": "]", "replacement": "]"
     },
     {

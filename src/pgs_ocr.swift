@@ -275,12 +275,17 @@ var enlarge: CGFloat = 1
 for part in (ProcessInfo.processInfo.environment["PGS_OCR_PREP"] ?? "").split(separator: ",") {
     // Split name=value.
     let pair = part.split(separator: "=").map(String.init)
+    // An empty piece (for example from ",,") has no name and is skipped.
+    guard let name = pair.first else { continue }
     // Apply it.
-    switch pair[0] {
-    case "margin": marginFraction = CGFloat(Double(pair[1]) ?? 0)
+    switch name {
+    // A word that needs a value but has none ("margin" without "=value") is ignored, never a crash.
+    case "margin": if pair.count > 1 { marginFraction = CGFloat(Double(pair[1]) ?? 0) }
     case "solid": wantedPrep.solid = true
     case "threshold": wantedPrep.threshold = true
     case "scale":
+        // Needs a value; without one it is ignored.
+        if pair.count < 2 { break }
         // "2:60" means factor 2 for pictures under 60 pixels high; "2" alone means under 100.
         let halves = pair[1].split(separator: ":").map(String.init)
         enlarge = CGFloat(Double(halves[0]) ?? 1)

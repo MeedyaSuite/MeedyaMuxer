@@ -96,7 +96,9 @@ def score_all(expected, readings, cleanup=False):
         lines = reading.get('lines', [])
         # With --cleanup, each line goes through the table exactly as draft_pgs_subtitles does (the raw text is not kept here).
         if cleanup:
-            lines = [dict(line, text=ocr_corrections.apply_table(line['text'])[0]) for line in lines]
+            # The whole picture is one cue; the generated set is English, so the language is 'en'.
+            fixed = ocr_corrections.apply_cue([line['text'] for line in lines], 'en')
+            lines = [dict(line, text=new) for line, (new, _) in zip(lines, fixed)]
         read = lib.join_lines(lines)
         # Numbers for this pair.
         score = lib.score_pair(expected[name]['text'], read)

@@ -10707,6 +10707,10 @@ def vision_language(language):
     if not language:
         # Nothing to pass.
         return None
+    # Chinese: Vision wants the simplified and traditional scripts together (a track tagged chi/zho/zh/zh-Hant/zh-TW can be either).
+    if str(language).lower().replace('_', '-').split('-')[0] in ('chi', 'zho', 'zh'):
+        # Both scripts, simplified first.
+        return 'zh-Hans,zh-Hant'
     # Lower-case, and only the first part of a regional tag ('en-GB' -> 'en').
     base = str(language).lower().split('-')[0].split('_')[0]
     # Three-letter codes look up directly.
@@ -10731,17 +10735,16 @@ def line_text(line):
     return line.get('corrected_text', line['text'])
 
 
-# Apply the correction table to one recognised line. Input: a line dict. Output: the same dict, with corrected_text and
-# corrections (rule ids) added when a rule changed the text; text itself is never touched, so Vision's reading is kept.
-def with_correction(line):
-    """Return the line with its table corrections recorded beside the raw text."""
-    # What the table makes of it.
-    new, ids = ocr_corrections.apply_table(line['text'])
-    # Nothing changed: the line stays as it was.
-    if not ids:
-        return line
-    # Keep Vision's text and add the correction and the rules that made it.
-    return dict(line, corrected_text=new, corrections=ids)
+# Apply the correction table to a whole cue (all its recognised lines at once). Input: the line dicts of one picture and the
+# track language as the manifest records it. Output: new line dicts, each with corrected_text and corrections (rule ids) added when
+# a rule changed it; text itself is never touched, so Vision's reading is kept. The whole cue is judged together so a sound
+# description wrapped over two lines is not damaged and letter lookalikes need other signs of a song.
+def with_corrections(lines, language=None):
+    """Return the lines with their table corrections recorded beside the raw text."""
+    # What the table makes of the whole cue.
+    results = ocr_corrections.apply_cue([line['text'] for line in lines], language)
+    # Rebuild each line: unchanged ones stay as they were.
+    return [dict(line, corrected_text=new, corrections=ids) if ids else line for line, (new, ids) in zip(lines, results)]
 
 
 # Run local bitmap OCR and retain review information for cues that need attention.
@@ -10812,8 +10815,8 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
             # Vision's own text stays in each line's 'text'; a changed line also gets 'corrected_text' and the rule ids in
             # 'corrections', so the review file shows every change and the original is never lost.
             if ocr_corrections.cleanup_enabled(os.environ):
-                # Rebuild each line with its correction, if any.
-                lines = [with_correction(line) for line in lines]
+                # Rebuild the cue's lines with their corrections, if any (the track language decides whether letters may change).
+                lines = with_corrections(lines, entry.get('language'))
             # The cue's plain text: lines joined with new lines and trimmed.
             text = '\n'.join(line_text(line) for line in lines).strip()
             # A cue is usable when it has text, an end time, a positive length and distinct SRT start and end times.
