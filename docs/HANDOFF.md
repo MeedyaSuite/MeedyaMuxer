@@ -1,7 +1,17 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 8 December 2026.
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 9 December 2026.
+
+## RESUME HERE (9 December 2026, written before a system reboot)
+
+- **Build 78 (v0.28.0) is NOT yet merged to alpha, built or published.** Approval is D-295 (owner: "i approve this and the upcoming build 78"): needs (a) the full test suite passing and (b) Opus reviews with no serious problem. (b) is done: Opus reviewed b78-e and b78-f, "no serious problem"; the smaller findings are issue #484.
+- **State:** branch `wip` is pushed (version bump commit `a9c1f64`: BuildApp.command 0.28.0 / build 78, run-plan section 7, this handoff). Nothing has been done on `alpha` yet.
+- **Full test run (a) was interrupted by the reboot** (script `/private/tmp/claude-501/s/905453578315/scratchpad/fullsuite.sh`, which may be gone; it runs each `tests/test_*.py` as `python3 -m unittest tests.<module>`, except `test_hdr_worker` and `test_timed_text`, which need `PYTHONPATH=src:tests python3 -m unittest discover -s tests -p <module>.py`). A partial run was seen printing one failing module (7 errors, 9 tests); which module is unknown, so rerun the whole suite. Last complete run (at 6202049): 3009 tests, only `test_chapter_worker_environment` failed, since fixed.
+- **Next steps, in order:** (1) `xcrun notarytool history --keychain-profile MWBMPartners-Notary` (it worked on 9 Dec after the owner re-saved it; it has vanished 4+ times; if it fails ask the owner with AskUserQuestion, never touch credentials). (2) Rerun the full suite on `wip`; any failure must be fixed or named as a recorded, tracked reason. (3) Open PR `wip` to `alpha` (body ends with the Claude Code line), merge it per D-295. (4) Build immediately: clean checkout of `origin/alpha`, `BuildApp.command --release`, MKVToolNix 104.0, `MEEDYA_MEDIAINFO_BUILD` staged from the build 77 app, DMG `MeedyaMuxer-0.28.0-build78-macOS-arm64.dmg`, then `tools/publish_release.zsh --dry-run`, then publish tag `v0.28.0-build78-alpha` as a pre-release (DMG and .sha256 only). Notes in plain English; model: build 77 notes. (5) Copy the DMG to the main checkout's `build/release/`, update this handoff, close #478, #479, #481 (comment on #442).
+- **Release notes must say not tested:** the app GUI was never launched; the Settings switch for checking cloud files was never clicked and the second-eye check was not measured on a real cloud file; the Avatar film full copy is untested; #480 (writing MKV second eyes) is parked.
+- **Open follow-ups:** #484 (review minors), #455 (report to MKVToolNix, needs owner approval), #472, #473, #474, #475, #476, #480, #482, #483. Local branch/worktree `mm1` (MacRemuxHelper-mm1) is left in place pending the owner.
+- **Standing rules:** Opus plans and reviews, Sonnet builds; push only to `wip`; merges to channel branches and deletions only with owner approval (D-295 covers this one build only).
 
   0.28.0, build 78 (D-225: the build number counts up for ever) is set in `BuildApp.command`; build 78 is being merged to alpha and published (D-295); build 77 is the last published.
   0.27.1, build 77 (D-225: the build number counts up for ever) is set in `BuildApp.command`; published as build 77.
