@@ -89,13 +89,13 @@ def flush_to_disk(path):
             # Not every file system supports it.
             fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)
         # Fall back to the ordinary flush only when the system or file system says it does not support the strong form
-        # (ENOTSUP / EINVAL / ENOTTY, or no such request at all); any other error (for example a disk fault, EIO) is real and is raised.
+        # (ENOTSUP / EOPNOTSUPP / EINVAL / ENOTTY, or no such request at all); any other error (for example a disk fault, EIO) is real and is raised.
         except AttributeError:
             # No F_FULLFSYNC on this system.
             os.fsync(descriptor)
         except OSError as error:
             # Only "not supported" style errors fall back.
-            if error.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOTTY):
+            if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOTTY):
                 # A real failure: say so.
                 raise
             # Ordinary fsync; a failure here is a real failure and is raised to the caller.
