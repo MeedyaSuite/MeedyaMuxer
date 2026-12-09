@@ -169,6 +169,9 @@ LOCAL_FILE_SYSTEMS = {'apfs', 'hfs', 'exfat', 'msdos', 'ntfs', 'udf', 'cd9660'}
 DATALESS_FLAG = 0x40000000
 # Answers already worked out in this run, by file, time and size and the sampling shape, so a repeat question reads nothing.
 _SAMPLE_ANSWERS = {}
+# Seconds the first-seconds read has already spent on a network or cloud file, by path, so the sampler that follows shares the one
+# 300 s budget (D-298). The sampler takes the figure out when it starts.
+_REMOTE_SPENT = {}
 
 
 # Count the HEVC pictures of the first layer and of the later layers in a stream of Annex B data (start codes 00 00 01).
@@ -339,6 +342,8 @@ def read_stored_samples(path, ffmpeg, index, length_size):
     timer = threading.Timer(REMOTE_SAMPLE_TIME_LIMIT if remote_reason(path) else CLASSIFY_TIME_LIMIT, process.kill)
     # Start the clock.
     timer.start()
+    # When the read began, so a network file's time can be counted against the shared budget.
+    began = time.monotonic()
     # Pieces read.
     pieces = []
     # Bytes so far.
@@ -377,6 +382,10 @@ def read_stored_samples(path, ffmpeg, index, length_size):
         process.kill()
         # Collect it.
         process.wait()
+        # Remember the time a network or cloud file took, for the sampler's share of the 300 s.
+        if remote_reason(path):
+            # Added to what is already counted.
+            _REMOTE_SPENT[str(path)] = _REMOTE_SPENT.get(str(path), 0.0) + time.monotonic() - began
     # A run that ended by itself with an error, or was stopped by the clock, is not a reliable reading.
     if taken < CLASSIFY_BYTE_LIMIT and code != 0:
         # Not read.
@@ -514,8 +523,10 @@ def _sample_second_views(path, duration, ffmpeg, index, stretches, seconds):
     remote = bool(remote_reason(path))
     # The time each stretch and the whole check may take.
     limit, budget = (REMOTE_SAMPLE_TIME_LIMIT, REMOTE_SAMPLE_BUDGET) if remote else (SAMPLE_TIME_LIMIT, SAMPLE_BUDGET)
+    # Time the first-seconds read already used on this network or cloud file counts against the one budget (D-298).
+    spent = _REMOTE_SPENT.pop(str(path), 0.0) if remote else 0.0
     # The moment after which no new stretch is started.
-    deadline = time.monotonic() + budget
+    deadline = time.monotonic() + budget - spent
     # Totals over the stretches that gave a usable reading.
     base = layered = good = 0
     # Spread the stretches evenly, none touching the very start or end.
