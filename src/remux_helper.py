@@ -52,6 +52,8 @@ import logging
 import math
 # os gives environment variables, file-permission checks and low-level file descriptors.
 import os
+# plistlib reads the app's Info.plist for the version line at the top of a job's log.
+import plistlib
 # re is the regular-expression module, used to pick values out of tool output.
 import re
 # shlex splits and joins command lines the way a shell does (reading pkg-config output and writing a terminal command).
@@ -14728,6 +14730,32 @@ def encode_bounded_cea(launcher, path, workspace, rate, formats, movie_end):
     raise RuntimeError(f'Generated CEA for {path.name} still extends beyond the movie end.')
 
 
+# caption_rate_of: the frame rate to encode generated CEA captions at, for a video stream of a staged copy. FFmpeg's real
+# frame rate guess for an MP4 made from a Matroska file can be far off (100/1 for a 25 fps film, which stopped a remux with
+# "The source video frame rate is unsupported for CEA encoding."), so the average rate and the rate of the original file
+# are tried too. Inputs: stream (ffprobe video stream of the staged copy), original (path of the file it was made from, or
+# None). Returns a Fraction. Returns the plain real rate when nothing is close, so the old message still appears for a truly
+# unsupported rate. Runs ffprobe on the original only when the staged copy's own rates do not settle it.
+def caption_rate_of(stream, original=None):
+    # Read a rate field as a Fraction; "0/0" and "N/A" are not usable.
+    def read(text):
+        try:
+            value = Fraction(str(text))
+        except (ValueError, ZeroDivisionError):
+            return None
+        return value if value > 0 else None
+    real, average = read(stream.get('r_frame_rate')), read(stream.get('avg_frame_rate'))
+    chosen = caption_tracks.cea_frame_rate(real, average)
+    if chosen is None and original:
+        # The original file's own claim, for a first video track.
+        try:
+            first = next(item for item in probe(original)['streams'] if is_motion_video(item))
+            chosen = caption_tracks.cea_frame_rate(read(first.get('r_frame_rate')), read(first.get('avg_frame_rate')))
+        except (StopIteration, OSError, ValueError, RuntimeError, KeyError):
+            chosen = None
+    return chosen or real or Fraction(0)
+
+
 # Validate, attach and verify authored or generated caption tracks in a staged copy.
 # Adds one or more caption tracks to an MP4/MOV copy and checks that nothing already in the file changed.
 # Inputs: source and destination paths; inputs, caption files (reviewed SRT, SCC, or MOV/MP4 with one caption track);
@@ -14797,7 +14825,7 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
                     # Say what is needed.
                     raise RuntimeError('SRT-to-CEA needs GStreamer with the closedcaption and rsclosedcaption plugins.')
                 # Frame rate of the first video as an exact fraction.
-                rate = Fraction(video_streams[0]['r_frame_rate'])
+                rate = caption_rate_of(video_streams[0], source)
                 # Folder for the generated files.
                 encodes = stage / f'cea-{index}'
                 # Create it.
@@ -20445,6 +20473,27 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
     return staged, cut, facts
 
 
+# app_version_line: one line naming the MeedyaMuxer version and build that is running, for the top of a job's log. Uses the
+# text the app passes in MEEDYA_APP_VERSION (and MEEDYA_APP_BUILD) when present, otherwise reads the Info.plist of the app
+# this helper is inside (the helper lives in Contents/Resources). Returns text such as "MeedyaMuxer v0.28.1 · build 79", or
+# "MeedyaMuxer (version unknown)" when neither source is available. Reads one small file at most; no other side effects.
+def app_version_line():
+    version, build = os.getenv('MEEDYA_APP_VERSION', '').strip(), os.getenv('MEEDYA_APP_BUILD', '').strip()
+    if not version:
+        try:
+            with open(Path(__file__).resolve().parent.parent / 'Info.plist', 'rb') as handle:
+                info = plistlib.load(handle)
+            short = str(info.get('CFBundleShortVersionString', '')).strip()
+            version = f'v{short}' if short else ''
+            build = build or str(info.get('CFBundleVersion', '')).strip()
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            version = ''
+    # The app's own version text may already carry the build ("v0.24.1 · build 73 ...").
+    if version and build and 'build' not in version:
+        version = f'{version} · build {build}'
+    return f'MeedyaMuxer {version}' if version else 'MeedyaMuxer (version unknown)'
+
+
 # Runs one saved queue job (a remux, copy, trim, audio export...) natively, publishes the verified output, and reports progress through MEEDYA_PROGRESS and MEEDYA_STATISTICS lines for the Swift app.
 # Input: job (dict from the app), batch (True for Run Queue mode without prompts). Output: none. Errors: any failure is reported with the stage name and ends with SystemExit(1).
 # Side effects: writes output files, sidecars and logs, may move the original to the Trash, may install HDR tools, prints progress to standard output.
@@ -20453,6 +20502,8 @@ def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     # Tell the user where it is.
     progress(f'Run log: {log_path}')
+    # Say which MeedyaMuxer version and build made this log, so a pasted log shows it without the file.
+    progress(app_version_line())
     # Say which FFmpeg is used.
     report_ffmpeg_choice()
     # Emit structured statistics separately from the text transcript.
