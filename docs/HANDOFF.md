@@ -3,7 +3,7 @@
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
 read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 8 December 2026.
 
-- **Branch `wip`** is the one shared work branch (D-222, D-223): protected from deletion, takes direct pushes. Version
+  0.28.0, build 78 (D-225: the build number counts up for ever) is set in `BuildApp.command`; build 78 is being merged to alpha and published (D-295); build 77 is the last published.
   0.27.1, build 77 (D-225: the build number counts up for ever) is set in `BuildApp.command`; published as build 77.
 - **Build 73 (v0.24.1)** goes from `wip` to `alpha` by an ordinary merge the owner approved on 7 December 2026, is built
   from `alpha`, notarised and published as a GitHub pre-release with tag `v0.24.1-build73-alpha` (D-134, D-175).
