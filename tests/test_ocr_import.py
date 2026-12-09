@@ -55,15 +55,15 @@ class ImportTests(unittest.TestCase):
             # Run the importer on every file.
             return imp.run([write(folder, f'{i}.ocrlearn', d) for i, d in enumerate(docs)])
 
-    # A pair that is not covered by any shipped rule: 'x' read where 'y' belongs between letters.
-    PAIR = ('x', 'y', 'between-letters')
+    # A pair that is not covered by any shipped rule: '¦' read where 'y' belongs between letters.
+    PAIR = ('¦', 'y', 'between-letters')
 
     # Merging two files adds counts and tracks.
     def test_merge_adds_counts(self):
         # First file: 60 seen, 3 tracks.
-        one = make_doc([('x', 'y', 'between-letters', 60, 3)], [('x', 'between-letters', 1)])
+        one = make_doc([('¦', 'y', 'between-letters', 60, 3)], [('¦', 'between-letters', 1)])
         # Second file: 40 seen, 2 tracks.
-        two = make_doc([('x', 'y', 'between-letters', 40, 2)], [('x', 'between-letters', 0)])
+        two = make_doc([('¦', 'y', 'between-letters', 40, 2)], [('¦', 'between-letters', 0)])
         # Fixture folder.
         with tempfile.TemporaryDirectory() as folder:
             # Read both files back.
@@ -71,17 +71,17 @@ class ImportTests(unittest.TestCase):
         # Merge them.
         pairs, kept = imp.merge_documents(docs)
         # 60 + 40 seen, 3 + 2 tracks.
-        self.assertEqual(pairs[('en', 'pgs', 'x', 'y', 'between-letters')], [100, 5])
+        self.assertEqual(pairs[('en', 'pgs', '¦', 'y', 'between-letters')], [100, 5])
         # 1 left alone in total.
-        self.assertEqual(kept[('en', 'pgs', 'x', 'between-letters')], 1)
+        self.assertEqual(kept[('en', 'pgs', '¦', 'between-letters')], 1)
         # And the merged totals pass every threshold, so it is proposed.
         self.assertEqual(len(imp.analyse(pairs, kept)['proposals']), 1)
 
     # A schema-2 file is refused with a reason, and the good file is still used.
     def test_schema_2_refused(self):
         # A schema-2 file and a good file.
-        result, refused, used = self.run_docs(make_doc([('x', 'y', 'between-letters', 30, 6)], schema=2),
-                                              make_doc([('x', 'y', 'between-letters', 30, 6)]))
+        result, refused, used = self.run_docs(make_doc([('¦', 'y', 'between-letters', 30, 6)], schema=2),
+                                              make_doc([('¦', 'y', 'between-letters', 30, 6)]))
         # Only the good file is used.
         self.assertEqual(used, 1)
         # One file refused.
@@ -90,22 +90,29 @@ class ImportTests(unittest.TestCase):
         self.assertIn('schema 1', refused[0][1])
 
     # Exactly 20 seen in exactly 5 tracks is proposed; 19 seen or 4 tracks is not.
+    # A token whose "left alone" count is never recorded (letters, several characters) must not become a proposal.
+    def test_unmeasured_token_is_not_proposed(self):
+        result = self.run_docs(make_doc([('rn', 'm', 'between-letters', 40, 8)]))[0]
+        self.assertEqual(result['proposals'], [])
+        self.assertEqual(len(result['unmeasured']), 1)
+
+
     def test_threshold_boundaries(self):
         # Exactly 20 seen, 5 tracks: proposed.
-        self.assertEqual(len(self.run_docs(make_doc([('x', 'y', 'between-letters', 20, 5)]))[0]['proposals']), 1)
+        self.assertEqual(len(self.run_docs(make_doc([('¦', 'y', 'between-letters', 20, 5)]))[0]['proposals']), 1)
         # 19 seen: not proposed.
-        self.assertEqual(self.run_docs(make_doc([('x', 'y', 'between-letters', 19, 5)]))[0]['proposals'], [])
+        self.assertEqual(self.run_docs(make_doc([('¦', 'y', 'between-letters', 19, 5)]))[0]['proposals'], [])
         # 4 tracks: not proposed.
-        self.assertEqual(self.run_docs(make_doc([('x', 'y', 'between-letters', 20, 4)]))[0]['proposals'], [])
+        self.assertEqual(self.run_docs(make_doc([('¦', 'y', 'between-letters', 20, 4)]))[0]['proposals'], [])
 
     # Left unchanged more than 2% of occurrences blocks the proposal; exactly 2% does not.
     def test_kept_share_blocks(self):
         # 98 replaced + 2 kept = 2.0%: allowed.
-        ok = self.run_docs(make_doc([('x', 'y', 'between-letters', 98, 5)], [('x', 'between-letters', 2)]))[0]
+        ok = self.run_docs(make_doc([('¦', 'y', 'between-letters', 98, 5)], [('¦', 'between-letters', 2)]))[0]
         # Allowed.
         self.assertEqual(len(ok['proposals']), 1)
         # 97 replaced + 3 kept = 3%: blocked.
-        bad = self.run_docs(make_doc([('x', 'y', 'between-letters', 97, 5)], [('x', 'between-letters', 3)]))[0]
+        bad = self.run_docs(make_doc([('¦', 'y', 'between-letters', 97, 5)], [('¦', 'between-letters', 3)]))[0]
         # Not proposed.
         self.assertEqual(bad['proposals'], [])
         # Listed as blocked.
@@ -114,7 +121,7 @@ class ImportTests(unittest.TestCase):
     # A competing replacement above 10% turns the pair into a conflict (both are listed).
     def test_competitor_makes_conflict(self):
         # One rival above 10%.
-        result = self.run_docs(make_doc([('x', 'y', 'between-letters', 80, 6), ('x', 'z', 'between-letters', 12, 3)]))[0]
+        result = self.run_docs(make_doc([('¦', 'y', 'between-letters', 80, 6), ('¦', 'z', 'between-letters', 12, 3)]))[0]
         # Not a proposal.
         self.assertEqual(result['proposals'], [])
         # Listed as a conflict.
@@ -122,7 +129,7 @@ class ImportTests(unittest.TestCase):
         # It is the main pair.
         self.assertEqual(result['conflicts'][0]['to'], 'y')
         # A competitor at exactly 10% is allowed.
-        fine = self.run_docs(make_doc([('x', 'y', 'between-letters', 90, 6), ('x', 'z', 'between-letters', 10, 3)]))[0]
+        fine = self.run_docs(make_doc([('¦', 'y', 'between-letters', 90, 6), ('¦', 'z', 'between-letters', 10, 3)]))[0]
         # Proposed.
         self.assertEqual(len(fine['proposals']), 1)
 
@@ -139,7 +146,7 @@ class ImportTests(unittest.TestCase):
     # A file holding a long string (a would-be word or line) is refused by the privacy check.
     def test_long_string_refused(self):
         # A replacement as long as a word.
-        doc = make_doc([('x', 'sunshine', 'between-letters', 30, 6)])
+        doc = make_doc([('¦', 'sunshine', 'between-letters', 30, 6)])
         # Run it.
         result, refused, used = self.run_docs(doc)
         # Nothing used.
@@ -159,7 +166,7 @@ class ImportTests(unittest.TestCase):
     # The report contains the plain-English reminder and the refused-file list.
     def test_report_text(self):
         # One good and one refused file.
-        result, refused, used = self.run_docs(make_doc([('x', 'y', 'between-letters', 30, 6)]), make_doc([], schema=2))
+        result, refused, used = self.run_docs(make_doc([('¦', 'y', 'between-letters', 30, 6)]), make_doc([], schema=2))
         # Render.
         text = imp.render_report(result, refused, used)
         # The reminder is there.
@@ -167,14 +174,14 @@ class ImportTests(unittest.TestCase):
         # The refused section is there.
         self.assertIn('Refused files', text)
         # The plain wording is there.
-        self.assertIn("'x' read where 'y' belongs", text)
+        self.assertIn("'¦' read where 'y' belongs", text)
 
     # The command line writes both reports and fails when no file is usable.
     def test_main_writes_reports(self):
         # Temp folder.
         with tempfile.TemporaryDirectory() as folder:
             # A good file.
-            good = write(folder, 'a.ocrlearn', make_doc([('x', 'y', 'between-letters', 30, 6)]))
+            good = write(folder, 'a.ocrlearn', make_doc([('¦', 'y', 'between-letters', 30, 6)]))
             # Report paths.
             out, js = Path(folder) / 'r.md', Path(folder) / 'r.json'
             # Exit 0.

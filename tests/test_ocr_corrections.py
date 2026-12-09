@@ -42,11 +42,7 @@ class RuleTests(unittest.TestCase):
         ('•', NOTE, 'q-003'),
         ('IDOOR SLAMS]', '[DOOR SLAMS]', 'q-004'),
         ('IMAN] Come on, we have to go.', '[MAN] Come on, we have to go.', 'q-004'),
-        ('lphone ringing]', '[phone ringing]', 'q-004'),
-        ('[DOOR SLAMSI', '[DOOR SLAMS]', 'q-005'),
         ('[GUNSHOT|', '[GUNSHOT]', 'q-005'),
-        ('lsighs)', '(sighs)', 'q-006'),
-        ('(LAUGHINGl', '(LAUGHING)', 'q-007'),
         ('| am sure', 'I am sure', 'q-008'),
         ('and | only have three', 'and I only have three', 'q-008'),
     ]
@@ -55,7 +51,7 @@ class RuleTests(unittest.TestCase):
                  'Jack went home', 'I love you', 'Add 8 fl oz of water', 'Thanks, J', 'Hello J', 'Tom & Jerry are on', 'J Smith went home', 'Thank you, Agent J', 'It is spelled with an s', 'Procter &', '& Jerry are here',
                  'Say the letter r', 'Ich bin s', 'Take me home country &', '& Happy birthday to you',
                  'In case of fire, run', 'In case]', 'Vitamin D and vitamin K', 'Terminal S is closed', 'I think so]',
-                 '[DOOR SLAMS]', '(sighs)', 'I am here', 'Smith & Wesson', 'A | B']
+                 '[DOOR SLAMS]', '(sighs)', 'I am here', 'Smith & Wesson', 'A | B', '[SPEAKING HINDI', '[IN SWAHILI', 'lonely road)', 'lphone ringing]', 'lsighs)', '(LAUGHINGl']
 
     # Every example fires exactly the named rule and gives the named text.
     def test_each_rule_fires_on_its_example(self):
@@ -122,12 +118,12 @@ class CueSafetyTests(unittest.TestCase):
     # The repairs still work in a cue where the brackets are genuinely unpaired, also with other lines in the cue.
     def test_brackets_still_repaired(self):
         self.assertEqual(cue(['IDOOR SLAMS]']), ['[DOOR SLAMS]'])
-        self.assertEqual(cue(['[DOOR SLAMSI']), ['[DOOR SLAMS]'])
+        self.assertEqual(cue(['[DOOR SLAMSI']), ['[DOOR SLAMSI'])
+        self.assertEqual(cue(['[GUNSHOT|']), ['[GUNSHOT]'])
         self.assertEqual(cue(['IMAN] Come on,', 'we have to go.']), ['[MAN] Come on,', 'we have to go.'])
         self.assertEqual(cue(['Wait here.', 'IDOOR SLAMS]']), ['Wait here.', '[DOOR SLAMS]'])
-        self.assertEqual(cue(['lsighs)']), ['(sighs)'])
-        # A lower-case description is only repaired on a one-line cue.
-        self.assertEqual(cue(['Wait here.', 'lsighs)']), ['Wait here.', 'lsighs)'])
+        # A lower-case description is never repaired.
+        self.assertEqual(cue(['lsighs)']), ['lsighs)'])
         # Two stray closing brackets are not one clear fault: left alone.
         self.assertEqual(cue(['IDOOR SLAMS]', 'IGUN FIRES]']), ['IDOOR SLAMS]', 'IGUN FIRES]'])
 

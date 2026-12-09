@@ -214,7 +214,8 @@ def _open_bracket(text, rule, ctx):
         return None
     # A lower-case first letter could be a real word's first letter, so a lower-case description is only repaired on a cue of
     # one line (a wrapped cue's second line starts mid-sentence, where the word may be real).
-    if inner[0].islower() and len(ctx['texts']) > 1:
+    if inner[0].islower():
+        # A lower-case description is never repaired: 'lonely road)' is a real word, and no measured error needs this.
         return None
     # Swap the first character.
     return rule['replacement'] + text[1:]
@@ -224,8 +225,9 @@ def _open_bracket(text, rule, ctx):
 # Same safety: only when the cue has exactly one opening bracket more than closing ones of this kind.
 def _close_bracket(text, rule, ctx):
     """Fix a confused closing bracket at the end of a sound description."""
-    # The line opens with the bracket, has no closing one, and ends with I, l or | stuck to a word.
-    match = re.match(r'^(\s*' + re.escape(rule['open']) + r')(.*\S)([Il|])$', text, re.S)
+    # The line opens with the bracket, has no closing one, and ends with | stuck to a word. Only | is taken: a capital I or l
+    # at the end is as likely to be a real word ending after a dropped bracket ('[SPEAKING HINDI', 'lonely road)').
+    match = re.match(r'^(\s*' + re.escape(rule['open']) + r')(.*\S)([|])$', text, re.S)
     # No such shape, or a closing bracket is there already.
     if not match or rule['close'] in text:
         return None
@@ -239,10 +241,7 @@ def _close_bracket(text, rule, ctx):
     # Needs a word character directly before it, so 'I' as a separate word is not touched.
     if not inner[-1].isalpha() and not inner[-1].isdigit():
         return None
-    # I and l are only taken after capitals ('[DOOR SLAMSI'); | is taken after anything.
-    if last != '|' and not inner[-1].isupper():
-        return None
-    # Same character set check as the opening rule.
+        # Same character set check as the opening rule.
     if not _INNER.match(inner) or len(inner) < 3:
         return None
     # Swap the last character.

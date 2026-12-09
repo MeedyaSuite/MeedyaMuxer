@@ -60,6 +60,8 @@ collect = load_module('ocr_learn_collect', Path(__file__).resolve().parent / 'co
 # The shipped correction table's matching code (pure Python, no Vision).
 sys.path.insert(0, str(ROOT / 'src'))
 import ocr_corrections  # noqa: E402
+# The look-alike letters the collector counts as left alone (the same set as collect.py's KEPT_LETTERS).
+KEPT_TOKENS = set('lI1|0Oi!')
 
 
 # Is this pair only a style difference? Curly versus straight quotes, or the ellipsis character versus three full stops.
@@ -172,7 +174,7 @@ def covering_rule(language, old, new, context, table=None):
 def analyse(pairs, kept, table=None):
     """Sort every merged pair into proposals, conflicts, blocked, covered or style."""
     # One list per outcome.
-    out = {'proposals': [], 'conflicts': [], 'blocked': [], 'covered': [], 'style': []}
+    out = {'proposals': [], 'conflicts': [], 'blocked': [], 'covered': [], 'style': [], 'unmeasured': []}
     # Total replacements seen per (language, source, token, context): the "occurrences" the percentages are out of.
     replaced = {}
     # Add up every replacement of the same token in the same situation.
@@ -195,6 +197,14 @@ def analyse(pairs, kept, table=None):
         # Not enough evidence yet: nothing to say.
         if count < MIN_SEEN or tracks < MIN_TRACKS:
             # Not enough evidence yet.
+            continue
+        # The collector only counts "left alone" for single characters that are not letters or digits, and for the look-alike
+        # letters it tracks. For any other token the share left alone is unknown, so no rule may be proposed from it.
+        if not (len(old) == 1 and (not old.isalnum() or old in KEPT_TOKENS)):
+            # List it so the reviewer can see it, with the reason.
+            out['unmeasured'].append({'language': lang, 'source': src, 'from': old, 'to': new, 'context': ctx,
+                                      'count': count, 'tracks': tracks})
+            # Never a proposal.
             continue
         # Occurrences of the token in this situation: left alone + every replacement.
         left = kept.get((lang, src, old, ctx), 0)
@@ -258,6 +268,8 @@ def render_report(result, refused, used):
         ('conflicts', 'Conflicts (for the step 4 symbol-matcher list)',
          'Enough evidence, but another replacement for the same token takes more than 10%, so one fixed rule would be wrong.'),
         ('blocked', 'Not proposed: often correct as it is', 'The token was left unchanged more than 2% of the time.'),
+        ('unmeasured', 'Not proposed: left-alone share not measured',
+         'The collector does not count how often this token was correct as read, so it cannot be shown safe.'),
         ('covered', 'Already covered by an existing rule', 'The shipped table already makes this change.'),
         ('style', 'Style differences (a future setting, never a rule)', 'Curly versus straight quotes, or the ellipsis.')]
     # One section at a time.
