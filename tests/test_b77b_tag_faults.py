@@ -75,20 +75,18 @@ class ApplyNote(unittest.TestCase):
         # Check the result.
         self.assertIn('nothing from it was used', notes[0])
 
-    # A failure after a change must not claim nothing was used.
-    def test_part_applied_does_not_say_nothing_was_used(self):
+    # A failure after a change puts the record back (build 79), so the line may truthfully say nothing was used.
+    def test_part_applied_is_put_back_and_says_nothing_was_used(self):
         # Collected lines.
         notes = []
         # The record the apply changes.
         record = {'title': 'Old'}
         # Apply with a change before the failure.
         catalog_lookup._apply(self.provider(True), record, {}, notes.append)
-        # The record was changed, and the line says so.
-        self.assertEqual(record['title'], 'New')
+        # The record was put back as it was, and the line says nothing was used.
+        self.assertEqual(record['title'], 'Old')
         # Check the result.
-        self.assertNotIn('nothing from it was used', notes[0])
-        # Check the result.
-        self.assertIn('already in the record', notes[0])
+        self.assertIn('nothing from it was used', notes[0])
 
 
 # The MP3 music writer fixes.

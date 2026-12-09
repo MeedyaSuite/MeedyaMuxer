@@ -720,7 +720,8 @@ def sampled_second_views(path, movie, worker, stream):
     return preservation.sample_second_views(path, (movie.get('format') or {}).get('duration'), ffmpeg, stream.get('index'))
 
 
-# The seconds the second-eye check may take: local files, and a network or cloud file (D-298: 300 s in all, the sampler's own budget).
+# The seconds the second-eye check may take: local files, and a network or cloud file (D-298: 300 s in all, the sampler's own budget,
+# which now includes the first-seconds read because that is read first, #484 item 1).
 SECOND_EYE_LIMIT_LOCAL, SECOND_EYE_LIMIT_REMOTE = 60, 300
 # The notice when the second-eye check on a network or cloud file runs out of time.
 SECOND_EYE_NOTICE = 'The second-eye check did not finish: the file took too long to read from the network or cloud drive.'
@@ -740,16 +741,26 @@ def second_eye_facts(path, movie, worker):
         if kinds(stream) != 'video' or (stream.get('disposition') or {}).get('attached_pic') or not multi_view_track(stream, suffix):
             # Next.
             continue
+        # The first seconds are read BEFORE the four-stretch sampler, so on a network or cloud file the time they take is counted
+        # against the one 300 s budget the sampler then shares (#484 item 1); the answer is kept per file, so a repeat reads nothing.
+        first = worker.mkv_second_view(path, stream.get('index')) if hasattr(worker, 'mkv_second_view') else 'unknown'
         # The sampler's answer.
         second = sampled_second_views(path, movie, worker, stream)
         # The rows it decides.
         facts = {k: v for k, v in stereo_describe(stream, None, None, second).items() if k in ('video.spatial', 'video.second_views')}
         # Second-view pictures found: say so when the settings to show them are missing, as the Queue and the refusals do.
-        if second[0] == 'found' and hasattr(worker, 'mkv_second_view') and \
-                worker.mkv_second_view(path, stream.get('index')) == 'second-view-without-setup':
+        if second[0] == 'found' and first == 'second-view-without-setup':
             # The words.
             facts['video.second_views'] = facts.get('video.second_views', '') + (
                 '; the second eye\'s settings are missing from the file, so it cannot be shown as 3D')
+        # The sampler could not say, but the first seconds hold one eye only: the Queue calls this 'header-only', so say the same
+        # here instead of leaving the headline open (#484 item 6).
+        if second[0] == 'unknown' and first == 'one-view':
+            # The headline, as for the other header-only file.
+            facts['video.spatial'] = ('The header says two views, but the first seconds of the file hold one eye only; '
+                                      'the rest could not be checked')
+            # Keep the sampler's reason and add what the first seconds showed.
+            facts['video.second_views'] = 'Not checked: ' + second[1] + '; the first seconds of the file hold one eye only'
         # Keep it when there is something.
         if facts:
             # Under its index as text.

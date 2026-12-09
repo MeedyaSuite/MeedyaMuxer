@@ -760,7 +760,8 @@ private enum MediaTypes {
     // Every extension the Remux tab accepts.
     static let all = video + otherVideo + audio
     // Audio-only output formats offered when the source is audio or an audio export is chosen.
-    static let audioOutputs = ["M4A", "MP3", "OGG", "FLAC"]
+    // The one list lives in StereoChoice, which also decides which formats hold no picture (#476 d).
+    static let audioOutputs = StereoChoice.soundOnlyList
     /// The order formats are listed in, and tried in when one must be chosen.
     static let outputs = ["MP4", "MKV", "MOV", "WEBM"] + audioOutputs
 }

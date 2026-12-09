@@ -170,8 +170,48 @@ DATALESS_FLAG = 0x40000000
 # Answers already worked out in this run, by file, time and size and the sampling shape, so a repeat question reads nothing.
 _SAMPLE_ANSWERS = {}
 # Seconds the first-seconds read has already spent on a network or cloud file, by path, so the sampler that follows shares the one
-# 300 s budget (D-298). The sampler takes the figure out when it starts.
+# 300 s budget (D-298). The sampler takes the figure out when it starts. Each value is ((modified time, size), seconds): a figure
+# noted for an earlier version of the file is ignored, so a file that changed between reads never inherits old time (#484).
 _REMOTE_SPENT = {}
+
+
+# The modified time and size of a file, which say whether it is still the same file. Input: the path. Output: (time, size) or (None, None).
+def _file_marks(path):
+    # Read the file's status.
+    try:
+        # Time in nanoseconds and size in bytes.
+        info = Path(path).stat()
+        # The two numbers.
+        return info.st_mtime_ns, info.st_size
+    # Unreadable.
+    except OSError:
+        # No numbers.
+        return None, None
+
+
+# Add seconds a network or cloud file's read took to the shared figure. Input: the path and the seconds.
+def note_remote_spent(path, seconds):
+    # The file as it is now.
+    marks = _file_marks(path)
+    # What is already counted for this very version of the file (none when the file changed).
+    kept = _REMOTE_SPENT.get(str(path))
+    # Only a figure for the same file version carries on.
+    before = kept[1] if kept and kept[0] == marks else 0.0
+    # Never negative, whatever the clock did.
+    _REMOTE_SPENT[str(path)] = (marks, max(0.0, before + max(0.0, seconds)))
+
+
+# Take the shared figure out and give it back. Input: the path. Output: seconds (0.0 when none, or when it belongs to an older
+# version of the file); never negative.
+def take_remote_spent(path):
+    # Remove it whatever it holds, so a stale figure cannot linger.
+    kept = _REMOTE_SPENT.pop(str(path), None)
+    # Nothing noted, or a figure from another version of the file (or a bare number from an older caller).
+    if not kept or not isinstance(kept, tuple) or kept[0] != _file_marks(path):
+        # No time to take off.
+        return 0.0
+    # Never negative.
+    return max(0.0, float(kept[1]))
 
 
 # Count the HEVC pictures of the first layer and of the later layers in a stream of Annex B data (start codes 00 00 01).
@@ -385,7 +425,7 @@ def read_stored_samples(path, ffmpeg, index, length_size):
         # Remember the time a network or cloud file took, for the sampler's share of the 300 s.
         if remote_reason(path):
             # Added to what is already counted.
-            _REMOTE_SPENT[str(path)] = _REMOTE_SPENT.get(str(path), 0.0) + time.monotonic() - began
+            note_remote_spent(path, time.monotonic() - began)
     # A run that ended by itself with an error, or was stopped by the clock, is not a reliable reading.
     if taken < CLASSIFY_BYTE_LIMIT and code != 0:
         # Not read.
@@ -485,6 +525,8 @@ def sample_second_views(path, duration, ffmpeg, index=None, stretches=SAMPLE_STR
     key = (str(path), *marks, index, stretches, seconds)
     # Use it.
     if key in _SAMPLE_ANSWERS:
+        # Time noted for this file's first-seconds read belongs to a run that is no longer going to happen: drop it (#484).
+        _REMOTE_SPENT.pop(str(path), None)
         # Same answer, nothing read.
         return _SAMPLE_ANSWERS[key]
     # Work it out.
@@ -524,7 +566,7 @@ def _sample_second_views(path, duration, ffmpeg, index, stretches, seconds):
     # The time each stretch and the whole check may take.
     limit, budget = (REMOTE_SAMPLE_TIME_LIMIT, REMOTE_SAMPLE_BUDGET) if remote else (SAMPLE_TIME_LIMIT, SAMPLE_BUDGET)
     # Time the first-seconds read already used on this network or cloud file counts against the one budget (D-298).
-    spent = _REMOTE_SPENT.pop(str(path), 0.0) if remote else 0.0
+    spent = take_remote_spent(path) if remote else 0.0
     # The moment after which no new stretch is started.
     deadline = time.monotonic() + budget - spent
     # Totals over the stretches that gave a usable reading.

@@ -1996,6 +1996,13 @@ def mkv_second_view_reason(movie, path, extension):
         return ("This MKV holds both eyes' pictures but not the settings needed to show the second eye; the program that made it "
                 'left them out and they cannot be rebuilt without guessing. An MP4 or MOV made from it would show the left eye to '
                 'both eyes. Make the MP4 or MOV from the original 3D MP4 or MOV instead. Nothing was saved.')
+    # The first seconds read as one eye, but the four-stretch check found the second eye's pictures further in (#484): the Queue and
+    # Properties call such a file two-view, so the wording must not say 'one eye only'. The refusal itself is unchanged.
+    if kind == stereo_video.ONE_VIEW and path and second_view_answer(movie, path)[0] == stereo_video.SECOND_VIEWS_FOUND:
+        # The reason and the way out.
+        return ("This MKV holds the second eye's pictures, but the first seconds of the file read as one eye and the settings needed "
+                'to show the second eye could not be confirmed, so an MP4 or MOV made from it could show the left eye to both eyes. '
+                'Make the MP4 or MOV from the original 3D MP4 or MOV instead, or keep it as MKV. Nothing was saved.')
     # One eye's pictures only.
     if kind == stereo_video.ONE_VIEW:
         # The reason and the way out.
@@ -3945,8 +3952,11 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
             two_view_copy.carry_handler_names(source, partial)
         # Carry over the recording details (such as date and device tags) that a plain copy does not keep.
         keep_recording_details(source, partial, report)
+        # 3D video: user data boxes (title, name, location...) that are still missing are named as losses, never dropped
+        # silently; the person's answer is passed on to the check below (#482).
+        user_lost = two_view_copy.user_data_losses(source, partial) if stereo_video.has_two_views(source) else []
         # Compare the two files, and ask the user to agree to anything lost (agree_to_losses raises if they do not).
-        agree_to_losses(apple_copy_losses(source, before, partial, probe(partial)), report,
+        agree_to_losses([*apple_copy_losses(source, before, partial, probe(partial)), *user_lost], report,
                         'Choose another output, or agree to leave these out.')
         # Rewrite the layout so playback can start before the whole file is read (the moov atom at the front).
         optimise_layout(partial, report)
@@ -3981,7 +3991,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
         # 3D video with two views: prove the descriptions, which description each picture uses, the sample counts and
         # sizes, each sample's time, the metadata link and the metadata bytes match the original. Any difference stops
         # the job and nothing is saved. It does nothing for a file without a second view.
-        two_view_copy.verify_two_view_copy(source, partial)
+        two_view_copy.verify_two_view_copy(source, partial, user_lost)
         # Check hidden (not shown by default) pictures stayed hidden, by track number.
         check_hidden_output(pictures, partial, [track['track'] for track in pictures or ()])
         # Check the uneven edit lists survived in the copy.
@@ -17771,6 +17781,16 @@ def trash_original_and_publish(staged, source, revision):
         job_control.commit()
 
 
+# Whether two paths are the very same directory entry: same device and same inode, compared with lstat so a symbolic link is
+# looked at itself and never followed (os.path.samefile follows links, which could call a link and its target the same file, #476 c).
+# Input: two paths. Output: True or False; raises OSError when either cannot be read.
+def same_link_target(first, second):
+    # The two entries' own status, links not followed.
+    one, two = os.lstat(first), os.lstat(second)
+    # Same device and same inode: the same entry.
+    return (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino)
+
+
 # Private helper: trash the original, then publish the staged file; undoes the trash if publishing fails.
 # Input as trash_original_and_publish. Output: none. Errors: RuntimeError (OSError is wrapped), or the original exception if it was not an OSError.
 def _trash_original_and_publish(staged, source, revision):
@@ -17796,7 +17816,7 @@ def _trash_original_and_publish(staged, source, revision):
             # Something is at the place.
             if os.path.lexists(source):
                 # The checked copy is gone (it was moved in) or is the same file as the one in place (a link).
-                placed = (not os.path.lexists(staged)) or os.path.samefile(staged, source)
+                placed = (not os.path.lexists(staged)) or same_link_target(staged, source)
         # Cannot tell.
         except OSError:
             # Treat as not placed.

@@ -30,6 +30,8 @@ from library_metadata import atoms, box, encode_boxes, mp4_movie_index, mp4_trac
 import picture_shapes
 # Whether a file holds a second view, used to fail closed when its tracks cannot be listed.
 from video_preservation import has_two_views
+# The project's own list of user data entries that are not recording details.
+import recording_details
 
 # The module's logger.
 LOG = logging.getLogger(__name__)
@@ -138,7 +140,164 @@ def chapter_box(movie):
     return None
 
 
-# Put the source's chapter box into the movie children of the copy, in place in the list. macOS keeps it for MP4 to MP4 but drops the whole user data when it writes MOV or reads a MOV, so the chapters would vanish (#481). Input: the source's movie children and the copy's (a list that is changed). Output: True when the list was changed.
+# User data boxes that are not carried or checked here: padding ('free', 'skip'), streaming hints and a player's window and playback state (the project's own list of entries that are not recording details), the chapter list (put back and checked as chapters, #481), and 'meta' (an Apple list or keyed box whose handler field macOS changes; the recording-details code restores and names those, and a real Apple keyed box could not be measured without a real file, #482).
+UDTA_SKIP = recording_details.NOT_DETAILS | {b'chpl', b'meta'}
+# Boxes macOS converts instead of dropping when a QuickTime movie is written as MP4: the QuickTime title ('(c)nam') becomes the MP4 title box ('titl'); the QuickTime location ('(c)xyz') becomes the MP4 location box ('loci'). Measured on macOS 27 for #482.
+CONVERTED = {b'\xa9nam': b'titl', b'\xa9xyz': b'loci'}
+
+
+# The readable user data boxes of a movie, as a list of (type, payload) in file order. A user data box that cannot be read as a clean list of boxes contributes nothing (nothing in it can be relied on). Input: the movie's child boxes.
+def user_data(movie):
+    # The collected boxes.
+    found = []
+    # Each user data box of the movie.
+    for kind, payload in movie:
+        # Only user data boxes.
+        if kind != b'udta':
+            # Next child.
+            continue
+        # Stray bytes or a bad size make a box unreadable.
+        try:
+            # Read all of its children first, so a half-readable box adds nothing.
+            found.extend(list(atoms(payload)))
+        # Leave the unreadable box out.
+        except ValueError:
+            # Next child.
+            continue
+    # Everything readable.
+    return found
+
+
+# The plain text of a title box, so a QuickTime title and an MP4 title can be compared. Input: the box type and payload. Output: the text bytes, or None when the box is not a title or is too short.
+def title_text(kind, payload):
+    # QuickTime title: two bytes of length, two of language, then the text.
+    if kind == b'\xa9nam' and len(payload) >= 4:
+        # The text.
+        return payload[4:]
+    # MP4 title: version and flags (4), a packed language (2), then the text with a zero byte at its end.
+    if kind == b'titl' and len(payload) >= 6:
+        # The text without the zero byte.
+        return payload[6:].rstrip(b'\x00')
+    # Not a title.
+    return None
+
+
+# Whether the copy holds one source user data box faithfully: the very same box (type and bytes), or the form macOS converts it to. Input: the source box and the copy's boxes (a list of (type, payload)). Output: True or False.
+def held(box_pair, copy_boxes):
+    # The box's type and bytes.
+    kind, payload = box_pair
+    # The same bytes in the copy.
+    if box_pair in copy_boxes:
+        # Carried unchanged.
+        return True
+    # A title is held when the copy's title box says the same words.
+    if kind == b'\xa9nam':
+        # The words of the source title, compared with each title of the copy.
+        return any(title_text(kind, payload) == title_text(other, body) for other, body in copy_boxes if other == b'titl')
+    # A location is held when the copy has the converted location box (measured; its fields are not compared).
+    if kind == b'\xa9xyz':
+        # Any converted location box.
+        return any(other == b'loci' for other, _ in copy_boxes)
+    # Neither: it is missing.
+    return False
+
+
+# The source's user data boxes that the copy does not hold. Input: the source's movie children and the copy's. Output: list of (type, payload) in the source's order.
+def missing_user_data(source_movie, copy_movie):
+    # The copy's boxes once.
+    have = user_data(copy_movie)
+    # Every wanted source box that is not held. The 'held' test uses the copy as it is, so two equal source boxes both need to be there only once.
+    return [pair for pair in user_data(source_movie) if pair[0] not in UDTA_SKIP and not held(pair, have)]
+
+
+# Write boxes into the user data of the copy's movie children, in place in the list, without ever adding a second user data box next to a damaged one (#484). The first readable user data box is used. When there is none but a damaged one exists, the damaged one is replaced where it stands (its bytes cannot be read, so nothing readable is lost). When the copy has none at all, one is added. Input: the copy's movie children (changed), the boxes to add and the box types to replace. Output: True when the list was changed.
+def merge_user_data(copy_movie, add, replace=()):
+    # Where a readable box is, and where a damaged one is (None when there is none).
+    readable = damaged = None
+    # Look at each user data box in order.
+    for place, (kind, payload) in enumerate(copy_movie):
+        # Only user data boxes.
+        if kind != b'udta':
+            # Next child.
+            continue
+        # A readable box.
+        try:
+            # Its children.
+            inner = list(atoms(payload))
+        # An unreadable box: remember the first one.
+        except ValueError:
+            # Keep only the first damaged place.
+            damaged = place if damaged is None else damaged
+            # Next child.
+            continue
+        # Use the first readable box.
+        readable = place
+        # Stop looking.
+        break
+    # Nothing readable: replace the damaged box, else add a new one.
+    if readable is None:
+        # The new box holds only what is added.
+        new = encode_boxes(list(add))
+        # Replace the damaged one where it stands.
+        if damaged is not None:
+            # Same position, so no second user data box appears.
+            copy_movie[damaged] = b'udta', new
+        else:
+            # No user data at all: add one.
+            copy_movie.append((b'udta', new))
+        # Changed.
+        return True
+    # Keep what is there except the types being replaced, then add the new boxes.
+    keep = [pair for pair in inner if pair[0] not in replace]
+    # The new payload.
+    new = encode_boxes(keep + list(add))
+    # Nothing changes when the bytes are the same.
+    if new == copy_movie[readable][1]:
+        # Unchanged.
+        return False
+    # Write it back in place.
+    copy_movie[readable] = b'udta', new
+    # Changed.
+    return True
+
+
+# Put the source's other user data boxes (title, name, location, camera maker's boxes, ...) into the copy, byte for byte, where the copy lacks them. macOS drops the whole user data when the copy is MOV or the source is MOV, and drops some boxes for MP4 (#482). Boxes held in macOS's converted form are not added a second time. Input: the source's movie children and the copy's (changed). Output: True when the list was changed.
+def carry_user_data(source_movie, copy_movie):
+    # What is missing.
+    wanted = missing_user_data(source_movie, copy_movie)
+    # Nothing to put back.
+    if not wanted:
+        # Unchanged.
+        return False
+    # Add them to the copy's user data.
+    return merge_user_data(copy_movie, wanted)
+
+
+# The plain names of the source's user data boxes that a copy still does not hold. Used before the job asks the person to agree to losses, and again by the check. Input: source path and copy path. Output: list of short names, in the source's order; empty when nothing is missing or either file cannot be read (the check then refuses on its own).
+def user_data_losses(source, copy):
+    # Read both movie indexes.
+    try:
+        # What is missing, from the children of both.
+        lost = missing_user_data(read_movie(source)[2], read_movie(copy)[2])
+    # Unreadable files are the check's business.
+    except (ValueError, KeyError, struct.error):
+        # No names.
+        return []
+    # The names, once each, in order; the type is shown as text (Mac Roman holds the (c) sign).
+    names = []
+    # Each missing box.
+    for kind, _ in lost:
+        # How a person would read the type.
+        name = f"the '{kind.decode('mac_roman', 'replace')}' box in the user data"
+        # Once each.
+        if name not in names:
+            # Add it.
+            names.append(name)
+    # The list.
+    return names
+
+
+# Put the source's chapter box into the movie children of the copy, in place in the list. macOS keeps it for MP4 to MP4 but drops the whole user data when it writes MOV or reads a MOV, so the chapters would vanish (#481). A damaged user data box in the copy is replaced, never joined by a second one (#484). Input: the source's movie children and the copy's (a list that is changed). Output: True when the list was changed.
 def put_back_chapters(source_movie, copy_movie):
     # What the source holds, and what the copy holds now.
     wanted, have = chapter_box(source_movie), chapter_box(copy_movie)
@@ -146,30 +305,8 @@ def put_back_chapters(source_movie, copy_movie):
     if wanted is None or wanted == have:
         # Leave the list as it is.
         return False
-    # The new chapter box, byte for byte.
-    new = box(b'chpl', wanted)
-    # Each child of the copy, to find a readable user data box.
-    for place, (kind, payload) in enumerate(copy_movie):
-        # Only user data boxes are candidates.
-        if kind != b'udta':
-            # Next child.
-            continue
-        # A user data box that cannot be read is left alone.
-        try:
-            # Keep every other box in it, replacing the chapter box or adding one at the end.
-            inner = [(name, body) for name, body in atoms(payload) if name != b'chpl']
-        # Skip it and try the next one.
-        except ValueError:
-            # Next child.
-            continue
-        # Re-encode with the chapter box last.
-        copy_movie[place] = kind, encode_boxes(inner) + new
-        # Done.
-        return True
-    # The copy has no readable user data: add some holding only the chapter box.
-    copy_movie.append((b'udta', new))
-    # Done.
-    return True
+    # Replace any chapter box and put the new one last, byte for byte.
+    return merge_user_data(copy_movie, [(b'chpl', wanted)], replace={b'chpl'})
 
 
 # Put the source's picture descriptions into the copy's two-view tracks, in place. Input: the source path and the copy path. The copy's movie index must be the last box of the file. Output: the number of tracks changed. Raises ValueError, in plain words, when the copy cannot be matched with the source (index not last, different number of tracks, a different handler type or a different number of descriptions); nothing is written then.
@@ -224,8 +361,12 @@ def carry_descriptions(source, copy):
                 raise ValueError(f'Track {position + 1} of the copy has a different number of picture or data descriptions than the original.')
             # Put the track back in the movie with the source's description box.
             movie[place] = kind, encode_boxes(swap_descriptions(children, replacement))
+        # The source's movie children, read once.
+        source_movie = read_movie(source)[2]
+        # Other user data boxes (title, name, location, XTRA...) that macOS drops are put back first (#482).
+        carry_user_data(source_movie, movie)
         # Chapters in a 'chpl' box are dropped by some macOS copies; write the source's back (#481).
-        put_back_chapters(read_movie(source)[2], movie)
+        put_back_chapters(source_movie, movie)
         # Go back to where the index began.
         file.seek(offset)
         # Write the new index over the old one.
@@ -381,8 +522,8 @@ def read_samples(path, offsets, sizes):
     return found
 
 
-# Prove that a copy kept everything of the two-view video. Inputs: source path, copy path. Raises RuntimeError in plain words for the first difference found, naming the track (counted from 1) and what differs; returns None when everything matches. Does nothing when the source holds no two-view video. Reads picture sizes but not picture bytes (the whole-copy packet hash check proves those); reads the bytes of the metadata tracks.
-def verify_two_view_copy(source, copy):
+# Prove that a copy kept everything of the two-view video. Inputs: source path, copy path, and the names (from user_data_losses) of user data boxes the person agreed to leave out. Raises RuntimeError in plain words for the first difference found, naming the track (counted from 1) and what differs; returns None when everything matches. Does nothing when the source holds no two-view video. Reads picture sizes but not picture bytes (the whole-copy packet hash check proves those); reads the bytes of the metadata tracks.
+def verify_two_view_copy(source, copy, agreed=()):
     # The source's two-view video tracks and the metadata tracks tied to them.
     video, meta = two_view_tracks(source)
     # Not two-view: nothing to prove here, unless the file says it has two views and the tracks could not be found (fail closed).
@@ -413,6 +554,10 @@ def verify_two_view_copy(source, copy):
     if chapter_box(s_movie) is not None and chapter_box(s_movie) != chapter_box(c_movie):
         # Refuse in plain words.
         raise RuntimeError('The chapters of the 3D video are different in the copy. Nothing was saved.')
+    # Every other user data box of the source must be in the copy unchanged (or in macOS's converted form), unless the person agreed to leave it out (#482).
+    if missing := [name for name in user_data_losses(source, copy) if name not in agreed]:
+        # Refuse in plain words.
+        raise RuntimeError(f'The copy of the 3D video does not hold {", ".join(missing)}. Nothing was saved.')
     # Track ID to position in the copy, for reading its links.
     c_place = {mp4_track_header(children)[0]: number for number, children in enumerate(c_tracks)}
     # Track ID to position in the source.
