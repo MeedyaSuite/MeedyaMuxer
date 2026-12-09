@@ -4443,6 +4443,42 @@ def tvdb_episodes(token, series_id, season, episode):
             and entry.get('number') == episode and entry.get('name') and entry.get('id')]
 
 
+# tvdb_link_episode_id(text): the TheTVDB episode id inside a pasted link or a bare number, or None. Accepts
+# ".../series/<name>/episodes/<id>", ".../dereferrer/episode/<id>" and a plain number. A link pasted twice in a row (a paste
+# into a box that already held the link) is read from its last copy. Pure function.
+def tvdb_link_episode_id(text):
+    # Keep the last copy of a link that was pasted into one that was already there.
+    text = (text or '').strip()
+    if text.count('https://') > 1:
+        text = 'https://' + text.rsplit('https://', 1)[1]
+    # A plain number is taken as the episode id.
+    if text.isascii() and text.isdecimal():
+        return int(text)
+    # A TheTVDB link ending in the episode id.
+    match = re.fullmatch(r'https://(?:www\.)?thetvdb\.com/(?:series/[^/]+/episodes|dereferrer/episode)/(\d+)/?',
+                         text.split('?')[0].split('#')[0])
+    return int(match.group(1)) if match else None
+
+
+# tvdb_episode_by_id(token, episode_id): read one episode and its series from TheTVDB by the episode's own id.
+# Returns (series_row, episode_entry) shaped like the results of tvdb_series and tvdb_episodes, or raises ValueError when the
+# episode is incomplete (no name or series) and urllib errors for a missing episode. Side effect: network access.
+def tvdb_episode_by_id(token, episode_id):
+    # The id goes into the URL, so only a whole number is allowed.
+    if type(episode_id) is not int or episode_id < 1:
+        raise ValueError('Unexpected TheTVDB episode ID.')
+    entry = catalog_json(TVDB_API, f'/episodes/{episode_id}/extended', {}, token=token)['data']
+    series_id = entry.get('seriesId')
+    if type(series_id) is not int or not entry.get('name') or entry.get('id') != episode_id:
+        raise ValueError('TheTVDB returned an incomplete episode.')
+    series = catalog_json(TVDB_API, f'/series/{series_id}', {}, token=token)['data']
+    if not series.get('name'):
+        raise ValueError('TheTVDB returned an incomplete series.')
+    row = {'tvdb_id': str(series_id), 'name': series['name'], 'aliases': [a.get('name') for a in series.get('aliases') or []
+           if isinstance(a, dict)], 'year': series.get('year')}
+    return row, entry
+
+
 # nfo(record): serialize the movie or episode record as a library NFO document (the XML sidecar read by Kodi, Jellyfin and Emby).
 # record is the metadata dict (keys such as type, title, date, plot, ids, genres, cast). Returns UTF-8 bytes with an XML
 # declaration. Pure function; the root element is <episodedetails> for an episode and <movie> otherwise.

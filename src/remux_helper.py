@@ -83,6 +83,8 @@ import traceback
 # unicodedata names the Unicode category of a character, so control characters in file text can be spotted (see defang).
 import unicodedata
 # HTTPError and URLError are what the web library raises when a web request fails; the catalog lookups catch them.
+# urllib.parse splits a typed web address to see which site it is for.
+import urllib.parse
 from urllib.error import HTTPError, URLError
 # ElementTree parses and builds XML (chapter files, MP4 metadata documents).
 from xml.etree import ElementTree
@@ -15880,6 +15882,9 @@ def episode_providers(show, season, number):
 
     # Nested function: resolves a typed Apple id or link into candidates.
     def apple_id(text):
+        # A web address that is not an Apple TV page (for example a TheTVDB link) is not for Apple: say nothing found.
+        if text.strip().startswith('https://') and urllib.parse.urlsplit(text.strip()).netloc != 'tv.apple.com':
+            return []
         # Search Apple for the typed text.
         rows = library.search_apple(text)
         # Build candidates, using the season and episode that were asked for.
@@ -15913,6 +15918,19 @@ def episode_providers(show, season, number):
                               'series': str(row['tvdb_id']), 'raw': (row, entry)})
         # Hand back the episodes found, each with its series, number and title, and the raw row for later use.
         return found
+
+    # Nested function: resolves a typed TheTVDB episode link or id into a candidate (the season and episode are TheTVDB's own).
+    def tvdb_id(text):
+        # Only a TheTVDB episode link or a plain number; anything else is not for this catalog.
+        episode_id = library.tvdb_link_episode_id(text)
+        if episode_id is None or not tvdb_credentials[0]:
+            return []
+        token = library.tvdb_login(*tvdb_credentials)
+        row, entry = library.tvdb_episode_by_id(token, episode_id)
+        return [{'provider': 'tvdb', 'id': str(entry['id']),
+                 'names': [row['name'], *[a for a in row['aliases'] if isinstance(a, str)]],
+                 'year': _year(row.get('year')), 'season': entry.get('seasonNumber'), 'episode': entry.get('number'),
+                 'title': entry.get('name'), 'series': row['tvdb_id'], 'raw': (row, entry)}]
 
     # Nested function: finds TMDB episode candidates.
     def tmdb_find(name):
@@ -15964,7 +15982,7 @@ def episode_providers(show, season, number):
     # Apple: find, apply the raw entry to the record, and resolve typed ids.
     providers.append(P('apple', apple_find, lambda record, c: apply_apple_match(record, c['raw']), apple_id))
     # TheTVDB: apply (show, episode) pair; star unpacks the tuple.
-    providers.append(P('tvdb', tvdb_find, lambda record, c: apply_tvdb_match(record, *c['raw'])))
+    providers.append(P('tvdb', tvdb_find, lambda record, c: apply_tvdb_match(record, *c['raw']), tvdb_id))
     # TMDB: apply the (series, episode) pair.
     providers.append(P('tmdb', tmdb_find, lambda record, c: apply_tmdb_episode(record, *c['raw'])))
     # IMDb: apply name, year, id and series id.
