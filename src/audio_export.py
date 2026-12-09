@@ -201,8 +201,6 @@ def picture_type(stream):
 # Reads the colour depth (bits per pixel) of a JPEG or PNG from its header, for the FLAC picture block. JPEG: sample precision times the number of colour components. PNG: bit depth times the channels of its colour type (an indexed PNG counts its bit depth). Returns 24 when the picture cannot be read (the older fixed value), so a bad header never stops a write. Pure.
 def picture_depth(data):
     """Bits per pixel of a JPEG or PNG read from its header, or 24 when it cannot be read."""
-    # struct.unpack reads the PNG header numbers (https://docs.python.org/3/library/struct.html).
-    import struct
     # PNG: the IHDR chunk follows the 8-byte signature; its bit depth is at offset 24 and its colour type at offset 25.
     if data[:8] == b'\x89PNG\r\n\x1a\n' and len(data) >= 26:
         # Channels per colour type: 0 grey, 2 colour, 3 indexed (one index), 4 grey and alpha, 6 colour and alpha.
