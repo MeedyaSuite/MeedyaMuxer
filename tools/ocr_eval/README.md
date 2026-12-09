@@ -26,6 +26,13 @@ The folder holds your PNGs and an `expected.json` mapping each file name to the 
 `{"0001.png": {"text": "♪ Hello ♪", "tags": ["music"]}}` (a plain string also works). Pictures stay where they are and are
 never copied. The report holds scores only, no text. Keep the folder out of the repository and delete it afterwards.
 
+## Trying a variant of the reader (D-300 step 2)
+
+    python3 tools/ocr_eval/score.py /tmp/ocr-set --languages en-US          # pass a language list to the reader
+    PGS_OCR_PREP="margin=0.15,solid" python3 tools/ocr_eval/score.py /tmp/ocr-set   # prepare pictures before reading
+
+`--source file.swift` measures another copy of the reader. Results of step 2 are in `STEP2.md`.
+
 ## What the numbers mean
 
 - **CER** (character error rate): the number of single-character fixes (insert, delete, change) needed to turn what was read

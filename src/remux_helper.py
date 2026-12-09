@@ -10686,6 +10686,41 @@ def positioned_ttml_from_review(entry, sidecars, srt_path, review_path, crop):
         entry['reviewed_ass'] = ass.name
 
 
+# Vision language codes for the languages whose subtitle text the picture reader can be told about (D-300 step 2).
+# Keys are ISO 639-2 three-letter codes (both the "B" and "T" forms where they differ), values are Vision's codes. A language
+# not listed is simply not passed, so Vision detects it itself; the reader also drops any code this Mac's Vision lacks.
+VISION_LANGUAGES = {
+    'eng': 'en-US', 'fra': 'fr-FR', 'fre': 'fr-FR', 'deu': 'de-DE', 'ger': 'de-DE', 'spa': 'es-ES', 'ita': 'it-IT',
+    'por': 'pt-BR', 'zho': 'zh-Hans', 'chi': 'zh-Hans', 'jpn': 'ja-JP', 'kor': 'ko-KR', 'rus': 'ru-RU', 'ukr': 'uk-UA',
+}
+
+
+# Work out which language code to hand the picture reader for a track.
+# Input: the track's language as the manifest records it (three letters such as 'eng', or a regional tag such as 'en-GB',
+# or 'und' / None when unknown). Output: a Vision code such as 'en-US', or None when the language is unknown or not covered
+# (then the reader detects the language itself, as before).
+def vision_language(language):
+    """Return the Vision language code for a track language, or None to let Vision detect it."""
+    # No language recorded.
+    if not language:
+        # Nothing to pass.
+        return None
+    # Lower-case, and only the first part of a regional tag ('en-GB' -> 'en').
+    base = str(language).lower().split('-')[0].split('_')[0]
+    # Three-letter codes look up directly.
+    if base in VISION_LANGUAGES:
+        # Known language.
+        return VISION_LANGUAGES[base]
+    # Two-letter codes: find the Vision code that starts with them (for example 'fr' -> 'fr-FR').
+    for code in VISION_LANGUAGES.values():
+        # The code's language part equals the given two letters.
+        if len(base) == 2 and code.split('-')[0] == base:
+            # Found.
+            return code
+    # Unknown or undetermined ('und'): let Vision detect it.
+    return None
+
+
 # Run local bitmap OCR and retain review information for cues that need attention.
 # Run on-device OCR on bitmap subtitle sidecars and write draft SRT, review JSON and positioned TTML files for each.
 # Inputs: sidecars is the folder of exported files, manifest the entries from extract_pgs_sidecars (updated with ocr_* keys),
@@ -10717,7 +10752,10 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
             # Parse the tab-separated numbers of each event line into integers.
             events = [list(map(int, line.split())) for line in rendered.splitlines()]
             # Run the recogniser on the images; each output line is a JSON result.
-            readback = [json.loads(line) for line in run(str(recognizer), images).splitlines()]
+            # The track's language, when the manifest knows it, is passed on so Vision does not have to guess.
+            language = vision_language(entry.get('language'))
+            # Run the reader with the language list only when there is one.
+            readback = [json.loads(line) for line in run(str(recognizer), images, *([language] if language else [])).splitlines()]
         # Look the results up by image file name.
         recognized = {item['file']: item for item in readback}
         # cues is the draft SRT text, review the record for the person to check.
