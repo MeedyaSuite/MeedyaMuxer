@@ -246,6 +246,30 @@ NS_PER_SECOND = Fraction(chapters.NS)
 
 # Most pictures the sub-chapter snapping will list: 1,500,000, more than twice a 3-hour film at 60 frames a second (about 650,000).
 SNAP_MAX_PICTURES = 1_500_000
+# Picture lists already read in this worker, keyed by (path, size, modified time in ns), so a second Generate on the same unchanged file does not read every packet again (#476 a). At most two files are kept.
+_PICTURE_CACHE = {}
+
+
+# The picture times (nanoseconds) of a file, from the cache when the file is unchanged, else read with ffprobe and remembered. Raises what frame_times raises; failures are never cached.
+def cached_picture_grid(source, tools, index, max_pictures):
+    # The file's identity: path, size and modification time, so an edited file is read again.
+    stat = os.stat(source)
+    key = (str(source), stat.st_size, stat.st_mtime_ns)
+    # Already read.
+    if key in _PICTURE_CACHE:
+        # Reuse (a copy, so a caller cannot change the cached list).
+        return list(_PICTURE_CACHE[key])
+    # Read and convert to whole nanoseconds.
+    grid = [chapters.seconds_to_ns(time) for time in frame_times(str(source), tools, index, max_pictures)]
+    # Keep only two files: drop the oldest first.
+    while len(_PICTURE_CACHE) >= 2:
+        _PICTURE_CACHE.pop(next(iter(_PICTURE_CACHE)))
+    # Remember it.
+    _PICTURE_CACHE[key] = grid
+    # Return a copy.
+    return list(grid)
+
+
 # Longest the sub-chapter snapping lets ffprobe run: five minutes.
 SNAP_LIMIT_SECONDS = 300
 
@@ -1587,8 +1611,7 @@ def modify_job(job):
                     # A time limit and output cap keep a very long film from tying the app up; beyond them the times are rounded.
                     with bounded(SNAP_LIMIT_SECONDS, RUN_CAP):
                         # Listing is capped at SNAP_MAX_PICTURES pictures.
-                        grid = [chapters.seconds_to_ns(time) for time in
-                                frame_times(str(source), tools, info['videoIndex'], SNAP_MAX_PICTURES)]
+                        grid = cached_picture_grid(source, tools, info['videoIndex'], SNAP_MAX_PICTURES)
             # Too many pictures (or too slow): rounded times, said plainly.
             except TooManyPictures:
                 # No picture times.

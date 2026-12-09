@@ -15,6 +15,8 @@ the Run Log says why, and the job does not fail: the optimisation is a convenien
 """
 # os: environment variable, file descriptors, rename and delete (https://docs.python.org/3/library/os.html).
 import os
+# errno names the error codes (ENOTSUP, EINVAL) that mean 'the strong flush is not supported here'.
+import errno
 # fcntl gives F_FULLFSYNC (macOS), which asks the drive itself to write its cache.
 import fcntl
 # pathlib: file paths as objects (https://docs.python.org/3/library/pathlib.html).
@@ -86,8 +88,16 @@ def flush_to_disk(path):
         try:
             # Not every file system supports it.
             fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)
-        # No such request on this system, or this file system refuses it: fall back to the ordinary flush.
-        except (OSError, AttributeError):
+        # Fall back to the ordinary flush only when the system or file system says it does not support the strong form
+        # (ENOTSUP / EINVAL / ENOTTY, or no such request at all); any other error (for example a disk fault, EIO) is real and is raised.
+        except AttributeError:
+            # No F_FULLFSYNC on this system.
+            os.fsync(descriptor)
+        except OSError as error:
+            # Only "not supported" style errors fall back.
+            if error.errno not in (errno.ENOTSUP, errno.EINVAL, errno.ENOTTY):
+                # A real failure: say so.
+                raise
             # Ordinary fsync; a failure here is a real failure and is raised to the caller.
             os.fsync(descriptor)
     # Runs whether or not the flush raised.

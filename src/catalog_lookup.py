@@ -764,6 +764,12 @@ def _apply(provider, record, candidate, note):
         return True
     # Network, data-shape and lookup problems are expected here; anything else is a program fault and is allowed to stop the job.
     except (OSError, ValueError, TypeError, KeyError, LookupError) as error:
+        # A half-applied entry is undone: put the record back exactly as it was, so a failed entry never leaves a mix of values.
+        if record != before and isinstance(record, dict):
+            # Empty it and refill it from the snapshot (the same dictionary object, because callers hold it).
+            record.clear()
+            # Refill.
+            record.update(before)
         # Say what happened without detail that could leak; "nothing used" only when the record is exactly as it was.
         if record == before:
             # Nothing was written.
