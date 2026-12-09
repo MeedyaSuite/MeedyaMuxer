@@ -72,6 +72,8 @@ enum PropertiesWorker {
         environment["MEEDYA_PROPERTIES_CACHE"] = cacheFolder.path
         // Tell the worker which app build it serves.
         environment["MEEDYA_APP_BUILD"] = build
+        // The second-eye check switch (D-298): "1" on, "0" off.
+        environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
         // The locale is stated, not inherited: the tools then print the same text whatever the person's settings are.
         // LC_ALL and LANG fix the locale; the worker's tools then print the same text whatever the person's settings are.
         environment["LC_ALL"] = "en_US.UTF-8"

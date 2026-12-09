@@ -204,7 +204,9 @@ class FramePackedTests(Refusals):
 # Protects the guarantee that 3D video with two views is never offered, or written, as MKV or WebM, and that the reason is the first thing the person is told. Failure means the person gets advice that would lose the second eye, or a reason that is not the real one.
 class TwoViewTests(Refusals):
     # The reason's key words, shared by the checks below.
-    WORDS = ('3D video with two views', 'one for each eye', 'cannot hold the second view', 'Save it as MP4 or MOV')
+    # MKV can hold two views (D-296); the refusal names what a copy would lose instead.
+    WORDS = ('3D video with two views', 'one for each eye', 'Matroska (MKV) can hold two views', 'Dolby Vision profile 20',
+             'Apple devices cannot play MKV', 'Save it as MP4 or MOV')
 
     # Scenario: a hand-built two-view file into MKV. Failure means MKV is not refused for two-view video.
     def test_two_view_video_into_mkv_is_refused(self):
@@ -320,7 +322,8 @@ class GeneratedTwoViewTests(Refusals):
                 # Name them in a failure.
                 with self.subTest(container=container, case=case):
                     # The words.
-                    self.assertIn('cannot hold the second view', info['formatErrors'][container][case])
+                    # WebM cannot hold a second view at all; MKV can, and says what it would lose (D-296).
+                    self.assertIn('WebM cannot hold the second view' if container == 'WEBM' else 'can hold two views', info['formatErrors'][container][case])
         # MP4 and MOV stay open as whole copies.
         self.assertEqual(info['appleCopy'], ['MP4', 'MOV'])
 

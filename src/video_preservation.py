@@ -26,12 +26,19 @@
 """Container and codec checks for copied stereoscopic video."""
 # hashlib gives SHA-256, used to fingerprint attachment contents without keeping them in memory.
 import hashlib
+# os reads the Settings switch.
+import os
 # io.BytesIO lets the EBML reader walk a small in-memory byte string as if it were a file.
 import io
 # pathlib.Path is the standard object for file paths.
 from pathlib import Path
 # struct decodes big-endian floats/doubles stored in Matroska projection elements.
 import struct
+# subprocess runs FFmpeg for the second-view sampler; threading gives it a time limit.
+import subprocess
+import threading
+# time.monotonic keeps the sampler's total time.
+import time
 
 # Low-level MP4 box helpers shared with the rest of the project:
 # atoms() iterates (type, payload) pairs, box() builds one box, encode_boxes() builds many,
@@ -139,6 +146,462 @@ def has_two_views(path):
     except (ValueError, KeyError, OSError, struct.error):
         # Say no; the older checks decide what happens.
         return False
+
+
+# The answers of the second-view sampler (#478): 'found' (at least one second-view picture was seen), 'none' (the parts read held
+# none) and 'unknown' (the file was not read, or the reading was not reliable).
+SECOND_VIEWS_FOUND, SECOND_VIEWS_NONE, SECOND_VIEWS_UNKNOWN = 'found', 'none', 'unknown'
+# How the sampler reads: this many short stretches of this many seconds each, spread through the file (#478).
+SAMPLE_STRETCHES, SAMPLE_SECONDS = 4, 8.0
+# The most bytes read from one stretch before it is stopped, and the most seconds one stretch may take.
+SAMPLE_BYTE_LIMIT, SAMPLE_TIME_LIMIT = 512 * 1024 * 1024, 20
+# The most seconds the whole sampling may take; stretches not started by then are left out.
+SAMPLE_BUDGET = 60
+# The same limits for a file on a network or cloud drive, where reading may have to download it (D-298); the byte cap per stretch is unchanged.
+REMOTE_SAMPLE_TIME_LIMIT = REMOTE_SAMPLE_BUDGET = 300
+# The environment key the app sets from the Settings switch (default on): '0' means do not check such files.
+REMOTE_CHECK_KEY = 'MEEDYA_CHECK_REMOTE_SECOND_VIEWS'
+# The sentence added to the answer for such a file.
+REMOTE_NOTE = 'Checked (this file is on a network or cloud drive, so reading it may have downloaded it)'
+# macOS file system names that are local disks. Anything else (a network share, a cloud drive's helper, a FUSE mount) is not read.
+LOCAL_FILE_SYSTEMS = {'apfs', 'hfs', 'exfat', 'msdos', 'ntfs', 'udf', 'cd9660'}
+# The flag macOS sets on a file whose data is in the cloud and not on this disk (SF_DATALESS).
+DATALESS_FLAG = 0x40000000
+# Answers already worked out in this run, by file, time and size and the sampling shape, so a repeat question reads nothing.
+_SAMPLE_ANSWERS = {}
+# Seconds the first-seconds read has already spent on a network or cloud file, by path, so the sampler that follows shares the one
+# 300 s budget (D-298). The sampler takes the figure out when it starts.
+_REMOTE_SPENT = {}
+
+
+# Count the HEVC pictures of the first layer and of the later layers in a stream of Annex B data (start codes 00 00 01).
+# Input: an iterable of byte chunks. Output: (pictures in layer 0, pictures in a later layer). A picture here is a coded
+# picture data unit (NAL unit types 0 to 31); nuh_layer_id is the 6-bit layer number in the second header byte, and a layer
+# above 0 is a second view in MV-HEVC. Chunk edges may fall anywhere; the last four bytes of each chunk are carried over.
+def count_layer_units(chunks):
+    # The two counts.
+    base = layered = 0
+    # Bytes kept from the previous chunk.
+    carry = b''
+    # Walk the chunks as they come.
+    for chunk in chunks:
+        # Joined data to scan.
+        data = carry + chunk
+        # First start code.
+        at = data.find(b'\x00\x00\x01')
+        # Only a start code with its two header bytes complete can be read now.
+        while at >= 0 and at + 5 <= len(data):
+            # The NAL unit type: bits 1 to 6 of the first header byte.
+            kind = (data[at + 3] >> 1) & 63
+            # Types 0 to 31 hold picture data.
+            if kind < 32:
+                # The layer number: the last bit of the first byte and the top five bits of the second.
+                if ((data[at + 3] & 1) << 5) | (data[at + 4] >> 3):
+                    # A later layer: a second view.
+                    layered += 1
+                else:
+                    # The first layer.
+                    base += 1
+            # Next start code.
+            at = data.find(b'\x00\x00\x01', at + 3)
+        # Keep the unread tail (a start code whose header is not all here yet starts in these four bytes).
+        carry = data[-4:]
+    # The counts.
+    return base, layered
+
+
+# The three answers of classify_second_view (#480).
+ONE_VIEW, SECOND_VIEW_WITHOUT_SETUP, SECOND_VIEW_WITH_SETUP = 'one-view', 'second-view-without-setup', 'second-view-with-setup'
+# How much of the start of an MKV is read to classify it, and the most bytes kept from that read.
+CLASSIFY_SECONDS, CLASSIFY_BYTE_LIMIT, CLASSIFY_TIME_LIMIT = 5, 64 * 1024 * 1024, 30
+# The classifications already worked out, by file, time, size and track.
+_CLASSIFY_ANSWERS = {}
+
+
+# The nuh_layer_id and type of an HEVC NAL unit from its first two header bytes.
+# Input: the two bytes. Output: (layer, type). The layer is the last bit of byte 0 and the top five bits of byte 1.
+def nal_layer_and_type(first, second):
+    # Layer, then type (bits 1 to 6 of the first byte).
+    return ((first & 1) << 5) | (second >> 3), (first >> 1) & 63
+
+
+# Whether an HEVC decoder configuration (hvcC) lists a unit of the given types in a later layer.
+# Input: the hvcC bytes and the NAL unit types to look for. Output: True or False. Anything malformed gives False.
+def hvcc_has_layered(codec_private, kinds):
+    # The array count is byte 22, after the 22-byte fixed part.
+    if len(codec_private or b'') < 23:
+        # No arrays.
+        return False
+    # Where the next array starts.
+    at = 23
+    # Walk the arrays: one byte of type, two of count, then each unit with a two-byte length.
+    for _ in range(codec_private[22]):
+        # The array header must fit.
+        if at + 3 > len(codec_private):
+            # Malformed.
+            return False
+        # How many units it holds.
+        count = int.from_bytes(codec_private[at + 1:at + 3], 'big')
+        # Past the header.
+        at += 3
+        # Each unit.
+        for _ in range(count):
+            # Its length must fit.
+            if at + 2 > len(codec_private):
+                # Malformed.
+                return False
+            # The unit's length.
+            size = int.from_bytes(codec_private[at:at + 2], 'big')
+            # The unit itself.
+            unit = codec_private[at + 2:at + 2 + size]
+            # Past it.
+            at += 2 + size
+            # A unit too short to have its header, or running past the end, is malformed.
+            if size < 2 or len(unit) < size:
+                # Malformed.
+                return False
+            # Read the header.
+            layer, kind = nal_layer_and_type(unit[0], unit[1])
+            # A later-layer unit of a wanted type.
+            if layer > 0 and kind in kinds:
+                # Found.
+                return True
+    # None.
+    return False
+
+
+# Say whether a file's video track holds a second eye and the settings needed to show it (#480). Pure: no file is touched.
+# Input: the track's decoder configuration (hvcC bytes), samples as stored in an MKV (each unit is a length then the unit),
+# and the length size in bytes (hvcC byte 21 & 3, plus 1). Output: ONE_VIEW (no unit in a layer above 0),
+# SECOND_VIEW_WITHOUT_SETUP (such units but no layer-1 SPS and PPS in the configuration or the samples) or
+# SECOND_VIEW_WITH_SETUP. Raises ValueError when the samples do not parse, so the caller can fail closed.
+def classify_second_view(codec_private, sample_bytes, length_size):
+    # The length size must be 1 to 4.
+    if length_size not in (1, 2, 3, 4):
+        # Not usable.
+        raise ValueError('unusable length size')
+    # Types of units seen above layer 0, and whether any of them is a picture.
+    later_kinds = set()
+    # Where the next unit starts.
+    at = 0
+    # Walk the length-prefixed units.
+    while at < len(sample_bytes):
+        # The length must fit.
+        if at + length_size > len(sample_bytes):
+            # Cut off.
+            raise ValueError('truncated length')
+        # The unit's length.
+        size = int.from_bytes(sample_bytes[at:at + length_size], 'big')
+        # The unit's bytes.
+        unit = sample_bytes[at + length_size:at + length_size + size]
+        # Past it.
+        at += length_size + size
+        # A unit that runs past the end, or has no header, is not a sample we can trust.
+        if len(unit) < size or size < 2:
+            # Not usable.
+            raise ValueError('bad unit')
+        # Layer and type.
+        layer, kind = nal_layer_and_type(unit[0], unit[1])
+        # Remember later-layer units.
+        if layer > 0:
+            # By type.
+            later_kinds.add(kind)
+    # No later-layer picture (types 0 to 31): one eye only.
+    if not any(kind < 32 for kind in later_kinds):
+        # One view.
+        return ONE_VIEW
+    # The setup: a later-layer SPS (33) and PPS (34) in the configuration or in the stream.
+    has_sps = 33 in later_kinds or hvcc_has_layered(codec_private, {33})
+    # And the PPS.
+    has_pps = 34 in later_kinds or hvcc_has_layered(codec_private, {34})
+    # Both are needed.
+    return SECOND_VIEW_WITH_SETUP if has_sps and has_pps else SECOND_VIEW_WITHOUT_SETUP
+
+
+# Read the first seconds of a video track as stored (no conversion), read only, bounded.
+# Input: path, FFmpeg program, track number in the file. Output: the bytes, or None when they could not be read reliably.
+# Local files only (sample_skip_reason); at most CLASSIFY_BYTE_LIMIT bytes and CLASSIFY_TIME_LIMIT seconds; an output that hit the
+# byte limit is cut mid-unit, so it is trimmed to whole units by the caller's parse; a run that failed gives None.
+def read_stored_samples(path, ffmpeg, index, length_size):
+    # A file that may not be read.
+    if sample_skip_reason(path) or not ffmpeg:
+        # Not read.
+        return None
+    # Copy the track's packets as stored, to standard output, with no conversion.
+    command = [ffmpeg, '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{index}', '-t', str(CLASSIFY_SECONDS),
+               '-c', 'copy', '-f', 'data', '-']
+    # Start it.
+    try:
+        # The process.
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    # Cannot run.
+    except OSError:
+        # Not read.
+        return None
+    # Stop a run that goes on too long.
+    timer = threading.Timer(REMOTE_SAMPLE_TIME_LIMIT if remote_reason(path) else CLASSIFY_TIME_LIMIT, process.kill)
+    # Start the clock.
+    timer.start()
+    # When the read began, so a network file's time can be counted against the shared budget.
+    began = time.monotonic()
+    # Pieces read.
+    pieces = []
+    # Bytes so far.
+    taken = 0
+    # The program's exit code when it ended by itself (None when it was stopped here).
+    code = None
+    # Read to the end or the limit.
+    try:
+        # Until the program ends.
+        while taken < CLASSIFY_BYTE_LIMIT:
+            # One piece.
+            piece = process.stdout.read(1 << 20)
+            # The end.
+            if not piece:
+                # Let it finish and take its exit code (a program that will not finish leaves the code at None).
+                try:
+                    # Its exit code.
+                    code = process.wait(timeout=5)
+                # Still running.
+                except subprocess.TimeoutExpired:
+                    # No code: not a reliable reading.
+                    code = None
+                # Stop.
+                break
+            # Keep it.
+            pieces.append(piece)
+            # Count it.
+            taken += len(piece)
+    # Always stop the clock and the program.
+    finally:
+        # Stop the clock.
+        timer.cancel()
+        # Close the pipe.
+        process.stdout.close()
+        # End the program if it is still running.
+        process.kill()
+        # Collect it.
+        process.wait()
+        # Remember the time a network or cloud file took, for the sampler's share of the 300 s.
+        if remote_reason(path):
+            # Added to what is already counted.
+            _REMOTE_SPENT[str(path)] = _REMOTE_SPENT.get(str(path), 0.0) + time.monotonic() - began
+    # A run that ended by itself with an error, or was stopped by the clock, is not a reliable reading.
+    if taken < CLASSIFY_BYTE_LIMIT and code != 0:
+        # Not read.
+        return None
+    # Joined.
+    data = b''.join(pieces)
+    # When the limit was reached the last unit is probably cut; keep only whole units.
+    if taken >= CLASSIFY_BYTE_LIMIT:
+        # Walk to the last whole unit.
+        at = end = 0
+        # Each unit.
+        while at + length_size <= len(data):
+            # Its end.
+            stop = at + length_size + int.from_bytes(data[at:at + length_size], 'big')
+            # Whole?
+            if stop > len(data):
+                # Cut here.
+                break
+            # Whole unit.
+            at = end = stop
+        # Keep the whole units.
+        data = data[:end]
+    # Nothing read.
+    return data or None
+
+
+# Why a file must not be sampled, or '' when it may be. Input: the path. Output: plain words or ''.
+# Cloud and network files are read too (owner decision of 8 December 2026, D-298): the app reads a whole file for any remux
+# anyway, and a skipped check leaves a one-eye file looking like real 3D. They are skipped only when the Settings switch
+# 'Check cloud and network files for a missing second eye' is off (the environment key MEEDYA_CHECK_REMOTE_SECOND_VIEWS is '0').
+def sample_skip_reason(path):
+    # A file that cannot be examined at all.
+    try:
+        # Its status.
+        Path(path).stat()
+    # Unreadable.
+    except OSError:
+        # Plain words.
+        return 'the file could not be read'
+    # A remote file with the switch off.
+    if remote_reason(path) and os.environ.get(REMOTE_CHECK_KEY) == '0':
+        # Plain words.
+        return 'switched off in Settings'
+    # May be read.
+    return ''
+
+
+# Why a file is not on a local disk, or '' when it is. Input: the path. Output: plain words or ''.
+# Used to give such a file a longer time limit and to say so (D-298); it never stops a read by itself.
+def remote_reason(path):
+    # Where the file is.
+    text = str(Path(path).expanduser().resolve())
+    # Cloud drives that live inside the home folder.
+    if '/Library/CloudStorage/' in text or '/Library/Mobile Documents/' in text:
+        # Plain words.
+        return 'the file is on a cloud drive'
+    # The status flags of the file.
+    try:
+        # Flags.
+        flags = getattr(Path(text).stat(), 'st_flags', 0)
+    # Unreadable: the other check says so.
+    except OSError:
+        # Nothing to add.
+        return ''
+    # Data held in the cloud only.
+    if flags & DATALESS_FLAG:
+        # Plain words.
+        return 'the file is stored in the cloud and not on this disk'
+    # The file system holding it.
+    import output_names
+    # Its name, such as 'apfs'.
+    kind = output_names.filesystem_type(Path(text).parent)
+    # Not known to be a local disk.
+    if kind not in LOCAL_FILE_SYSTEMS:
+        # Plain words.
+        return 'the file is not on a local disk' + (f' ({kind})' if kind else '')
+    # Local.
+    return ''
+
+
+# Read a few short stretches of an HEVC video track and count its second-view pictures, read only (#478).
+# Input: path, the clip length in seconds, the FFmpeg program, the video track number in the file (or None for the first),
+# and the sampling shape. Output: (state, words): state is SECOND_VIEWS_FOUND, SECOND_VIEWS_NONE or SECOND_VIEWS_UNKNOWN and
+# the words say what was done. The whole file is never read; a file off a local disk, or shorter than the stretches, is not read.
+def sample_second_views(path, duration, ffmpeg, index=None, stretches=SAMPLE_STRETCHES, seconds=SAMPLE_SECONDS):
+    # The status of the file keys the saved answer; an unreadable file gets no key numbers and is refused below.
+    try:
+        # Time and size.
+        info = Path(path).stat()
+        # The key numbers.
+        marks = (info.st_mtime_ns, info.st_size)
+    # Unreadable.
+    except OSError:
+        # No numbers.
+        marks = (None, None)
+    # Saved answer for this very file and shape.
+    key = (str(path), *marks, index, stretches, seconds)
+    # Use it.
+    if key in _SAMPLE_ANSWERS:
+        # Same answer, nothing read.
+        return _SAMPLE_ANSWERS[key]
+    # Work it out.
+    answer = _sample_second_views(path, duration, ffmpeg, index, stretches, seconds)
+    # Keep it for the next question.
+    _SAMPLE_ANSWERS[key] = answer
+    # Done.
+    return answer
+
+
+# The work behind sample_second_views, without the saved answers. Same input and output.
+def _sample_second_views(path, duration, ffmpeg, index, stretches, seconds):
+    # The clip length must be a usable number.
+    try:
+        # Seconds as a number.
+        length = float(duration)
+    # Not a number.
+    except (TypeError, ValueError):
+        # Nothing to place the stretches in.
+        return SECOND_VIEWS_UNKNOWN, 'the length of the clip is not known'
+    # The stretches must fit with room to spare.
+    if not length >= stretches * seconds:
+        # Plain words.
+        return SECOND_VIEWS_UNKNOWN, 'the clip is shorter than the parts that would be read'
+    # A file that may not be read.
+    reason = sample_skip_reason(path)
+    # Stop with it.
+    if reason:
+        # Plain words.
+        return SECOND_VIEWS_UNKNOWN, reason
+    # No FFmpeg, no reading.
+    if not ffmpeg:
+        # Plain words.
+        return SECOND_VIEWS_UNKNOWN, 'FFmpeg was not found'
+    # Whether the file is on a network or cloud drive (longer limits, and the answer says so).
+    remote = bool(remote_reason(path))
+    # The time each stretch and the whole check may take.
+    limit, budget = (REMOTE_SAMPLE_TIME_LIMIT, REMOTE_SAMPLE_BUDGET) if remote else (SAMPLE_TIME_LIMIT, SAMPLE_BUDGET)
+    # Time the first-seconds read already used on this network or cloud file counts against the one budget (D-298).
+    spent = _REMOTE_SPENT.pop(str(path), 0.0) if remote else 0.0
+    # The moment after which no new stretch is started.
+    deadline = time.monotonic() + budget - spent
+    # Totals over the stretches that gave a usable reading.
+    base = layered = good = 0
+    # Spread the stretches evenly, none touching the very start or end.
+    for number in range(stretches):
+        # Where this stretch starts.
+        start = (length - seconds) * (number + 0.5) / stretches
+        # Out of time: leave the rest.
+        if time.monotonic() >= deadline:
+            # Stop starting stretches.
+            break
+        # Copy the video track as Annex B data to standard output; the second view's pictures stay in it.
+        command = [ffmpeg, '-v', 'error', '-nostdin', '-ss', f'{start:.3f}', '-t', f'{seconds:g}', '-i', str(path), '-map',
+                   '0:v:0' if index is None else f'0:{index}', '-c', 'copy', '-bsf:v', 'hevc_mp4toannexb', '-f', 'hevc', '-']
+        # Start it, reading its output in pieces.
+        try:
+            # The process.
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        # Cannot run.
+        except OSError:
+            # Next stretch.
+            continue
+        # Stop a stretch that runs too long.
+        timer = threading.Timer(min(limit, max(1.0, deadline - time.monotonic())), process.kill)
+        # Start the clock.
+        timer.start()
+        # Read it, up to the byte limit.
+        try:
+            # Pieces of output, stopped at the limit.
+            def pieces(limit=SAMPLE_BYTE_LIMIT):
+                # Bytes read so far.
+                taken = 0
+                # Until the program ends or the limit is reached.
+                while taken < limit:
+                    # One piece.
+                    piece = process.stdout.read(1 << 20)
+                    # The end.
+                    if not piece:
+                        # Stop.
+                        return
+                    # Count it.
+                    taken += len(piece)
+                    # Give it out.
+                    yield piece
+            # Count the pictures of this stretch.
+            first, later = count_layer_units(pieces())
+        # Always stop the clock and the program.
+        finally:
+            # Stop the clock.
+            timer.cancel()
+            # Close the pipe.
+            process.stdout.close()
+            # End the program if it is still running.
+            process.kill()
+            # Collect it.
+            process.wait()
+        # A stretch with no pictures at all gave nothing to go on.
+        if first + later:
+            # Add it up.
+            base, layered, good = base + first, layered + later, good + 1
+    # What is said about a remote file.
+    note = f'. {REMOTE_NOTE}' if remote else ''
+    # Any second-view picture settles it.
+    if layered:
+        # Plain words.
+        return SECOND_VIEWS_FOUND, f'{layered} second-view pictures were found in {good} parts read{note}'
+    # Needs at least two readable stretches to say "none" at all.
+    if good >= 2 and base:
+        # Plain words.
+        return SECOND_VIEWS_NONE, f'no second-view pictures were found in {good} parts read ({base} pictures of the first view){note}'
+    # The time ran out on a remote file.
+    if remote and time.monotonic() >= deadline:
+        # Plain words.
+        return SECOND_VIEWS_UNKNOWN, 'the file took too long to read from the network or cloud drive'
+    # Not reliable.
+    return SECOND_VIEWS_UNKNOWN, 'too few of the parts could be read'
 
 
 # Walk bounded EBML elements to inspect Matroska track metadata.

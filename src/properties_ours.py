@@ -361,8 +361,8 @@ MKV_STEREO_MODES = {
     4: 'Checkerboard, right eye first', 5: 'Checkerboard, left eye first', 6: 'Interleaved rows, right eye first',
     7: 'Interleaved rows, left eye first', 8: 'Interleaved columns, right eye first',
     9: 'Interleaved columns, left eye first', 10: 'Anaglyph (cyan and red)', 11: 'Side by side, right eye first',
-    12: 'Anaglyph (green and magenta)', 13: 'Both eyes alternate frame by frame, left eye first',
-    14: 'Both eyes alternate frame by frame, right eye first'}
+    12: 'Anaglyph (green and magenta)', 13: 'Both eyes stored in one block, left eye first',
+    14: 'Both eyes stored in one block, right eye first'}
 # What the MP4 'st3d' mode byte means (Google Spatial Media specification). 0 (flat picture) is left out on purpose.
 MP4_STEREO_MODES = {1: 'Top and bottom, left eye on top', 2: 'Side by side, left eye on the left',
                     3: 'Two views in a custom arrangement'}
@@ -394,16 +394,35 @@ def dolby_vision_config(data):
     return data[2] >> 1, ((data[2] & 1) << 5) | (data[3] >> 3)
 
 
+# What each Dolby Vision compatibility ID means for a player that does not read Dolby Vision (the number is in the configuration box).
+DOLBY_COMPATIBILITY = {0: 'none: players that do not read Dolby Vision have no HDR10 or SDR picture to fall back on',
+                       1: 'HDR10', 2: 'SDR', 4: 'HLG', 6: 'HDR10 (Blu-ray style)'}
+
+
+# Reads the compatibility ID out of a Dolby Vision configuration box (dvcC, dvvC or dvwC).
+def dolby_vision_compatibility(data):
+    """The ID as plain words ('ID 0 (none: ...)'), or None when the box is too short. The ID is the top 4 bits of byte 4."""
+    # Five bytes are needed to reach it.
+    if len(data) < 5:
+        # Not stated.
+        return None
+    # The top four bits of byte 4.
+    number = data[4] >> 4
+    # The number with its meaning when known.
+    return f'ID {number}' + (f' ({DOLBY_COMPATIBILITY[number]})' if number in DOLBY_COMPATIBILITY else '')
+
+
 # Reads the stereo-related boxes of one MP4 sample entry (one picture description).
 def mp4_entry_signals(entry):
     """What one sample entry says about stereo and Dolby Vision: a dict with keys st3d (mode number), vexu (list of box
-    names inside Apple's vexu box), stri (the eye flags byte), layered (True for lhvC), dolby (list of (profile, level)).
+    names inside Apple's vexu box), stri (the eye flags byte), layered (True for lhvC), dolby (list of (profile, level)),
+    compat (Dolby Vision compatibility IDs in words) and crop (shown width and height from the clap box, or None).
 
     `entry` is the payload of a video sample entry. Raises ValueError (from the box reader) when the boxes are damaged."""
     # Lazy import: library_metadata is large, so it is only loaded when an MP4 is being read.
     import library_metadata as boxes
     # The result, with nothing found yet.
-    found = {'st3d': None, 'vexu': None, 'stri': None, 'layered': False, 'dolby': []}
+    found = {'st3d': None, 'vexu': None, 'stri': None, 'layered': False, 'dolby': [], 'compat': [], 'crop': None}
     # A video sample entry has 78 bytes of fixed fields before its child boxes.
     for kind, data in boxes.atoms(entry[78:]):
         # st3d: 4 bytes of version and flags, then one byte holding the stereo mode.
@@ -438,6 +457,18 @@ def mp4_entry_signals(entry):
             if config and config not in found['dolby']:
                 # Remember this Dolby Vision configuration.
                 found['dolby'].append(config)
+            # Its compatibility ID, kept once as well.
+            if (compat := dolby_vision_compatibility(data)) and compat not in found['compat']:
+                # Remember it.
+                found['compat'].append(compat)
+        # clap: the clean aperture, the part of the stored picture that is shown (width and height as fractions).
+        elif kind == b'clap' and len(data) >= 16:
+            # Width numerator and denominator, height numerator and denominator (signed 32-bit numbers).
+            width_n, width_d, height_n, height_d = struct.unpack_from('>iiii', data)
+            # A usable crop has non-zero denominators.
+            if width_d and height_d:
+                # Shown size in pixels.
+                found['crop'] = (round(width_n / width_d), round(height_n / height_d))
     # The collected signals for this sample entry.
     return found
 
@@ -499,14 +530,31 @@ def mp4_stereo_tracks(path):
     return tracks
 
 
+# A fraction such as "90000/1000" as a number. Input: the text (or None) and whether zero is wanted. Output: the number, or None
+# when it is missing, has a zero denominator or is zero (unless allow_zero).
+def ratio(text, allow_zero=False):
+    # A number over a number.
+    found = re.fullmatch(r'\s*(-?\d+)\s*/\s*(\d+)\s*', str(text or ''))
+    # Anything else, or a zero denominator, is not stated.
+    if not found or int(found.group(2)) == 0:
+        # Nothing.
+        return None
+    # The value.
+    value = int(found.group(1)) / int(found.group(2))
+    # Zero is wanted only when asked for.
+    return value if value or allow_zero else None
+
+
 # Turns what was found for one video stream into Properties facts.
-def stereo_describe(stream, mp4=None, mkv_mode=None):
+def stereo_describe(stream, mp4=None, mkv_mode=None, second=None):
     """The stereoscopic facts of one video stream: {fact id: text}. Pure function.
 
     `stream` is the FFprobe stream, `mp4` the entry signals of its MP4 track (from mp4_stereo_tracks) or None, and
-    `mkv_mode` its Matroska StereoMode number or None. Facts: video.spatial (two separate views, as in MV-HEVC or Apple
+    `mkv_mode` its Matroska StereoMode number or None, and `second` the answer of the second-view sampler as (state, words)
+    or None (#478). Facts: video.spatial (two separate views, as in MV-HEVC or Apple
     spatial video), video.stereo (both eyes packed into one picture), video.spatial_views, video.stereo_source,
-    video.dolby_vision_profile and video.parallax."""
+    video.dolby_vision_profile, video.dolby_vision_compat, video.parallax, and for two-view video video.second_views,
+    video.main_eye, video.field_of_view, video.disparity_adjustment, video.projection and video.picture_crops."""
     # Facts to show and the evidence that supports them.
     facts, sources = {}, []
     # The picture descriptions of the MP4 track, if any.
@@ -523,10 +571,18 @@ def stereo_describe(stream, mp4=None, mkv_mode=None):
     views = [v for v in str(stream.get('view_ids_available') or '').split(',') if v.strip()]
     # Dolby Vision configurations from the file's own boxes: (profile number, level) pairs, so c[0] is the profile.
     dolby = [c for e in entries for c in e['dolby']]
+    # The compatibility IDs of those configurations (0 means no HDR10 or SDR fallback).
+    compat = [c for e in entries for c in e['compat']]
+    # Different crops of the picture descriptions (the owner's two-description files differ in the part shown).
+    crops = list(dict.fromkeys(e['crop'] for e in entries if e['crop']))
     # Only when some Dolby Vision configuration was found.
     if dolby:
         # Join each distinct profile text (dict.fromkeys removes duplicates and keeps order).
         facts['video.dolby_vision_profile'] = '; '.join(dict.fromkeys(dolby_vision_text(*c) for c in dolby))
+    # The compatibility ID, when a configuration states one.
+    if compat:
+        # Plain words, each once.
+        facts['video.dolby_vision_compat'] = '; '.join(dict.fromkeys(compat))
     # (a) Two separate views: MV-HEVC (a second layer) or Apple's two-eye box.
     if layered or vexu is not None or len(views) > 1 or any(c[0] == 20 for c in dolby):
         # How many views, in plain words.
@@ -556,6 +612,41 @@ def stereo_describe(stream, mp4=None, mkv_mode=None):
             else:
                 # No eye flag is set.
                 facts['video.spatial_views'] += '; the file does not say which eye is which'
+        # A header that lists two views over a file in which the sampled parts held no second view (#478).
+        if second and second[0] == 'none' and not layered and len(views) > 1:
+            # Say what was and was not found, in plain words.
+            facts['video.spatial'] = ('The header says two views, but no second-view pictures were found in the parts read; '
+                                      'this file shows one eye')
+        # The sampler's own words, whatever it found.
+        if second and len(views) > 1:
+            # Found, none found, or not checked (with the reason).
+            facts['video.second_views'] = second[1][:1].upper() + second[1][1:] if second[0] != 'unknown' else 'Not checked: ' + second[1]
+        # Apple's details of the two views, from FFprobe's Stereo 3D and Spherical Mapping side data.
+        side = next((i for i in stream.get('side_data_list', []) if i.get('side_data_type') == 'Stereo 3D'), None)
+        # The Stereo 3D side data carries the main eye, the field of view and the disparity adjustment.
+        if side:
+            # Which eye is the main one (left or right); 'none' says nothing.
+            if side.get('primary_eye') in ('left', 'right'):
+                # In plain words.
+                facts['video.main_eye'] = side['primary_eye'].capitalize() + ' eye'
+            # Rationals such as "90000/1000"; a zero or missing denominator means not stated.
+            fov = ratio(side.get('horizontal_field_of_view'))
+            # Only a stated, positive angle is shown.
+            if fov:
+                # Degrees, without trailing zeros.
+                facts['video.field_of_view'] = f'{fov:g} degrees'
+            # The sideways shift of one eye against the other, as a share of the picture width.
+            shift = ratio(side.get('horizontal_disparity_adjustment'), allow_zero=True)
+            # Shown when stated, zero included.
+            if shift is not None:
+                # As a percentage of the width; zero reads as no adjustment.
+                facts['video.disparity_adjustment'] = f'{shift * 100:g}% of the picture width' if shift else 'None (0)'
+        # How the picture is projected (the Spherical Mapping side data).
+        mapping = next((i for i in stream.get('side_data_list', []) if i.get('side_data_type') == 'Spherical Mapping'), None)
+        # A named projection.
+        if mapping and mapping.get('projection'):
+            # The name FFprobe gives, such as "rectilinear" (an ordinary flat picture, not 360-degree).
+            facts['video.projection'] = str(mapping['projection']).capitalize() + (' (an ordinary flat picture)' if mapping['projection'] == 'rectilinear' else '')
         # Where it was seen.
         if layered:
             # The lhvC box was seen.
@@ -584,11 +675,16 @@ def stereo_describe(stream, mp4=None, mkv_mode=None):
         # FFprobe's side data names the layout in its own words; '2D' means a flat picture.
         side = next((i for i in stream.get('side_data_list', []) if i.get('side_data_type') == 'Stereo 3D'), None)
         # A real layout, not flat or unknown.
-        if side and str(side.get('type', '2D')) not in ('2D', 'unknown'):
+        if side and str(side.get('type', '2D')) not in ('2D', 'unknown', 'unspecified'):
             # Store the layout name with the eye order.
             facts['video.stereo'] = str(side['type']).capitalize() + (', right eye first' if side.get('inverted') else '')
             # Record the source of that fact.
             sources.append('FFprobe Stereo 3D side data')
+    # Picture descriptions that crop the picture differently.
+    if len(crops) > 1:
+        # Name each shown size.
+        facts['video.picture_crops'] = (f'{len(entries)} picture descriptions with different crops: '
+                                        + ', '.join(f'{w} by {h}' for w, h in crops))
     # The sources line is shown only when something stereoscopic was found.
     if sources:
         # Join the sources into one line.
@@ -601,12 +697,74 @@ def stereo_describe(stream, mp4=None, mkv_mode=None):
     return facts
 
 
+# True for an HEVC track of an MKV whose header lists several views (the only track the second-eye sampler reads).
+def multi_view_track(stream, suffix):
+    # Matroska, HEVC, and more than one view listed.
+    return suffix in MKV_SUFFIXES and stream.get('codec_name') == 'hevc' and \
+        len([v for v in str(stream.get('view_ids_available') or '').split(',') if v.strip()]) > 1
+
+
+# Reads a few short stretches of one track and gives the sampler's (state, words). Input: path, probed movie, worker, stream.
+def sampled_second_views(path, movie, worker, stream):
+    # Lazy import, as in stereo_facts.
+    import video_preservation as preservation
+    # The program that reads them.
+    try:
+        # FFmpeg through the worker.
+        ffmpeg = worker.tool('ffmpeg')
+    # Not installed: the sampler says it did not look.
+    except RuntimeError:
+        # No program.
+        ffmpeg = None
+    # The sampler's answer (kept per file by the sampler).
+    return preservation.sample_second_views(path, (movie.get('format') or {}).get('duration'), ffmpeg, stream.get('index'))
+
+
+# The seconds the second-eye check may take: local files, and a network or cloud file (D-298: 300 s in all, the sampler's own budget).
+SECOND_EYE_LIMIT_LOCAL, SECOND_EYE_LIMIT_REMOTE = 60, 300
+# The notice when the second-eye check on a network or cloud file runs out of time.
+SECOND_EYE_NOTICE = 'The second-eye check did not finish: the file took too long to read from the network or cloud drive.'
+
+
+# The second-eye rows of the stereoscopic facts, as their own check (#478, D-298). Input: path, probed movie, worker. Output:
+# {'streams': {index: {fact id: text}}} with only the rows the sampler decides (video.spatial when no second view was found,
+# video.second_views), so a slow read costs these rows and never the other 3D rows or the Dolby Vision profile.
+def second_eye_facts(path, movie, worker):
+    # The lower-case file extension.
+    suffix = Path(path).suffix.lower()
+    # Rows per stream index.
+    found = {}
+    # Each moving picture track that qualifies.
+    for stream in streams_of(movie):
+        # Only HEVC MKV tracks listing several views, never cover art.
+        if kinds(stream) != 'video' or (stream.get('disposition') or {}).get('attached_pic') or not multi_view_track(stream, suffix):
+            # Next.
+            continue
+        # The sampler's answer.
+        second = sampled_second_views(path, movie, worker, stream)
+        # The rows it decides.
+        facts = {k: v for k, v in stereo_describe(stream, None, None, second).items() if k in ('video.spatial', 'video.second_views')}
+        # Second-view pictures found: say so when the settings to show them are missing, as the Queue and the refusals do.
+        if second[0] == 'found' and hasattr(worker, 'mkv_second_view') and \
+                worker.mkv_second_view(path, stream.get('index')) == 'second-view-without-setup':
+            # The words.
+            facts['video.second_views'] = facts.get('video.second_views', '') + (
+                '; the second eye\'s settings are missing from the file, so it cannot be shown as 3D')
+        # Keep it when there is something.
+        if facts:
+            # Under its index as text.
+            found[str(stream['index'])] = facts
+    # The rows.
+    return {'streams': found}
+
+
 # The stereoscopic check: finds 3D and two-view video.
-def stereo_facts(path, movie):
+def stereo_facts(path, movie, worker=None, sample=True):
     """Stereoscopic facts per video stream, from the file's own boxes (MP4/MOV), Matroska elements and FFprobe's output.
 
     Returns {'streams': {index text: {fact id: text}}}. An unreadable container only loses the container facts: FFprobe's
-    own fields are still used."""
+    own fields are still used. `sample` False leaves the second-eye sampling to second_eye_facts, so the header-only rows
+    never wait for it (#478, D-298)."""
     # Lazy import: video_preservation is only needed here, and imports a large module itself.
     import video_preservation as preservation
     # The lower-case file extension, for example '.mov'.
@@ -644,8 +802,14 @@ def stereo_facts(path, movie):
         track = mp4.get(track_id) if track_id in mp4 else (list(mp4.values())[position] if len(mp4) == len(videos) and track_id is None else None)
         # Matroska numbers are matched by position, and only when both lists have the same length.
         mode = mkv[position] if len(mkv) == len(videos) else None
-        # Describe this stream from its three sources.
-        facts = stereo_describe(stream, track, mode)
+        # An HEVC MKV track whose header lists several views is sampled to see whether a second view is really there (#478).
+        second = None
+        # Only for the worker that knows how to find FFmpeg, and only when the caller wants the sampling here.
+        if sample and worker is not None and multi_view_track(stream, suffix):
+            # The sampler's answer.
+            second = sampled_second_views(path, movie, worker, stream)
+        # Describe this stream from its sources.
+        facts = stereo_describe(stream, track, mode, second)
         # Keep it only when something was found.
         if facts:
             # Keep it under its index as text.
@@ -769,12 +933,23 @@ def make_checks(worker, run_tool, path, movie, mediainfo=None):
     video = any(kinds(s) == 'video' and not (s.get('disposition') or {}).get('attached_pic') for s in streams_of(movie))
     # Video-only checks.
     if video:
-        # The stereoscopic check reads only the file's index (or Matroska track headers), so 10 seconds.
-        checks.append(('stereoscopic', lambda: stereo_facts(path, movie), 10))
+        # The stereoscopic check reads only the file's index (or Matroska track headers), so 10 seconds. The second-eye sampling of
+        # an MKV whose header lists several views (#478) is its own check below, so it can never cost these rows.
+        checks.append(('stereoscopic', lambda: stereo_facts(path, movie, worker, sample=False), 10))
         # HDR sampling reads parts of the file, so it gets 15 seconds.
         checks.append(('HDR', lambda: hdr_facts(worker, path, movie), 15))
         # The caption scan reads packets, so 20 seconds.
         checks.append(('caption', lambda: caption_facts(worker, path, movie), 20))
+    # The second-eye sampling is its own check with its own clock (60 s, or 300 s for a network or cloud file, D-298).
+    if video and any(multi_view_track(t, suffix) for t in streams_of(movie)):
+        # Where the file is decides the limit and the notice.
+        import video_preservation as preservation
+        # The reason, or '' for a local file.
+        remote = preservation.remote_reason(path)
+        # Name, function, limit and the options properties_read understands.
+        checks.append(('second eye', lambda: second_eye_facts(path, movie, worker),
+                       SECOND_EYE_LIMIT_REMOTE if remote else SECOND_EYE_LIMIT_LOCAL,
+                       {'own_clock': True, 'notice': SECOND_EYE_NOTICE if remote else None}))
     # Matroska files get the mkvmerge check.
     if suffix in MKV_SUFFIXES:
         # Find mkvmerge; it may not be installed.

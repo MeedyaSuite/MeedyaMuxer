@@ -758,13 +758,16 @@ def _read(path, plan, publish, say, limits, started, status, tool_limit, overall
     # try/finally so the pool is always closed and tools stopped.
     try:
         # Start every check at once; _timed just runs the function.
-        futures = [(name, limit, pool.submit(_timed, function)) for name, function, limit in checks]
+        futures = [(check[0], check[2], pool.submit(_timed, check[1]), check[3] if len(check) > 3 else {}) for check in checks]
         # The latest time to wait for all checks together.
         deadline = started + overall
         # Wait for each in turn.
-        for name, limit, future in futures:
+        for name, limit, future, options in futures:
+            # A check that reads a network or cloud file has its own clock: it may run to its own limit even when that is longer
+            # than the overall time, and no other check is made to wait for it (D-298).
+            end = max(deadline, started + limit) if options.get('own_clock') else deadline
             # Wait at most the check's own limit or what is left of the overall time, but not less than 0.05 s.
-            wait = max(min(limit, deadline - time.monotonic()), 0.05)
+            wait = max(min(limit, end - time.monotonic()), 0.05)
             # A check may time out or fail.
             try:
                 # future.result(timeout=...) waits for the check's answer, raising FutureTimeout when the time is up.
@@ -776,7 +779,7 @@ def _read(path, plan, publish, say, limits, started, status, tool_limit, overall
                 # Record it.
                 state = 'timedOut'
                 # Name it in the notice.
-                notes.append(f'Our {name} check did not finish within {int(limit)} s.')
+                notes.append(options.get('notice') or f'Our {name} check did not finish within {int(limit)} s.')
             # One check failing never stops the others.
             except Exception as error:  # noqa: BLE001 - one check failing never stops the others
                 # A timeout already recorded keeps its state.

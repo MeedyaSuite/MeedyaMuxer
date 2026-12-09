@@ -161,6 +161,8 @@ enum ChapterWorker {
             // treats a missing value as on, so it is always passed, exactly as the main worker launch does.
             // "1" or "0", read from the saved setting.
             environment["MEEDYA_WEB_OPTIMISED"] = WebOptimisedSetting.isOn ? "1" : "0"
+            // The second-eye check switch (D-298).
+            environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
             // The picture limits and the location setting (Settings, Pictures; D-129, D-131), as the main launch passes them.
             // merge(...) copies the picture settings in; the closure picks the new value if a key exists twice.
             environment.merge(PictureSettings.environment) { _, new in new }
@@ -244,6 +246,8 @@ enum ChapterWorker {
             let info = Bundle.main.infoDictionary ?? [:] // the app's Info.plist as a dictionary, empty if unreadable
             environment["MEEDYA_APP_VERSION"] = "v" + (info["CFBundleShortVersionString"] as? String ?? "unknown") // the helper writes the app version into its log
             environment["MEEDYA_WEB_OPTIMISED"] = WebOptimisedSetting.isOn ? "1" : "0" // "1" when the web-optimised setting is on, "0" when off
+            // The second-eye check switch (D-298).
+            environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
             environment.merge(PictureSettings.environment) { _, new in new } // merge the picture settings in; on a duplicate key the new value wins
             worker.environment = environment // hand the finished environment to the process
             worker.currentDirectoryURL = script.deletingLastPathComponent() // run in the script's folder, as `reply` does (reason not recorded)

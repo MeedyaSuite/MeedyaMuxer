@@ -1039,9 +1039,17 @@ VIDEO_FACTS = [
     ('video.stereo', 'Stereoscopic layout (both eyes in one picture)', 'Stereoscopic', K, 'text', 'only', None, None),
     ('video.spatial_views', 'Views', 'Stereoscopic', S, 'text', 'only', None, None),
     ('video.parallax', 'Parallax coverage data', 'Stereoscopic', S, 'text', 'only', None, None),
+    # What the second-view sampler found, and Apple's details of the two views (#478, #479 e).
+    ('video.second_views', 'Second-view check', 'Stereoscopic', S, 'text', 'only', None, None),
+    ('video.main_eye', 'Main eye', 'Stereoscopic', S, 'text', 'only', None, None),
+    ('video.field_of_view', 'Horizontal field of view', 'Stereoscopic', S, 'text', 'only', None, None),
+    ('video.disparity_adjustment', 'Disparity adjustment', 'Stereoscopic', S, 'text', 'only', None, None),
+    ('video.projection', 'Projection', 'Stereoscopic', S, 'text', 'only', None, None),
+    ('video.picture_crops', 'Picture descriptions', 'Stereoscopic', S, 'text', 'only', None, None),
     ('video.stereo_source', 'Stereoscopic information found in', 'Stereoscopic', E, 'text', 'only', None, None),
     # The Dolby Vision profile as the file's own configuration box states it (profile 20 is the two-view profile).
     ('video.dolby_vision_profile', 'Dolby Vision profile (from the file)', 'Colour and HDR', S, 'text', 'only', None, None),
+    ('video.dolby_vision_compat', 'Dolby Vision compatibility ID (from the file)', 'Colour and HDR', S, 'text', 'only', None, None),
     ('video.captions', 'Captions inside the picture', 'Captions inside the picture', S, 'text', 'only', None, None),
     # Codec ID as the container names it (for example 'hvc1').
     ('video.codec_id', 'Codec ID', 'Coding', S, 'text', 'codec', None, 'CodecID'),
