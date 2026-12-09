@@ -19,13 +19,14 @@ class CeaRate(unittest.TestCase):
     def test_ntsc_stays_exact(self):
         self.assertEqual(caption_tracks.cea_frame_rate(Fraction(24000, 1001)), Fraction(24000, 1001))
 
+    def test_ambiguous_close_rates_refused(self):
+        # 23.86 is within 1% of both 24 and 23.976: no guess.
+        self.assertIsNone(caption_tracks.cea_frame_rate(Fraction(100), Fraction(2386, 100)))
+
     def test_far_rate_refused(self):
         self.assertIsNone(caption_tracks.cea_frame_rate(Fraction(100), Fraction(15)))
         self.assertIsNone(caption_tracks.cea_frame_rate(None, Fraction(0)))
 
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class VersionLine(unittest.TestCase):
@@ -37,3 +38,7 @@ class VersionLine(unittest.TestCase):
             self.assertEqual(remux_helper.app_version_line(), 'MeedyaMuxer v0.29.0 · build 80')
         with mock.patch.dict(os.environ, {'MEEDYA_APP_VERSION': 'v0.28.1 · build 79'}):
             self.assertEqual(remux_helper.app_version_line(), 'MeedyaMuxer v0.28.1 · build 79')
+
+
+if __name__ == '__main__':
+    unittest.main()

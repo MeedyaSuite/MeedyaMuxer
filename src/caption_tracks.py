@@ -469,8 +469,8 @@ CEA_FRAME_RATES = tuple(Fraction(rate) for rate in ('24000/1001', '24', '25', '3
 # cea_frame_rate: choose the frame rate to encode CEA captions at. A copy made from a Matroska file often has its
 # timestamps rounded to whole milliseconds, so FFmpeg's "real frame rate" guess for it can be wrong (100/1 for a 25 fps
 # film) while the average is a little off (24.85). Inputs: candidates, Fraction values in order of trust (real frame rate,
-# average frame rate, source frame rate). Returns the first candidate that is exactly a CEA rate; otherwise the closest CEA
-# rate to a candidate when it is within 1 per cent; otherwise None. No side effects.
+# average frame rate, source frame rate). Returns the first candidate that is exactly a CEA rate; otherwise the only CEA
+# rate within 1 per cent of a candidate; otherwise None. No side effects.
 def cea_frame_rate(*candidates):
     # Keep usable positive values only.
     values = [value for value in candidates if value and value > 0]
@@ -480,9 +480,11 @@ def cea_frame_rate(*candidates):
             return value
     # Otherwise the nearest supported rate to a candidate, if it is close enough to be the same rate.
     for value in values:
-        best = min(CEA_FRAME_RATES, key=lambda rate: abs(rate - value))
-        if abs(best - value) / best <= Fraction(1, 100):
-            return best
+        close = [rate for rate in CEA_FRAME_RATES if abs(rate - value) / rate <= Fraction(1, 100)]
+        # Exactly one rate in reach: that is it. Two (24 and 23.976, 30 and 29.97, 60 and 59.94 are 0.1% apart) cannot be told
+        # apart from an average, so no guess is made and the caller reports the rate as unsupported.
+        if len(close) == 1:
+            return close[0]
     # Nothing is close.
     return None
 
