@@ -10,6 +10,7 @@ import sys
 # tempfile makes scratch folders.
 import tempfile
 # unittest is the test framework.
+import errno
 import unittest
 # patch replaces one function for the length of a test.
 from unittest import mock
@@ -112,7 +113,7 @@ class FlushTests(unittest.TestCase):
         self.assertEqual(full.call_args[0][1], web_optimised.fcntl.F_FULLFSYNC)
         plain.assert_not_called()
         # Now the strong request is refused.
-        with mock.patch.object(web_optimised.fcntl, 'fcntl', side_effect=OSError('not supported')), \
+        with mock.patch.object(web_optimised.fcntl, 'fcntl', side_effect=OSError(errno.ENOTSUP, 'not supported')), \
                 mock.patch.object(web_optimised.os, 'fsync') as plain:
             # Flush.
             web_optimised.flush_to_disk(path)
