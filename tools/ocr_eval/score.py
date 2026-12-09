@@ -41,15 +41,15 @@ CATEGORY_ORDER = ['plain', 'music', 'bracket', 'dash', 'ellipsis', 'quote', 'ita
 # Compile pgs_ocr.swift exactly as draft_pgs_subtitles does and run it on a folder.
 # Input: the picture folder and a scratch folder. Output: dict mapping file name to the list of recognised lines.
 # Raises subprocess.CalledProcessError if compiling or running fails.
-def run_reader(folder, scratch):
+def run_reader(folder, scratch, source=None, languages=None):
     """Compile and run src/pgs_ocr.swift on folder; return {file name: lines}."""
     # Where the compiled program goes.
     recognizer = Path(scratch) / 'pgs-ocr'
     # Same command as src/remux_helper.py draft_pgs_subtitles (module cache kept in scratch).
     subprocess.run(['/usr/bin/xcrun', 'swiftc', '-module-cache-path', str(Path(scratch) / 'swift-cache'),
-                    str(ROOT / 'src' / 'pgs_ocr.swift'), '-o', str(recognizer)], check=True)
+                    str(source or ROOT / 'src' / 'pgs_ocr.swift'), '-o', str(recognizer)], check=True)
     # Run it; each output line is one JSON object for one picture.
-    output = subprocess.run([str(recognizer), str(folder)], check=True, capture_output=True, text=True).stdout
+    output = subprocess.run([str(recognizer), str(folder)] + ([languages] if languages else []), check=True, capture_output=True, text=True).stdout
     # Parse and index by file name.
     return {item['file']: item for item in (json.loads(line) for line in output.splitlines() if line.strip())}
 
@@ -140,6 +140,9 @@ def main():
     # Whether per-picture text goes in the report; always off for --folder.
     parser.add_argument('--detail', action='store_true',
                         help='include expected and read text per picture (synthetic sets only; ignored with --folder)')
+    # Which reader source to measure (default: the app's own), and which languages to pass it (default: none).
+    parser.add_argument('--source', help='reader .swift file to measure instead of src/pgs_ocr.swift')
+    parser.add_argument('--languages', help='Vision language codes to pass as the reader\'s second argument, such as en-US')
     # Read.
     args = parser.parse_args()
     # Pick whichever folder form was used.
@@ -154,7 +157,7 @@ def main():
     # Compile and run the reader in a throwaway folder.
     with tempfile.TemporaryDirectory() as scratch:
         # Readings by file.
-        readings = run_reader(folder, scratch)
+        readings = run_reader(folder, scratch, args.source, args.languages)
     # Score.
     per_image, summaries = score_all(expected, readings)
     # Show.
