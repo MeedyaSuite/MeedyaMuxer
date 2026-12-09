@@ -52,6 +52,8 @@ import logging
 import math
 # os gives environment variables, file-permission checks and low-level file descriptors.
 import os
+# plistlib reads the app's Info.plist for the version line at the top of a job's log.
+import plistlib
 # re is the regular-expression module, used to pick values out of tool output.
 import re
 # shlex splits and joins command lines the way a shell does (reading pkg-config output and writing a terminal command).
@@ -81,6 +83,8 @@ import traceback
 # unicodedata names the Unicode category of a character, so control characters in file text can be spotted (see defang).
 import unicodedata
 # HTTPError and URLError are what the web library raises when a web request fails; the catalog lookups catch them.
+# urllib.parse splits a typed web address to see which site it is for.
+import urllib.parse
 from urllib.error import HTTPError, URLError
 # ElementTree parses and builds XML (chapter files, MP4 metadata documents).
 from xml.etree import ElementTree
@@ -161,6 +165,8 @@ import matroska_details
 import matroska_keep
 # mp4_edits: lines up the sections of a joined MP4 or MOV with its pictures and sound.
 import mp4_edits
+# ocr_corrections: the versioned table that tidies text read from picture subtitles (music notes, brackets; D-300 step 3).
+import ocr_corrections
 # output_names: the rules for the name of an output file, the same as the app's OutputName.swift (D-143).
 import output_names
 # picture_shapes: finds recordings that change picture shape and keeps or declares the shapes (D-049, D-087).
@@ -10466,7 +10472,7 @@ def write_positioned_ttml(path, language, review, forced=False):
         # Each line of the cue, in the order recognised.
         for line in cue['lines']:
             # A line is made of styled spans; plain lines are treated as one span.
-            spans = line.get('spans', [line])
+            spans = line['spans'] if 'spans' in line else [dict(line, text=line_text(line))]
             # Skip lines with no visible text.
             if not any(span['text'].strip() for span in spans):
                 # A line with no visible text would only add an empty line, so skip it.
@@ -10567,7 +10573,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             # The spans of this line, with their ASS override tags.
             spans = []
             # A line is made of spans; a plain line is one span.
-            for span in line.get('spans', [line]):
+            for span in line['spans'] if 'spans' in line else [dict(line, text=line_text(line))]:
                 # Avoid interpreting literal OCR text as ASS override tags or escapes.
                 content = span['text']
                 # Braces start an override block and a backslash starts an escape in ASS, so such text is refused.
@@ -10686,6 +10692,65 @@ def positioned_ttml_from_review(entry, sidecars, srt_path, review_path, crop):
         entry['reviewed_ass'] = ass.name
 
 
+# Vision language codes for the languages whose subtitle text the picture reader can be told about (D-300 step 2).
+# Keys are ISO 639-2 three-letter codes (both the "B" and "T" forms where they differ), values are Vision's codes. A language
+# not listed is simply not passed, so Vision detects it itself; the reader also drops any code this Mac's Vision lacks.
+VISION_LANGUAGES = {
+    'eng': 'en-US', 'fra': 'fr-FR', 'fre': 'fr-FR', 'deu': 'de-DE', 'ger': 'de-DE', 'spa': 'es-ES', 'ita': 'it-IT',
+    'por': 'pt-BR', 'zho': 'zh-Hans', 'chi': 'zh-Hans', 'jpn': 'ja-JP', 'kor': 'ko-KR', 'rus': 'ru-RU', 'ukr': 'uk-UA',
+}
+
+
+# Work out which language code to hand the picture reader for a track.
+# Input: the track's language as the manifest records it (three letters such as 'eng', or a regional tag such as 'en-GB',
+# or 'und' / None when unknown). Output: a Vision code such as 'en-US', or None when the language is unknown or not covered
+# (then the reader detects the language itself, as before).
+def vision_language(language):
+    """Return the Vision language code for a track language, or None to let Vision detect it."""
+    # No language recorded.
+    if not language:
+        # Nothing to pass.
+        return None
+    # Chinese: Vision wants the simplified and traditional scripts together (a track tagged chi/zho/zh/zh-Hant/zh-TW can be either).
+    if str(language).lower().replace('_', '-').split('-')[0] in ('chi', 'zho', 'zh'):
+        # Both scripts, simplified first.
+        return 'zh-Hans,zh-Hant'
+    # Lower-case, and only the first part of a regional tag ('en-GB' -> 'en').
+    base = str(language).lower().split('-')[0].split('_')[0]
+    # Three-letter codes look up directly.
+    if base in VISION_LANGUAGES:
+        # Known language.
+        return VISION_LANGUAGES[base]
+    # Two-letter codes: find the Vision code that starts with them (for example 'fr' -> 'fr-FR').
+    for code in VISION_LANGUAGES.values():
+        # The code's language part equals the given two letters.
+        if len(base) == 2 and code.split('-')[0] == base:
+            # Found.
+            return code
+    # Unknown or undetermined ('und'): let Vision detect it.
+    return None
+
+
+# The text of a recognised line as the draft should show it: the table's correction when there is one, else Vision's own text.
+# Input: a line dict from the review (text, optional corrected_text). Output: the string.
+def line_text(line):
+    """Return corrected_text when the line has one, otherwise text."""
+    # corrected_text is only present when a rule changed the line.
+    return line.get('corrected_text', line['text'])
+
+
+# Apply the correction table to a whole cue (all its recognised lines at once). Input: the line dicts of one picture and the
+# track language as the manifest records it. Output: new line dicts, each with corrected_text and corrections (rule ids) added when
+# a rule changed it; text itself is never touched, so Vision's reading is kept. The whole cue is judged together so a sound
+# description wrapped over two lines is not damaged and letter lookalikes need other signs of a song.
+def with_corrections(lines, language=None):
+    """Return the lines with their table corrections recorded beside the raw text."""
+    # What the table makes of the whole cue.
+    results = ocr_corrections.apply_cue([line['text'] for line in lines], language)
+    # Rebuild each line: unchanged ones stay as they were.
+    return [dict(line, corrected_text=new, corrections=ids) if ids else line for line, (new, ids) in zip(lines, results)]
+
+
 # Run local bitmap OCR and retain review information for cues that need attention.
 # Run on-device OCR on bitmap subtitle sidecars and write draft SRT, review JSON and positioned TTML files for each.
 # Inputs: sidecars is the folder of exported files, manifest the entries from extract_pgs_sidecars (updated with ocr_* keys),
@@ -10706,6 +10771,8 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
     # Compile the Swift recogniser, keeping its module cache in scratch.
     run('/usr/bin/xcrun', 'swiftc', '-module-cache-path', str(scratch / 'swift-cache'),
         str(sources / 'pgs_ocr.swift'), '-o', str(recognizer))
+    # The correction table's version for the review file, or None when cleanup is switched off.
+    table_version = ocr_corrections.cached_table()['table_version'] if ocr_corrections.cleanup_enabled(os.environ) else None
     # Process each exported bitmap track in the manifest.
     for entry in manifest:
         # The exported file for this entry.
@@ -10717,7 +10784,10 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
             # Parse the tab-separated numbers of each event line into integers.
             events = [list(map(int, line.split())) for line in rendered.splitlines()]
             # Run the recogniser on the images; each output line is a JSON result.
-            readback = [json.loads(line) for line in run(str(recognizer), images).splitlines()]
+            # The track's language, when the manifest knows it, is passed on so Vision does not have to guess.
+            language = vision_language(entry.get('language'))
+            # Run the reader with the language list only when there is one.
+            readback = [json.loads(line) for line in run(str(recognizer), images, *([language] if language else [])).splitlines()]
         # Look the results up by image file name.
         recognized = {item['file']: item for item in readback}
         # cues is the draft SRT text, review the record for the person to check.
@@ -10745,15 +10815,21 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
             # Vision can emit Unicode noncharacters that the subtitle decoder
             # rejects. They have no text representation to preserve.
             lines = [dict(line, text=line['text'].replace('\ufffe', '').replace('\uffff', '')) for line in lines]
+            # The setting 'Clean up music notes and punctuation read from picture subtitles' (D-300 step 3), on unless '0'.
+            # Vision's own text stays in each line's 'text'; a changed line also gets 'corrected_text' and the rule ids in
+            # 'corrections', so the review file shows every change and the original is never lost.
+            if ocr_corrections.cleanup_enabled(os.environ):
+                # Rebuild the cue's lines with their corrections, if any (the track language decides whether letters may change).
+                lines = with_corrections(lines, entry.get('language'))
             # The cue's plain text: lines joined with new lines and trimmed.
-            text = '\n'.join(line['text'] for line in lines).strip()
+            text = '\n'.join(line_text(line) for line in lines).strip()
             # A cue is usable when it has text, an end time, a positive length and distinct SRT start and end times.
             valid = bool(text and end is not None and 0 <= start < end
                          and srt_timestamp(start) != srt_timestamp(end))
             # Record every event in the review, including those not used.
             review.append({'start_90khz': start, 'end_90khz': end, 'canvas': [width, height],
                            'bounding_box': box, 'lines': lines, 'error': result.get('error'),
-                           'included_in_draft': valid})
+                           'included_in_draft': valid, 'table_version': table_version})
             # Usable cues also go into the draft SRT.
             if valid:
                 # Lines with colour markup applied.
@@ -10763,7 +10839,7 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
                     # Colour found by the recogniser, if any.
                     color = line.get('color') or ''
                     # Escape &, < and > so the text is not read as markup.
-                    content = escape(line['text'], quote=False)
+                    content = escape(line_text(line), quote=False)
                     # Wrap in a font colour tag when the colour is valid.
                     if re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
                         # Wrap the text in an SRT font colour tag.
@@ -14656,6 +14732,32 @@ def encode_bounded_cea(launcher, path, workspace, rate, formats, movie_end):
     raise RuntimeError(f'Generated CEA for {path.name} still extends beyond the movie end.')
 
 
+# caption_rate_of: the frame rate to encode generated CEA captions at, for a video stream of a staged copy. FFmpeg's real
+# frame rate guess for an MP4 made from a Matroska file can be far off (100/1 for a 25 fps film, which stopped a remux with
+# "The source video frame rate is unsupported for CEA encoding."), so the average rate and the rate of the original file
+# are tried too. Inputs: stream (ffprobe video stream of the staged copy), original (path of the file it was made from, or
+# None). Returns a Fraction. Returns the plain real rate when nothing is close, so the old message still appears for a truly
+# unsupported rate. Runs ffprobe on the original only when the staged copy's own rates do not settle it.
+def caption_rate_of(stream, original=None):
+    # Read a rate field as a Fraction; "0/0" and "N/A" are not usable.
+    def read(text):
+        try:
+            value = Fraction(str(text))
+        except (ValueError, ZeroDivisionError):
+            return None
+        return value if value > 0 else None
+    real, average = read(stream.get('r_frame_rate')), read(stream.get('avg_frame_rate'))
+    chosen = caption_tracks.cea_frame_rate(real, average)
+    if chosen is None and original:
+        # The original file's own claim, for a first video track.
+        try:
+            first = next(item for item in probe(original)['streams'] if is_motion_video(item))
+            chosen = caption_tracks.cea_frame_rate(read(first.get('r_frame_rate')), read(first.get('avg_frame_rate')))
+        except (StopIteration, OSError, ValueError, RuntimeError, KeyError):
+            chosen = None
+    return chosen or real or Fraction(0)
+
+
 # Validate, attach and verify authored or generated caption tracks in a staged copy.
 # Adds one or more caption tracks to an MP4/MOV copy and checks that nothing already in the file changed.
 # Inputs: source and destination paths; inputs, caption files (reviewed SRT, SCC, or MOV/MP4 with one caption track);
@@ -14725,7 +14827,7 @@ def attach_caption_files(source, destination, inputs, languages=None, caption_so
                     # Say what is needed.
                     raise RuntimeError('SRT-to-CEA needs GStreamer with the closedcaption and rsclosedcaption plugins.')
                 # Frame rate of the first video as an exact fraction.
-                rate = Fraction(video_streams[0]['r_frame_rate'])
+                rate = caption_rate_of(video_streams[0], source)
                 # Folder for the generated files.
                 encodes = stage / f'cea-{index}'
                 # Create it.
@@ -15780,8 +15882,11 @@ def episode_providers(show, season, number):
 
     # Nested function: resolves a typed Apple id or link into candidates.
     def apple_id(text):
+        # A web address that is not an Apple TV page (for example a TheTVDB link) is not for Apple: say nothing found.
+        if text.strip().startswith('https://') and urllib.parse.urlsplit(text.strip()).netloc != 'tv.apple.com':
+            return []
         # Search Apple for the typed text.
-        rows = library.search_apple(text)
+        rows = library.search_apple(text, episode=True)
         # Build candidates, using the season and episode that were asked for.
         return [{'provider': 'apple', 'id': str(e.get('trackId') or e.get('appleTVId')),
                  'names': [e.get('showName') or e.get('trackName') or ''], 'year': '', 'season': season,
@@ -15813,6 +15918,19 @@ def episode_providers(show, season, number):
                               'series': str(row['tvdb_id']), 'raw': (row, entry)})
         # Hand back the episodes found, each with its series, number and title, and the raw row for later use.
         return found
+
+    # Nested function: resolves a typed TheTVDB episode link or id into a candidate (the season and episode are TheTVDB's own).
+    def tvdb_id(text):
+        # Only a TheTVDB episode link or a plain number; anything else is not for this catalog.
+        episode_id = library.tvdb_link_episode_id(text)
+        if episode_id is None or not tvdb_credentials[0]:
+            return []
+        token = library.tvdb_login(*tvdb_credentials)
+        row, entry = library.tvdb_episode_by_id(token, episode_id)
+        return [{'provider': 'tvdb', 'id': str(entry['id']),
+                 'names': [row['name'], *[a for a in row['aliases'] if isinstance(a, str)]],
+                 'year': _year(row.get('year')), 'season': entry.get('seasonNumber'), 'episode': entry.get('number'),
+                 'title': entry.get('name'), 'series': row['tvdb_id'], 'raw': (row, entry)}]
 
     # Nested function: finds TMDB episode candidates.
     def tmdb_find(name):
@@ -15864,7 +15982,7 @@ def episode_providers(show, season, number):
     # Apple: find, apply the raw entry to the record, and resolve typed ids.
     providers.append(P('apple', apple_find, lambda record, c: apply_apple_match(record, c['raw']), apple_id))
     # TheTVDB: apply (show, episode) pair; star unpacks the tuple.
-    providers.append(P('tvdb', tvdb_find, lambda record, c: apply_tvdb_match(record, *c['raw'])))
+    providers.append(P('tvdb', tvdb_find, lambda record, c: apply_tvdb_match(record, *c['raw']), tvdb_id))
     # TMDB: apply the (series, episode) pair.
     providers.append(P('tmdb', tmdb_find, lambda record, c: apply_tmdb_episode(record, *c['raw'])))
     # IMDb: apply name, year, id and series id.
@@ -20373,6 +20491,27 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
     return staged, cut, facts
 
 
+# app_version_line: one line naming the MeedyaMuxer version and build that is running, for the top of a job's log. Uses the
+# text the app passes in MEEDYA_APP_VERSION (and MEEDYA_APP_BUILD) when present, otherwise reads the Info.plist of the app
+# this helper is inside (the helper lives in Contents/Resources). Returns text such as "MeedyaMuxer v0.28.1 · build 79", or
+# "MeedyaMuxer (version unknown)" when neither source is available. Reads one small file at most; no other side effects.
+def app_version_line():
+    version, build = os.getenv('MEEDYA_APP_VERSION', '').strip(), os.getenv('MEEDYA_APP_BUILD', '').strip()
+    if not version:
+        try:
+            with open(Path(__file__).resolve().parent.parent / 'Info.plist', 'rb') as handle:
+                info = plistlib.load(handle)
+            short = str(info.get('CFBundleShortVersionString', '')).strip()
+            version = f'v{short}' if short else ''
+            build = build or str(info.get('CFBundleVersion', '')).strip()
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            version = ''
+    # The app's own version text may already carry the build ("v0.24.1 · build 73 ...").
+    if version and build and 'build' not in version:
+        version = f'{version} · build {build}'
+    return f'MeedyaMuxer {version}' if version else 'MeedyaMuxer (version unknown)'
+
+
 # Runs one saved queue job (a remux, copy, trim, audio export...) natively, publishes the verified output, and reports progress through MEEDYA_PROGRESS and MEEDYA_STATISTICS lines for the Swift app.
 # Input: job (dict from the app), batch (True for Run Queue mode without prompts). Output: none. Errors: any failure is reported with the stage name and ends with SystemExit(1).
 # Side effects: writes output files, sidecars and logs, may move the original to the Trash, may install HDR tools, prints progress to standard output.
@@ -20381,6 +20520,8 @@ def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     # Tell the user where it is.
     progress(f'Run log: {log_path}')
+    # Say which MeedyaMuxer version and build made this log, so a pasted log shows it without the file.
+    progress(app_version_line())
     # Say which FFmpeg is used.
     report_ffmpeg_choice()
     # Emit structured statistics separately from the text transcript.

@@ -335,6 +335,8 @@ private struct RemuxSettings: View {
     @AppStorage(Self.webOptimisedKey) private var webOptimised = true
     // Check-cloud-and-network-files default on (D-298): a one-eye file must not pass as 3D.
     @AppStorage(Self.remoteSecondViewsKey) private var checkRemoteSecondViews = true
+    // Clean-up-picture-subtitle-text default on (D-300 step 3): the draft stays a draft, every change is listed.
+    @AppStorage(OcrCleanupSetting.key) private var ocrCleanup = true
     // Trash-the-source default off so originals are never removed without opt-in.
     @AppStorage(Self.trashSourceKey) private var trashSource = false
     // Which picture shape an MKV declares when a recording switches between 4:3 and 16:9; "longest" is the default.
@@ -385,6 +387,15 @@ private struct RemuxSettings: View {
                         detail: "A 3D MKV file is read in a few short places to see whether its second eye is really there. On a cloud "
                         + "drive or a network disk, reading may download the whole file and can take minutes. Switch this off to "
                         + "leave such files unchecked; the Properties row then says the check was switched off in Settings.")
+            // Picture-subtitle cleanup switch (D-300 step 3).
+            Toggle("Clean up music notes and punctuation read from picture subtitles", isOn: $ocrCleanup)
+            // Plain caption: what changes, and what is always kept.
+            SettingNote(summary: "Fixes a music note or a bracket that the reader got wrong in the draft text of a picture subtitle.",
+                        detail: "When the app reads text out of a picture subtitle (Blu-ray, DVD or digital TV), the reader often turns the "
+                        + "music note into a letter or symbol such as J, s or &, or a square bracket into the letter I. A short list of "
+                        + "careful rules puts the note or bracket back, only where one clearly belongs and never inside a word or a name. "
+                        + "The draft text and its review file show every change and the reader's own text, and your original "
+                        + "subtitle file is never touched. Switch this off to keep exactly what the reader produced.")
             // Data sidecar switch.
             Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
             // Explains the "- data" file and that the programme guide becomes tags instead.
@@ -6753,6 +6764,8 @@ final class Workflow: ObservableObject {
         environment["MEEDYA_WEB_OPTIMISED"] = RemuxSettings.makesWebOptimised ? "1" : "0"
         // The second-eye check switch (D-298): "1" on, "0" off.
         environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
+        // The picture-subtitle cleanup switch (D-300 step 3): "1" on, "0" off. The main job is the one that reads picture subtitles.
+        environment[OcrCleanupSetting.environmentKey] = OcrCleanupSetting.isOn ? "1" : "0"
         // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
         // Apply the environment to the worker.

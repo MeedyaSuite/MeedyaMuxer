@@ -461,6 +461,34 @@ def refuse_backslash(*paths):
         raise ValueError('A file name with a backslash cannot be used for caption conversion.')
 
 
+# CEA_FRAME_RATES: the frame rates a CEA caption stream can carry, as exact fractions.
+CEA_FRAME_RATES = tuple(Fraction(rate) for rate in ('24000/1001', '24', '25', '30000/1001', '30',
+                                                    '50', '60000/1001', '60'))
+
+
+# cea_frame_rate: choose the frame rate to encode CEA captions at. A copy made from a Matroska file often has its
+# timestamps rounded to whole milliseconds, so FFmpeg's "real frame rate" guess for it can be wrong (100/1 for a 25 fps
+# film) while the average is a little off (24.85). Inputs: candidates, Fraction values in order of trust (real frame rate,
+# average frame rate, source frame rate). Returns the first candidate that is exactly a CEA rate; otherwise the only CEA
+# rate within 1 per cent of a candidate; otherwise None. No side effects.
+def cea_frame_rate(*candidates):
+    # Keep usable positive values only.
+    values = [value for value in candidates if value and value > 0]
+    # An exact match wins.
+    for value in values:
+        if value in CEA_FRAME_RATES:
+            return value
+    # Otherwise the nearest supported rate to a candidate, if it is close enough to be the same rate.
+    for value in values:
+        close = [rate for rate in CEA_FRAME_RATES if abs(rate - value) / rate <= Fraction(1, 100)]
+        # Exactly one rate in reach: that is it. Two (24 and 23.976, 30 and 29.97, 60 and 59.94 are 0.1% apart) cannot be told
+        # apart from an average, so no guess is made and the caller reports the rate as unsupported.
+        if len(close) == 1:
+            return close[0]
+    # Nothing is close.
+    return None
+
+
 # encode_srt: run GStreamer to turn a subtitle file (SubRip or anything its subparse element reads, such as the SubRip
 # produced by lrc_subrip) into temporary CEA-708 and/or CEA-608 caption tracks inside small QuickTime donor files.
 # Inputs: launcher (path of the gst-launch tool), source (subtitle file), folder (Path of a scratch folder), frame_rate
