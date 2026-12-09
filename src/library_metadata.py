@@ -4660,8 +4660,8 @@ def vsmeta(record, artwork):
     if episode:
         # Season and episode numbers as ints (int() also accepts numeric strings).
         season, number = int(record['season']), int(record['episode'])
-        # Season 0 (specials) is allowed, a negative season or an episode below 1 is not.
-        if season < 0 or number < 1:
+        # Season 0 (specials) and episode 0 (a pilot numbered 0) are allowed; a negative number is not.
+        if season < 0 or number < 0:
             # Plain sentence for the person.
             raise ValueError('Unexpected season or episode for Video Station metadata.')
         # Inner block: season (0x08), episode number (0x10) and a zero in 0x18 that the documented layout always includes.
@@ -4692,8 +4692,8 @@ def plex_hint(record, filename):
     season = int(record['season'])
     # Episode number.
     number = int(record['episode'])
-    # Season 0 to 999 and episode 1 to 9999 are accepted.
-    if not 0 <= season <= 999 or not 1 <= number <= 9999:
+    # Season 0 to 999 and episode 0 to 9999 are accepted (episode 0 is a pilot or preview numbered 0).
+    if not 0 <= season <= 999 or not 0 <= number <= 9999:
         # Plain sentence for the person.
         raise ValueError('Season or episode number is out of range.')
     # Plex names specials (season 0) "SPnn"; ordinary episodes are written as the bare number.
