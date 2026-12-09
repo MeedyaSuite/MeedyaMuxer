@@ -216,7 +216,7 @@ class SharedBudgetTests(unittest.TestCase):
             # Clear saved answers.
             preservation._SAMPLE_ANSWERS.clear()
             # Pretend the first read used the whole budget.
-            preservation._REMOTE_SPENT[str(path)] = 301.0
+            preservation.note_remote_spent(path, 301.0)
             # Remote file; reading anything would be a fault because the budget is gone.
             with patch.object(preservation, 'remote_reason', return_value='the file is on a cloud drive'), patch.object(
                     preservation.subprocess, 'Popen', side_effect=AssertionError('must not read')):

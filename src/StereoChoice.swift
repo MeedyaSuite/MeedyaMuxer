@@ -32,8 +32,11 @@ enum StereoChoice {
     /// Every value, in the order the menu shows them.
     static let all = ["auto", "off", "left_right", "right_left", "top_bottom", "bottom_top"] // menu order, Auto first
 
-    /// The output formats that hold sound only (the same four as the app's audio outputs). Upper case, as the worker names formats.
-    static let soundOnlyFormats: Set<String> = ["M4A", "MP3", "OGG", "FLAC"] // no picture, so no 3D
+    /// The output formats that hold sound only, in the order the app lists them. This is the one list: the app's `MediaTypes.audioOutputs`
+    /// points here, so the two can never differ (#476 d). Upper case, as the worker names formats.
+    static let soundOnlyList = ["M4A", "MP3", "OGG", "FLAC"] // no picture, so no 3D
+    /// The same formats as a set, for asking whether one of them is meant.
+    static let soundOnlyFormats: Set<String> = Set(soundOnlyList) // built from the one list above
 
     /// The words the menu and the row summary use for one value.
     static func title(_ choice: String) -> String {
