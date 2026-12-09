@@ -30,11 +30,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The pure scoring functions.
 import ocr_eval_lib as lib  # noqa: E402
+# The correction table (D-300 step 3), measured with --cleanup. It lives in src/ and is pure Python.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
+import ocr_corrections  # noqa: E402
 
 # The repository root: this file is in tools/ocr_eval, two levels down.
 ROOT = Path(__file__).resolve().parents[2]
 # Categories always shown, in this order, when they have images. Others found in the tags follow, sorted.
-CATEGORY_ORDER = ['plain', 'music', 'bracket', 'dash', 'ellipsis', 'quote', 'italic', 'accent',
+CATEGORY_ORDER = ['plain', 'music', 'bracket', 'dash', 'ellipsis', 'quote', 'italic', 'accent', 'negative',
                   'canvas 720x480', 'canvas 1920x1080', 'palette smooth', 'palette 4-colour']
 
 
@@ -78,7 +81,8 @@ def load_expected(path):
 
 # Score every picture and group the results by tag. Input: expected dict and the reader output dict.
 # Output: (per_image list, per_category dict of summaries). A picture the reader skipped counts as reading nothing.
-def score_all(expected, readings):
+# With cleanup=True the correction table is applied to each recognised line first, as the app does.
+def score_all(expected, readings, cleanup=False):
     """Return per-image details and per-category summaries."""
     # Per-image details, in file order.
     per_image = []
@@ -89,7 +93,11 @@ def score_all(expected, readings):
         # What the reader returned for it, or nothing if it was missing.
         reading = readings.get(name, {})
         # Join the recognised boxes into one string.
-        read = lib.join_lines(reading.get('lines', []))
+        lines = reading.get('lines', [])
+        # With --cleanup, each line goes through the table exactly as draft_pgs_subtitles does (the raw text is not kept here).
+        if cleanup:
+            lines = [dict(line, text=ocr_corrections.apply_table(line['text'])[0]) for line in lines]
+        read = lib.join_lines(lines)
         # Numbers for this pair.
         score = lib.score_pair(expected[name]['text'], read)
         # Remember the detail.
@@ -142,6 +150,7 @@ def main():
                         help='include expected and read text per picture (synthetic sets only; ignored with --folder)')
     # Which reader source to measure (default: the app's own), and which languages to pass it (default: none).
     parser.add_argument('--source', help='reader .swift file to measure instead of src/pgs_ocr.swift')
+    parser.add_argument('--cleanup', action='store_true', help='apply src/ocr_corrections.json to each line before scoring (D-300 step 3)')
     parser.add_argument('--languages', help='Vision language codes to pass as the reader\'s second argument, such as en-US')
     # Read.
     args = parser.parse_args()
@@ -159,12 +168,13 @@ def main():
         # Readings by file.
         readings = run_reader(folder, scratch, args.source, args.languages)
     # Score.
-    per_image, summaries = score_all(expected, readings)
+    per_image, summaries = score_all(expected, readings, args.cleanup)
     # Show.
     print_table(summaries)
     # Build the report: scores always; text only for synthetic sets when asked.
     report = {'date': date.today().isoformat(), 'macos': platform.mac_ver()[0], 'categories': summaries,
-              'images': len(expected), 'source': 'real disc folder' if real else 'synthetic set'}
+              'images': len(expected), 'source': 'real disc folder' if real else 'synthetic set',
+              'cleanup': args.cleanup, 'table_version': ocr_corrections.cached_table()['table_version'] if args.cleanup else None}
     # Fonts used by the synthetic set, when recorded.
     meta = json.loads((folder / 'expected.json').read_text(encoding='utf-8')).get('_meta')
     # Only the synthetic generator writes _meta.

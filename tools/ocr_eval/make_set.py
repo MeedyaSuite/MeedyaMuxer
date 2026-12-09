@@ -112,6 +112,23 @@ LINES = [
     ('Das Mädchen saß unter dem großen Baum.', ['accent']),
     ('Wir müssen über die Brücke gehen.', ['accent']),
     ('Es tut mir leid, ich weiß es nicht.', ['accent']),
+    # Negatives (D-300 step 3): real text that the correction table must NEVER change. Names and initials, ampersands inside
+    # names, a lone capital letter that is a real answer, a word that starts with the letters the table watches. They are
+    # added last so the fonts of the lines above keep their rotation. They count in the false-note rate.
+    ('J. Smith', ['negative']),
+    ('Mr J Smith is here', ['negative']),
+    ('J Smith', ['negative']),
+    ('S&P 500 fell by two points.', ['negative']),
+    ('Q&A starts at nine.', ['negative']),
+    ('She works for AT&T now.', ['negative']),
+    ('Jack went home.', ['negative']),
+    ('I love you', ['negative']),
+    ('Add 8 fl oz of water.', ['negative']),
+    ('Thanks, J', ['negative']),
+    ('Tom & Jerry are on at six.', ['negative']),
+    ('In case of fire, run.', ['negative']),
+    ('Vitamin D and vitamin K', ['negative']),
+    ('Terminal S is closed today.', ['negative']),
 ]
 
 # Lines that are also drawn in italic (a second copy tagged "italic"): a mix of ordinary, music, bracket and accent text.

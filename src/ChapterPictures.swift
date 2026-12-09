@@ -178,6 +178,19 @@ enum RemoteSecondViewSetting {
     static var environment: [String: String] { [environmentKey: isOn ? "1" : "0"] }
 }
 
+/// "Clean up music notes and punctuation read from picture subtitles" (Settings, Remuxing; D-300 step 3). On unless switched
+/// off. Every worker launch that can make OCR drafts passes it as MEEDYA_OCR_CLEANUP ("0" = off; the worker treats a missing value as on).
+enum OcrCleanupSetting {
+    // The UserDefaults key.
+    static let key = "ocrCleanup"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_OCR_CLEANUP"
+    // Whether the cleanup is on; a missing setting counts as on.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+    // The one-entry environment to merge into a worker's environment.
+    static var environment: [String: String] { [environmentKey: isOn ? "1" : "0"] }
+}
+
 // Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in
 // ChapterEditor.swift. This part holds the picture actions: set, remove, take a frame, choose a file, find bars.
 /// Picture actions of a chapter session: set, remove, take a frame, choose a file and find black bars.

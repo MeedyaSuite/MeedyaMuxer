@@ -33,6 +33,13 @@ never copied. The report holds scores only, no text. Keep the folder out of the 
 
 `--source file.swift` measures another copy of the reader. Results of step 2 are in `STEP2.md`.
 
+## Measuring the correction table (D-300 step 3)
+
+    python3 tools/ocr_eval/score.py /tmp/ocr-set --cleanup     # apply src/ocr_corrections.json to each line, as the app does
+
+Run it with and without `--cleanup` and compare. The set includes a `negative` category of real text that must never change.
+Results are in `STEP3.md`.
+
 ## What the numbers mean
 
 - **CER** (character error rate): the number of single-character fixes (insert, delete, change) needed to turn what was read

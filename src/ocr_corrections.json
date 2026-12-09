@@ -1,0 +1,54 @@
+{
+  "table_version": 1,
+  "about": "Versioned correction table for text read from picture subtitles (D-300 step 3, D-302). Rule ids are never reused; a rule that stops being used is retired (retired_in), never deleted. Style differences (curly versus straight quotes, the ellipsis) are NOT here: they are a separate future setting.",
+  "rules": [
+    {
+      "id": "q-001", "handler": "note_start", "added_in": 1, "retired_in": null,
+      "description": "A lone symbol that Vision read in place of the music note at the very start of a line becomes a music note.",
+      "context": "Only a whole token, separated by a space from the text, at the line start; letters (J, S, s) need at least 3 words in the line so a name such as 'J Smith' is left alone. Never inside a word.",
+      "tokens": ["&", "•", "¿"], "letter_tokens": ["J", "S", "s"], "min_words_for_letters": 3, "replacement": "♪"
+    },
+    {
+      "id": "q-002", "handler": "note_end", "added_in": 1, "retired_in": null,
+      "description": "A lone symbol that Vision read in place of the music note at the very end of a line becomes a music note.",
+      "context": "Only a whole token after a space at the line end, not after a comma, colon or dash (so 'Thanks, J' is left alone); letters (J, S, s, f, d, r) need at least 3 words in the line. Never inside a word.",
+      "tokens": ["&", "•", "¿"], "letter_tokens": ["J", "S", "s", "f", "d", "r"], "min_words_for_letters": 3, "replacement": "♪"
+    },
+    {
+      "id": "q-003", "handler": "note_whole_line", "added_in": 1, "retired_in": null,
+      "description": "A line made of one such symbol only becomes a music note.",
+      "context": "The whole line, after trimming spaces, is exactly one of the listed tokens.",
+      "tokens": ["&", "•", "¿", "J"], "replacement": "♪"
+    },
+    {
+      "id": "q-004", "handler": "open_bracket", "added_in": 1, "retired_in": null,
+      "description": "I, l or | read in place of an opening square bracket in a sound description such as [DOOR SLAMS].",
+      "context": "The line starts with I, l or | stuck to a word (I only before a capital), no bracket opens before it, a closing ] follows, the words between are all capitals or all lower case, and the text between holds only letters, digits, spaces, apostrophes, hyphens and commas.",
+      "open": "[", "close": "]", "replacement": "["
+    },
+    {
+      "id": "q-005", "handler": "close_bracket", "added_in": 1, "retired_in": null,
+      "description": "I, l or | read in place of a closing square bracket at the end of a sound description such as [DOOR SLAMS].",
+      "context": "The line starts with [, has no ] , and ends with I, l or | stuck to a word of capitals (or | stuck to any word).",
+      "open": "[", "close": "]", "replacement": "]"
+    },
+    {
+      "id": "q-006", "handler": "open_bracket", "added_in": 1, "retired_in": null,
+      "description": "I, l or | read in place of an opening round bracket in a sound description such as (sighs).",
+      "context": "Same conditions as q-004 for round brackets.",
+      "open": "(", "close": ")", "replacement": "("
+    },
+    {
+      "id": "q-007", "handler": "close_bracket", "added_in": 1, "retired_in": null,
+      "description": "I, l or | read in place of a closing round bracket at the end of a sound description such as (sighs).",
+      "context": "Same conditions as q-005 for round brackets.",
+      "open": "(", "close": ")", "replacement": ")"
+    },
+    {
+      "id": "q-008", "handler": "pipe_as_i", "added_in": 1, "retired_in": null,
+      "description": "A lone | where the word I belongs becomes I.",
+      "context": "The | is a whole token (spaces or the line edge on both sides) and the next word starts with a lower-case letter, as in '| am' or 'and | only'.",
+      "replacement": "I"
+    }
+  ]
+}

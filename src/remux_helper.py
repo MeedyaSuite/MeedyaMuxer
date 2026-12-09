@@ -161,6 +161,8 @@ import matroska_details
 import matroska_keep
 # mp4_edits: lines up the sections of a joined MP4 or MOV with its pictures and sound.
 import mp4_edits
+# ocr_corrections: the versioned table that tidies text read from picture subtitles (music notes, brackets; D-300 step 3).
+import ocr_corrections
 # output_names: the rules for the name of an output file, the same as the app's OutputName.swift (D-143).
 import output_names
 # picture_shapes: finds recordings that change picture shape and keeps or declares the shapes (D-049, D-087).
@@ -10466,7 +10468,7 @@ def write_positioned_ttml(path, language, review, forced=False):
         # Each line of the cue, in the order recognised.
         for line in cue['lines']:
             # A line is made of styled spans; plain lines are treated as one span.
-            spans = line.get('spans', [line])
+            spans = line['spans'] if 'spans' in line else [dict(line, text=line_text(line))]
             # Skip lines with no visible text.
             if not any(span['text'].strip() for span in spans):
                 # A line with no visible text would only add an empty line, so skip it.
@@ -10567,7 +10569,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             # The spans of this line, with their ASS override tags.
             spans = []
             # A line is made of spans; a plain line is one span.
-            for span in line.get('spans', [line]):
+            for span in line['spans'] if 'spans' in line else [dict(line, text=line_text(line))]:
                 # Avoid interpreting literal OCR text as ASS override tags or escapes.
                 content = span['text']
                 # Braces start an override block and a backslash starts an escape in ASS, so such text is refused.
@@ -10721,6 +10723,27 @@ def vision_language(language):
     return None
 
 
+# The text of a recognised line as the draft should show it: the table's correction when there is one, else Vision's own text.
+# Input: a line dict from the review (text, optional corrected_text). Output: the string.
+def line_text(line):
+    """Return corrected_text when the line has one, otherwise text."""
+    # corrected_text is only present when a rule changed the line.
+    return line.get('corrected_text', line['text'])
+
+
+# Apply the correction table to one recognised line. Input: a line dict. Output: the same dict, with corrected_text and
+# corrections (rule ids) added when a rule changed the text; text itself is never touched, so Vision's reading is kept.
+def with_correction(line):
+    """Return the line with its table corrections recorded beside the raw text."""
+    # What the table makes of it.
+    new, ids = ocr_corrections.apply_table(line['text'])
+    # Nothing changed: the line stays as it was.
+    if not ids:
+        return line
+    # Keep Vision's text and add the correction and the rules that made it.
+    return dict(line, corrected_text=new, corrections=ids)
+
+
 # Run local bitmap OCR and retain review information for cues that need attention.
 # Run on-device OCR on bitmap subtitle sidecars and write draft SRT, review JSON and positioned TTML files for each.
 # Inputs: sidecars is the folder of exported files, manifest the entries from extract_pgs_sidecars (updated with ocr_* keys),
@@ -10741,6 +10764,8 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
     # Compile the Swift recogniser, keeping its module cache in scratch.
     run('/usr/bin/xcrun', 'swiftc', '-module-cache-path', str(scratch / 'swift-cache'),
         str(sources / 'pgs_ocr.swift'), '-o', str(recognizer))
+    # The correction table's version for the review file, or None when cleanup is switched off.
+    table_version = ocr_corrections.cached_table()['table_version'] if ocr_corrections.cleanup_enabled(os.environ) else None
     # Process each exported bitmap track in the manifest.
     for entry in manifest:
         # The exported file for this entry.
@@ -10783,15 +10808,21 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
             # Vision can emit Unicode noncharacters that the subtitle decoder
             # rejects. They have no text representation to preserve.
             lines = [dict(line, text=line['text'].replace('\ufffe', '').replace('\uffff', '')) for line in lines]
+            # The setting 'Clean up music notes and punctuation read from picture subtitles' (D-300 step 3), on unless '0'.
+            # Vision's own text stays in each line's 'text'; a changed line also gets 'corrected_text' and the rule ids in
+            # 'corrections', so the review file shows every change and the original is never lost.
+            if ocr_corrections.cleanup_enabled(os.environ):
+                # Rebuild each line with its correction, if any.
+                lines = [with_correction(line) for line in lines]
             # The cue's plain text: lines joined with new lines and trimmed.
-            text = '\n'.join(line['text'] for line in lines).strip()
+            text = '\n'.join(line_text(line) for line in lines).strip()
             # A cue is usable when it has text, an end time, a positive length and distinct SRT start and end times.
             valid = bool(text and end is not None and 0 <= start < end
                          and srt_timestamp(start) != srt_timestamp(end))
             # Record every event in the review, including those not used.
             review.append({'start_90khz': start, 'end_90khz': end, 'canvas': [width, height],
                            'bounding_box': box, 'lines': lines, 'error': result.get('error'),
-                           'included_in_draft': valid})
+                           'included_in_draft': valid, 'table_version': table_version})
             # Usable cues also go into the draft SRT.
             if valid:
                 # Lines with colour markup applied.
@@ -10801,7 +10832,7 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
                     # Colour found by the recogniser, if any.
                     color = line.get('color') or ''
                     # Escape &, < and > so the text is not read as markup.
-                    content = escape(line['text'], quote=False)
+                    content = escape(line_text(line), quote=False)
                     # Wrap in a font colour tag when the colour is valid.
                     if re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
                         # Wrap the text in an SRT font colour tag.
