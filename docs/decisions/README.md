@@ -332,3 +332,4 @@ machine-detectable:
 | [D-324](324-more-than-one-separate-copy-of-meedyamuxer-can-be-open-and-running-at-a-time.md) | 2026-12-10 | More than one separate copy of MeedyaMuxer can be open and running at a time | in force |
 | [D-325](325-allowing-separate-copies-of-meedyamuxer-is-a-setting-that-is-off-by-default.md) | 2026-12-10 | Allowing separate copies of MeedyaMuxer is a setting that is off by default | in force |
 | [D-326](326-how-separate-copies-of-meedyamuxer-keep-out-of-each-other-s-way.md) | 2026-12-10 | How separate copies of MeedyaMuxer keep out of each other's way | in force |
+| [D-327](327-optional-re-encode-of-oversized-sound-tracks-the-rules.md) | 2026-12-10 | Optional re-encode of oversized sound tracks: the rules | in force |
