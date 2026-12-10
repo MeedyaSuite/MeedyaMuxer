@@ -26633,15 +26633,6 @@ H264_SETUP_REMOVAL = 'filter_units=remove_types=' + '|'.join(map(str, H264_SETUP
 ORIGINAL_CLIP_TYPES = {'.mp4', '.mov', '.m4v'}
 
 
-# Read a copied video stream's keyframes through bitstream filters, without decoding anything.
-def keyframe_command(path, video_index, filters, muxer):
-    # Drop the packets that are not keyframes, then apply the extra filters.
-    chain = 'noise=drop=not(key)' + (f',{filters}' if filters else '')
-    # The command: quiet, no questions, the one video stream, copied, with the filters as a bitstream filter chain, then the output options.
-    return (tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{video_index}', '-c', 'copy',
-            '-bsf:v', chain, *muxer)
-
-
 # One hash for each packet of a copied stream that has anything left after the filters, in stored order.
 def packet_framehashes(path, video_index, filters=''):
     # Run ffmpeg to copy the stream through the filters and print a SHA-256 hash of each packet.
@@ -26657,21 +26648,57 @@ def sei_packet_count(path, video_index):
     return len(packet_framehashes(path, video_index, f'filter_units=pass_types={HEVC_SEI_UNIT}'))
 
 
-# One hash for each keyframe that has anything left after the filters, in stored order.
-def keyframe_hashes(path, video_index, filters=''):
-    # Run the keyframe command to print a hash of each keyframe.
-    text = run(*keyframe_command(path, video_index, filters, ('-f', 'framehash', '-hash', 'sha256', '-')))
-    # Take the hash column, skipping comment lines.
+# The hash column of FFmpeg's framehash text, skipping the comment lines that start with '#'.
+def framehash_column(text):
     return [line.rsplit(',', 1)[1].strip() for line in text.splitlines() if line and not line.startswith('#')]
+
+
+# The output options that give one hash for each packet.
+FRAMEHASH = ('-f', 'framehash', '-hash', 'sha256')
+# The output options that give the packets' own bytes.
+RAW_VIDEO = ('-f', 'rawvideo')
+
+
+# Several filtered views of one video stream from ONE read of the file (#519). Each view is (keyframes_only, filters,
+# muxer): FFmpeg copies the stream into one output for each, with that view's own bitstream filters, so the results are
+# those of a separate run for each view, and the file is read once. Returns each output's bytes, in the order asked.
+def filtered_views(path, video_index, views):
+    # The outputs go to files, because one program has only one standard output.
+    with tempfile.TemporaryDirectory(prefix='meedya-views-') as folder:
+        command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path)]
+        targets = []
+        for number, (keyframes_only, filters, muxer) in enumerate(views):
+            # A keyframes view drops every other packet first, then applies its own filters.
+            chain = ','.join(part for part in ('noise=drop=not(key)' if keyframes_only else '', filters) if part)
+            targets.append(Path(folder) / f'view-{number}')
+            command += ['-map', f'0:{video_index}', '-c', 'copy', *(('-bsf:v', chain) if chain else ()), *muxer,
+                        str(targets[-1])]
+        # The command is the same whatever the number of views, so a failure is reported as FFmpeg's own.
+        run(*command)
+        return [target.read_bytes() for target in targets]
+
+
+# The views that count a file's keyframes and those that carry each kind of setup data.
+def coverage_views(kinds):
+    return [(True, '', FRAMEHASH), *((True, f'filter_units=pass_types={kind}', FRAMEHASH) for kind in kinds)]
+
+
+# The counts from the outputs of coverage_views.
+def coverage_counts(names, outputs):
+    return {name: len(framehash_column(output.decode())) for name, output in zip(('keyframes', *names), outputs)}
 
 
 # Count the keyframes, and those that carry each kind of setup data inside the video.
 def setup_coverage(path, video_index):
-    # Count the keyframes that remain after a filter.
-    count = lambda filters: len(keyframe_hashes(path, video_index, filters))
-    # The total keyframes, then the keyframes that still hold each of the parameter sets (vps, sps, pps).
-    return {'keyframes': count(''), **{name: count(f'filter_units=pass_types={kind}')
-                                       for name, kind in zip(('vps', 'sps', 'pps'), HEVC_SETUP_UNITS)}}
+    # The total keyframes, then the keyframes that still hold each of the parameter sets (vps, sps, pps), in one read.
+    return coverage_counts(('vps', 'sps', 'pps'), filtered_views(path, video_index, coverage_views(HEVC_SETUP_UNITS)))
+
+
+# setup_coverage and sei_packet_count together, from one read: what stage_for_append asks of an HEVC part.
+def setup_coverage_and_sei(path, video_index):
+    *found, sei = filtered_views(path, video_index, coverage_views(HEVC_SETUP_UNITS)
+                                 + [(False, f'filter_units=pass_types={HEVC_SEI_UNIT}', FRAMEHASH)])
+    return coverage_counts(('vps', 'sps', 'pps'), found), len(framehash_column(sei.decode()))
 
 
 # True when every keyframe carries all three HEVC parameter sets (video, sequence and picture).
@@ -26683,11 +26710,8 @@ def setup_is_complete(coverage):
 # The same for H.264 (sequence and picture parameter sets), which a join across picture shapes needs inside each
 # keyframe, so that every clip's own setup data survives the append (D-101).
 def h264_setup_coverage(path, video_index):
-    # Count keyframes that remain after a filter.
-    count = lambda filters: len(keyframe_hashes(path, video_index, filters))
-    # The total keyframes, and those holding each H.264 parameter set (sps, pps).
-    return {'keyframes': count(''), **{name: count(f'filter_units=pass_types={kind}')
-                                       for name, kind in zip(('sps', 'pps'), H264_SETUP_UNITS)}}
+    # The total keyframes, and those holding each H.264 parameter set (sps, pps), in one read.
+    return coverage_counts(('sps', 'pps'), filtered_views(path, video_index, coverage_views(H264_SETUP_UNITS)))
 
 
 # True when every keyframe carries both H.264 parameter sets.
@@ -26777,25 +26801,10 @@ def hvcc_units(data):
     return units
 
 
-# Every SEI unit in the keyframes, counted by content.
-# Read every SEI unit (type 39) out of the video keyframes of a copied clip and count identical ones.
-# Input: file path and the stream index of the video. Output: a Counter mapping unit bytes to how often it occurs.
-# Raises the error built by command_failure when FFmpeg fails. Runs FFmpeg once (reads only, no files written).
-# Why: SEI messages (extra picture data such as HDR or timing info) may be stored in the hvcC and in the keyframes; the
-# verifier compares them as a multiset because their order or repetition is not guaranteed to be the same.
-def keyframe_sei(path, video_index):
-    # Build the FFmpeg command that outputs only the SEI units of keyframes (the filter_units bitstream filter keeps
-    # just the listed unit types) as raw Annex B data on standard output.
-    command = keyframe_command(path, video_index, f'filter_units=pass_types={HEVC_SEI_UNIT}',
-                               ('-f', 'rawvideo', '-'))
-    # Run it and capture both streams as bytes; capture_output=True keeps the raw video data off the terminal.
-    result = subprocess.run(command, capture_output=True)
-    # A non-zero exit code means FFmpeg failed.
-    if result.returncode:
-        # Turn the failure into the project's readable error; errors='replace' avoids a crash on odd bytes in the message.
-        raise command_failure(command[0], result.returncode, result.stderr.decode(errors='replace'))
+# The SEI units in a raw stream of them, counted by content.
+def sei_units(data):
     # The filter hands units on between start codes. A unit never ends in a zero byte.
-    return Counter(unit.rstrip(b'\0') for unit in re.split(b'\0\0\x01', result.stdout)[1:])
+    return Counter(unit.rstrip(b'\0') for unit in re.split(b'\0\0\x01', data)[1:])
 
 
 # Confirm that a copy differs from its source only by setup data added to video keyframes.
@@ -26854,8 +26863,17 @@ def verify_inband_setup(before, after, video_index, codec='hevc'):
     removed = '|'.join(map(str, (*HEVC_SETUP_UNITS, *((HEVC_SEI_UNIT,) if sei else ()))))
     # Bitstream filter option that removes those unit types.
     strip = f'filter_units=remove_types={removed}'
+    # Filter that keeps only VPS/SPS/PPS units, to look at what setup data each keyframe now holds.
+    passed = 'filter_units=pass_types=' + '|'.join(map(str, HEVC_SETUP_UNITS))
+    # Every view of each file comes from one read of it (#519): the pictures without setup data, the setup data alone,
+    # the SEI messages where there are any, and, for the copy, the coverage counts.
+    asked = [(True, strip, FRAMEHASH), (True, passed, FRAMEHASH)]
+    if sei:
+        asked.append((True, f'filter_units=pass_types={HEVC_SEI_UNIT}', RAW_VIDEO))
+    old_views = filtered_views(before, video_index, asked)
+    new_views = filtered_views(after, written_video, asked + coverage_views(HEVC_SETUP_UNITS))
     # With setup units removed from both, every keyframe picture must hash the same; otherwise the picture data changed.
-    if keyframe_hashes(before, video_index, strip) != keyframe_hashes(after, written_video, strip):
+    if framehash_column(old_views[0].decode()) != framehash_column(new_views[0].decode()):
         # Refuse: the copy altered an actual keyframe picture.
         raise ValueError('Adding setup data changed a keyframe picture.')
     # Only when the setup data holds SEI messages do the SEI checks apply.
@@ -26863,7 +26881,7 @@ def verify_inband_setup(before, after, video_index, codec='hevc'):
         # The stored SEI messages are inserted with the setup data. Each keyframe's own must remain, and
         # nothing may appear that the setup data does not hold.
         # Count the SEI units in the source's keyframes and the copy's keyframes.
-        had, has = keyframe_sei(before, video_index), keyframe_sei(after, written_video)
+        had, has = sei_units(old_views[2]), sei_units(new_views[2])
         # Fail if the copy lost a keyframe's own SEI (had - has is non-empty) or has a kind of SEI that neither the source
         # keyframes nor the stored setup data hold (the set difference minus the stored set).
         if had - has or set(has - had) - set(sei):
@@ -26872,23 +26890,21 @@ def verify_inband_setup(before, after, video_index, codec='hevc'):
         # Tell the user how the SEI comparison was done; progress() writes a status line.
         progress('Keyframe SEI messages were compared as a count of each message.')
     # Count keyframes in the copy and how many carry each kind of setup data.
-    coverage = setup_coverage(after, written_video)
+    coverage = coverage_counts(('vps', 'sps', 'pps'), new_views[len(asked):])
     # Every keyframe must now hold the full setup data, and the keyframe count must equal the number flagged as key in the
     # copy's packet list (sum of booleans counts the True values).
     if not setup_is_complete(coverage) or coverage['keyframes'] != sum(p['key'] for p in new[written_video]):
         # Refuse: some keyframe has no setup data, which would defeat the purpose of the copy.
         raise ValueError('Some keyframes still lack their setup data.')
-    # Filter that keeps only VPS/SPS/PPS units, to look at what setup data each keyframe now holds.
-    passed = 'filter_units=pass_types=' + '|'.join(map(str, HEVC_SETUP_UNITS))
     # allowed = the set of hashes of setup data the source's own keyframes carried.
-    allowed = set(keyframe_hashes(before, video_index, passed))
+    allowed = set(framehash_column(old_views[1].decode()))
     # Rebuild the setup block that the stored hvcC would produce: each setup unit preceded by the 4-byte Annex B start code
     # 00 00 00 01, joined together, which is what the copy inserts into a keyframe.
     packet = b''.join(b'\0\0\0\x01' + unit for kind, unit in stored if kind in HEVC_SETUP_UNITS)
     # Also allow that rebuilt block, by its SHA-256 hash.
     allowed.add(hashlib.sha256(packet).hexdigest())
     # Every setup block found in the copy's keyframes must be one of the allowed ones (subset test).
-    if not set(keyframe_hashes(after, written_video, passed)) <= allowed:
+    if not set(framehash_column(new_views[1].decode())) <= allowed:
         # Refuse: setup data appeared that the source does not hold.
         raise ValueError('Setup data that the source does not hold was added to a keyframe.')
 
@@ -26899,27 +26915,30 @@ def verify_inband_setup(before, after, video_index, codec='hevc'):
 # Inputs: before/after paths, the source video index, the copy's video index and the copy's packet map. Output: None.
 # Raises ValueError with plain wording. Reads the files with FFmpeg only.
 def verify_h264_inband_setup(before, after, video_index, written_video, new):
+    # Filter that keeps only the H.264 setup units (SPS and PPS).
+    passed = 'filter_units=pass_types=' + '|'.join(map(str, H264_SETUP_UNITS))
+    # Every view of each file comes from one read of it (#519).
+    asked = [(True, H264_SETUP_REMOVAL, FRAMEHASH), (True, passed, FRAMEHASH)]
+    old_views = filtered_views(before, video_index, asked)
+    new_views = filtered_views(after, written_video, asked + coverage_views(H264_SETUP_UNITS))
     # With SPS and PPS removed from both, every keyframe picture must hash the same.
-    if keyframe_hashes(before, video_index, H264_SETUP_REMOVAL) != keyframe_hashes(after, written_video,
-                                                                                   H264_SETUP_REMOVAL):
+    if framehash_column(old_views[0].decode()) != framehash_column(new_views[0].decode()):
         # Refuse: a picture changed.
         raise ValueError('Adding setup data changed a keyframe picture.')
     # Count keyframes and how many carry SPS and PPS in the copy.
-    coverage = h264_setup_coverage(after, written_video)
+    coverage = coverage_counts(('sps', 'pps'), new_views[len(asked):])
     # Every keyframe must be complete and the keyframe count must match the packet flags.
     if not h264_setup_is_complete(coverage) or coverage['keyframes'] != sum(p['key'] for p in new[written_video]):
         # Refuse: a keyframe still lacks setup data.
         raise ValueError('Some keyframes still lack their setup data.')
-    # Filter that keeps only the H.264 setup units (SPS and PPS).
-    passed = 'filter_units=pass_types=' + '|'.join(map(str, H264_SETUP_UNITS))
     # allowed = hashes of the setup data the source's own keyframes carried.
-    allowed = set(keyframe_hashes(before, video_index, passed))
+    allowed = set(framehash_column(old_views[1].decode()))
     # Rebuild the block the source's avcC would give: each unit with the 4-byte Annex B start code in front.
     packet = b''.join(b'\0\0\0\x01' + unit for kind, unit in avcc_units(video_extradata(before, video_index)))
     # Also allow that block by its SHA-256 hash.
     allowed.add(hashlib.sha256(packet).hexdigest())
     # Every setup block in the copy's keyframes must be an allowed one.
-    if not set(keyframe_hashes(after, written_video, passed)) <= allowed:
+    if not set(framehash_column(new_views[1].decode())) <= allowed:
         # Refuse: setup data not held by the source was added.
         raise ValueError('Setup data that the source does not hold was added to a keyframe.')
 
@@ -26988,7 +27007,8 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
             added_setup = needs_setup and not (coverage['sps'] or coverage['pps'])
         else:
             # HEVC clips are measured the same way; any other codec gets None (no setup handling).
-            coverage = setup_coverage(part, video['index']) if codec == 'hevc' else None
+            coverage, sei_count = (setup_coverage_and_sei(part, video['index']) if codec == 'hevc'
+                                   else (None, 0))
             # Setup is needed only for a measured clip with at least one incomplete keyframe; bool(None) is False.
             needs_setup = bool(coverage) and not setup_is_complete(coverage)
             # Only setup data that no keyframe of the part carried may be taken out again after joining.
@@ -27018,7 +27038,7 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
         job_progress.step(('copy', number), f'Preparing section {number + 1} of {len(sources)} for MKVToolNix', 'write',
                           2 * file_bytes(part), watch=scratch)
         # Asked of the part's own packets, before any setup data is added to them.
-        own_sei = bool(added_setup and codec == 'hevc' and sei_packet_count(part, video['index']))
+        own_sei = bool(added_setup and codec == 'hevc' and sei_count)
         # An MP4/MOV source is copied by FFmpeg to MKV.
         if original:
             # A per-clip folder inside scratch.
