@@ -150,6 +150,8 @@ import mp4_audio_boxes
 # audio_flags: reads the matrix and surround flags that Dolby and DTS sound carries inside its own frames (D-155,
 # D-156).
 import audio_flags
+# Optional re-encode of oversized Dolby sound tracks (#512, D-327): rules, tables, header reading and checks.
+import audio_reencode as reencode
 # The central DTS table (D-310, D-311): kinds, headphone mixes and their Run Log wording.
 import dts_variant
 # stereo_kind: the one table of two-channel sound kinds (stereo, binaural, matrixed, made for headphones; D-316, D-318).
@@ -6763,11 +6765,115 @@ def refuse_limited_range_mjpeg_for_mov(name, movie, extension):
 # the options, then verifies. It is _remux below, run with the bar values of its named checks going to its own
 # update_progress (given by name, as every caller does) and put back afterwards, so a remux that is a step of a join does
 # not leave the join's bar pointing at the wrong place (#405).
+def reencode_spatial(stream, iamf_tracks):
+    """Whether a Dolby track carries spatial or height sound that a re-encode would lose (Atmos, Auro-3D, IAMF)."""
+    return (is_spatial_audio(stream) or has_object_audio(stream) or bool(holds_auro(stream))
+            or needs_spatial_render(stream, iamf_tracks))
+
+
+def reencode_formats(movie, stream, settings):
+    """What one eligible track can become: {codec: {rates, default, notRecommended, losses, target}} (D-327).
+    `target` holds the speaker layout, sample rate and filter for that codec; it is not sent to the app."""
+    channels, layout, sample_rate = stream['channels'], stream['channel_layout'], int(stream['sample_rate'])
+    rate = reencode.source_rate(stream, settings)
+    formats = {}
+    for codec in reencode.TARGET_NAMES:
+        default, rates = reencode.rate_choices(codec, channels, rate)
+        if not rates:
+            continue
+        if codec == 'aac':
+            try:
+                target, reason = companion_parameters(stream, 'aac', selected_aac_encoder()[2])
+            except RuntimeError:
+                continue
+            # A re-encode never changes the speakers or the sample rate.
+            if reason or target['channels'] != channels or target['rate'] != sample_rate:
+                continue
+            target = {key: target[key] for key in ('layout', 'channels', 'rate', 'sample_format', 'filter')}
+            wanted, refused = {}, []
+        else:
+            try:
+                layouts = encoder_layouts(codec)
+            except RuntimeError:
+                continue
+            if layout not in layouts:
+                continue
+            wanted = reencode.carried(settings, codec)
+            refused = reencode.refused_settings(tool('ffmpeg'), codec, default, layout, sample_rate, wanted)
+            if refused is None:
+                continue
+            wanted = {name: value for name, value in wanted.items() if name not in refused}
+            target = {'layout': layout, 'channels': channels, 'rate': sample_rate, 'sample_format': 'fltp',
+                      'filter': None}
+        formats[codec] = {'default': default, 'rates': rates,
+                          'notRecommended': {str(value): why for value in rates
+                                             if (why := reencode.not_recommended(codec, channels, value, settings))},
+                          'losses': reencode.losses(settings, codec, refused),
+                          'target': dict(target, codec=codec, wanted=wanted, changes=[], reencode=True)}
+    return formats
+
+
+def reencode_label(stream, rate):
+    """'English, Dolby Digital 2.0, 640 kb/s' for the Run Log and the options sheet."""
+    language = audio_language_and_role(stream)[0]
+    words = (f'{reencode.SOURCE_NAMES[stream["codec_name"]]} '
+             f'{reencode.channel_words(stream.get("channel_layout"), stream.get("channels"))}, {rate} kb/s')
+    return words if language == 'und' else f'{language_display_name(language)}, {words}'
+
+
+def reencode_choice(source, movie, stream, item, iamf_tracks):
+    """The full target for one chosen re-encode, checked against the same rules the options sheet used.
+    Raises ValueError with the reason when this track may not be re-encoded that way."""
+    number = stream['index'] + 1
+    settings = None
+    if stream.get('codec_name') in reencode.SOURCE_NAMES:
+        settings = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), source, stream['index'],
+                                           stream['codec_name'])
+    why = reencode.ineligible(stream, settings, reencode_spatial(stream, iamf_tracks))
+    if why:
+        raise ValueError(f'Track {number} cannot be re-encoded. {why}')
+    offered = reencode_formats(movie, stream, settings).get(item['codec'])
+    if not offered or item['bit_rate'] not in offered['rates']:
+        raise ValueError(f'Track {number} cannot be re-encoded to that format and bit rate. Open the file\'s options '
+                         'and choose again.')
+    return dict(offered['target'], bit_rate=item['bit_rate'], source_rate=reencode.source_rate(stream, settings),
+                losses=offered['losses'])
+
+
+def reencode_report(source, original, target, size, report):
+    """Say what one verified re-encode kept, did not keep and saved."""
+    old = reencode.packets(tool('ffmpeg'), tool('ffprobe'), source, original['index'], original['codec_name'])
+    saved = sum(map(len, old)) - size
+    kept = reencode.kept_words(target['wanted'])
+    # The sound's own settings can change partway through; the new track states one value throughout.
+    changed = set()
+    for frame in old:
+        found = reencode.read_frame(frame, original['codec_name']) or {}
+        changed.update(name for name, value in target['wanted'].items() if str(found.get(name, value)) != str(value))
+    lost = ', '.join(item['heading'] for item in target['losses'] if item['heading'] != 'Re-encoded')
+    report(f'Track {original["index"] + 1} ({reencode_label(original, target["source_rate"])}) re-encoded to '
+           f'{reencode.TARGET_NAMES[target["codec"]]} {target["bit_rate"]} kb/s as chosen.'
+           + (f' Kept: {kept}.' if kept else '') + f' Not kept: {lost}.'
+           + (f' About {size_words(saved)} smaller.' if saved > 0 else ''))
+    if changed:
+        report(f'Track {original["index"] + 1}: the {", ".join(sorted(reencode.WORDS[name] for name in changed))} '
+               'changes partway through the original. The new track keeps the first value throughout.')
+
+
 def remux(*arguments, **named):
     # Send the checks' bar values to this remux's own 0..1 scale while it runs.
     with check_steps.scale(named.get('update_progress')):
-        # Do the work; the result is the message the callers show.
-        return _remux(*arguments, **named)
+        chosen = dict(named.pop('audio_reencode', None) or {})
+        while True:
+            try:
+                # Do the work; the result is the message the callers show.
+                return _remux(*arguments, audio_reencode=chosen, **named)
+            except reencode.ReencodeFailed as failed:
+                # Keep the good copy (D-327): nothing was published, so the file is made again with that track as it was.
+                del chosen[failed.index]
+                (named.get('report') or arguments[2])(
+                    f'Track {failed.index + 1} was not re-encoded: the new track failed its check ({failed.reason}). '
+                    'Making the file again with the original track kept.')
 
 
 # The remux itself; see remux above.
@@ -6779,7 +6885,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
-          edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False):
+          edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
+          audio_reencode=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -7095,6 +7202,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     # donors.
     copied_from = ({index for index, action in aac_actions.items() if action} | alac_tracks | flac_tracks
                    | matrix_tracks | set(alac_replacements) | set(alac_replacements.values()))
+    # Chosen re-encodes (#512): stream index -> {'codec', 'bit_rate' in kb/s}.
+    audio_reencode = audio_reencode or {}
+    if audio_reencode.keys() - {stream['index'] for stream in before['streams'] if stream['codec_type'] == 'audio'}:
+        raise ValueError('A track chosen for re-encoding is not a sound track of this file.')
+    copied_from |= set(audio_reencode)
     # Look for Auro-3D (a 3D sound format) in those tracks and report it.
     detect_auro(source.name, source, before, [source_streams[index] for index in sorted(copied_from)], report)
     # Check each track that is to be replaced by an ALAC copy.
@@ -7114,7 +7226,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Ask which layouts it supports.
         layouts['flac'] = encoder_layouts('flac')
     # AAC conversion needed.
-    if any(aac_actions.values()):
+    if any(aac_actions.values()) or any(item['codec'] == 'aac' for item in audio_reencode.values()):
         # Index 2 of the selected encoder is its layout table.
         layouts['aac'] = selected_aac_encoder()[2]
     # The output plan: (stream, new codec or None, replaces the original) in output order.
@@ -7135,6 +7247,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         add_alac = stream_index in alac_tracks
         # Whether a FLAC companion is wanted.
         add_flac = stream_index in flac_tracks
+        # A chosen re-encode replaces the track; it is never combined with another conversion of the same track.
+        if stream_index in audio_reencode:
+            if action or add_alac or add_flac or stream_index in matrix_tracks or stream_index in alac_replacements:
+                raise ValueError(f'Track {stream_index + 1}: choose either re-encoding or another conversion, not both.')
+            targets[len(planned)] = reencode_choice(source, before, stream, audio_reencode[stream_index], iamf_tracks)
+            planned.append((stream, audio_reencode[stream_index]['codec'], True))
+            continue
         # An ALAC replacement of this track.
         if stream_index in alac_replacements:
             # It cannot also have a matrix companion.
@@ -7348,6 +7467,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         'Output': f'{extension[1:].upper()} · {"update existing" if replace_revision else "new copy"}',
         'Rename track types': [TRACK_TITLE_TYPES[kind] for kind in sorted(auto_titles)],
         'AAC choices': {index + 1: action for index, action in aac_actions.items()},
+        'Re-encoded tracks': {index + 1: f'{item["codec"]} {item["bit_rate"]}k'
+                              for index, item in sorted(audio_reencode.items())},
         'ALAC tracks': sorted(index + 1 for index in alac_tracks),
         'FLAC tracks': sorted(index + 1 for index in flac_tracks),
         'ALAC replacements': {index + 1: donor + 1 for index, donor in alac_replacements.items()},
@@ -7469,6 +7590,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         report('Copying tracks and encoding selected audio companions…')
         # Whether any AAC encoding is needed.
         encode_aac = any(codec == 'aac' for _, codec, _ in planned)
+        # Whether an AAC copy (not a re-encode) is made, for the line about the encoder's quality mode.
+        copies_aac = any(codec == 'aac' and not targets[index].get('reencode')
+                         for index, (_, codec, _) in enumerate(planned))
         # The FFmpeg program path; tool() raises a plain error when it is missing.
         ffmpeg = tool('ffmpeg')
         # If AAC is needed.
@@ -7484,11 +7608,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # libfdk_aac has a quality mode 1 to 5.
             mode = f' mode {fdk_vbr_mode()} of 5' if aac_encoder == 'libfdk_aac' else ''
             # Tell the user the encoder and mode.
-            report(f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]} VBR{mode}.')
+            report(f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]} VBR{mode}.' if copies_aac
+                   else f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]}.')
         # Start the FFmpeg command: quiet, no keyboard, keep original times, optionally ignore edit lists, input 0 is
         # the source.
         command = [ffmpeg, '-v', 'error', '-nostdin', '-copyts',
-                   *(('-ignore_editlist', '1') if carry else ()), '-i', str(source)]
+                   *(('-ignore_editlist', '1') if carry else ()),
+                   # A re-encode decodes at full range, so night-mode compression is not baked into the new track.
+                   *full_range_decode_options([stream for stream, _, _ in planned if stream['index'] in audio_reencode]),
+                   '-i', str(source)]
         # Apple ALAC inputs by plan position.
         apple_inputs = {}
         # Go through the plan.
@@ -7947,7 +8075,17 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # An Apple ALAC input is already encoded; others need FFmpeg options.
                 if index not in apple_inputs:
                     # AAC: use the chosen encoder's own arguments.
-                    if codec == 'aac':
+                    if target.get('reencode') and codec == 'aac':
+                        # A chosen rate: Apple's encoder takes it as a target (constrained variable rate), FDK as a
+                        # constant rate.
+                        command.extend((f'-c:{index}', aac_encoder,
+                                        *((f'-profile:{index}', 'aac_low') if aac_encoder == 'libfdk_aac'
+                                          else (f'-aac_at_mode:{index}', 'cvbr')),
+                                        f'-b:{index}', f'{target["bit_rate"]}k'))
+                    elif target.get('reencode'):
+                        # Dolby targets, with the source's settings.
+                        command.extend(reencode.option_arguments(index, codec, target['bit_rate'], target['wanted']))
+                    elif codec == 'aac':
                         # Build them for this track.
                         command.extend(aac_encoder_args(aac_encoder, str(index), fdk_vbr_mode()))
                     else:
@@ -7969,6 +8107,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         command.extend((f'-filter:{index}', target['filter']))
             # Flags (default, forced, ...) joined with '+', in FFmpeg's own notation.
             flags = '+'.join(k for k, v in predicted.get('disposition', {}).items() if v)
+            # A re-encoded track must not keep the original's size and bit rate statistics.
+            if codec and targets[index].get('reencode'):
+                command.extend(option for key in stream.get('tags', {}) if STATISTIC_TAG.fullmatch(key)
+                               for option in (f'-metadata:s:{index}', f'{key}='))
             # Set the disposition; '0' means no flag.
             command.extend((f'-disposition:{index}', flags or '0'))
             # MP4 and MOV store a handler name and a title.
@@ -8737,6 +8879,27 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if extension == '.mkv':
             # MKV: line up attachments (cover pictures and fonts) with the expected ones.
             actual['streams'] = match_attachments(expected['streams'], actual['streams'])
+        # Check every re-encoded track before anything else; a failure keeps the source track (D-327).
+        encoded_sizes = {}
+        for position, (original, _, _) in enumerate(planned):
+            target = targets.get(position, {})
+            if not target.get('reencode'):
+                continue
+            try:
+                written = actual['streams'][position]
+                problems, encoded_sizes[position] = reencode.check(tool('ffmpeg'), tool('ffprobe'), source, original,
+                                                                   partial, written, target)
+                if not problems:
+                    verify_track_offset(original, written)
+                    # It must decode from start to end.
+                    run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-i', str(partial), '-map',
+                        f'0:{written["index"]}', '-f', 'null', '-')
+            except (RuntimeError, ValueError, OSError, IndexError, subprocess.CalledProcessError) as error:
+                problems = [str(error)]
+            if problems:
+                raise reencode.ReencodeFailed(original['index'], '; '.join(problems))
+            # Side data such as the service type is what the encoder wrote, which the check above has compared.
+            expected['streams'][position]['side_data_list'] = written.get('side_data_list', [])
         # Log the staged tracks.
         LOG.info('Staged tracks (index, type, codec): %s. Chapter index tracks: %s.',
                  [(s['index'], s['codec_type'], s.get('codec_name')) for s in after['streams']], sorted(output_chapters))
@@ -8872,7 +9035,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # drift from the picture.
                     raise ValueError('The stereo matrix changed the audio end time by more than one codec frame.')
             # AAC companion: must be AAC-LC with a verified packet hash.
-            if codec == 'aac':
+            if codec and targets[index].get('reencode'):
+                if not output_hash.get(written['index']):
+                    raise reencode.ReencodeFailed(original['index'], 'no sound packets could be read')
+                reencode_report(source, original, targets[index], encoded_sizes[index], report)
+            elif codec == 'aac':
                 # Refuse otherwise.
                 if written.get('profile') != 'LC' or not output_hash.get(written['index']):
                     # Refuse: the new track is not AAC-LC, or its packets could not be hashed, so the AAC cannot be
@@ -13096,7 +13263,8 @@ def sort_planned_audio(planned, targets):
         # Channel count of the output: from the target description if there is one, else from the track.
         channels = targets.get(index, track).get('channels') or 0
         # Companions (a new codec, ALAC or AAC) sort after copies of the original.
-        companion = bool(encoded) or codec == 'alac' or codec == 'aac'
+        # A re-encoded track takes the original's place, so it sorts as an original.
+        companion = (bool(encoded) or codec == 'alac' or codec == 'aac') and not targets.get(index, {}).get('reencode')
         # The key: lossless first (False sorts before True), more channels first (negative), group order, originals before companions.
         return (not lossless, -channels, groups[audio_language_and_role(track)], companion)
 
@@ -19900,8 +20068,67 @@ def queue_inspection(movie, path=None):
             'appleCopy': apple_copy,
             # Track list text and HDR summaries.
             'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams,
+            # Sound tracks that can be re-encoded (#512).
+            'audioReencode': reencode_inspection(movie, path),
             # What the file's 3D says and why each Stereoscopic choice cannot be used for a format (#447).
             'stereo': stereo_inspection(movie, path)}
+
+
+def reencode_inspection(movie, path):
+    """The sound tracks the person may choose to re-encode, for the per-file options (#512, D-327). Only reads."""
+    if path is None or Path(path).suffix.lower() not in VIDEO_INPUTS:
+        return []
+    iamf_tracks, found = iamf_track_indices(movie), []
+    for stream in movie['streams']:
+        if stream.get('codec_type') != 'audio' or stream.get('codec_name') not in reencode.SOURCE_NAMES:
+            continue
+        settings = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), path, stream['index'], stream['codec_name'])
+        if reencode.ineligible(stream, settings, reencode_spatial(stream, iamf_tracks)):
+            continue
+        formats = reencode_formats(movie, stream, settings)
+        if not formats:
+            continue
+        rate = reencode.source_rate(stream, settings)
+        found.append({
+            'stream': stream['index'], 'track': stream['index'] + 1, 'label': reencode_label(stream, rate),
+            'oversized': reencode.oversized(stream, rate), 'usual': reencode.usual_words(stream['channels']),
+            'formats': [{'codec': codec, 'name': reencode.TARGET_NAMES[codec],
+                         **{key: value for key, value in offered.items() if key != 'target'}}
+                        for codec, offered in formats.items()]})
+    return found
+
+
+def reencode_request(job):
+    """The job's chosen re-encodes as {stream index: {'codec', 'bit_rate'}}; raises ValueError when malformed."""
+    items = job.get('audio_reencode') or []
+    if not isinstance(items, list):
+        raise ValueError('audio_reencode must be a list.')
+    chosen = {}
+    for item in items:
+        values = item if isinstance(item, dict) else {}
+        index, codec, rate = values.get('stream'), values.get('codec'), values.get('bit_rate')
+        if (type(index) is not int or type(rate) is not int or codec not in reencode.TARGET_NAMES
+                or index in chosen):
+            raise ValueError('Each audio_reencode entry needs a distinct sound track number, a format of ac3, eac3 or '
+                             'aac and a bit rate in kb/s.')
+        chosen[index] = {'codec': codec, 'bit_rate': rate}
+    return chosen
+
+
+def report_oversized_kept(movie, chosen, report):
+    """One hint per Dolby track that may use more data than it needs and was left as it is."""
+    iamf_tracks = iamf_track_indices(movie)
+    for stream in movie['streams']:
+        if (stream.get('codec_type') != 'audio' or stream.get('codec_name') not in reencode.SOURCE_NAMES
+                or stream['index'] in chosen):
+            continue
+        rate = reencode.source_rate(stream, None)
+        # The sound's own header is not read here, so an ordinary one stands in for it.
+        if reencode.ineligible(stream, {'acmod': 2}, reencode_spatial(stream, iamf_tracks)):
+            continue
+        if reencode.oversized(stream, rate):
+            report(f'Track {stream["index"] + 1} ({reencode_label(stream, rate)}) may use more data than it needs '
+                   f'({reencode.usual_words(stream["channels"])} is usual); kept, nothing was chosen.')
 
 
 # The words a lossless companion's source goes by in a plan: the format and its speakers.
@@ -21149,6 +21376,13 @@ def run_native_job(job, batch=False):
                                'FFmpeg would copy the sound but lose the IAMF structure without saying so. Choose MP4. '
                                'Nothing was saved.')
         # An IAMF copy is its own job and never takes the remux paths below (the .mp4 branches would copy the tracks).
+        # Chosen sound re-encodes (#512); only an ordinary MKV, MP4 or MOV remux can make them.
+        chosen_reencodes = reencode_request(job)
+        if chosen_reencodes and (extension not in MEDIA_MUXERS or source.suffix.lower() not in VIDEO_INPUTS
+                                 or job.get('iamf') not in (None, False)
+                                 or extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie)):
+            raise ValueError('Sound cannot be re-encoded for this output. Set every sound track to Keep and try again. '
+                             'Nothing was saved.')
         if job.get('iamf') not in (None, False):
             stage_name = 'Making the IAMF copy'
             statistics(stage_name)
@@ -21392,6 +21626,15 @@ def run_native_job(job, batch=False):
             stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
         # Check the container can hold these streams.
         check_mux_compatibility(dict(movie, streams=compatible_streams), extension, bool(include and bitmap), stereoscopic=choice)
+        # A trim copies the file first; the chosen track numbers must still mean the same tracks.
+        if chosen_reencodes and cut:
+            before_cut = {s['index']: (s.get('codec_name'), s.get('channels')) for s in original_movie['streams']}
+            after_cut = {s['index']: (s.get('codec_name'), s.get('channels')) for s in movie['streams']}
+            if any(before_cut.get(index) != after_cut.get(index) for index in chosen_reencodes):
+                raise ValueError('The cut section numbers its sound tracks differently, so the re-encode was not made. '
+                                 'Nothing was saved.')
+        if job.get('suggest_audio_reencode') is True:
+            report_oversized_kept(movie, chosen_reencodes, progress)
         # HDR changes by video stream index.
         hdr_ops = {}
         # HDR requests from the job.
@@ -21511,7 +21754,10 @@ def run_native_job(job, batch=False):
         # Only when AAC is possible.
         if aac_layouts is not None:
             # Choose AAC sources and targets.
-            targets = queued_aac_companions(movie, aac_layouts, job['audio_changes'], progress, languages)
+            # A track chosen for re-encoding gets no AAC copy and is never replaced by one.
+            targets = queued_aac_companions(
+                dict(movie, streams=[s for s in movie['streams'] if s['index'] not in chosen_reencodes]),
+                aac_layouts, job['audio_changes'], progress, languages)
             # The setting 'Replace stereo Dolby Digital with AAC automatically' (#434, D-276); only a true value counts.
             replace_stereo = job.get('replace_stereo_dolby') is True
             # The probed audio tracks by stream number, to look at the chosen ones.
@@ -21708,7 +21954,7 @@ def run_native_job(job, batch=False):
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
                             replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice,
                             # With a package the working copy goes to the package and is never published itself (B81-b).
-                            package_follows=bool(package and quicktime))
+                            package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
