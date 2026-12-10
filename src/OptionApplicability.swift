@@ -367,7 +367,7 @@ enum OptionRules {
     /// Music lookup: OGG tagging is not built yet.
     static let musicLookupNoOGG = "Tagging OGG files is not built yet (#395), so they are not looked up." // #395 is the issue for OGG tagging
     static let musicLookupAudioOnly = "Music lookup is for audio exports (M4A, MP3, FLAC). Videos are not searched in MusicBrainz here." // NOTE: this constant has no doc comment of its own; it is the reason used when the output is a video format
-    /// The audio output formats a music lookup applies to (the same four as `MediaTypes.audioOutputs` in the app).
+    /// The audio output formats a music lookup applies to (the same three as `MediaTypes.audioOutputs` in the app).
     static let musicFormats: Set<String> = ["M4A", "MP3", "FLAC"] // Set literal: M4A, MP3 and FLAC; OGG is excluded earlier by musicLookupNoOGG
     /// Trickplay: package off or trimmed.
     static let trickplayNeedsPackage = "Turn on Save Tagged Media and Sidecars to make previews." // Trickplay reason text

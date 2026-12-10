@@ -790,6 +790,23 @@ def _apply(provider, record, candidate, note):
         return False
 
 
+# looks_like_id(text): True when typed text is a web link or a bare number, which the catalogs read as an id lookup (the same
+# rules as library.tvdb_link_episode_id and library.search_apple: a link starts https:// and a number is all ASCII digits).
+# A link pasted twice in a row still counts. Pure function.
+def looks_like_id(text):
+    # Spaces at the ends do not count.
+    text = (text or '').strip()
+    # A web link, or a number made only of the digits 0 to 9.
+    return text.startswith('https://') or (text.isascii() and text.isdecimal())
+
+
+# plain_name_default(tried): the text to pre-fill the 'Search for which name?' box with: the first searched name that is a
+# plain name, never an earlier typed link or number (#491). Returns '' when there is none. Pure function.
+def plain_name_default(tried):
+    # The first entry that is a non-empty text and not an id or link.
+    return next((name for name in tried if isinstance(name, str) and name.strip() and not looks_like_id(name)), '')
+
+
 # The control flow of a catalog lookup (D-214, D-215, D-230). Steps: (1) search every provider and decide each one's answer with decide(); (2) if some catalog is unsure between different shows, do not apply a sure episode match from another silently; (3) apply the sure matches, the primary first in rank and applied last so its values win; (4) otherwise, according to `uncertain`, hold, skip, or ask the person up to `searches` times, who may pick, type a new name or id, skip, or skip all. Returns an Outcome. Never raises for catalog errors.
 def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
     """Look the wanted episode or film up in every provider, apply the sure matches, and deal with doubt.
@@ -945,6 +962,10 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
             return outcome
         # The name or id the person typed, without spaces.
         text = (reply.get('text') or '').strip()
+        # A web link or a bare number typed into the NAME box is an id lookup, not a name search (#491).
+        if action == 'name' and looks_like_id(text):
+            # Same rules as the id box: the catalog's own id search.
+            action = 'id'
         # Start the new list of options.
         options = []
         # Search every catalog again with the new text.
