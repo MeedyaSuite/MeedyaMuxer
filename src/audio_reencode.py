@@ -8,6 +8,7 @@
 """Rules, tables, Dolby header reading and checks for the optional sound re-encode. Everything is table-driven: to
 offer another source format (DTS, for example) add its reader and a row to the tables; the rest follows."""
 # subprocess runs ffprobe and ffmpeg without a shell (https://docs.python.org/3/library/subprocess.html).
+import re
 import subprocess
 
 # Source codecs that can be re-encoded. 'dts' means plain core DTS only; the worker asks dts_variant which kind it is.
@@ -224,7 +225,7 @@ def _dts(frame):
         'bit_rate': size * 8 * rate // (blocks * 32), 'dialnorm': -max(1, 31 - gain),
         'es_matrix': bool(es), 'lt_rt': amode == 4,
         # Any core extension (96/24, discrete 6.1) or a DTS-HD substream means this is not plain DTS.
-        'dependent': bool(extension) or frame.find(b'\x64\x58\x20\x25', 4) > 0}
+        'dependent': bool(extension) or len(frame) > size}
 
 
 def read_frame(frame, codec):
@@ -249,6 +250,43 @@ def read_frame(frame, codec):
         size = ((int.from_bytes(frame[2:4], 'big') & 0x7ff) + 1) * 2
         found['dependent'] = found.get('strmtyp') == 1 or frame[size:size + 2] == b'\x0b\x77'
     return found
+
+
+# A track name that says the old format ("Dolby Digital 5.1", "DTS 1509 kbps"), and a bit rate.
+OLD_FORMAT = re.compile(r'(?<![A-Za-z0-9])(?:dolby[\s_-]*digital(?:[\s_-]*plus|\+)?|dolby[\s_-]*ac[\s_-]*3'
+                        r'|e[\s_-]?ac[\s_-]?3|ac[\s_-]?3|dd\+|ddp|dd'
+                        r'|dts(?:[\s_-]*(?:es|hd(?:[\s_-]*(?:ma|master audio|hra))?))?)(?![A-Za-z])', re.I)
+OLD_RATE = re.compile(r'[\s,@\u00b7-]*[(\[]?(?<![A-Za-z0-9.])(?:\d+(?:\.\d+)?\s*(?:kbps|kbit/s|kbits/s|kb/s)'
+                      r'|\d{3,4}k(?![A-Za-z0-9]))[)\]]?', re.I)
+# Settings that must stay the same all through a track, because the new track states one value throughout.
+STEADY = ('acmod', 'dialnorm', 'dsur_mode', 'dheadphone_mode', 'dsurex_mode', 'es_matrix', 'lt_rt')
+
+
+def renamed_title(text, codec):
+    """A track name after a re-encode: the old format becomes the new one and the old bit rate goes. A name that says
+    neither is returned unchanged."""
+    if not text or not (OLD_FORMAT.search(text) or OLD_RATE.search(text)):
+        return text
+    changed = OLD_FORMAT.sub(TARGET_NAMES[codec], OLD_RATE.sub('', text))
+    changed = re.sub(r'\(\s*\)|\[\s*\]', '', changed)
+    return re.sub(r'\s{2,}', ' ', changed).strip(' ,-\u00b7@') or TARGET_NAMES[codec]
+
+
+def unsteady(frames, codec):
+    """Why a whole track (all its packets) must be kept as it is, or None when it may be re-encoded."""
+    read = [read_frame(frame, codec) for frame in frames]
+    if codec == 'dts' and (not read or any(not found or found['dependent'] for found in read)):
+        return 'part of it is not plain DTS'
+    if not read or any(found is None for found in read):
+        return 'part of it could not be read'
+    if any(found.get('dependent') for found in read):
+        return 'part of it has extra channels in a second stream'
+    changed = [name for name in STEADY if len({str(found.get(name)) for found in read}) > 1]
+    if changed:
+        words = dict(WORDS, acmod='speaker arrangement', es_matrix='DTS-ES matrix mark', lt_rt='Lt/Rt matrix mark')
+        return (f'its {", ".join(words[name] for name in changed)} changes partway through, and a re-encoded track '
+                'can state only one')
+    return None
 
 
 def packets(ffmpeg, ffprobe, path, index, codec, count=None):

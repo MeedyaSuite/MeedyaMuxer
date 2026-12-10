@@ -106,7 +106,7 @@ struct AudioReencodeSection: View {
                  ? "Sound tracks that may be larger than needed" : "Re-encode sound tracks (optional)")
                 .font(.headline)
             Text("Keep copies the track exactly. Re-encoding replaces it in the new file with a smaller one and loses some "
-                 + "quality for good. The original file is not changed.")
+                 + "quality for good. A new file is made: the original is not changed, replaced or moved to the Trash.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(tracks, id: \.stream) { track in
                 VStack(alignment: .leading, spacing: 4) {

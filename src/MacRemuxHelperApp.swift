@@ -979,6 +979,7 @@ private struct QueueOptions {
         if !sent.catalogArtwork { copy.catalogArtwork = false } // needs the lookup
         if !sent.musicLookup { copy.musicLookup = false } // not an audio output
         if !sent.trickplay { copy.trickplay = false } // no moving video, or no package
+        if reencodesSound(for: info) { copy.overwrite = false; copy.trashSourceAfterExport = false } // a new file only
         // Return the adjusted copy used for the job and the row summary.
         return copy
     }
@@ -1085,6 +1086,12 @@ private struct QueueOptions {
     func reencodes(for info: QueueInspection) -> (tracks: [ReencodeTrack], choices: [Int: ReencodeChoice]) {
         guard AudioReencode.formats.contains(format), !info.copiesWhole(format) else { return ([], [:]) }
         return (info.audioReencode?.value ?? [], reencodeByStream)
+    }
+
+    /// Whether any sound track will be re-encoded. Then the original is never replaced or moved (as for a trim, D-156).
+    func reencodesSound(for info: QueueInspection) -> Bool {
+        let chosen = reencodes(for: info)
+        return !AudioReencode.jobs(chosen.tracks, chosen.choices).isEmpty
     }
 
     /// Return the selected companion codecs supported by this container and source.
@@ -3386,6 +3393,8 @@ final class Workflow: ObservableObject {
         if trimRange(source) != nil {
             // Say so.
             choices.append("Trimmed: new file only")
+        } else if selected.reencodesSound(for: info) {
+            choices.append("New file only; original kept")
         // Overwrite is only meaningful when the output format equals the source container; the old file goes to the Trash, never deleted.
         } else if selected.overwrite && info.container == selected.format {
             // Say the original is replaced via Trash.
@@ -5406,7 +5415,7 @@ final class Workflow: ObservableObject {
         let selected = overrides[source] ?? options
         // An audio file or a complete copy never replaces or trashes its original.
         // These never touch the original.
-        if selected.isAudio || info.copiesWhole(selected.format) { return false }
+        if selected.isAudio || info.copiesWhole(selected.format) || selected.reencodesSound(for: info) { return false }
         // Only when Overwrite is on and the output has the source's own container.
         return selected.overwrite && info.container == selected.format
     }
@@ -5419,7 +5428,7 @@ final class Workflow: ObservableObject {
         // Effective options.
         let selected = overrides[source] ?? options
         // Never.
-        if selected.isAudio || info.copiesWhole(selected.format) { return false }
+        if selected.isAudio || info.copiesWhole(selected.format) || selected.reencodesSound(for: info) { return false }
         // Replace, or the separate trash-source option.
         return replacesOriginal(source) || selected.trashSourceAfterExport
     }
@@ -5635,7 +5644,8 @@ final class Workflow: ObservableObject {
         // A trim is applied.
         let trimmed = !plain && trimRange(source) != nil
         // Replacing the original in the same folder: not for trims, only when overwriting and the container matches.
-        let replaces = !plain && !trimmed && chosen.overwrite && info.container == chosen.format
+        let replaces = !plain && !trimmed && !chosen.reencodesSound(for: info) && chosen.overwrite
+            && info.container == chosen.format
         // Folder the source is in.
         let sourceFolder = source.deletingLastPathComponent()
         // Replacing and the "same folder" setting use the source's folder; otherwise the chosen output folder, falling back to the source's folder.
@@ -5812,6 +5822,11 @@ final class Workflow: ObservableObject {
                 selected.overwrite = false
                 selected.trashSourceAfterExport = false
                 selected.package = false
+            }
+            // A re-encoded file is a new file, and the original is never moved.
+            if selected.reencodesSound(for: info) {
+                selected.overwrite = false
+                selected.trashSourceAfterExport = false
             }
             // The planned name must exist and be usable.
             guard let output = names[source], output.plan.canUse else {

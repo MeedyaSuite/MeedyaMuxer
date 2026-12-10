@@ -25,6 +25,7 @@ back from the source with MKVToolNix, which changes the headers only. `differenc
 element by element, without either tool, and names everything the new file does not hold as its source does.
 """
 # Counter: a dict that counts items; used to compare tags and blocks as multisets (same items, same counts, order ignored).
+import re
 from collections import Counter
 # deepcopy: a full independent copy of an XML element tree, so editing a copied tag leaves the source tag alone.
 from copy import deepcopy
@@ -133,6 +134,21 @@ DATE_ORIGIN = datetime(2001, 1, 1, tzinfo=timezone.utc)
 
 # Track: the plan for one track of the new file, which says where it came from and what the job changed on purpose.
 # Used by header_edits, track_identifiers, _track_losses and differences; plain data holder, no behaviour.
+# Tags that count a track's data: MKVToolNix's statistics, with or without a language suffix.
+STATISTIC = re.compile(r'(?:bps|duration|number_of_frames|number_of_bytes|_statistics_\w+?)(?:-[a-z]{3})?', re.I)
+
+
+# Track tags that hold a name, which may name the old format of a re-encoded track.
+NAME_TAGS = {'TITLE', 'HANDLER_NAME', 'NAME'}
+
+
+def _stale_tracks(originals, tracks):
+    """The source tracks whose sound was re-encoded, by identifier, each with how its name tags are rewritten (or
+    None). Their statistics no longer describe the new file."""
+    return {mkv.get(originals[plan.source], 'TrackUID'): plan.retitle for plan in tracks
+            if plan.source is not None and 'Statistics' in plan.edited}
+
+
 class Track:
     """One track of the new file: the source track it comes from, and what the job changed on purpose.
 
@@ -143,7 +159,9 @@ class Track:
     """
 
     # __init__(source, kind, flags, name, edited): store the plan; flags defaults to a new empty dict (a mutable default argument would be shared), edited becomes a set for fast membership tests.
-    def __init__(self, source=None, kind='new', flags=None, name=None, edited=()):
+    def __init__(self, source=None, kind='new', flags=None, name=None, edited=(), retitle=None):
+        # For a re-encoded track: how a name in its tags is rewritten.
+        self.retitle = retitle
         # Tuple assignment stores the four simple fields at once; "flags or {}" gives each Track its own dict.
         self.source, self.kind, self.flags, self.name = source, kind, flags or {}, name
         # A set of element names (such as 'Name' or 'Language') exempt from loss reports because the person changed them.
@@ -383,7 +401,7 @@ def retargeted(targets, primary, others, known):
 # root is the parsed XML of the source's tags (or None); identifiers is the (primary, others) result of track_identifiers; known
 # is the set of source track UIDs; renamed maps chapter UIDs to new chapter names (so a TITLE tag about a renamed chapter follows
 # it). Returns an ElementTree element named Tags. Pure: nothing is written.
-def tag_document(root, identifiers, known, renamed=None):
+def tag_document(root, identifiers, known, renamed=None, stale=None):
     """The source's tags as the new file should hold them, aimed at its own tracks."""
     # Unpack the two UID mappings.
     primary, others = identifiers
@@ -395,6 +413,8 @@ def tag_document(root, identifiers, known, renamed=None):
         targets = tag.find('Targets')
         # The track UIDs it names (none when the tag has no Targets).
         named = [] if targets is None else [int(node.text) for node in targets.findall('TrackUID')]
+        # A re-encoded track's size and rate statistics describe the old sound, so they are not put back.
+        outdated = [uid for uid in named if uid in (stale or {})]
         # One copy of the tag per place it should go.
         for chosen in retargeted(named, primary, others, known):
             # A copy, so the source tree is left alone.
@@ -421,6 +441,18 @@ def tag_document(root, identifiers, known, renamed=None):
                         if entry.findtext('Name', '').upper() == 'TITLE' and entry.find('String') is not None:
                             # Put in the chapter's new name.
                             entry.find('String').text = renamed[int(node.text)]
+            if outdated:
+                retitle = stale[outdated[0]]
+                for entry in copy.findall('Simple'):
+                    if STATISTIC.fullmatch(entry.findtext('Name', '')):
+                        copy.remove(entry)
+                    # A name that says the old format says the new one.
+                    elif (retitle and entry.findtext('Name', '').upper() in NAME_TAGS
+                          and entry.find('String') is not None):
+                        entry.find('String').text = retitle(entry.find('String').text)
+                # A tag that held only statistics is not written at all.
+                if copy.find('Simple') is None:
+                    continue
             # Add the finished copy to the result.
             result.append(copy)
     # The complete Tags tree.
@@ -486,7 +518,8 @@ def restore(source, written, tracks, tools, scratch, run, renamed=None):
     # The set of all source track UIDs.
     known = {mkv.get(track, 'TrackUID') for track in originals}
     # Build the tags the new file should have, aimed at its own tracks.
-    document = tag_document(exported('tags'), track_identifiers(written, tracks, source), known, renamed=renamed)
+    document = tag_document(exported('tags'), track_identifiers(written, tracks, source), known, renamed=renamed,
+                            stale=_stale_tracks(originals, tracks))
     # Further tracks made from nothing keep whatever tags the copy gave them.
     # made is the set of UIDs of those tracks in the new file.
     made = {mkv.get(copy, 'TrackUID') for copy, plan in zip(mkv.tracks(mkv.read(written)), tracks)
@@ -1022,6 +1055,16 @@ def _tag_losses(before, after, tracks, renamed, managed):
             continue
         # The source track UIDs this entry names.
         named = [value for kind, value in aimed if kind == 'TagTrackUID']
+        # Statistics of a re-encoded track are left out on purpose.
+        stale = _stale_tracks(originals, tracks)
+        outdated = [uid for uid in named if uid in stale]
+        if outdated and STATISTIC.fullmatch(mkv.get(entry, 'TagName', '')):
+            continue
+        # A re-encoded track's name tag is expected in its new form.
+        retitle = stale[outdated[0]] if outdated else None
+        if retitle and mkv.get(entry, 'TagName', '').upper() in NAME_TAGS:
+            entry = [(identity, retitle(value) if identity == mkv.IDS['TagString'] else value)
+                     for identity, value in entry]
         # One expected copy per place the entry should go in the new file.
         for chosen in retargeted(named, primary, others, known):
             # The expected target list: the non-track targets as they were, plus the new track UIDs, sorted for a stable comparison.

@@ -280,6 +280,114 @@ class RealClipTests(unittest.TestCase):
                     self.assertEqual(self.sound(output)[0]['codec_name'], codec, lines)
                     self.assertLess(abs(self.onset(output) - self.onset(source)), 100)
 
+    def job(self, source, destination, **changes):
+        return dict({'source': str(source), 'destination': str(destination), 'subtitles': True, 'aac': False,
+                     'titles': '', 'package': False, 'overwrite': False, 'audio_changes': True, 'lookup': False,
+                     'trickplay': False, 'catalog_artwork': False, 'cea_formats': [], 'hdr_streams': [],
+                     'audio_reencode': [{'stream': 1, 'codec': 'ac3', 'bit_rate': 192}]}, **changes)
+
+    def test_the_original_is_never_replaced_or_trashed(self):
+        source = self.make('mine.mkv', ('-ac', '2', '-c:a', 'ac3', '-b:a', '640k'))
+        before = source.read_bytes()
+        for changes in ({'overwrite': True}, {'trash_source_after_export': True}):
+            with self.subTest(changes=changes):
+                with mock.patch.object(worker, 'report_failure') as said:
+                    try:
+                        worker.run_native_job(self.job(source, self.root / 'mine-out.mkv', **changes), batch=True)
+                    except (Exception, SystemExit):
+                        pass
+                self.assertIn('never replaced or moved', str(said.call_args_list))
+                self.assertEqual(source.read_bytes(), before)
+                self.assertFalse((self.root / 'mine-out.mkv').exists())
+
+    def test_the_app_never_sends_replace_or_trash_with_a_re_encode(self):
+        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        self.assertGreaterEqual(app.count('reencodesSound(for: info)'), 5)
+        self.assertIn('selected.overwrite = false\n                selected.trashSourceAfterExport = false', app)
+
+    def test_a_marker_inside_the_sound_is_not_taken_for_dts_hd(self):
+        clip = self.dts_clip('marker', ('-ac', '2', '-b:a', '768k'))
+        frame = bytearray(reencode.packets(FFMPEG, FFPROBE, clip, 1, 'dts', count=1)[0])
+        frame[200:204] = b'\x64\x58\x20\x25'
+        self.assertFalse(reencode.read_frame(bytes(frame), 'dts')['dependent'])
+        self.assertTrue(reencode.read_frame(bytes(frame) + b'\x64\x58\x20\x25' + bytes(60), 'dts')['dependent'])
+
+    def test_a_job_time_dts_finding_keeps_the_track(self):
+        source = self.dts_clip('late', ('-ac', '2', '-b:a', '768k'))
+        real = reencode.packets
+
+        def longer(*args, **named):
+            found = real(*args, **named)
+            return found if named.get('count') else [*found[:-1], found[-1] + b'\x64\x58\x20\x25' + bytes(8)]
+
+        with mock.patch.object(reencode, 'packets', longer):
+            output, lines, _ = self.run_remux(source, 'late-out.mkv', 'ac3', 192)
+        self.assertEqual(self.sound(output)[0]['codec_name'], 'dts')
+        self.assertTrue(any('kept as it is' in line and 'not plain DTS' in line for line in lines), lines)
+
+    def test_settings_that_change_partway_keep_the_track(self):
+        for name, first, second in (('level', ('-dialnorm', '-27'), ('-dialnorm', '-24')),
+                                    ('matrix', ('-dsur_mode', '1'), ('-dsur_mode', '2'))):
+            with self.subTest(name):
+                parts = []
+                for number, options in enumerate((first, second)):
+                    part = self.root / f'{name}{number}.ac3'
+                    subprocess.run([FFMPEG, '-v', 'error', '-y', *TONE, '-ac', '2', '-c:a', 'ac3', '-b:a', '640k',
+                                    *options, str(part)], check=True)
+                    parts.append(part.read_bytes())
+                raw = self.root / f'{name}.ac3'
+                raw.write_bytes(b''.join(parts))
+                source = self.root / f'{name}.mkv'
+                subprocess.run([FFMPEG, '-v', 'error', '-y', *PICTURE, '-i', str(raw), '-map', '0:v', '-map', '1:a',
+                                '-c:v', 'mpeg4', '-c:a', 'copy', str(source)], check=True)
+                output, lines, commands = self.run_remux(source, f'{name}-out.mkv', 'ac3', 192)
+                self.assertEqual(self.sound(output)[0]['bit_rate'], '640000')
+                self.assertTrue(any('changes partway through' in line for line in lines), lines)
+                self.assertFalse(any('-b:1' in command for command in commands))
+
+    def test_old_statistics_are_not_put_back(self):
+        if not worker.matroska_chapter_tools():
+            self.skipTest('MKVToolNix is needed')
+        made = self.make('plain-stats.mkv', ('-ac', '2', '-c:a', 'ac3', '-b:a', '640k'))
+        source = self.root / 'stats.mkv'
+        mkvmerge = worker.mkv_tool_path('mkvmerge')
+        subprocess.run([mkvmerge, '-q', '-o', str(source), str(made)], check=True)
+        old = self.sound(source)[0].get('tags', {})
+        self.assertTrue(any(key.startswith('NUMBER_OF_BYTES') for key in old), old)
+        output, lines, _ = self.run_remux(source, 'stats-out.mkv', 'ac3', 192)
+        self.assertEqual(self.sound(output)[0]['codec_name'], 'ac3')
+        tags = self.sound(output)[0].get('tags', {})
+        for key, value in tags.items():
+            if key.startswith(('BPS', 'NUMBER_OF_')):
+                self.assertNotEqual(value, old.get(key), key)
+        # The picture was copied, so its statistics stay.
+        self.assertTrue(any(key.startswith('NUMBER_OF_BYTES') for key in worker.probe(output)['streams'][0]['tags']))
+
+    def test_names(self):
+        for text, codec, expected in (
+                ('Dolby Digital 5.1', 'aac', 'AAC 5.1'), ('English AC3 640 kbps', 'eac3', 'English Dolby Digital Plus'),
+                ('DTS 5.1 @ 1509k', 'ac3', 'Dolby Digital 5.1'), ('DD+ 7.1', 'ac3', 'Dolby Digital 7.1'),
+                ('Commentary (AC-3)', 'aac', 'Commentary (AAC)'), ('Director\'s added commentary', 'aac', None),
+                ('4K Surround 5.1', 'aac', None), ('', 'aac', None), (None, 'aac', None)):
+            self.assertEqual(reencode.renamed_title(text, codec), expected or text, text)
+        for extension in ('mkv', 'mp4'):
+            with self.subTest(extension):
+                unnamed = self.make(f'unnamed.{extension}', ('-ac', '2', '-c:a', 'ac3', '-b:a', '640k'))
+                output, _, _ = self.run_remux(unnamed, f'unnamed-out.{extension}', 'ac3', 192)
+                self.assertIsNone(self.sound(output)[0].get('tags', {}).get('title'))
+                named = self.make(f'named.{extension}', ('-ac', '2', '-c:a', 'ac3', '-b:a', '640k', '-metadata:s:a:0',
+                                                         'title=Dolby Digital 2.0 640 kb/s', '-metadata:s:a:0',
+                                                         'handler_name=Dolby Digital 2.0 640 kb/s'))
+                output, _, _ = self.run_remux(named, f'named-out.{extension}', 'aac', 192)
+                tags = self.sound(output)[0].get('tags', {})
+                self.assertNotIn('Dolby Digital', str(tags))
+                self.assertNotIn('640', str(tags))
+
+    def test_a_fault_while_listing_does_not_break_inspection(self):
+        source = self.make('broken.mkv', ('-ac', '2', '-c:a', 'ac3', '-b:a', '640k'))
+        with mock.patch.object(worker, 'reencode_formats', side_effect=KeyError('boom')):
+            self.assertEqual(worker.reencode_inspection(worker.probe(source), source), [])
+
     def test_a_failed_check_keeps_the_source_track(self):
         source = self.make('keep.mkv', ('-ac', '2', '-c:a', 'ac3', '-b:a', '640k'))
         with mock.patch.object(reencode, 'check', return_value=(['made to fail'], 0)):

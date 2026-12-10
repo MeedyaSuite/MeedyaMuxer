@@ -31,6 +31,8 @@ from fractions import Fraction
 # lru_cache remembers a function's answers by argument, so an expensive question is asked once.
 from functools import lru_cache
 # ctypes calls functions in a system C library directly; here it is used to call Apple's ICU text library.
+# functools.partial binds an argument of a function ahead of the call.
+import functools
 import ctypes
 # faulthandler writes a Python traceback to a file if the interpreter itself crashes.
 import faulthandler
@@ -3375,7 +3377,7 @@ def match_attachments(expected, actual):
 
 
 # Say, for each track of an MKV made from an MKV, which source track it holds and what changed on purpose.
-def matroska_track_plan(before, planned, written, origins, changed=(), excluded=(), colour_written=(), stereo_written=()):
+def matroska_track_plan(before, planned, written, origins, changed=(), excluded=(), colour_written=(), stereo_written=(), reencoded=None):
     # Position (counted among non-attached tracks) by the source's stream index.
     positions = {stream['index']: position for position, stream in enumerate(
         stream for stream in before['streams'] if not is_attached(stream))}
@@ -3420,7 +3422,12 @@ def matroska_track_plan(before, planned, written, origins, changed=(), excluded=
         # 'Colour' element marked as edited.
         plan.append(matroska_keep.Track(positions[original['index']], kind, flags, name,
                                         ({'Colour'} if number in colour_written else set())
-                                        | ({'StereoMode'} if number in stereo_written else set())))
+                                        | ({'StereoMode'} if number in stereo_written else set())
+                                        # A re-encoded track's old size and rate statistics are not put back.
+                                        | ({'Statistics'} if reencoded and number in reencoded else set()),
+                                        # Its name tags say the new format.
+                                        functools.partial(reencode.renamed_title, codec=reencoded[number])
+                                        if reencoded and number in reencoded else None))
     # Return the plan and the positions of the source tracks that were left out on purpose.
     return plan, {positions[index] for index in excluded if index in positions}
 
@@ -6839,6 +6846,20 @@ def reencode_label(stream, rate):
     return words if language == 'und' else f'{language_display_name(language)}, {words}'
 
 
+def reencode_keep_reason(source, movie, stream):
+    """Why a chosen track must be kept as it is after looking at all of it, or None. Only reads."""
+    codec = stream.get('codec_name')
+    if codec not in reencode.SOURCE_NAMES:
+        return None
+    if codec == 'dts' and not reencode_plain_dts(movie, stream):
+        return 'it is not plain DTS'
+    try:
+        frames = reencode.packets(tool('ffmpeg'), tool('ffprobe'), source, stream['index'], codec)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return 'it could not be read'
+    return reencode.unsteady(frames, codec)
+
+
 def reencode_choice(source, movie, stream, item, iamf_tracks):
     """The full target for one chosen re-encode, checked against the same rules the options sheet used.
     Raises ValueError with the reason when this track may not be re-encoded that way."""
@@ -6849,13 +6870,6 @@ def reencode_choice(source, movie, stream, item, iamf_tracks):
                                            stream['codec_name'])
     why = reencode.ineligible(stream, settings, reencode_spatial(stream, iamf_tracks),
                               reencode_plain_dts(movie, stream))
-    # DTS can carry its extensions in some frames only, so every frame of a chosen track is looked at.
-    if not why and stream['codec_name'] == 'dts':
-        for frame in reencode.packets(tool('ffmpeg'), tool('ffprobe'), source, stream['index'], 'dts'):
-            found = reencode.read_frame(frame, 'dts')
-            if not found or found['dependent']:
-                why = 'Part of the track is not plain DTS.'
-                break
     if why:
         raise ValueError(f'Track {number} cannot be re-encoded. {why}')
     offered = reencode_formats(movie, stream, settings).get(item['codec'])
@@ -6871,19 +6885,11 @@ def reencode_report(source, original, target, size, report):
     old = reencode.packets(tool('ffmpeg'), tool('ffprobe'), source, original['index'], original['codec_name'])
     saved = sum(map(len, old)) - size
     kept = reencode.kept_words(target['wanted'])
-    # The sound's own settings can change partway through; the new track states one value throughout.
-    changed = set()
-    for frame in old:
-        found = reencode.read_frame(frame, original['codec_name']) or {}
-        changed.update(name for name, value in target['wanted'].items() if str(found.get(name, value)) != str(value))
     lost = ', '.join(item['heading'] for item in target['losses'] if item['heading'] != 'Re-encoded')
     report(f'Track {original["index"] + 1} ({reencode_label(original, target["source_rate"])}) re-encoded to '
            f'{reencode.TARGET_NAMES[target["codec"]]} {target["bit_rate"]} kb/s as chosen.'
            + (f' Kept: {kept}.' if kept else '') + f' Not kept: {lost}.'
            + (f' About {size_words(saved)} smaller.' if saved > 0 else ''))
-    if changed:
-        report(f'Track {original["index"] + 1}: the {", ".join(sorted(reencode.WORDS[name] for name in changed))} '
-               'changes partway through the original. The new track keeps the first value throughout.')
 
 
 def remux(*arguments, **named):
@@ -7229,9 +7235,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     copied_from = ({index for index, action in aac_actions.items() if action} | alac_tracks | flac_tracks
                    | matrix_tracks | set(alac_replacements) | set(alac_replacements.values()))
     # Chosen re-encodes (#512): stream index -> {'codec', 'bit_rate' in kb/s}.
-    audio_reencode = audio_reencode or {}
+    audio_reencode = dict(audio_reencode or {})
     if audio_reencode.keys() - {stream['index'] for stream in before['streams'] if stream['codec_type'] == 'audio'}:
         raise ValueError('A track chosen for re-encoding is not a sound track of this file.')
+    # Each chosen track is read through first. One that cannot honestly be re-encoded is kept, and the log says why.
+    for stream in before['streams']:
+        if stream['index'] in audio_reencode and (why := reencode_keep_reason(source, before, stream)):
+            report(f'Track {stream["index"] + 1} was not re-encoded and is kept as it is: {why}.')
+            del audio_reencode[stream['index']]
     copied_from |= set(audio_reencode)
     # Look for Auro-3D (a 3D sound format) in those tracks and report it.
     detect_auro(source.name, source, before, [source_streams[index] for index in sorted(copied_from)], report)
@@ -8028,6 +8039,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     audio_start_edits[index] = delay, None
             # The track's tags as the user set them.
             source_tags = user_tags(stream)
+            # A re-encoded track's name must not go on saying the old format or rate.
+            reencoding = bool(codec) and targets[index].get('reencode', False)
+            if reencoding:
+                for key in ('title', 'handler_name', 'name'):
+                    if key in source_tags:
+                        source_tags[key] = reencode.renamed_title(source_tags[key], codec)
             # The track title, or None.
             title = source_tags.get('title')
             # Its handler name (the label an MP4 stores for how the track is handled).
@@ -8069,13 +8086,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # The sound being copied: for a replacement, the donor's.
                 encoded_from = source_streams[alac_replacements.get(stream['index'], stream['index'])]
                 # The track has no title yet, so one may be worked out below.
-                if not title:
+                # A re-encoded track with no name stays without one.
+                if not title and not reencoding:
                     # Make one from the codec and layout.
                     label = f'{codec.upper()} ({layout})' if layout else codec.upper()
                     # Use the handler name when there is one, else a title-cased label.
                     title = handler_name or title_case_track_label(label)
                 # Auro-3D tracks keep their name label.
-                if keeps_auro_name(encoded_from, codec) and not AURO_NAME.search(title):
+                if not reencoding and keeps_auro_name(encoded_from, codec) and not AURO_NAME.search(title):
                     # Add the Auro-3D label to the title, so a converted copy still says it holds Auro-3D sound.
                     title = f'{title} · {AURO_LABEL}'
                 # A stereo matrix track.
@@ -8092,12 +8110,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # A companion track gets the plain name made for its codec and layout instead.
                     title = plain
                 # A two-channel copy carries the kind of sound in its name (D-316).
-                if target['channels'] == 2 and not target.get('matrix'):
+                # (A Dolby re-encode keeps the marks inside the sound, so it needs no words added to its name.)
+                if target['channels'] == 2 and not target.get('matrix') and not (reencoding and codec != 'aac'):
                     title = sound_kinds.title_with_kinds(title, stereo_findings(before, encoded_from))
                 # Predicted tags start as a copy of the source's.
                 tags = predicted['tags'] = source_tags.copy()
                 # Store the final title in the predicted tags.
-                tags['title'] = title
+                if title:
+                    tags['title'] = title
                 # A companion keeps no handler name or name tag.
                 if not replace:
                     # A companion is a new track, so it keeps no handler name; pop with a default does nothing when
@@ -8161,7 +8181,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # MKV: only a converted track gets a title.
             elif codec:
                 # Write the title for the converted track.
-                command.extend((f'-metadata:s:{index}', f'title={title}'))
+                if title:
+                    command.extend((f'-metadata:s:{index}', f'title={title}'))
+                # The other names FFmpeg copies from the source are written again in their new form.
+                if reencoding:
+                    command.extend(option for key in ('handler_name', 'name') if source_tags.get(key)
+                                   for option in (f'-metadata:s:{index}', f'{key}={source_tags[key]}'))
                 # A companion has no handler name in MKV.
                 if not replace:
                     # Write an empty handler name, so the companion does not inherit the source track's.
@@ -8645,6 +8670,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 changed=set(hdr_staged) | {stream['index'] for stream, _, _ in planned
                                            if remove_added_setup and stream.get('codec_name') in {'hevc', 'h264'}},
                 excluded=excluded, colour_written=set(hdr_writes),
+                reencoded={position: planned[position][1] for position, target in targets.items()
+                           if target.get('reencode')},
                 # A Stereoscopic choice states the StereoMode itself, so it is not put back from the source.
                 stereo_written={number for number, stream in enumerate(expected['streams'])
                                 if choice != 'auto' and is_motion_video(stream)})
@@ -20108,7 +20135,17 @@ def queue_inspection(movie, path=None):
 
 
 def reencode_inspection(movie, path):
-    """The sound tracks the person may choose to re-encode, for the per-file options (#512, D-327). Only reads."""
+    """The sound tracks the person may choose to re-encode, for the per-file options (#512, D-327). Only reads.
+    This is an extra: if anything goes wrong the list is empty and the rest of the file's inspection is unharmed."""
+    try:
+        return _reencode_tracks(movie, path)
+    except Exception:
+        LOG.warning('The sound tracks that could be re-encoded were not worked out.', exc_info=True)
+        return []
+
+
+def _reencode_tracks(movie, path):
+    """The list itself; see reencode_inspection."""
     if path is None or Path(path).suffix.lower() not in VIDEO_INPUTS:
         return []
     iamf_tracks, found = iamf_track_indices(movie), []
@@ -21438,6 +21475,10 @@ def run_native_job(job, batch=False):
         # Trash the source after export only when explicitly True and not overwriting.
         trash_after_export = job.get('trash_source_after_export') is True and not overwrite
         # Record the file identity when either needs it, to detect changes.
+        # A re-encoded file is not the same as the original, so the original is never replaced or moved (as for a trim).
+        if chosen_reencodes and (overwrite or trash_after_export):
+            raise ValueError('With a sound track re-encoded, the original is never replaced or moved to the Trash. '
+                             'Save a new file instead. Nothing was saved.')
         revision = file_revision(source) if overwrite or trash_after_export else None
         # In-place replacement.
         if overwrite:
