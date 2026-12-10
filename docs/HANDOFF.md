@@ -1,24 +1,29 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 9 December 2026.
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 10 December 2026.
 
-## Current state (9 December 2026)
+## Current state (10 December 2026)
 
-- **Build 80 (v0.29.0) is published** as the pre-release `v0.29.0-build80-alpha` (source `623f2eb` on `alpha`, PR #492, D-303: one-build approval, not reusable). DMG `MeedyaMuxer-0.29.0-build80-macOS-arm64.dmg`, SHA-256 `40208e448afd0a892afe0d046898acfc99132eb86d363071a3c0128089912f24`; app and DMG notarised and stapled; README smoke test (join) passed. Contents: OCR clean-up (D-300, D-302), CEA frame-rate fix, episode 0, typed TheTVDB links, version line in job logs. `beta`, `release-candidate` and `main` are untouched. Build 79 (`v0.28.1-build79-alpha`) is the one before.
-- **OCR readability set (D-300, D-302, issue #11), on `wip`, not in any published build:** step 1 test set and scorer (`tools/ocr_eval`), step 2 (language passing and alternative readings kept; picture preparation did not help, left behind `PGS_OCR_PREP`), step 3 versioned correction table (`src/ocr_corrections.*`, setting on by default, `MEEDYA_OCR_CLEANUP`), learning-file collector (`tools/ocr_learn/collect.py`). Opus found three serious wrong-text problems; fixed in `92431ab`; re-check found no serious problem. Synthetic numbers: CER 2.6% to 2.0%, music-note recall 0% to 74.1% (target 95%), false notes 0%. Next: importer (`tools/ocr_learn/import.py`), step 4 symbol matcher, real-disc check (owner to name files), smaller cases in the new tracker issue. Karaoke/animated PGS plan is issue #488 (D-301): overlay test first; nothing built yet. Both ship only in a future build that needs a new owner approval.
-- **Not tested in builds 78 and 79:** the app window was never launched or clicked; the Settings switch for cloud-file checks was never clicked and not measured on a real cloud file; real Apple user-data keys in 3D copies were not measured; a full copy of the Avatar film is untested; #480 (writing MKV second eyes) is parked.
-- **Open follow-ups:** #490 (OCR review minors), #491 (TheTVDB: s01e000 vs TheTVDB s00e00 auto-match needs an owner decision; doubled-URL cause not found), #486 (build 79 review minors; the repository is now MeedyaSuite/MeedyaMuxer), #484 (items 2 and 7 only), #455 (report to MKVToolNix, needs owner approval), #472, #473, #480, #483. Local branch/worktree `mm1` (MacRemuxHelper-mm1) is left pending the owner. Disk was full on 9 Dec; scratch folders were cleared with approval; check free space before building.
-- **Waiting on the owner:** which real disc subtitle files to use for the OCR accuracy check (local only); results of trying `~/Movies/MeedyaMuxer-karaoke-test/overlay.mov` (transparent caption layer; two-track packaging unproven) in QuickTime, iPhone/Apple TV, Infuse, VLC, Plex (#488); the s01e000 to s00e00 matching decision (#491). OCR step 4 (note-shape matcher) and the importer's review remain.
-- **Next build** needs a new owner approval; the notary profile `MWBMPartners-Notary` has vanished 4+ times: check it first.
-- **Alpha build 77 (v0.27.1) is published** as the pre-release `v0.27.1-build77-alpha` (source `cc404fc` on `alpha`, PR #477, D-292: one-build approval, not reusable). DMG `MeedyaMuxer-0.27.1-build77-macOS-arm64.dmg`, sha256 `ec2378b0e7c1812aa3ba704a35582e2201d87eebab27f9d3fce485c5c37503cc`; app and DMG notarised and stapled; the release carries the DMG and `.sha256` only; Qt Core 6.11.2. Full suite passed (234 modules, 2,970 tests); Opus reviews found no serious problem. Holds: #467 (D-293), #468, #469, #471 (D-294), Stop wording and fail-closed protection marker (#321, #475), chapter fixes (#263, #427, #439), sub-chapter snapping sent by the app with a fallback notice (#426/#474; never clicked), music tag fixes (#435, #264), #238/#239, new tests (#324, #440). `build/release/` in the main checkout now holds build 77. Not tested: nobody has launched or clicked the app. **Next, build 78** needs a new owner approval; candidates: #472, #473, #476 follow-ups, #455 (report to MKVToolNix, owner approval), click-through feedback.
-- **Alpha build 76 (v0.27.0) is published** as the pre-release `v0.27.0-build76-alpha` (source `d737670` on `alpha`, PR #470, D-289: one-build approval, not reusable). Holds: per-file Stereoscopic choice in the Queue (#447), frame-packed layouts into MOV with the `pack` box (D-290, #462), Opus join refusal wording (#454, D-291). The Queue menu has never been seen on screen. The Apple notary login vanished from the keychain three times on 8 December and was re-saved by the owner each time; check `xcrun notarytool history --keychain-profile MWBMPartners-Notary` first before any build. **Next, build 77** needs a new owner approval: #469 (choice ignored for non-MKV/MP4/MOV sources), #467, #468, #455 (report to MKVToolNix, owner approval), MP4 `pack` box (new issue), click-through feedback.
-- **Alpha build 75 (v0.26.0) is published** as the pre-release `v0.26.0-build75-alpha` (source `60cd6b1` on `alpha`, PR #466, D-285: one-build approval, not reusable; build 74 was `v0.25.0-build74-alpha`, D-283). Notarised and stapled DMG and `.sha256` only; the release record carries the Qt Core version (6.11.2). What it holds: 3D two-view video to MP4/MOV copied whole with descriptions and track names put back and checked (D-287, D-288; #456, #457), plain 3D refusals (#445), mixed-3D join refusals (#446), the #364 test fix (D-286), many #440 fixes. Tested on generated two-view files and a faithful slice only; the 58.6 GiB film was not copied (#463); nobody has launched the app GUI. **Next, build 76** needs a new owner approval to go from `wip` to `alpha`; scope: per-file Stereoscopic menu (#447), MOV frame-pack measurement (P5, #445/#462), Opus minor notes on #445 and #440, #454 (Opus joins with end padding, may affect users), click-through feedback.
-- **3D 4K support (#442, D-280, D-281):** only #443 is in build 74. #444 (keep MV-HEVC, Dolby Vision profile 20 and the Apple stereo boxes on MP4/MOV remux), #445, #446, #447 and #448 move to the build after 74. An unfinished first attempt sits uncommitted in the local scratchpad worktree `wp2-3d`; never commit it as it stands; the next build starts from it. Future options #449 to #451.
-- **Cut Opus join refusal (#454, D-291):** a cut Opus join whose copy-unchanged MKVToolNix run fails stays refused; the message now names the clip and the cause and no false FFmpeg line is shown. Not yet reviewed.
-- **Waits on the owner:** the click-throughs and deletions listed in the tracker (#299, #302, #303, #295, #253, #275,
-  #286, #196, #283); whether FFmpeg should later be bundled; any move to `beta`, `release-candidate` or `main`, any tag.
-- **Settled, not open:** every decision in [decisions/README.md](decisions/README.md); search it before asking the owner.
+- **Build 81 candidate** is on branch `int81` (pushed; includes `origin/wip`). Not built, not approved to build (D-319
+  approves the contents only). Version to use: v0.30.0 build 81 (D-004; `CFBundleVersion` 81 in `BuildApp.command`).
+- **Contents:** the quick items agreed after build 80; the in-app catalogue question (D-305); IAMF copy tick box with the
+  bundled AOM decoder as checker (D-309, D-312); DTS naming, DTS-UHD refusal, DTS headphone (D-310, D-311); stereo kinds
+  and "Made for headphones" (D-316, D-318); metadata editor MeedyaMeta fields and marks (D-317, D-320, D-321); Run Log
+  version line and job banners (D-314); queued joins and metadata saves (D-313, D-315).
+- **Reviews:** two Opus reviews plus two re-checks; no serious problem left. Full suite: running on the final code.
+- **Before a build:** the owner's approval; the full suite result; `tools/build-iamfdec.zsh` and
+  `MEEDYA_IAMFDEC_BUILD` (the app now requires the decoder and its BUILDINFO; a copy is in the session scratchpad and
+  can be rebuilt); notary profile `MWBMPartners-Notary` checked first; release steps in the README.
+- **Never done:** no one has launched or clicked the new screens (queue, metadata editor, IAMF tick box, Run Log
+  banners); no real IAMF device, DTS-UHD, headphone-flagged or MeedyaDL binaural file was used.
+- **Build 82 / later:** IAMF as an extra track in the movie; adding joins while a queue runs, saving the queue
+  (#503, #506); OCR step 4; #507, #508, #509, #502, #501, #505 and the older follow-ups (#455, #472, #473, #480, #483,
+  #486, #488, #489, #490, #491, #493, #496).
+- **Waiting on the owner:** real disc subtitle files for the OCR accuracy check; the karaoke `overlay.mov` player
+  results (#488).
+- **Published:** build 80 (`v0.29.0-build80-alpha`, source `623f2eb` on `alpha`). `beta`, `release-candidate` and
+  `main` are untouched. `build/release/` in the main checkout holds build 80.
 - **Read first:** [plans/resume-guide.md](plans/resume-guide.md), [plans/run-plan.md](plans/run-plan.md) (section 7 is the
-  release procedure), [RELEASE_CHANNELS.md](RELEASE_CHANNELS.md), [decisions/README.md](decisions/README.md),
-  [USER_GUIDE.md](USER_GUIDE.md).
+  release procedure), [RELEASE_CHANNELS.md](RELEASE_CHANNELS.md), [decisions/README.md](decisions/README.md) (search it
+  before asking the owner), [USER_GUIDE.md](USER_GUIDE.md).
