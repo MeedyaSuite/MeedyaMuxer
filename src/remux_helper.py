@@ -19533,7 +19533,10 @@ def queue_aac_plan(movie, languages, layouts):
 # Report supported options and blockers before the user adds a file to the queue.
 # The IAMF settings the app sends with every worker start (D-309): how the sound is stored, which compressed codec, and
 # whether Dolby Atmos and DTS:X may be copied as a labelled speaker-mix-only file. Safe defaults; dispatch() fills them in.
-iamf_settings = {'coding': 'follow', 'lossy': 'opus', 'approximate': False}
+iamf_settings = {'coding': os.environ.get('MEEDYA_IAMF_CODING') if os.environ.get('MEEDYA_IAMF_CODING') in ('follow', 'lossless', 'lossy') else 'follow',
+                 'lossy': 'opus', 'approximate': os.environ.get('MEEDYA_IAMF_APPROXIMATE') == '1'}
+# The app sets the two environment variables above for the inspection (which gets no settings pipe) and the settings
+# pipe for jobs; both carry the same two Settings choices.
 
 
 # Whether this FFmpeg can write IAMF at all, and with Opus. Output: (can write IAMF, has libopus). Starts FFmpeg to list its
@@ -32634,8 +32637,11 @@ def dispatch():
             take_answer_channel()
         # TheTVDB key and PIN (the catalogue login values), stripped of spaces.
         # IAMF copy settings (D-309); anything not understood keeps the safe default.
-        iamf_settings.update(coding=settings.get('iamfCoding') if settings.get('iamfCoding') in ('follow', 'lossless', 'lossy') else 'follow',
-                             lossy='opus', approximate=settings.get('iamfApproximate') in (True, 'true', '1', 1))
+        # Only keys the app sent change the values; the rest keep what the environment gave (or the safe default).
+        if settings.get('iamfCoding') in ('follow', 'lossless', 'lossy'):
+            iamf_settings['coding'] = settings['iamfCoding']
+        if 'iamfApproximate' in settings:
+            iamf_settings['approximate'] = settings['iamfApproximate'] in (True, 'true', '1', 1)
         tvdb_credentials = (settings['key'].strip(), settings['pin'].strip())
         # TMDB credential, empty if none.
         tmdb_credential = settings.get('tmdb', '').strip()

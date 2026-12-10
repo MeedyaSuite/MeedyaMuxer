@@ -89,8 +89,19 @@ private struct AudioSettings: View {
     static let protectUncheckedKey = "protectUncheckedAuroTracks"
     /// Settings, Audio: "Replace stereo Dolby Digital with AAC automatically" (#434, D-276). Off unless switched on.
     static let replaceStereoDolbyKey = "replaceStereoDolbyWithAAC"
+    /// Settings, Audio: "IAMF sound coding" (D-309, D-312): "follow" (default), "lossless" or "lossy". There is no AAC choice (D-312).
+    static let iamfCodingKey = "iamfSoundCoding"
+    /// Settings, Audio: "Allow approximate speaker mixes from Atmos and DTS:X" (D-309). Off unless switched on.
+    static let iamfApproximateKey = "iamfAllowApproximate"
+    /// The three sound-coding choices, in the order the picker lists them, with the words shown.
+    static let iamfCodingChoices: [(value: String, title: String)] = [
+        ("follow", "Follow the source (default)"), ("lossless", "Always lossless"), ("lossy", "Lossy (Opus)")]
     // Preferred encoder; FDK is the default because it gives better quality at the same size.
     @AppStorage(Self.encoderKey) private var encoder = "libfdk_aac"
+    // How IAMF sound is stored; follows the source unless the person chooses otherwise.
+    @AppStorage(Self.iamfCodingKey) private var iamfCoding = "follow"
+    // Atmos and DTS:X speaker-mix-only IAMF copies: off until switched on.
+    @AppStorage(Self.iamfApproximateKey) private var iamfApproximate = false
     // FDK VBR mode; 3 is the middle, recommended setting.
     @AppStorage(Self.vbrKey) private var vbrMode = 3
     // Protection on by default so an unchecked lossless track is never silently degraded.
@@ -104,6 +115,22 @@ private struct AudioSettings: View {
     static var replacesStereoDolby: Bool {
         // object(forKey:) returns nil when never written; "?? false" supplies the safe default.
         UserDefaults.standard.object(forKey: replaceStereoDolbyKey) as? Bool ?? false
+    }
+
+    /// The IAMF sound coding to use: a stored value that is no longer offered reads as "follow".
+    static var iamfCoding: String {
+        let stored = UserDefaults.standard.string(forKey: iamfCodingKey) ?? "follow" // never written means follow the source
+        return iamfCodingChoices.contains { $0.value == stored } ? stored : "follow"
+    }
+
+    /// Off unless the user switched it on: Atmos and DTS:X may then be copied as a labelled speaker-mix-only IAMF file.
+    static var iamfApproximateAllowed: Bool {
+        UserDefaults.standard.object(forKey: iamfApproximateKey) as? Bool ?? false // never written means off
+    }
+
+    /// The two IAMF choices as the worker's environment variables (inspection has no settings pipe) .
+    static var iamfEnvironment: [String: String] {
+        ["MEEDYA_IAMF_CODING": iamfCoding, "MEEDYA_IAMF_APPROXIMATE": iamfApproximateAllowed ? "1" : "0"]
     }
 
     /// On unless the user switched it off.
@@ -158,6 +185,25 @@ private struct AudioSettings: View {
                         + "and compression). Surround, lossless, Atmos and other spatial tracks, and any track the app cannot "
                         + "check, are always kept beside the AAC copy. AAC is lossy. The original file is never changed, and the "
                         + "Run Log names each track replaced and why. Off by default.")
+            // How the sound of an Eclipsa Audio (IAMF) copy is stored. There is no AAC choice (D-312).
+            Picker("IAMF sound coding", selection: Binding(
+                // Read: only a choice that is still offered is shown.
+                get: { Self.iamfCodingChoices.contains { $0.value == iamfCoding } ? iamfCoding : "follow" },
+                // Write: store the pick.
+                set: { iamfCoding = $0 })) {
+                ForEach(Self.iamfCodingChoices, id: \.value) { Text($0.title).tag($0.value) }
+            }
+            SettingNote(summary: "For the optional Eclipsa Audio (IAMF) copy: follow the source, always lossless, or lossy (Opus).",
+                        detail: "Follow the source stores lossless sound without any loss and compressed sound (such as Dolby Digital) "
+                        + "with Opus compression, which loses a little detail. Always lossless keeps every sample but makes a much "
+                        + "larger file, and a compressed source gains nothing from it. Lossy (Opus) is smaller. There is no AAC "
+                        + "choice, because the checker cannot read AAC inside IAMF. Each copy states what it did in the Run Log.")
+            // Opt-in speaker-mix-only copies of Dolby Atmos and DTS:X.
+            Toggle("Allow approximate speaker mixes from Atmos and DTS:X", isOn: $iamfApproximate)
+            SettingNote(summary: "Lets the IAMF copy of a Dolby Atmos or DTS:X track hold only its 7.1 or 5.1 speaker mix. Off by default.",
+                        detail: "The height speakers and moving sounds of Dolby Atmos and DTS:X cannot be read by software this app "
+                        + "may include, so an IAMF copy can hold only the track's ordinary speaker mix. It is labelled approximate "
+                        + "in the file and in the Run Log, and you are asked before it is made. Off by default.")
             // Auro-3D protection switch (see protectsUnchecked).
             Toggle("Protect tracks that can't be checked", isOn: $protectUnchecked)
             // Explains Auro-3D (height sound hidden inside some lossless tracks) and what turning protection off risks.
@@ -673,6 +719,32 @@ private struct RemuxJob: Encodable {
     let stereoscopic: String?
 }
 
+/// The job for an Eclipsa Audio (IAMF) copy (D-309). It is its own worker job: the worker sees the `iamf` key and makes the
+/// copy instead of an ordinary remux, so only what that path reads is sent.
+private struct IAMFJob: Encodable {
+    // Path of the input file.
+    let source: String
+    /// Where the copy goes: `<name>_IAMF.mp4`, reserved when the job is queued.
+    let destination: String
+    /// What the worker reads: how the sound is stored, whether a speaker-mix-only copy is allowed, and `agreed` only after the
+    /// person accepted the notice for a copy that is not exact.
+    let iamf: IAMFJobOptions
+}
+
+/// The `iamf` value of an IAMF job.
+private struct IAMFJobOptions: Encodable {
+    // "follow", "lossless" or "lossy" (Settings, Audio).
+    let coding: String
+    // Always Opus: there is no AAC choice (D-312).
+    let lossy: String
+    // Whether Atmos and DTS:X may be copied as a speaker mix only (Settings, Audio).
+    let approximate: Bool
+    // The track to convert, as the plan chose it, so the job matches what the person was shown.
+    let track: Int?
+    // True only after the person accepted the notice. Absent for an exact copy, which is only stated.
+    let agreed: Bool?
+}
+
 /// The section of one file a remux job cuts first (D-154). The details the person agreed to leave out travel with it, so
 /// that the cut stage is held to exactly what the remux was.
 private struct TrimJob: Encodable {
@@ -811,6 +883,8 @@ private struct QueueOptions {
     var addALAC = false
     // Also add a FLAC companion track (not possible in MOV).
     var addFLAC = false
+    /// Also make an Eclipsa Audio (IAMF) copy: a separate file beside the output (D-309). Off until ticked.
+    var iamf = false
     // Allow audio parameter changes at all; the rules in OptionRules may switch this off for a given file.
     var audioChanges = true
     // Build the full output package (sidecars, tags, artwork) rather than just the media file.
@@ -857,7 +931,7 @@ private struct QueueOptions {
         // Plain-value copy of the stored options: OptionRules is a pure function and never touches this struct.
         OptionChoice(format: format, keepSubtitles: includeSubtitles, cea608: cea608, cea708: cea708,
                      renameVideo: renameVideo, renameAudio: renameAudio, renameSubtitles: renameSubtitles,
-                     aac: aac, audioChanges: audioChanges, addALAC: addALAC, addFLAC: addFLAC,
+                     aac: aac, audioChanges: audioChanges, addALAC: addALAC, addFLAC: addFLAC, iamf: iamf,
                      speakerFallback: effectiveSpeakerFallback, overwrite: overwrite,
                      trashSource: trashSourceAfterExport, package: package, lookup: lookup,
                      catalogArtwork: catalogArtwork, musicLookup: musicLookup, trickplay: trickplay)
@@ -883,6 +957,7 @@ private struct QueueOptions {
         if !sent.audioChanges { copy.audioChanges = false } // no change to make
         if !sent.addALAC { copy.addALAC = false } // no ALAC copy
         if !sent.addFLAC { copy.addFLAC = false } // no FLAC copy
+        if !sent.iamf { copy.iamf = false } // no IAMF copy possible for this file, or a trimmed one
         if !sent.overwrite { copy.overwrite = false } // not a same-format, untrimmed file
         if !sent.trashSource { copy.trashSourceAfterExport = false } // trimmed, or already replaced
         if !sent.package { copy.package = false } // trimmed
@@ -1647,6 +1722,9 @@ private struct QueueOptionControls: View {
                 // Music lookup checkbox (#391); only the artist, title and album are sent.
                 option("Look Up Music (MusicBrainz)", \.musicLookup, .musicLookup,
                        help: "Search MusicBrainz for this song or album and add its tags and cover picture. Only the artist, title and album from the file's tags or its name are sent. A song that is not a clear match is left as it is.")
+                // A separate IAMF copy of the best surround track, when the file has one (D-309).
+                option("Also make an Eclipsa Audio (IAMF) copy", \.iamf, .iamf,
+                       help: "Also make a separate Eclipsa Audio (IAMF) copy of the best surround track, saved as the same name with _IAMF.mp4. The normal output is made as usual and the original is never changed. A copy that is not exact is shown to you first.")
                 // Reassurance line.
                 Text("The original file is always kept.")
                     .font(.caption)
@@ -1759,6 +1837,9 @@ private struct QueueOptionControls: View {
                     option("Add FLAC Companions", \.addFLAC, .flac,
                            help: "Add FLAC from eligible lossless audio and keep the original track.")
                 }
+                // A separate Eclipsa Audio (IAMF) copy of the best surround track (D-309); shown greyed with the reason when it cannot be made.
+                option("Also make an Eclipsa Audio (IAMF) copy", \.iamf, .iamf,
+                       help: "Also make a separate Eclipsa Audio (IAMF) copy of the best surround track, saved as the same name with _IAMF.mp4. The normal output is made as usual and the original is never changed. A copy that is not exact is shown to you first.")
                 // Replace the original: the output is verified first, then the old file goes to the Trash and the output takes its name.
                 option("Replace Same-Format Sources (Move Originals to Trash)", \.overwrite, .replaceSources,
                        help: "Verify same-container output before moving the original to Trash and saving under the original name.")
@@ -3125,6 +3206,8 @@ final class Workflow: ObservableObject {
             }
             // Music lookup is shown only when asked for on this file and the MusicBrainz tick in Settings is on.
             if selected.musicLookup && CatalogChoices.musicBrainzOn(in: UserDefaults.standard) { choices.append("Music lookup") }
+            // The separate IAMF copy, when ticked and possible (D-309).
+            if selected.iamf, let plan = info.facts?.iamfPlan, plan.available { choices.append("IAMF copy: " + IAMFCopy.kindWords(plan.kind)) }
             // Audio exports never replace the source.
             choices.append("Original kept")
             // Join with middle dots.
@@ -3155,6 +3238,8 @@ final class Workflow: ObservableObject {
         }
         // AAC fallback is shown only when chosen and the file has audio.
         if selected.aac && info.capabilities.contains("audio") { choices.append("AAC if needed") }
+        // The separate IAMF copy, when ticked and possible (D-309). `selected` already has it switched off when it cannot be made.
+        if selected.iamf, let plan = info.facts?.iamfPlan, plan.available { choices.append("IAMF copy: " + IAMFCopy.kindWords(plan.kind)) }
         // Lossless companion outputs (extra tracks made alongside) get one summary phrase when there are any.
         if let line = CompanionRows.rowLine(info.companionOutcomes(for: selected)) {
             // Add that phrase.
@@ -3609,6 +3694,8 @@ final class Workflow: ObservableObject {
             // The person's picture settings reach this worker too, so the cover size it predicts follows a lowered setting.
             // Picture settings (cover size) travel to the worker as environment variables.
             let pictureEnvironment = PictureSettings.environment
+            // The IAMF choices from Settings, read once on the main thread.
+            let iamfEnvironment = AudioSettings.iamfEnvironment
             // Run the whole loop on a background thread; returns the found facts and the failures together.
             let model = self
             let (results, failures) = await Task.detached {
@@ -3638,6 +3725,8 @@ final class Workflow: ObservableObject {
                     environment.merge(pictureEnvironment) { _, new in new }
                     // The second-eye check switch (D-298).
                     environment.merge(RemoteSecondViewSetting.environment) { _, new in new }
+                    // The IAMF choices, so the plan shown matches what a job would make (D-309).
+                    environment.merge(iamfEnvironment) { _, new in new }
                     // Use the combined environment.
                     worker.environment = environment
                     // Collect output.
@@ -5341,6 +5430,8 @@ final class Workflow: ObservableObject {
         guard approveDetailLoss(ready) else { return [] }
         // Ask which picture shape an MKV should state, where needed; Cancel queues nothing.
         guard let shapeChoices = askPictureShapes(ready) else { return [] }
+        // The IAMF copies to make, after the person has agreed to any that are not exact; Cancel queues nothing (D-309).
+        guard let iamfCopies = askIAMFCopies(ready) else { return [] }
         // The names the list shows, read again from the drive.
         // Plan all names together, reading the drive again so they are current.
         let names = plannedOutputs(runnable, listing: true)
@@ -5525,10 +5616,85 @@ final class Workflow: ObservableObject {
                                alacOverride: alacOverrides[source], trimRange: self.trimRange(source), trimUnit: joinUnit, outputName: filename,
                                typedName: customNames[source])
         }
+        // Each IAMF copy goes BEFORE its file's normal job, so it reads the original even when that job replaces or trashes it.
+        let withCopies = jobs.flatMap { main -> [QueuedRemux] in
+            // No copy asked for, or not agreed to, or no name could be found.
+            guard let plan = iamfCopies[main.source], let copy = iamfJob(after: main, plan: plan) else { return [main] }
+            return [copy, main]
+        }
         // The queued files leave the staging list.
         removeSources(Set(jobs.map(\.source)))
         // The new entries.
-        return jobs
+        return withCopies
+    }
+
+    /// The IAMF plan for a file when its options ask for the copy and it can be made, else nil (D-309). Uses the same
+    /// rules as the options panel, so a copy is never queued that the panel showed as not available.
+    private func iamfPlanWanted(for source: URL) -> IAMFPlan? {
+        // Needs facts, and a file chosen to be copied as it is takes no extra outputs.
+        guard let info = inspections[source] else { return nil }
+        let stored = overrides[source] ?? options
+        guard stored.iamf, !info.copiesWhole(stored.format) else { return nil }
+        // A trim applies only to ordinary video outputs, exactly as when the job is made.
+        let trimmed = !stored.isAudio && trimRange(source) != nil
+        let facts = info.optionFacts(trimmed: trimmed)
+        guard OptionRules.applicability(of: .iamf, facts: facts, choice: stored.choice()).isEnabled,
+              let plan = facts.iamfPlan, plan.available else { return nil }
+        return plan
+    }
+
+    /// Works out which files get an IAMF copy and asks about the ones that are not exact (D-309, D-082 pattern). Output: the
+    /// plan for each file whose copy goes ahead, or nil when the person cancelled (nothing is queued). "Skip" leaves out only
+    /// the copies that are not exact; the normal outputs and the exact copies are still queued.
+    private func askIAMFCopies(_ files: [URL]) -> [URL: IAMFPlan]? {
+        // Every file that asks for a copy it can have.
+        var wanted: [URL: IAMFPlan] = [:]
+        for source in files { if let plan = iamfPlanWanted(for: source) { wanted[source] = plan } }
+        // Those that lose something need the person's agreement first.
+        let needing = files.compactMap { source in wanted[source].flatMap { $0.needsAgreement ? (source, $0) : nil } }
+        guard !needing.isEmpty else { return wanted }
+        // The same plain-words notice for one file or several.
+        let message = IAMFNotice.message(needing.map { (name: $0.0.lastPathComponent, plan: $0.1) })
+        switch LossDialog.askIAMF(title: IAMFNotice.title, message: message) {
+        case .cancel:
+            return nil
+        case .skip:
+            for (source, _) in needing { wanted[source] = nil }
+            transcript.append("IAMF: the copy was skipped for \(needing.count == 1 ? "1 file" : "\(needing.count) files") because it is not an exact copy and was not agreed to.\n")
+            return wanted
+        case .make:
+            return wanted
+        }
+    }
+
+    /// The queue entry for one file's IAMF copy, or nil when no free name could be found. Its name is the main output's name
+    /// with _IAMF added, kept free of every other file and queued name. The copy is its own worker job (D-309).
+    private func iamfJob(after main: QueuedRemux, plan: IAMFPlan) -> QueuedRemux? {
+        // The first free <name>_IAMF.mp4 beside the main output.
+        let taken = OutputNamer.taken(in: main.folder, reserved: reservedDestinations, listing: true)
+        guard let stem = OutputNamer.nextFree(IAMFCopy.stem(forOutput: main.outputName), extension: IAMFCopy.fileExtension, taken: taken) else {
+            transcript.append("IAMF: no free name was found for the copy of \(main.name), so it was not queued.\n")
+            return nil
+        }
+        let filename = "\(stem).\(IAMFCopy.fileExtension)"
+        // The name must pass the same rules as any output name (length, forbidden characters).
+        let problems = OutputNameRules.problems(filename, folder: main.folder.path)
+        guard problems.errors.isEmpty else {
+            transcript.append("IAMF: the copy of \(main.name) was not queued. \(problems.errors.joined(separator: " "))\n")
+            return nil
+        }
+        // `agreed` is set only for a copy the person accepted above; an exact copy is only stated.
+        let job = IAMFJob(source: main.source.path, destination: main.folder.appendingPathComponent(filename).path,
+                          iamf: IAMFJobOptions(coding: AudioSettings.iamfCoding, lossy: "opus",
+                                               approximate: AudioSettings.iamfApproximateAllowed, track: plan.track,
+                                               agreed: plan.needsAgreement ? true : nil))
+        guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else { return nil }
+        // Reserve the name so no other job takes it.
+        let key = OutputNamer.reservationKey(folder: main.folder, name: filename)
+        reservedDestinations.insert(key)
+        // The queue entry. It never trashes or replaces anything, and there is no list entry to restore if it is stopped.
+        return QueuedRemux(source: main.source, folder: main.folder, destinationKey: key, trashesSourceAfterExport: false,
+                           settingsSummary: IAMFNotice.rowLine(plan), arguments: ["--job", json], outputName: filename)
     }
 
     /// Queue every staged source that passed inspection and compatibility checks.
@@ -6895,6 +7061,8 @@ final class Workflow: ObservableObject {
         environment[OcrCleanupSetting.environmentKey] = OcrCleanupSetting.isOn ? "1" : "0"
         // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
+        // The two IAMF choices from Settings, Audio (D-309).
+        environment.merge(AudioSettings.iamfEnvironment) { _, new in new }
         // Apply the environment to the worker.
         worker.environment = environment
         // Run from the worker's own folder so relative imports work.
@@ -6958,6 +7126,9 @@ final class Workflow: ObservableObject {
             if asksInApp { workerSettings["answers"] = "app" }
             // Metadata edits, sent as one JSON text (nil is allowed and means none).
             workerSettings["metadataEdits"] = metadataEdits
+            // The IAMF choices from Settings, Audio (D-309): how the sound is stored, and whether Atmos/DTS:X speaker mixes are allowed.
+            workerSettings["iamfCoding"] = AudioSettings.iamfCoding
+            workerSettings["iamfApproximate"] = AudioSettings.iamfApproximateAllowed ? "1" : "0"
             // The run token the worker must echo back on its special lines.
             workerSettings["runToken"] = runToken
             // Where this job sits in the queue ("file 3 of 7"), as JSON text like [3, 7]; the worker names it in catalogue

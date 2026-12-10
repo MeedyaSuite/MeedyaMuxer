@@ -963,3 +963,29 @@ enum LossDialog {
         return canRunAgain && answer == .alertFirstButtonReturn
     }
 }
+
+// MARK: - The Eclipsa Audio (IAMF) copy (D-309): the question. Its words are IAMFNotice, in OptionApplicability.swift.
+
+@MainActor
+extension LossDialog {
+    /// What the person chose about the IAMF copies: make them, leave them out but queue everything else, or cancel it all.
+    enum IAMFAnswer { case make, skip, cancel }
+
+    /// Asks before IAMF copies that are not exact are queued. Input: the notice text. Output: the choice. Side effect: shows
+    /// a modal alert. No button is the default (Return does nothing) and Escape cancels, as in the other loss questions.
+    static func askIAMF(title: String, message: String) -> IAMFAnswer {
+        let alert = NSAlert() // the system alert
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "Make the IAMF Copy") // first button
+        alert.addButton(withTitle: "Skip the IAMF Copy") // second button: the normal output is still queued
+        alert.addButton(withTitle: "Cancel") // third button: nothing is queued
+        for button in alert.buttons { button.keyEquivalent = "" } // no default button
+        alert.buttons.last?.keyEquivalent = "\u{1b}" // Escape cancels
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .make
+        case .alertSecondButtonReturn: return .skip
+        default: return .cancel // anything unexpected is a cancel
+        }
+    }
+}
