@@ -119,6 +119,8 @@ import music_catalog
 import chapters
 # embedded_captions: encodes and verifies in-band captions inside copied AVC and HEVC pictures.
 import embedded_captions
+# Claims that keep separate copies of the app off each other's files (D-326).
+import file_claims
 # flac_removal: coordinates the verified removal of FLAC tracks from an MP4.
 import flac_removal
 # inventory: compares what a file held before and after a copy, so a quiet loss is named (D-032, D-044).
@@ -32875,6 +32877,31 @@ STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--join-check'], ['--auro-detect']
                       ['--metadata-edit'])
 
 
+# Hold this command's claims (D-326) while it runs. wanted is a list of (path, role) pairs; a path that is missing or not
+# text is left for the job itself to refuse. When another copy of the app holds one, the sentence is printed for the app
+# (after lead, so the chapter editor reads it as its own message) and the worker ends before any work is done.
+@contextmanager
+def claimed_for_job(wanted, what, lead=''):
+    claims = file_claims.claim_all([(path, role) for path, role in wanted if isinstance(path, str) and path], what)
+    try:
+        claims.__enter__()
+    except file_claims.ClaimedElsewhere as error:
+        print(f'{lead}{error}', file=sys.stderr, flush=True)
+        raise SystemExit(file_claims.CLAIMED_STATUS)
+    try:
+        yield
+    finally:
+        claims.__exit__(None, None, None)
+
+
+# The (path, role) pairs of a remux or join job: every source, and the name it will write.
+def job_wants(job):
+    if not isinstance(job, dict):
+        return []
+    sources = job.get('sources') if isinstance(job.get('sources'), list) else [job.get('source')]
+    return [(path, 'source') for path in sources] + [(job.get('destination'), 'output')]
+
+
 # Read worker settings from standard input and route the requested operation.
 # Reads the settings line from descriptor 0 one byte at a time, so nothing after the line is taken into a buffer (D-305).
 # Returns the line as text (without its line break); input that ends first gives what was read.
@@ -32989,7 +33016,9 @@ def dispatch():
     # --job: run a native job (a remux or similar) described by the JSON argument.
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         # Run the job; it is the second argument, as JSON text.
-        run_native_job(json.loads(sys.argv[2]), batch=batch)
+        job = json.loads(sys.argv[2])
+        with claimed_for_job(job_wants(job), 'a remux'):
+            run_native_job(job, batch=batch)
     # --leftovers: list working files that earlier runs left behind.
     elif sys.argv[1:] == ['--leftovers']:
         # Report any leftover working files from earlier runs.
@@ -33032,12 +33061,21 @@ def dispatch():
         # Edit commands carry a JSON document in the settings.
         edits = json.loads(settings['metadataEdits']) if sys.argv[1] == '--metadata-edit' else None
         # Run the metadata job with the mode, and the edits for --metadata-edit.
-        run_metadata_job(sys.argv[2], sys.argv[1], edits, batch=batch)
+        # Looking only (--metadata-inspect) claims nothing; the two commands that can save claim the file.
+        wanted = [] if sys.argv[1] == '--metadata-inspect' else [(sys.argv[2], 'source')]
+        with claimed_for_job(wanted, 'a metadata save'):
+            run_metadata_job(sys.argv[2], sys.argv[1], edits, batch=batch)
     # Chapter commands (the CHAPTER_COMMANDS list).
     elif len(sys.argv) == 3 and sys.argv[1] in CHAPTER_COMMANDS:
         try:
+            # Only saving writes to the file, so only it claims it; an argument that is not a job is refused below.
+            wanted = []
+            if sys.argv[1] == '--save-chapters':
+                job = json.loads(sys.argv[2])
+                wanted = [(job.get('source'), 'source')] if isinstance(job, dict) else []
             # Run it; its result is printed as one MEEDYA_CHAPTERS= line by run_chapter_command.
-            run_chapter_command(sys.argv[1], sys.argv[2])
+            with claimed_for_job(wanted, 'a chapter save', 'Chapters: '):
+                run_chapter_command(sys.argv[1], sys.argv[2])
         # Any ordinary error becomes a short message on standard error instead of a traceback, because the app shows that text to the user.
         except (ValueError, RuntimeError, OSError, LookupError, TypeError, ArithmeticError, AttributeError,
                 UnicodeError) as error:
@@ -33051,7 +33089,9 @@ def dispatch():
     # --join: join clips described by the JSON argument (run_join_job).
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
         # Run the join; its result is not needed here.
-        run_join_job(json.loads(sys.argv[2]), batch=batch)
+        job = json.loads(sys.argv[2])
+        with claimed_for_job(job_wants(job), 'a join'):
+            run_join_job(job, batch=batch)
     # --join-check: report whether the clips could be joined, without writing media.
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
         # Run the check.
@@ -33072,7 +33112,9 @@ def dispatch():
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
     else:
         # No known command: start the interactive remux (main), with the file path if one was given.
-        main(sys.argv[1] if len(sys.argv) > 1 else None)
+        path = sys.argv[1] if len(sys.argv) > 1 else None
+        with claimed_for_job([(path, 'source')] if path and not path.startswith('--') else [], 'the Advanced workflow'):
+            main(path)
 
 
 
