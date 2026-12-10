@@ -159,7 +159,7 @@ This setting is in **Settings**, under **Audio**, and is on unless you switch it
 
 **Keep Subtitles and Captions** copies what the new container can hold, converts text subtitles for MP4 and MOV, and saves anything it cannot convert faithfully as a sidecar. **CEA-608** and **CEA-708** make closed captions from text subtitles. They need extra tools, which the app offers to install. CEA-608 and CEA-708 are judged separately and matched by language: if the file already has an English CEA-608 caption track, no second one is made from the English subtitle (the Run Log says "English CEA-608 already present, not added"), but CEA-708 can still be added from it. A subtitle or caption track with no language never blocks the option. Captions carried inside the video picture data are kept as they are and do not count as a caption track.
 
-Picture-based subtitles (as used on DVD and Blu-ray) can be saved as sidecars when you export to MP4 or MOV. **Advanced…** can also draft text from them for you to check.
+Picture-based subtitles (as used on DVD and Blu-ray) can be saved as sidecars when you export to MP4 or MOV. **Advanced…** can also draft text from them for you to check. The drafts are cleaned up after reading: a music note the reader took for another character, a bracket it took for a bar or a letter, and a lone vertical bar standing for the word I are put right when the cue clearly needs it, and the reader's own raw text is kept beside the corrected one in the review file. Turn this off with **Clean up music notes and punctuation read from picture subtitles** in **Settings** under **Remuxing**. This has been measured on made-up test pictures only, not yet on real discs, and no person has clicked the checkbox yet.
 
 ### Video HDR
 
@@ -539,6 +539,8 @@ In **Edit**, each track of an MKV file also has **Source**, **Track description*
 
 ### Catalog accounts
 
+When a lookup is not sure and you choose to enter a name or id, you can paste a TheTVDB episode link (or its number) and the app fetches that exact episode; a link pasted twice is read from its last copy. Season 0 is where catalogs keep specials, and sometimes a pilot: when TheTVDB or TMDB has no such episode in the numbered season, the same episode number in season 0 is looked up as well and offered as a possible match (never as a sure one), so you choose it yourself. An episode numbered 0 is accepted. This was checked with stand-in answers, not the live services.
+
 Apple lookup needs no key. TheTVDB and TMDB need your own key, entered in **Settings** under **Catalogs**. Keys are stored in the macOS Keychain. IMDb uses data files that you download yourself. TheTVDB asks that its data is credited with a link: the credit is shown under the question when you choose a TheTVDB entry, as a link in **Settings** and **Credits**, and as a link in the **Metadata** tab when the file's record holds TheTVDB data. The first entry of every list is already selected, so one result is accepted with Return.
 
 ## File types and what is kept
@@ -797,6 +799,8 @@ On a chapter's picture, **Remove Black Bars…** looks for bars above and below,
 
 Quitting the app while a remux or join runs asks **Keep Running** or **Stop and Quit**; **Stop and Quit** does what Stop does and then quits. If you ask the Mac to shut down, restart or log out, MeedyaMuxer does the same without asking, so the shutdown is not held up. If the app or the Mac is stopped in a way that gives it no chance to clean up (a crash, a force quit, a power cut), a working folder can be left behind: see **Leftover working folders** under Joining.
 
+Every job's Run Log starts with the version and build of MeedyaMuxer that ran it, for example "MeedyaMuxer v0.29.0 · build 80", so a pasted log shows which build was used.
+
 The Mac is kept awake while a job runs (see **Keeping the Mac awake** under Joining). If you are using another app, a notification tells you when a job ends.
 
 The **Run Log** records each choice and check. **Open Logs** shows saved logs.
@@ -823,7 +827,7 @@ The Settings window lists every section in a sidebar on the left, so none is hid
 
 - **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Keep the Mac awake while processing** (on by default); **Long lines in the Properties text views** (**Wrap** by default, or **Scroll sideways**; see **Long lines** under Properties); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
 - **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format, an audio export and a trimmed file (`{name}_trimmed` unless you change it). They affect only jobs added afterwards (see **Output names** under Remuxing).
-- **Remuxing**: whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
+- **Remuxing**: **Clean up music notes and punctuation read from picture subtitles** (on by default), whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
 - **Trimming and Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV, for both a join and a trim in Remuxing (see **Starting a section on any frame** under Joining and **Trimming a file** under Remuxing).
 - **Track Titles**: which kinds of track are renamed by default.
 - **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).

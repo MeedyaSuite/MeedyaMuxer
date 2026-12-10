@@ -15909,7 +15909,12 @@ def episode_providers(show, season, number):
         for row in _nearest(name, [r for r in rows if _loose(name)([r['name'], *(r.get('aliases') or [])])],
                             lambda r: [r['name'], *(r.get('aliases') or [])]):
             # ...fetch the requested episode(s) and build a candidate for each.
-            for entry in library.tvdb_episodes(token, row['tvdb_id'], season, number):
+            # Season 0 is where catalogs keep specials and sometimes a pilot, so when the numbered season has no such episode the
+            # same number in season 0 is looked up too (D-304). The ranking only ever calls such a match "possible".
+            entries = library.tvdb_episodes(token, row['tvdb_id'], season, number)
+            if not entries and season != 0:
+                entries = library.tvdb_episodes(token, row['tvdb_id'], 0, number)
+            for entry in entries:
                 # Candidate dictionary: provider, id, names (including aliases that are text), year, season, episode, title, series and the raw data kept for applying.
                 found.append({'provider': 'tvdb', 'id': str(entry['id']),
                               'names': [row['name'], *[a for a in (row.get('aliases') or []) if isinstance(a, str)]],
@@ -15952,10 +15957,16 @@ def episode_providers(show, season, number):
             try:
                 # Fetch the episode.
                 entry = library.tmdb_episode(token, row['id'], season, number)
-            # Skip a series that fails or lacks the episode.
+            # Skip a series that fails or lacks the episode, unless season 0 (specials) holds the same number (D-304).
             except (OSError, ValueError, KeyError):
-                # Go to the next series.
-                continue
+                # Season 0 is tried once; the ranking only calls it possible.
+                try:
+                    if season == 0:
+                        continue
+                    entry = library.tmdb_episode(token, row['id'], 0, number)
+                except (OSError, ValueError, KeyError):
+                    # Go to the next series.
+                    continue
             # Build the candidate dictionary.
             found.append({'provider': 'tmdb', 'id': str(entry['id']), 'names': [row.get('name'), row.get('original_name')],
                           'year': _year(row.get('first_air_date')), 'season': entry.get('season_number', season),

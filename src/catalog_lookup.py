@@ -264,7 +264,8 @@ def rank_candidates(kind, wanted, candidates):
       the episode title equals when the file gave one; the show's first-air year equals when the file gave one; and
       exactly ONE distinct catalog id passes all of that (two shows called 'Ghosts' make both only possible).
     Episode, possible: season and episode equal and the show name matches after loosening ('The', '(year)', '(US)'
-      ignored, or one name holds the other as whole words); or several entries are sure.
+      ignored, or one name holds the other as whole words); or several entries are sure; or the entry is in season 0 (specials)
+      with the same episode number and a loosely matching show name (D-304).
     Film, sure: the title equals, the year is known and equals the entry's, and exactly one distinct id. A film with
       no known year is never sure.
     Film, possible: an equal title with a year one off or none known, or a loosened title with the same year."""
@@ -294,6 +295,13 @@ def rank_candidates(kind, wanted, candidates):
                 level = SURE
             # Right numbers and a loosely matching show name: possible.
             elif numbers and name_matches(wanted.get('show'), names, loose=True):
+                # Possible.
+                level = POSSIBLE
+            # Season 0 holds specials (and sometimes a pilot): the same episode number there, with a matching show name, is only
+            # ever possible, never sure, so the person picks it (D-304).
+            elif (candidate.get('season') == 0 and wanted.get('season') != 0
+                  and candidate.get('episode') == wanted.get('episode')
+                  and name_matches(wanted.get('show'), names, loose=True)):
                 # Possible.
                 level = POSSIBLE
             # Anything else is not a match.
