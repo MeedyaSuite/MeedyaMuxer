@@ -2176,6 +2176,23 @@ private struct PlannedOutput {
     let replaces: Bool
 }
 
+/// The set-up of a join: what the Joining tab held when it was checked.
+private struct JoinSetup {
+    // The clips, in order.
+    let clips: [JoinClip]
+    // Start and End typed for each clip, and the unit they were typed in.
+    let ranges: [UUID: ClipRange]
+    let unit: String
+    // The Auro-3D tracks the person chose.
+    let auro: [UUID: [Int: String]]
+    // Output format, chosen folder (nil: beside the first clip) and typed name.
+    let format: String
+    let folder: URL?
+    let typedName: String?
+    // What the check said about the join, repeated in the Run Log when a queued join runs.
+    let notes: [String]
+}
+
 /// Keeps an immutable snapshot of a job’s arguments and destination reservation.
 private struct QueuedRemux: Identifiable {
     // Identity for SwiftUI lists.
@@ -2211,6 +2228,8 @@ private struct QueuedRemux: Identifiable {
     var jobKind = QueueJobKind.remux
     /// Every clip of a join, in order; `source` is the first one. Empty for the other kinds.
     var joinInputs: [URL] = []
+    /// The Joining tab as it was when the join was prepared, to check it again before it runs.
+    var joinSetup: JoinSetup? = nil
     /// The word for the kind in the Run Log banner.
     var kind: String { jobKind.bannerWord }
     /// Every file the job reads.
@@ -3952,6 +3971,15 @@ final class Workflow: ObservableObject {
         job.arguments = arguments
         // Running total of agreed details, shown in messages.
         job.agreedCount = LossNotice.ids(review.items).count + review.job.agreedCount
+        // It goes first, so it must not take away a file a waiting job needs, and its name must still be free.
+        if let file = QueueJobRules.orderProblem(([job] + pendingJobs).map(\.files)) {
+            status = QueueJobRules.clashMessage(file)
+            return
+        }
+        if reservedDestinations.contains(job.destinationKey) {
+            status = "A job in the queue now uses the name \(job.outputName). Remove that job first."
+            return
+        }
         // The job goes back to the front of the queue, and its output name is reserved again.
         // Reserve the output name again.
         reservedDestinations.insert(job.destinationKey)
@@ -4678,11 +4706,15 @@ final class Workflow: ObservableObject {
         // Standard confirmation dialog.
         let alert = NSAlert()
         // Headline names what would stop.
-        alert.messageText = joining ? "Stop joining?" : "Stop this remux?"
+        let isJoin = joining || activeJob?.jobKind == .join
+        // A job of a queue run goes back to the front of the queue.
+        let queued = queueProgress?.includesWaitingJobs == true
+        alert.messageText = isJoin ? "Stop joining?" : "Stop this remux?"
         // Body: what is removed and what is kept; a stopped remux puts a waiting job back at the front and stops the queue.
-        alert.informativeText = joining
+        alert.informativeText = isJoin
             // Text for a join.
             ? "The unfinished joined file is removed. Your clips are not changed."
+                + (queued ? " The job goes back to the front of the queue, and the queue stops." : "")
             // Text for a remux.
             : "The unfinished output is removed and your source file is not changed. A queued job goes back to "
                 // Second half of the remux text.
@@ -5778,7 +5810,7 @@ final class Workflow: ObservableObject {
                 // Queue form.
                 ? "\(progress.completed + 1) of \(progress.completed + 1 + waiting) · \(job.name)"
                 // Single form.
-                : "Remuxing \(job.name)"
+                : job.jobKind == .join ? "Joining clips…" : "\(job.jobKind.runningWords) \(job.name)"
         }
     }
 
@@ -6188,11 +6220,11 @@ final class Workflow: ObservableObject {
     /// Check that every chosen track is still the track that was chosen, since a file can change after it is
     /// listed. Returns why the join cannot go on, or nil.
     /// Returns a message when a chosen track no longer exists with the same label (the file changed since it was listed), else nil. A changed choice is cleared so the join cannot use a wrong track.
-    private func auroChoiceProblem(_ clips: [JoinClip], script: URL) async -> String? {
+    private func auroChoiceProblem(_ clips: [JoinClip], chosen picked: [UUID: [Int: String]], script: URL) async -> String? {
         // Each clip.
         for clip in clips {
             // Skip clips with no choice.
-            guard let chosen = joinAuro[clip.id] else { continue }
+            guard let chosen = picked[clip.id] else { continue }
             // Read the file's tracks again.
             guard let tracks = await AuroTrack.read(clip.url, script: script) else {
                 // Cannot verify: refuse.
@@ -6309,14 +6341,20 @@ final class Workflow: ObservableObject {
     /// Run the verified joining worker, saving under the name shown beside Save to.
     func joinClips() {
         // Every check and question is in `checkJoin`; only a join that passed all of them is run.
-        checkJoin { script, json, output, format in await self.runCheckedJoin(script, json: json, output: output, format: format) }
+        checkJoin { script, job in
+            // The name moves from the join reservation to the job's own, which the run releases when it ends.
+            self.reservedDestinations.insert(job.destinationKey)
+            self.joinReservation = nil
+            // Run alone: the same runner as every other job, keeping what the check wrote in the Run Log.
+            self.startRun(script, alone: [job], keepingLog: true)
+        }
     }
 
     /// The one way into a join: every check, the `--join-check` dry run and every join question. Nothing else may ask
     /// them or start a join, so no way of starting one can skip a protection. `proceed` is called only when everything
-    /// passed, with the frozen options as JSON; the output name is still reserved and the busy flags are still set, and
-    /// `proceed` must let both go. On a cancel or a failure `stopJoin` lets them go here and `proceed` is not called.
-    private func checkJoin(then proceed: @escaping @MainActor (_ script: URL, _ json: String, _ output: URL, _ format: String) async -> Void) {
+    /// passed, with a job holding the frozen options; the output name is still reserved and the busy flags are still set,
+    /// and `proceed` must deal with both. On a cancel or a failure `stopJoin` lets them go here and `proceed` is not called.
+    private func checkJoin(then proceed: @escaping @MainActor (_ script: URL, _ job: QueuedRemux) -> Void) {
         // Refuse to start while another job runs, while clips are still being inspected, with no clips, or with a
         // bad order; also need a usable plan (listing: true reads the whole folder so case-insensitive drives are covered).
         guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil, let planned = plannedJoin(listing: true)
@@ -6342,6 +6380,12 @@ final class Workflow: ObservableObject {
         joiningName = planned.plan.name
         // Snapshot the clip list; later edits to the list must not affect this run.
         let clips = joinList
+        // Snapshot of everything else the tab holds, for the job.
+        let ranges = joinRanges
+        let unit = joinUnit
+        let auro = joinAuro
+        let chosenFolder = joinFolder
+        let typedName = joinTypedName
         // Plain source file paths in order; the worker takes them as strings, not URLs.
         let sources = clips.map(\.url)
         // Build one trim dictionary per clip (start, end, unit and optional method) in the same order as the sources.
@@ -6400,7 +6444,7 @@ final class Workflow: ObservableObject {
                 return stopJoin("Tool setup did not complete. See the Run Log.")
             }
             // Refuse the join if an Auro-3D choice would break protection (for example a track that cannot be examined).
-            if let problem = await auroChoiceProblem(clips, script: script) {
+            if let problem = await auroChoiceProblem(clips, chosen: auro, script: script) {
                 // Put the reason in the Run Log as well as the status line.
                 transcript.append(problem + "\n")
                 // End the join with the same text.
@@ -6537,40 +6581,21 @@ final class Workflow: ObservableObject {
                 // Short failure text; nothing has been written.
                 return stopJoin("The join could not be started.")
             }
-            // Everything passed: the caller decides what happens with the frozen options.
-            await proceed(script, json, output, format)
+            // Everything passed. The options are frozen in a job; the caller runs it now or keeps it for the queue.
+            let agreed = (options["acceptedLosses"] as? [String])?.count ?? 0
+            let cut = trims.filter { !($0["start"] ?? "").isEmpty || !($0["end"] ?? "").isEmpty }.count
+            let summary = ["Join", clips.count == 1 ? "1 clip" : "\(clips.count) clips", format.uppercased(),
+                           cut == 0 ? nil : "\(cut) trimmed",
+                           options["lookup"] as? Bool == true ? "catalog lookup" : nil,
+                           agreed == 0 ? nil : LossNotice.agreedLine(agreed)].compactMap { $0 }.joined(separator: " · ")
+            let setup = JoinSetup(clips: clips, ranges: ranges, unit: unit, auro: auro, format: format,
+                                  folder: chosenFolder, typedName: typedName, notes: joinInformation)
+            proceed(script, QueuedRemux(source: sources[0], folder: planned.folder,
+                                        destinationKey: OutputNamer.reservationKey(folder: planned.folder, name: planned.plan.name),
+                                        trashesSourceAfterExport: false, settingsSummary: summary,
+                                        arguments: ["--join", json], agreedCount: agreed, outputName: planned.plan.name,
+                                        jobKind: .join, joinInputs: sources, joinSetup: setup))
         }
-    }
-
-    /// Runs a join that `checkJoin` has just passed, then lets go of the name and the busy flags.
-    private func runCheckedJoin(_ script: URL, json: String, output: URL, format: String) async {
-            // Reset the status to the main activity text now the questions are over.
-            status = "Joining clips…"
-            // Run the actual join through the worker; `--join` takes the options as one JSON argument.
-            let success = await run(script, arguments: ["--join", json], name: output.lastPathComponent,
-                                    // The closure receives progress as a fraction from 0 to 1 and may be called from the output reader.
-                                    stoppable: true) { fraction in
-                // Only move forward (max) and cap at 1 so the bar never jumps back; non-finite values are ignored.
-                if fraction.isFinite { self.progressValue = min(1, max(self.progressValue, fraction)) }
-            }
-            // Build the final status: success (with a warning variant if a start was not exact), stopped, or failed.
-            status = success ? (joinWarned ? "Joined \(format.uppercased()) is ready, but a start is not exact. See the Run Log."
-                                            : "Joined \(format.uppercased()) is ready.")
-                : lastRunStopped ? "Joining stopped. Nothing was saved." : "Joining failed. See the Run Log."
-            // Remember the output for "Show in Finder"; if the user stopped, empty the progress bar.
-            if success { joinedFile = output } else if lastRunStopped { progressValue = 0 }
-            // Do not notify when the user stopped it themselves.
-            if !lastRunStopped { announce(success ? "Join finished" : "Join failed", output.lastPathComponent) }
-            // Reset the stop flag.
-            clearStop()
-            // Release the name reservation so queued jobs can use that name again.
-            joinReservation = nil
-            // Clear the name shown while joining.
-            joiningName = nil
-            // Join is over.
-            joining = false
-            // App is no longer busy.
-            running = false
     }
 
     // Stops a join because the drive is too full. Input: the worker's space message. Output: sets
@@ -6864,9 +6889,12 @@ final class Workflow: ObservableObject {
     /// Rules: a stopped job returns to the waiting list; a job stopped for unagreed details goes to the review list
     /// and the queue carries on; any other failure is counted and the queue carries on.
     /// Dispatch prepared jobs and reset per-job statistics at each transition.
-    private func startRun(_ script: URL, alone: [QueuedRemux] = []) {
+    private func startRun(_ script: URL, alone: [QueuedRemux] = [], keepingLog: Bool = false) {
         // True when the whole waiting queue is being run (no jobs passed in).
         let includesWaiting = alone.isEmpty
+        // The Joining tab's own "Join Clips": its progress, Stop and result belong to that tab.
+        let aloneKind = alone.first?.jobKind
+        let aloneJoin = aloneKind == .join
         // Clear any stop request left from an earlier run.
         clearStop()
         // Ask for notification permission up front so the finished notice can show.
@@ -6880,11 +6908,11 @@ final class Workflow: ObservableObject {
         // Fresh progress counters; for a single job the waiting jobs are not counted.
         queueProgress = QueueRunProgress(includesWaitingJobs: includesWaiting)
         // Label above the progress bar.
-        progressLabel = includesWaiting ? "Queue Progress" : "Remux Progress"
+        progressLabel = includesWaiting ? "Queue Progress" : aloneJoin ? "Join Progress" : "Remux Progress"
         // Folders written to by this run (for "Show in Finder").
         lastOutputFolders = []
-        // Empty the Run Log.
-        transcript = ""
+        // Empty the Run Log, unless the checks of this very job are already in it.
+        if !keepingLog { transcript = "" }
         // Forget an earlier "skip the catalogue for all files" answer.
         catalogSkipAll = false
         // Refresh the progress display and Dock tile.
@@ -6930,8 +6958,28 @@ final class Workflow: ObservableObject {
                 let arguments = includesWaiting ? ["--batch"] + job.arguments : job.arguments
                 // Details the worker refused to drop because they were not on the agreed list.
                 var unagreedItems: [LossItem] = []
+                // A join is looked at again just before it runs: its tools, and any Auro-3D choice against the files now.
+                var problem: String? = nil
+                if job.jobKind == .join, let setup = job.joinSetup {
+                    if await checkTools(script) {
+                        problem = await auroChoiceProblem(setup.clips, chosen: setup.auro, script: script)
+                    } else {
+                        problem = "Tool setup did not complete. See the Run Log."
+                    }
+                    // A queued join says again what was said when it was added.
+                    if includesWaiting { for line in setup.notes { appendToTranscript(line + "\n") } }
+                }
+                joinWarned = false
                 // Run the worker; `stoppable` lets the Stop button end it. The statistics closure gets the worker's phase reports.
-                let success = await run(script, arguments: arguments, name: job.name, stoppable: true, statistics: {
+                var success = false
+                if stopRequested {
+                    // Stop was pressed before the worker started: nothing is started.
+                    lastRunStopped = true
+                } else if let problem {
+                    lastRunStopped = false
+                    appendToTranscript(problem + "\n")
+                } else {
+                    success = await run(script, arguments: arguments, name: job.name, stoppable: true, statistics: {
                     // Keep the newest statistics for display.
                     self.jobStatistics = $0
                     // The phase is the step, so one that cannot be measured is named instead of hidden.
@@ -6949,12 +6997,16 @@ final class Workflow: ObservableObject {
                     // Redraw the progress.
                     self.updateQueueProgress()
                 }
+                }
                 // Success: remember the output folder once and add a Done entry to the list.
                 if success {
                     // Only add a folder that is not already there.
                     if !lastOutputFolders.contains(job.folder) { lastOutputFolders.append(job.folder) }
                     // Record the finished job with the name it was saved as.
-                    finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + job.outputName))
+                    finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + job.outputName
+                        + (job.jobKind == .join && joinWarned ? ". A start is not exact; see the Run Log." : "")))
+                    // The Joining tab offers its own result.
+                    if aloneJoin { joinedFile = job.folder.appendingPathComponent(job.outputName) }
                     outcome = .done
                 // The user stopped it.
                 } else if lastRunStopped {
@@ -6962,8 +7014,9 @@ final class Workflow: ObservableObject {
                     stopped = true
                     outcome = .stopped
                     // Record it as stopped, with a note that nothing was saved.
-                    finishedJobs.append(FinishedJob(name: job.name, state: .stopped,
-                                                    note: "Stopped. Nothing was saved. The job is waiting again."))
+                    finishedJobs.append(FinishedJob(name: job.name, state: .stopped, note: aloneJoin
+                        ? "Stopped. Nothing was saved. The clips are still in the Joining tab."
+                        : "Stopped. Nothing was saved. The job is waiting again."))
                     // A stopped job returns to the waiting list (front of the queue) or to its single-job slot so it can be run again.
                     if includesWaiting { pendingJobs.insert(job, at: 0) } else { restore(job) }
                 // Stopped by the worker because details were not on the agreed list.
@@ -7030,6 +7083,15 @@ final class Workflow: ObservableObject {
                 }
                 // Show the summary in the status line.
                 status = queueResult
+            // "Join Clips", run alone from its tab.
+            } else if aloneJoin {
+                let format = joinSetupFormat(alone)
+                status = stopped ? "Joining stopped. Nothing was saved."
+                    : reviews > 0 ? "Joining stopped for details to review. Nothing was saved. Use Stopped for review "
+                        + "in the Queue tab to run it again."
+                    : failures > 0 ? "Joining failed. See the Run Log."
+                    : joinWarned ? "Joined \(format) is ready, but a start is not exact. See the Run Log."
+                    : "Joined \(format) is ready."
             // A single job that was stopped.
             } else if stopped {
                 // Reassure the user: nothing was saved.
@@ -7045,7 +7107,13 @@ final class Workflow: ObservableObject {
             if stopped { progressValue = 0 }
             // The user is at the app when they press Stop.
             // Notify only when the run was not stopped by the user.
-            if !stopped { announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status) }
+            if !stopped {
+                if aloneJoin {
+                    announce(failures == 0 && reviews == 0 ? "Join finished" : "Join failed", alone[0].name)
+                } else {
+                    announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status)
+                }
+            }
             // Summary value handed to finishQueue.
             let finished = QueueOutcome(processed: count, failures: failures, reviews: reviews, stopped: stopped || stopRequested)
             // Clear stop flags.
@@ -7054,6 +7122,11 @@ final class Workflow: ObservableObject {
             queueProgress = nil
             // Recompute which output names the waiting jobs still hold.
             reservedDestinations = Set(pendingJobs.map(\.destinationKey))
+            // The Joining tab is free again.
+            if aloneJoin {
+                joiningName = nil
+                joining = false
+            }
             // Not busy any more.
             running = false
             // Only after the whole queue, never from a single remux or a stopped run.
@@ -7061,6 +7134,9 @@ final class Workflow: ObservableObject {
             if includesWaiting { await finishQueue(finished) }
         }
     }
+
+    /// The format of a join run alone, for its status line.
+    private func joinSetupFormat(_ jobs: [QueuedRemux]) -> String { jobs.first?.joinSetup?.format.uppercased() ?? "file" }
 
     /// Runs the Python worker once and reports whether it succeeded. Inputs: the worker script, its arguments, a
     /// display name for the log, a flag allowing Stop, and optional callbacks for statistics, metadata, join checks

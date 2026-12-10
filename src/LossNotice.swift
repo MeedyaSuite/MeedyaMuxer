@@ -672,25 +672,31 @@ enum LossNotice {
     /// A saved job's arguments with more details agreed. Nil when the arguments are not a job the app wrote.
     ///
     /// Input: items to agree and a saved job's command arguments. Output: new arguments with the items agreed, or nil if the
-    /// arguments do not hold a job the app wrote (no "--job" followed by a JSON object). Adds ids to `accept_metadata_loss`
+    /// arguments do not hold a job the app wrote (no "--job" or "--join" followed by a JSON object). Adds ids to `accept_metadata_loss`
     /// and full items to `accept_losses`, skipping ones already there. No file side effects.
     static func jobAdding(_ items: [LossItem], to arguments: [String]) -> [String]? {
         // Find "--job" and its following value, and parse that value as a JSON dictionary; nil otherwise.
-        guard let position = arguments.firstIndex(of: "--job"), arguments.indices.contains(position + 1),
+        guard let position = arguments.firstIndex(where: { $0 == "--job" || $0 == "--join" }),
+              arguments.indices.contains(position + 1),
               // Mutable dictionary of the job.
               var job = (try? JSONSerialization.jsonObject(with: Data(arguments[position + 1].utf8))) as? [String: Any]
         // Not an app-written job.
         else { return nil }
         // Shadows the parameter with only the agreeable items, so a never-agreeable item is never written into a job.
         let items = items.filter(\.canBeAgreed)
+        // A join (D-313) names its agreed losses under its own keys.
+        let isJoin = arguments[position] == "--join"
+        let idKey = isJoin ? "acceptedLosses" : "accept_metadata_loss"
+        let itemKey = isJoin ? "acceptedLossItems" : "accept_losses"
+        if isJoin { job["acceptDetailLoss"] = true }
         // Ids already agreed (empty list if none).
-        let agreed = (job["accept_metadata_loss"] as? [String]) ?? []
+        let agreed = (job[idKey] as? [String]) ?? []
         // Old ids plus the new ids not already present.
-        job["accept_metadata_loss"] = agreed + ids(items).filter { !agreed.contains($0) }
+        job[idKey] = agreed + ids(items).filter { !agreed.contains($0) }
         // Ids of full items already in `accept_losses`.
-        let known = Set(((job["accept_losses"] as? [[String: Any]]) ?? []).compactMap { $0["id"] as? String })
+        let known = Set(((job[itemKey] as? [[String: Any]]) ?? []).compactMap { $0["id"] as? String })
         // Old items followed by new items whose id is not already known.
-        job["accept_losses"] = ((job["accept_losses"] as? [Any]) ?? [])
+        job[itemKey] = ((job[itemKey] as? [Any]) ?? [])
             // The new items, as JSON objects.
             + jsonObjects(items.filter { !known.contains($0.itemID) })
         // Turn the job back into JSON text with sorted keys, so output is stable and comparable.

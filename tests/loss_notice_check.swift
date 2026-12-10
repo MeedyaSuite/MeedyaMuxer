@@ -243,6 +243,14 @@ struct LossNoticeCheck {
         // Arguments that are not a job (another option) are left alone, signalled by nil.
         expect(LossNotice.jobAdding([cosmetic], to: ["--auro-tracks", "x"]) == nil, "not a job")
 
+        // A join (D-313) keeps its agreed losses under its own keys, and the earlier ones stay.
+        let joined = LossNotice.jobAdding([cosmetic, playback], to: ["--join", "{\"acceptedLosses\":[\"name\"],\"sources\":[]}"])
+        let joinJob = (try? JSONSerialization.jsonObject(with: Data((joined?[1] ?? "").utf8))) as? [String: Any]
+        expect(joined?.first == "--join", "a join keeps its shape")
+        expect((joinJob?["acceptedLosses"] as? [String]) == ["name", "chroma"], "join ids added once")
+        expect((joinJob?["acceptedLossItems"] as? [[String: Any]])?.count == 2, "join items added")
+        expect((joinJob?["acceptDetailLoss"] as? Bool) == true && joinJob?["accept_metadata_loss"] == nil, "join keys only")
+
         // An older worker: plain names become items that are asked about and keep their names as ids.
         // An older worker gives only names; they become items keyed by name.
         let old = LossNotice.items(for: "MP4", lossItems: nil, detailLoss: ["MP4": ["video track 1: chroma location"]])

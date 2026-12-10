@@ -2,9 +2,11 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Source rules for the queued join and metadata jobs, and a compiled check of the pure rules in src/QueueJobs.swift.
 The app is not launched here and no window is opened."""
+import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,6 +68,57 @@ class OneQueue(unittest.TestCase):
         build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
         self.assertIn('"$sources/QueueJobs.swift"', build)
         self.assertIn('QueueJobRules.clash(', function('private func prepareJobs('))
+
+
+class JoinInTheQueue(unittest.TestCase):
+    # Scenario: Join Clips runs through the queue's runner, which checks the join again before it starts.
+    def test_join_clips_runs_through_the_shared_runner(self):
+        self.assertIn('startRun(script, alone: [job], keepingLog: true)', function('func joinClips()'))
+        self.assertEqual(APP.count('arguments: ["--join", json]'), 1)
+        run = function('private func startRun(')
+        for needed in ('auroChoiceProblem(setup.clips, chosen: setup.auro', 'checkTools(script)', 'if stopRequested {'):
+            self.assertIn(needed, run)
+        self.assertLess(run.index('auroChoiceProblem('), run.index('success = await run('))
+        # A single join never reaches the after-queue action, and holds the Mac awake like any job.
+        self.assertIn('if includesWaiting { await finishQueue(finished) }', run)
+        self.assertIn('running = true', run)
+
+    # Scenario: a join queued after it was prepared is stopped back to the front, or to review with its own loss keys.
+    def test_stop_and_review(self):
+        run = function('private func startRun(')
+        self.assertIn('pendingJobs.insert(job, at: 0)', run)
+        self.assertIn('stoppedReviews.append(StoppedReview(job: job, items: unagreedItems))', run)
+        review = function('func review(_ stopped: UUID)')
+        self.assertIn('LossNotice.jobAdding(', review)
+        self.assertIn('QueueJobRules.orderProblem(', review)
+        notice = (ROOT / 'src' / 'LossNotice.swift').read_text(encoding='utf-8')
+        self.assertIn('"acceptedLosses"', notice)
+        self.assertIn('"acceptedLossItems"', notice)
+
+
+@unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg is needed')
+class BatchJoin(unittest.TestCase):
+    # Scenario: a queued join is `--batch --join`. It must make the same file contents as `--join`.
+    def test_batch_join_gives_the_same_streams_as_join(self):
+        with tempfile.TemporaryDirectory() as holder:
+            folder = Path(holder).resolve()
+            clips = []
+            for number, colour in enumerate(('red', 'blue')):
+                clip = folder / f'clip{number}.mkv'
+                subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color={colour}:s=160x120:r=25:d=1',
+                                '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:v', 'libx264', '-pix_fmt',
+                                'yuv420p', '-c:a', 'flac', '-shortest', str(clip)], check=True, timeout=120)
+                clips.append(str(clip))
+            found = []
+            for name, extra in (('alone.mkv', []), ('queued.mkv', ['--batch'])):
+                job = json.dumps({'sources': clips, 'destination': str(folder / name)})
+                done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), *extra, '--join', job],
+                                      capture_output=True, text=True, timeout=600)
+                self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
+                hashes = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(folder / name), '-map', '0', '-c', 'copy',
+                                         '-f', 'streamhash', '-'], capture_output=True, text=True, check=True, timeout=120)
+                found.append(hashes.stdout)
+            self.assertEqual(found[0], found[1])
 
 
 if __name__ == '__main__':
