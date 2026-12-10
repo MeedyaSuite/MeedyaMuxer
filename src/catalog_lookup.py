@@ -812,8 +812,9 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
     """Look the wanted episode or film up in every provider, apply the sure matches, and deal with doubt.
 
     uncertain: 'ask' (pause and call `ask`), 'hold' (record a reason and carry on) or 'skip'.
-    ask(options, why, tried) -> {'action': 'pick', 'candidate': c} | {'action': 'name' | 'id', 'text': t}
+    ask(options, why, tried, levels) -> {'action': 'pick', 'candidate': c} | {'action': 'name' | 'id', 'text': t}
                                | {'action': 'skip'} | {'action': 'skip_all'}; None counts as skip.
+    levels is parallel to options and display-only: 'sure', 'possible' or None (not ranked), never used to choose.
     note(text): one line for the Run Log.
     Every file is decided on its own (D-230): nothing is remembered from one file for another.
     Wrong data in a file is worse than a question, so nothing is applied unless it is sure or the person chose it."""
@@ -920,12 +921,14 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
         outcome.skipped = reason
         # Skipped by the setting.
         return outcome
+    # How well each first-round option fits the wanted name, for the question's badge only (display, never used to choose).
+    levels = [level if level in (SURE, POSSIBLE) else None for _, level in rank_candidates(kind, wanted, options)]
     # Names already searched, shown to the person by `ask`.
     tried = [wanted.get('show') if kind == 'episode' else wanted.get('title')]
     # The person may search again up to `searches` times.
     for _ in range(searches):
         # Pause and ask: the answer is a dictionary with an 'action'.
-        reply = ask(options, reason, tried)
+        reply = ask(options, reason, tried, levels)
         # No reply counts as skip.
         action = (reply or {}).get('action', 'skip')
         # The person chose one of the candidates.
@@ -968,6 +971,8 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
             action = 'id'
         # Start the new list of options.
         options = []
+        # A typed id or link has no ranking, so no badge is shown for its results.
+        levels = None
         # Search every catalog again with the new text.
         for provider in providers:
             # Again a network call that may fail.
@@ -1000,6 +1005,8 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
             winners = [c for c, level in ranked if level == SURE]
             # If none is sure, offer every one that is not ruled out.
             options = winners or [c for c, level in ranked if level != NO]
+            # The badge of each kept option, in the same order (a sure result when only sure ones were kept).
+            levels = [SURE] * len(options) if winners else [level for _, level in ranked if level != NO]
         # Log the search.
         note(f"Searched again with '{text}': {len(options)} entries.")
         # Wording for the next question or the final note.

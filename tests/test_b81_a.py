@@ -58,7 +58,7 @@ class NameBoxTests(unittest.TestCase):
             seen.clear()
             replies = iter([{'action': 'name', 'text': typed}])
             catalog_lookup.resolve('movie', {'title': 'Old'}, [Provider()], 'ask',
-                                   lambda options, reason, tried: next(replies, {'action': 'skip'}),
+                                   lambda options, reason, tried, levels: next(replies, {'action': 'skip'}),
                                    lambda *args: None, lambda *args: None, searches=2)
             self.assertIn((expected, typed), seen)
 
