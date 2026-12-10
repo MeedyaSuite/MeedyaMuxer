@@ -74,7 +74,7 @@ class Wiring(unittest.TestCase):
     # Scenario: the answers flag is sent only when the lookup may ask, and without it the input is closed at once.
     def test_answers_are_asked_for_only_when_a_lookup_may_ask(self):
         text = run_function()
-        self.assertIn('let asksInApp = CatalogNeed.applies(to: arguments)', text)
+        self.assertIn('let asksInApp = CatalogNeed.asksInApp(arguments: arguments)', text)
         self.assertIn('if asksInApp { workerSettings["answers"] = "app" }', text)
         # The input stays open only in that case.
         self.assertRegex(text, r'if asksInApp \{[^}]*catalogAnswerHandle = input[^}]*\} else \{[^}]*inputClosed = true[^}]*try\? input\.close\(\)')
@@ -126,7 +126,7 @@ class Wiring(unittest.TestCase):
         # The visibility rule names every other sheet and the gate.
         rule = APP[APP.index('var catalogSheetVisible: Bool {'):]
         rule = rule[:rule.index('\n    }\n')]
-        for name in ('chapterTarget == nil', 'editor == nil', 'trimmingRemux == nil', 'trimming == nil', 'CompletionAlerts.gate.active == nil'):
+        for name in ('chapterTarget == nil', 'editor == nil', 'trimmingRemux == nil', 'trimming == nil'):
             self.assertIn(name, rule)
         # The sheet is attached to the window root.
         self.assertIn('CatalogQuestionSheet(question: question', APP)

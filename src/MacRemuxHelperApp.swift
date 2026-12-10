@@ -2347,6 +2347,15 @@ private enum SavedChoices {
 
 /// Decides from the worker's arguments whether it may look up a catalog.
 private enum CatalogNeed {
+    /// True when the question for the person may be asked in the app's sheet (D-305): only a remux job or a join that may look
+    /// up a catalog. The by-hand lookups (Metadata, Advanced) stay system dialogs until #493, so they get no answer channel.
+    static func asksInApp(arguments: [String]) -> Bool {
+        // The same --batch strip as `applies`.
+        let request = arguments.first == "--batch" ? Array(arguments.dropFirst()) : arguments
+        // Only these two kinds of run reach the automatic lookup question.
+        return applies(to: arguments) && (request.first == "--job" || request.first == "--join")
+    }
+
     /// Looks at the worker's command line and says whether this run may look up a catalog online, which decides whether the catalog password prompt may be needed. `--batch` is skipped first.
     static func applies(to arguments: [String]) -> Bool {
         // Strip a leading --batch so the real mode flag comes first.
@@ -4604,11 +4613,12 @@ final class Workflow: ObservableObject {
 
     // MARK: The unsure-lookup question (D-305)
 
-    /// True when the question may be shown now: one is open and no other sheet or question holds the window.
+    /// True when the question may be shown now: one is open and no other sheet of the main window is up.
     var catalogSheetVisible: Bool {
         // A question is open, the other sheets of the main window are closed and no countdown or leftover question holds the gate.
+        // (No check of the countdown/leftover gate: those only begin when no run is active, and a question is open only during a
+        // run, so they can never be up together; reading the gate here would also not refresh the window when it frees.)
         catalogAsk.question != nil && chapterTarget == nil && editor == nil && trimmingRemux == nil && trimming == nil
-            && CompletionAlerts.gate.active == nil
     }
 
     /// Writes one answer line to the running worker. A worker that has already ended is ignored: the write fails quietly
@@ -6943,7 +6953,7 @@ final class Workflow: ObservableObject {
                 workerSettings["imdbDirectory"] = UserDefaults.standard.string(forKey: "imdbDatasetDirectory") ?? ""
             }
             // The lookup may ask which entry a file is, so the answers come back on this same pipe (D-305).
-            let asksInApp = CatalogNeed.applies(to: arguments)
+            let asksInApp = CatalogNeed.asksInApp(arguments: arguments)
             // The worker keeps its input open for answers only when told so.
             if asksInApp { workerSettings["answers"] = "app" }
             // Metadata edits, sent as one JSON text (nil is allowed and means none).

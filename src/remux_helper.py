@@ -52,6 +52,8 @@ import logging
 import math
 # os gives environment variables, file-permission checks and low-level file descriptors.
 import os
+# xml.parsers.expat names the error a damaged Info.plist can raise.
+import xml.parsers.expat
 # plistlib reads the app's Info.plist for the version line at the top of a job's log.
 import plistlib
 # re is the regular-expression module, used to pick values out of tool output.
@@ -16100,7 +16102,11 @@ def episode_providers(show, season, number):
             # same number in season 0 is looked up too (D-304). The ranking only ever calls such a match "possible".
             entries = library.tvdb_episodes(token, row['tvdb_id'], season, number)
             if not entries and season != 0:
-                entries = library.tvdb_episodes(token, row['tvdb_id'], 0, number)
+                # A failure of this extra call must not make the whole search count as failed: it is only a 'nothing found'.
+                try:
+                    entries = library.tvdb_episodes(token, row['tvdb_id'], 0, number)
+                except (OSError, ValueError, KeyError):
+                    entries = []
             for entry in entries:
                 # Candidate dictionary: provider, id, names (including aliases that are text), year, season, episode, title, series and the raw data kept for applying.
                 found.append({'provider': 'tvdb', 'id': str(entry['id']),
@@ -20711,7 +20717,7 @@ def app_version_line():
             short = str(info.get('CFBundleShortVersionString', '')).strip()
             version = f'v{short}' if short else ''
             build = build or str(info.get('CFBundleVersion', '')).strip()
-        except (OSError, ValueError, plistlib.InvalidFileException):
+        except (OSError, ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError):
             version = ''
     # The app's own version text may already carry the build ("v0.24.1 · build 73 ...").
     if version and build and 'build' not in version:
