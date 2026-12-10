@@ -15,12 +15,15 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 10 Dece
   metadata saves (D-313, D-315).
 - **Never done:** nobody has clicked the new screens (queue, metadata editor, IAMF tick box, Run Log banners); no real
   IAMF device, DTS-UHD, headphone-flagged or MeedyaDL binaural file was used.
-- **Next build** needs a new owner approval. Check the notary profile `MWBMPartners-Notary` first: it vanished again on
-  10 December between a successful check and the build. The IAMF decoder is built with `tools/build-iamfdec.zsh`
+- **Next: quick build 82 (planned v0.31.0), only two features** (build approval not given yet):
+  optional re-encode of oversized audio tracks with a chosen format and bitrate (D-323, #512, in research); separate app
+  copies as a setting, off by default (D-324, D-325, D-326, #513, being built on branch `instances`).
+- **Release notes for that step:** check the notary profile `MWBMPartners-Notary` first: it vanished again on 10 December
+  between a successful check and the build 81 build. The IAMF decoder is built with `tools/build-iamfdec.zsh`
   (a copy and its BUILDINFO are inside the build 81 app).
-- **Build 82 / later:** IAMF as an extra track in the movie; adding joins while a queue runs, saving the queue
-  (#503, #506); OCR step 4; #507, #508, #509, #502, #501, #505 and the older follow-ups (#455, #472, #473, #480, #483,
-  #486, #488, #489, #490, #491, #493, #496).
+- **Later builds** (earlier listed as "build 82"): IAMF as an extra track in the movie; adding joins while a queue runs,
+  saving the queue (#503, #506); OCR step 4; #507, #508, #509, #502, #501, #505 and the older follow-ups (#455, #472,
+  #473, #480, #483, #486, #488, #489, #490, #491, #493, #496).
 - **Waiting on the owner:** real disc subtitle files for the OCR accuracy check; the karaoke `overlay.mov` player
   results (#488).
 - **Channels:** `beta`, `release-candidate` and `main` are untouched. `build/release/` in the main checkout holds
