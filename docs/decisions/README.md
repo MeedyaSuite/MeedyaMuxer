@@ -334,3 +334,5 @@ machine-detectable:
 | [D-326](326-how-separate-copies-of-meedyamuxer-keep-out-of-each-other-s-way.md) | 2026-12-10 | How separate copies of MeedyaMuxer keep out of each other's way | in force |
 | [D-327](327-optional-re-encode-of-oversized-sound-tracks-the-rules.md) | 2026-12-10 | Optional re-encode of oversized sound tracks: the rules | in force |
 | [D-328](328-plain-dts-tracks-are-also-offered-for-re-encoding.md) | 2026-12-10 | Plain DTS tracks are also offered for re-encoding | in force |
+| [D-329](329-join-speed-fixes-and-the-lost-exact-start-fault-go-into-build-82.md) | 2026-12-10 | Join speed fixes and the lost exact-start fault go into build 82 | in force |
+| [D-330](330-an-optional-quick-check-of-a-join-off-by-default.md) | 2026-12-10 | An optional quick check of a join, off by default (supersedes D-093 in part) | in force |
