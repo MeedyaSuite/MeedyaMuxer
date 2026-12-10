@@ -89,6 +89,15 @@ final class InstanceSlots {
         environment["MEEDYA_INSTALLED_BY"].flatMap { Int32($0) }
     }
 
+    /// The install markers (InstallPlace's variables), set empty for a copy opened with New Instance: it would otherwise
+    /// inherit them from an installed copy and do the after-install steps again.
+    static let newInstanceEnvironment = ["MEEDYA_INSTALLED_TO": "", "MEEDYA_INSTALLED_BY": "", "MEEDYA_EJECT": ""]
+
+    /// Whether an install has just opened this copy: the marker is there and not empty.
+    static func justInstalled(_ environment: [String: String]) -> Bool {
+        !(environment["MEEDYA_INSTALLED_TO"] ?? "").isEmpty
+    }
+
     /// Takes the first free slot in `folder`.
     init(folder: URL, build: String, bundle: String, pid: Int32 = getpid(), launch: String = UUID().uuidString,
          now: Double = Date().timeIntervalSince1970, replacing: Int32? = nil) {

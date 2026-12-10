@@ -694,7 +694,7 @@ private enum ThisCopy {
     static var openCount: Int { 1 + slots.others().count + olderCopies.count }
     /// Whether this launch does the install work: a copy an install has just opened always does.
     static var seesToInstall: Bool {
-        ProcessInfo.processInfo.environment[InstallPlace.installedToVariable] != nil || !otherOpen || number == 1
+        InstanceSlots.justInstalled(ProcessInfo.processInfo.environment) || !otherOpen || number == 1
     }
     /// What every worker is told about this copy.
     static var environment: [String: String] {
@@ -717,6 +717,7 @@ private enum ThisCopy {
         guard slots.others().count < InstanceSlots.maximum - 1 else { return say("Nine copies are already open.") }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
+        configuration.environment = InstanceSlots.newInstanceEnvironment
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
             guard let error else { return }
             let reason = error.localizedDescription

@@ -63,6 +63,15 @@ class InstanceCopyTests(unittest.TestCase):
         return subprocess.run([str(self.program), *map(str, arguments)], capture_output=True, text=True,
                               check=True).stdout.splitlines()
 
+    def test_new_instance_empties_every_install_marker(self):
+        place = (ROOT / 'src' / 'InstallPlace.swift').read_text(encoding='utf-8')
+        slots = (ROOT / 'src' / 'InstanceSlots.swift').read_text(encoding='utf-8')
+        for variable in ('MEEDYA_INSTALLED_TO', 'MEEDYA_INSTALLED_BY', 'MEEDYA_EJECT'):
+            self.assertIn(f'= "{variable}"', place)
+            self.assertIn(f'"{variable}": ""', slots)
+        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        self.assertIn('configuration.environment = InstanceSlots.newInstanceEnvironment', app)
+
     def test_the_rules(self):
         self.assertEqual(self.run_once('rules'), ['ok'])
         self.assertEqual(self.run_once('settings', self.base / 'instances'), ['ok'])

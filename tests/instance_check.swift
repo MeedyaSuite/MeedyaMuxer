@@ -61,6 +61,12 @@ struct InstanceCheck {
                 _ = readLine()
             }
         case "rules":
+            let inherited = ["MEEDYA_INSTALLED_TO": "/a", "MEEDYA_INSTALLED_BY": "7", "MEEDYA_EJECT": "/Volumes/x"]
+            require(InstanceSlots.justInstalled(inherited), "an install's copy is seen")
+            let given = inherited.merging(InstanceSlots.newInstanceEnvironment) { _, new in new }
+            require(!InstanceSlots.justInstalled(given) && !InstanceSlots.justInstalled([:]), "empty is not installed")
+            require(InstanceSlots.replacedProcess(given) == nil, "a new instance replaces nothing")
+            require(given.values.allSatisfy(\.isEmpty), "every install marker is emptied")
             require(InstanceSlots.target([(pid: 5, since: 20), (pid: 9, since: 10)]) == 9, "the earliest start is chosen")
             require(InstanceSlots.target([]) == nil, "no copy, no target")
             require(InstanceSlots.replacedProcess([:]) == nil, "an ordinary launch replaces nothing")
