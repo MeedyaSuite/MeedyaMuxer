@@ -348,6 +348,92 @@ done
 "$mkv_target/mkvmerge" --version
 # Ship the licence and notice.
 cp "$mkv_notes/COPYING" "$mkv_notes/NOTICE.txt" "$bundle/Contents/Resources/MKVToolNix Notices/"
+# The IAMF reference decoder (libiamf, built without AAC), a separate program the app runs to check each Eclipsa Audio file it makes (D-309, D-312).
+# Its licence and patent notices, version and sources live in third_party/libiamf; the program itself is built by tools/build-iamfdec.zsh and never committed.
+iamf_notes="$sources/../third_party/libiamf"
+# Folder given by MEEDYA_IAMFDEC_BUILD (the output of tools/build-iamfdec.zsh), or empty.
+iamf_stage=${MEEDYA_IAMFDEC_BUILD:-}
+# Use the explicit folder when given.
+if [[ -n "$iamf_stage" ]]; then
+    # Program in that folder.
+    iamf_binary="$iamf_stage/iamfdec"
+# Otherwise reuse the copy inside the previous local build (the MediaInfo pattern; nothing is downloaded).
+else
+    # Program inside the earlier app.
+    iamf_binary="$default_destination/Contents/MacOS/iamfdec"
+fi
+# The program must exist.
+if [[ ! -x "$iamf_binary" ]]; then
+    # Explain the refusal.
+    print -u2 "Build the IAMF decoder with tools/build-iamfdec.zsh and set MEEDYA_IAMFDEC_BUILD. See README.md."
+    # Abort.
+    exit 1
+fi
+# Destination inside the app.
+iamf_target="$bundle/Contents/MacOS/iamfdec"
+# Copy the real file (-L follows links).
+cp -L "$iamf_binary" "$iamf_target"
+# Fail unless it supports this CPU.
+/usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$iamf_target"
+# Library lines come after the file name; fail if any is outside /usr/lib or /System/Library, because only macOS-supplied libraries can be relied on.
+if ! /usr/bin/otool -L "$iamf_target" | /usr/bin/awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// { exit 1 }'; then
+    # Explain the refusal.
+    print -u2 "iamfdec depends on libraries outside macOS and cannot be bundled as-is."
+    # Abort.
+    exit 1
+fi
+# The program's minimum macOS version (from its LC_BUILD_VERSION command); it must be 13.0 or lower, like the app, or it will not start on older Macs.
+iamf_minos=$(/usr/bin/otool -l "$iamf_target" | /usr/bin/awk '/LC_BUILD_VERSION/ { f = 1 } f && $1 == "minos" { print $2; exit }')
+# sort -V orders version numbers; the highest of the two must be 13.0.
+if [[ -z "$iamf_minos" || "$(printf '%s\n13.0\n' "$iamf_minos" | /usr/bin/sort -V | /usr/bin/tail -1)" != "13.0" ]]; then
+    # Explain the refusal.
+    print -u2 "iamfdec must support macOS 13.0 or older; it says '${iamf_minos:-unknown}'. Rebuild it with tools/build-iamfdec.zsh."
+    # Abort.
+    exit 1
+fi
+# The symbol list of the program, to prove it has no AAC code but does have Opus and FLAC decoding.
+iamf_symbols=$(/usr/bin/nm -a "$iamf_target")
+# AAC code must be absent (D-309: AAC IAMF output is not offered while the check cannot decode it).
+if /usr/bin/grep -Eq 'aacDecoder_|iamf_aac|aac_multistream' <<< "$iamf_symbols"; then
+    # Explain the refusal.
+    print -u2 "iamfdec contains AAC code; it must be built without it (tools/build-iamfdec.zsh)."
+    # Abort.
+    exit 1
+fi
+# Opus and FLAC decoding must be present, or the checker would only understand uncompressed sound.
+if ! /usr/bin/grep -q 'opus_multistream' <<< "$iamf_symbols" || ! /usr/bin/grep -q 'FLAC__stream_decoder_new' <<< "$iamf_symbols"; then
+    # Explain the refusal.
+    print -u2 "iamfdec lacks Opus or FLAC decoding; rebuild it with tools/build-iamfdec.zsh."
+    # Abort.
+    exit 1
+fi
+# Sign the copy, replacing any signature it had (--force), so it carries the hardened runtime (and the timestamp in release builds).
+"${sign[@]}" --force "$iamf_target"
+# Smoke test of the signed program on a tiny committed IAMF file, run in a scratch folder because it writes a WAV file into its working folder.
+iamf_scratch=$(/usr/bin/mktemp -d)
+# Its report must list Opus and fLaC and must not list mp4a (AAC).
+iamf_report=$(cd "$iamf_scratch" && "$iamf_target" -i1 -o1 "$iamf_notes/smoke.mp4" 2>&1 || true)
+# Remove the scratch folder (a path just made by mktemp).
+rm -rf "$iamf_scratch"
+# Check the codec line.
+if ! /usr/bin/grep -q 'codec capability:' <<< "$iamf_report" || ! /usr/bin/grep 'codec capability:' <<< "$iamf_report" | /usr/bin/grep -q 'Opus' ||
+   ! /usr/bin/grep 'codec capability:' <<< "$iamf_report" | /usr/bin/grep -q 'fLaC' || /usr/bin/grep -q 'mp4a' <<< "$iamf_report"; then
+    # Explain the refusal.
+    print -u2 "iamfdec's codec report must show Opus and fLaC and no mp4a."
+    # Abort.
+    exit 1
+fi
+# Ship the notices and licences.
+mkdir -p "$bundle/Contents/Resources/IAMF Decoder Notices"
+# Everything in the notices folder except the test file and the replacement routine's source.
+for iamf_file in "$iamf_notes"/*(.N); do
+    # Skip the smoke file and the C source; they are build inputs, not notices.
+    [[ "${iamf_file:t}" == (smoke.mp4|convex_hull_mw.c) ]] && continue
+    # Copy one notice.
+    cp "$iamf_file" "$bundle/Contents/Resources/IAMF Decoder Notices/"
+done
+# The line that goes into the release notes: the version and the hash of the signed program.
+iamf_line="IAMF reference decoder: libiamf $(<"$iamf_notes/VERSION") (no AAC), sha256 $(/usr/bin/shasum -a 256 "$iamf_target" | /usr/bin/awk '{ print $1 }')"
 # Keep the FDK-enabled binary and its licences in the local build only.
 # Local builds only. fdk_build is the folder given by MEEDYA_FDK_BUILD, or empty.
 if [[ "$release_build" == false ]]; then
@@ -541,10 +627,12 @@ if [[ "$release_build" == true ]]; then
         print 'MeedyaMuxer: NOT NOTARISED (signed ad hoc)' > "$notary_record"
         # The Qt Core version goes into this record too.
         print -r -- "$qt_line" >> "$notary_record"
+        # So does the IAMF decoder line.
+        print -r -- "$iamf_line" >> "$notary_record"
     # A Developer ID signature exists.
     else
         # Submit to Apple, wait, staple the ticket, and write the result to the record file. --note adds the Qt Core line whatever the outcome.
-        "$repo/tools/notarize_release.zsh" --bundle "$bundle" --record "$notary_record" --note "$qt_line"
+        "$repo/tools/notarize_release.zsh" --bundle "$bundle" --record "$notary_record" --note "$qt_line" --note "$iamf_line"
     fi
 fi
 # Use the signed-bundle publication helper after verification succeeds.
