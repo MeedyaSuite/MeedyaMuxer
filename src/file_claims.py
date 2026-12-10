@@ -44,7 +44,7 @@ def folder():
 
 
 # The key of a file or of a name that does not exist yet: the real parent folder's device and inode, and the name with
-# capitals and Unicode form ignored. FileClaims.key in Swift must give the same answer (tests/claim_key_cases.json).
+# capitals and Unicode form ignored. FileClaims.key in Swift must give the same answer (tests/test_instance_copies.py compares the two).
 def key(path):
     real = os.path.realpath(os.path.expanduser(str(path)))
     parent, name = os.path.split(real)

@@ -3,7 +3,7 @@
 //
 // How it fits: the same claim files, keys and content as src/file_claims.py, which the worker uses. The app claims a
 // job's files when it is queued and the file an editor has open; the worker it then starts sees its own launch ID in
-// the claim and carries on. tests/claim_key_cases.json is one table both key rules are run against.
+// the claim and carries on. tests/test_instance_copies.py runs both key rules over the same paths.
 
 // CryptoKit for SHA-256, the claim file's name.
 import CryptoKit
