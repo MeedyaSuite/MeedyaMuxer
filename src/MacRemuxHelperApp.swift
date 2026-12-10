@@ -6296,6 +6296,15 @@ final class Workflow: ObservableObject {
     /// queued job cannot take it, and may show several modal dialogs. Nothing is written if any step is cancelled.
     /// Run the verified joining worker, saving under the name shown beside Save to.
     func joinClips() {
+        // Every check and question is in `checkJoin`; only a join that passed all of them is run.
+        checkJoin { script, json, output, format in await self.runCheckedJoin(script, json: json, output: output, format: format) }
+    }
+
+    /// The one way into a join: every check, the `--join-check` dry run and every join question. Nothing else may ask
+    /// them or start a join, so no way of starting one can skip a protection. `proceed` is called only when everything
+    /// passed, with the frozen options as JSON; the output name is still reserved and the busy flags are still set, and
+    /// `proceed` must let both go. On a cancel or a failure `stopJoin` lets them go here and `proceed` is not called.
+    private func checkJoin(then proceed: @escaping @MainActor (_ script: URL, _ json: String, _ output: URL, _ format: String) async -> Void) {
         // Refuse to start while another job runs, while clips are still being inspected, with no clips, or with a
         // bad order; also need a usable plan (listing: true reads the whole folder so case-insensitive drives are covered).
         guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil, let planned = plannedJoin(listing: true)
@@ -6516,6 +6525,13 @@ final class Workflow: ObservableObject {
                 // Short failure text; nothing has been written.
                 return stopJoin("The join could not be started.")
             }
+            // Everything passed: the caller decides what happens with the frozen options.
+            await proceed(script, json, output, format)
+        }
+    }
+
+    /// Runs a join that `checkJoin` has just passed, then lets go of the name and the busy flags.
+    private func runCheckedJoin(_ script: URL, json: String, output: URL, format: String) async {
             // Reset the status to the main activity text now the questions are over.
             status = "Joining clips…"
             // Run the actual join through the worker; `--join` takes the options as one JSON argument.
@@ -6543,7 +6559,6 @@ final class Workflow: ObservableObject {
             joining = false
             // App is no longer busy.
             running = false
-        }
     }
 
     // Stops a join because the drive is too full. Input: the worker's space message. Output: sets
