@@ -2207,10 +2207,20 @@ private struct QueuedRemux: Identifiable {
     /// The name the job was queued with, and the one typed for it, if any.
     var outputName = ""
     var typedName: String? = nil
-    /// What kind of work the job is, named in the Run Log banner ("Remux", "IAMF copy"; Join and Metadata use their own words).
-    var kind = "Remux"
-    // File name shown in the queue.
-    var name: String { source.lastPathComponent }
+    /// What kind of work the job is (D-313): the queue holds every kind in one list.
+    var jobKind = QueueJobKind.remux
+    /// Every clip of a join, in order; `source` is the first one. Empty for the other kinds.
+    var joinInputs: [URL] = []
+    /// The word for the kind in the Run Log banner.
+    var kind: String { jobKind.bannerWord }
+    /// Every file the job reads.
+    var inputs: [URL] { jobKind == .join ? joinInputs : [source] }
+    /// What the job reads, and what it moves to the Trash or replaces, for the clash and order rules.
+    var files: QueueFiles {
+        QueueFiles(inputs: inputs, removes: trashesSourceAfterExport || replacesOriginal ? [source] : [])
+    }
+    // Name shown in the queue: the file the job works on, or the new file's name for a join.
+    var name: String { jobKind == .join ? outputName : source.lastPathComponent }
 }
 
 /// A job that stopped after its copy because a detail was not on the agreed list. Nothing was saved. The person
@@ -2948,13 +2958,19 @@ final class Workflow: ObservableObject {
         // Return the freshly read size.
         return size
     }
+
+    /// The bytes a job reads, for its weight in the overall progress bar.
+    private func jobSize(_ job: QueuedRemux) -> Double { job.inputs.reduce(0) { $0 + sourceSize($1) } }
+
+    /// The files of the waiting jobs and of the running one, for the clash rule.
+    private var queuedFiles: [QueueFiles] { (pendingJobs + (activeJob.map { [$0] } ?? [])).map(\.files) }
     /// The sizes of the running job's source and of those waiting, for the whole queue's time left.
     /// Bytes of the running job's source and the total of those waiting; nil unless a multi-job queue run is under way, so the whole-queue estimate is only shown when it makes sense.
     fileprivate var queueBytes: (current: Double, waiting: Double)? {
         // Needs a running job, at least one waiting job, and a queue run that counts the waiting ones.
         guard let activeJob, !pendingJobs.isEmpty, queueProgress?.includesWaitingJobs == true else { return nil }
         // current = running job's source size; waiting = sum over pending jobs (reduce adds each size onto a running total starting at 0).
-        return (sourceSize(activeJob.source), pendingJobs.reduce(0) { $0 + sourceSize($1.source) })
+        return (jobSize(activeJob), pendingJobs.reduce(0) { $0 + jobSize($1) })
     }
 
     /// "3 of 7 · file" for the job running in a queue run, or nil when no queue run is going.
@@ -5508,13 +5524,9 @@ final class Workflow: ObservableObject {
                                               fileName: source.lastPathComponent)
             // A choice that had to go back to Auto is said so in the status line and the Run Log.
             if let note = stereo.fallbackNote { status = note; transcript.append(note + "\n") }
-            // Source compared by standardized URL.
-            let sourceKey = source.standardizedFileURL
-            // Jobs already queued or running.
-            let overlaps = pendingJobs + (activeJob.map { [$0] } ?? [])
-            // Another job that will trash this source still needs it, so this one cannot be queued.
-            if overlaps.contains(where: { $0.source.standardizedFileURL == sourceKey &&
-                                         ($0.trashesSourceAfterExport || trashesSource) }) {
+            // No job may move or replace a file another waiting or running job needs, in either direction (D-315).
+            if QueueJobRules.clash(new: QueueFiles(inputs: [source], removes: trashesSource || replacesOriginal ? [source] : []),
+                                   existing: queuedFiles) != nil {
                 // Log it.
                 transcript.append("Could not add \(source.lastPathComponent): another job still needs this source.\n")
                 // Not queued.
@@ -5699,7 +5711,7 @@ final class Workflow: ObservableObject {
         // The queue entry. It never trashes or replaces anything, and there is no list entry to restore if it is stopped.
         return QueuedRemux(source: main.source, folder: main.folder, destinationKey: key, trashesSourceAfterExport: false,
                            settingsSummary: IAMFNotice.rowLine(plan), arguments: ["--job", json], outputName: filename,
-                           kind: "IAMF copy")
+                           jobKind: .iamfCopy)
     }
 
     /// Queue every staged source that passed inspection and compatibility checks.
@@ -5752,11 +5764,11 @@ final class Workflow: ObservableObject {
         // Combine finished jobs (full), the running job (its own fraction) and waiting jobs, by file size.
         progressValue = QueueProgressMath.fraction(
             // sizes in bytes.
-            finished: progress.finishedSizes, running: activeJob.map { sourceSize($0.source) },
+            finished: progress.finishedSizes, running: activeJob.map(jobSize),
             // the running job's own progress.
             runningFraction: progress.currentFraction,
             // sizes of waiting jobs.
-            waiting: progress.includesWaitingJobs ? pendingJobs.map { sourceSize($0.source) } : [])
+            waiting: progress.includesWaitingJobs ? pendingJobs.map(jobSize) : [])
         // Show the percentage on the Dock icon (formatted as a whole-number percent).
         NSApplication.shared.dockTile.badgeLabel = progressValue.formatted(.percent.precision(.fractionLength(0)))
         // Do not overwrite the "Stopping" text.
@@ -6986,7 +6998,7 @@ final class Workflow: ObservableObject {
                     // Count the finished job.
                     queueProgress?.completed += 1
                     // Remember the source size so later time estimates use real throughput.
-                    queueProgress?.finishedSizes.append(sourceSize(job.source))
+                    queueProgress?.finishedSizes.append(jobSize(job))
                 }
                 // Reset the per-job fraction.
                 queueProgress?.currentFraction = 0

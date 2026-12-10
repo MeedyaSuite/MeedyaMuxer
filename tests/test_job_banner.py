@@ -47,7 +47,8 @@ class SourcePins(unittest.TestCase):
 
     # The IAMF copy is told apart from the file's ordinary job, which has the same file name.
     def test_the_iamf_copy_job_has_its_own_kind(self):
-        self.assertIn('kind: "IAMF copy"', APP)
+        self.assertIn('jobKind: .iamfCopy', APP)
+        self.assertIn('return "IAMF copy"', (SRC / 'QueueJobs.swift').read_text(encoding='utf-8'))
 
     # The closing line can name the worker's log, and the worker is told the job's name.
     def test_the_log_path_and_job_name_are_passed(self):

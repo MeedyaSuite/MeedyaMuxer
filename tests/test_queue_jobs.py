@@ -3,6 +3,9 @@
 """Source rules for the queued join and metadata jobs, and a compiled check of the pure rules in src/QueueJobs.swift.
 The app is not launched here and no window is opened."""
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,6 +40,32 @@ class SharedJoinCheck(unittest.TestCase):
 
     def test_join_clips_goes_through_the_shared_check(self):
         self.assertIn('checkJoin', function('func joinClips()'))
+
+
+@unittest.skipUnless(shutil.which('swiftc'), 'swiftc is needed')
+class QueueJobsProgram(unittest.TestCase):
+    # Scenario: build the pure rules with their fixed cases and run them: clashes both ways, order, moving.
+    def test_the_fixed_cases_pass(self):
+        with tempfile.TemporaryDirectory() as holder:
+            folder = Path(holder).resolve()
+            program = folder / 'queue-jobs-check'
+            built = subprocess.run(
+                ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'QueueJobs.swift'),
+                 str(ROOT / 'tests' / 'queue_jobs_check.swift'), '-o', str(program)],
+                capture_output=True, text=True, timeout=600)
+            self.assertEqual(built.returncode, 0, built.stderr[-3000:])
+            done = subprocess.run([str(program)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stdout[-3000:])
+            self.assertTrue(done.stdout.strip().endswith('OK'), done.stdout[-1000:])
+
+
+class OneQueue(unittest.TestCase):
+    # Scenario: the rules file is built into the app, and remux jobs are checked with the shared clash rule.
+    def test_the_rules_are_built_in_and_used(self):
+        build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
+        self.assertIn('"$sources/QueueJobs.swift"', build)
+        self.assertIn('QueueJobRules.clash(', function('private func prepareJobs('))
 
 
 if __name__ == '__main__':

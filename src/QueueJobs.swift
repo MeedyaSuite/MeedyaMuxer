@@ -1,0 +1,101 @@
+// The pure rules for the jobs of the queue: their kinds, which files they touch and which may wait together (D-313, D-315).
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
+// No window is used here, so tests/queue_jobs_check.swift can check every rule on its own. The only look at the disk is
+// following a link, so that two names of one file are seen as one file.
+
+import Foundation // URL
+
+/// What a job in the queue does. One queue holds every kind and runs one job at a time, in list order.
+enum QueueJobKind: String, CaseIterable {
+    case remux
+    case iamfCopy
+    case join
+    case metadataSave
+
+    /// The words the Run Log banner uses for the job.
+    var bannerWord: String {
+        switch self {
+        case .remux: return "Remux"
+        case .iamfCopy: return "IAMF copy"
+        case .join: return "Join"
+        case .metadataSave: return "Metadata"
+        }
+    }
+
+    /// The words before the name on the status line while a job runs alone.
+    var runningWords: String {
+        switch self {
+        case .remux: return "Remuxing"
+        case .iamfCopy: return "Making the IAMF copy of"
+        case .join: return "Joining"
+        case .metadataSave: return "Saving the tags of"
+        }
+    }
+}
+
+/// The files one job touches.
+struct QueueFiles: Equatable {
+    /// Every file the job reads.
+    var inputs: [URL]
+    /// The files it moves to the Trash or replaces; none for a job that only reads.
+    var removes: [URL] = []
+}
+
+enum QueueJobRules {
+    /// One name per file. Links are followed, and capital letters are ignored, because the usual Mac disk ignores them;
+    /// on a disk that does not, this only refuses a little more than it must.
+    static func key(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() }
+
+    /// The first file that `first` moves or replaces and `second` reads, or nil.
+    private static func taken(from second: QueueFiles, by first: QueueFiles) -> URL? {
+        let gone = Set(first.removes.map(key))
+        return second.inputs.first { gone.contains(key($0)) }
+    }
+
+    /// The file that stops `new` from joining the queue, or nil. It is refused both ways: the new job may not move or
+    /// replace a file that a waiting or running job reads, and may not read a file one of them moves or replaces.
+    static func clash(new: QueueFiles, existing: [QueueFiles]) -> URL? {
+        for other in existing {
+            if let file = taken(from: other, by: new) ?? taken(from: new, by: other) { return file }
+        }
+        return nil
+    }
+
+    /// The first file that a job moves or replaces before a later job has read it, or nil when the order is safe. An IAMF
+    /// copy before its file's own job is safe; the other way round is not.
+    static func orderProblem(_ jobs: [QueueFiles]) -> URL? {
+        for (index, job) in jobs.enumerated() where !job.removes.isEmpty {
+            for later in jobs.dropFirst(index + 1) {
+                if let file = taken(from: later, by: job) { return file }
+            }
+        }
+        return nil
+    }
+
+    /// The new order after moving the item at `index` by `offset` places, or nil when it would leave the list.
+    static func moved<Item>(_ items: [Item], from index: Int, by offset: Int) -> [Item]? {
+        guard items.indices.contains(index), items.indices.contains(index + offset), offset != 0 else { return nil }
+        var changed = items
+        changed.insert(changed.remove(at: index), at: index + offset)
+        return changed
+    }
+
+    /// Whether the item may be moved: it stays in the list, and no file is taken away before a job that still needs it.
+    static func canMove(_ jobs: [QueueFiles], from index: Int, by offset: Int) -> Bool {
+        guard let changed = moved(jobs, from: index, by: offset) else { return false }
+        return orderProblem(changed) == nil
+    }
+
+    /// The sentence for a refused job. `file` is the shared file.
+    static func clashMessage(_ file: URL) -> String {
+        "A job in the queue needs \(file.lastPathComponent), and one of the two would move it to the Trash or replace it. "
+            + "Remove that job first, or run the queue and add this one afterwards."
+    }
+
+    /// The sentence the quit question uses for waiting jobs.
+    static func waitingWords(_ count: Int) -> String {
+        count == 1 ? "1 job is waiting in the queue and will be lost."
+            : "\(count) jobs are waiting in the queue and will be lost."
+    }
+}
