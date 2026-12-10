@@ -8125,6 +8125,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Anything but Quit Without Saving cancels.
             if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
         }
+        // Waiting jobs live only in memory, so quitting loses them: asked first (D-315), but never holding up a shut down.
+        // When a job is also running, its own question below says it too.
+        let waiting = Workflow.shared.pendingJobs.count
+        if waiting > 0 && !Workflow.shared.running && !Workflow.shared.powerOffRequested {
+            let alert = NSAlert()
+            alert.messageText = "Quit and lose the queue?"
+            alert.informativeText = QueueJobRules.waitingWords(waiting) + " Your files are not changed."
+            alert.addButton(withTitle: "Keep Jobs")
+            alert.addButton(withTitle: "Quit").hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        }
         // The Mac is shutting down: quit without a question.
         if Workflow.shared.canStop && Workflow.shared.powerOffRequested {
             // are removed, and the app quits, without a question that would hold the shutdown up.
@@ -8149,6 +8160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Body: says what Stop and Quit does.
             alert.informativeText = "Stop and Quit ends it as Stop does: the unfinished output and its working files are "
                 + "removed and your files are not changed. Keep Running leaves it and does not quit."
+                + (waiting > 0 ? " " + QueueJobRules.waitingWords(waiting) : "")
             // Safe default button.
             alert.addButton(withTitle: "Keep Running")
             // Second button stops and quits.

@@ -139,6 +139,15 @@ class QueueRows(unittest.TestCase):
         self.assertIn('.leaveOut', remux)
 
 
+class QuitWithWaitingJobs(unittest.TestCase):
+    # Scenario: quitting with waiting jobs asks first, the safe button first; a power-off is not held up.
+    def test_quit_asks_when_jobs_wait(self):
+        quit = function('func applicationShouldTerminate(')
+        self.assertIn('if waiting > 0 && !Workflow.shared.running && !Workflow.shared.powerOffRequested {', quit)
+        self.assertLess(quit.index('"Keep Jobs"'), quit.index('"Quit").hasDestructiveAction'))
+        self.assertEqual(quit.count('QueueJobRules.waitingWords(waiting)'), 2)
+
+
 @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg is needed')
 class BatchJoin(unittest.TestCase):
     # Scenario: a queued join is `--batch --join`. It must make the same file contents as `--join`.
