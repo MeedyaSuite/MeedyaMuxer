@@ -156,6 +156,11 @@ struct CatalogQuestionCheck {
         let none = CatalogQuestion.parse(line: questionLine(token: token, id: 1, options: 0), token: token)
         expect(none?.options.isEmpty == true, "a question with no entries is read")
 
+        // A question with this run's token that cannot be read as a full question is named by number, so it can be skipped.
+        expect(CatalogQuestion.unreadableQuestionID(line: "MEEDYA_CATALOG_QUESTION=\(token):{\"id\":7,\"options\":\"bad\"}", token: token) == 7, "an unreadable question of this run is named")
+        expect(CatalogQuestion.unreadableQuestionID(line: "MEEDYA_CATALOG_QUESTION=nope:{\"id\":7}", token: token) == nil, "a wrong token is never named")
+        expect(CatalogQuestion.unreadableQuestionID(line: "MEEDYA_CATALOG_QUESTION_END=\(token):{\"id\":7}", token: token) == nil, "the end line is not a question")
+
         // Done.
         print(failed ? "FAILED" : "DONE")
         exit(failed ? 1 : 0)

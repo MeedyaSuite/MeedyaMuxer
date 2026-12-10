@@ -16689,17 +16689,20 @@ def lookup_automatic(record, source, episode_hint=None, destination=None, extras
     job = {'path': str(destination or source), 'position': JOB_POSITION, 'wanted': wanted}
     # No question has been asked for this file yet.
     catalog_question_last = None
-    # Run the lookup: sure matches are applied, the rest asked, held or skipped as the settings say.
-    outcome = catalog_lookup.resolve(
-        kind, wanted, providers, uncertain,
-        # Callback that asks the owner when unsure.
-        lambda options, why, tried, levels: ask_uncertain(source.name, kind, options, why, tried, job, levels),
-        # Notes and the record to update.
-        catalog_note, record)
-    # A question was shown in the app: tell it to close the sheet whatever the answer was (D-305).
-    if catalog_question_last is not None:
-        # The end line names the last question.
-        app_message('MEEDYA_CATALOG_QUESTION_END', {'id': catalog_question_last})
+    # Run the lookup: sure matches are applied, the rest asked, held or skipped as the settings say. The end line is sent in a
+    # finally block, so the app's sheet is closed even if the lookup raises after a typed answer (Opus review of build 81).
+    try:
+        outcome = catalog_lookup.resolve(
+            kind, wanted, providers, uncertain,
+            # Callback that asks the owner when unsure.
+            lambda options, why, tried, levels: ask_uncertain(source.name, kind, options, why, tried, job, levels),
+            # Notes and the record to update.
+            catalog_note, record)
+    finally:
+        # A question was shown in the app: tell it to close the sheet whatever the answer was (D-305).
+        if catalog_question_last is not None:
+            # The end line names the last question.
+            app_message('MEEDYA_CATALOG_QUESTION_END', {'id': catalog_question_last})
     # The owner chose skip all.
     if outcome.skip_all:
         # Remember it.

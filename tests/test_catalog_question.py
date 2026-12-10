@@ -86,7 +86,7 @@ class Wiring(unittest.TestCase):
         self.assertIn('CatalogQuestion.parseEnd(line: line, token: runToken)', text)
         # The parser itself goes through the shared token check.
         source = (ROOT / 'src' / 'CatalogQuestion.swift').read_text()
-        self.assertEqual(source.count('CatalogChoices.body(of:'), 2)
+        self.assertEqual(source.count('CatalogChoices.body(of:'), 3)
         # A line with a wrong token is logged as ignored.
         self.assertIn('A line that looked like a catalog message was ignored', text)
 

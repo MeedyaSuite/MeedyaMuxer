@@ -120,6 +120,20 @@ struct CatalogQuestion: Decodable, Equatable {
         return question
     }
 
+    /// The number of a question line that carries this run's token but cannot be read as a full question. The app answers
+    /// such a question with a skip, so the worker never waits for a question that was never shown (Opus review of build 81).
+    /// Returns nil for any other line, so text from a file can never trigger an answer.
+    static func unreadableQuestionID(line: String, token: String) -> Int? {
+        // Only a question line with this run's token; the end line has its own name.
+        guard let data = CatalogChoices.body(of: line, name: questionName, token: token),
+              // The body only has to hold a whole-number id.
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              // A whole number (a Bool is not one here), and a real question number.
+              let number = object["id"] as? Int, !(object["id"] is Bool), number >= 1 else { return nil }
+        // The number to skip.
+        return number
+    }
+
     /// Reads the line that says the lookup for a file has ended. Returns the number of the last question, or nil when the
     /// line is not this run's end line.
     static func parseEnd(line: String, token: String) -> Int? {

@@ -7109,6 +7109,14 @@ final class Workflow: ObservableObject {
                         catalogAsk.end(id: finished)
                         // Status line.
                         catalogQuestionChanged(wasOpen: wasOpen)
+                    // This run's question that could not be read: skip it, so the worker does not wait for ever.
+                    } else if catalogAnswerHandle != nil,
+                              let unreadable = CatalogQuestion.unreadableQuestionID(line: line, token: runToken),
+                              let skip = CatalogAnswer.skip.line(questionID: unreadable) {
+                        // Tell the worker to move on.
+                        sendCatalogLine(skip)
+                        // Say so.
+                        appendToTranscript("A catalog question could not be read, so it was skipped.\n")
                     // Neither: not the worker's.
                     } else {
                         // Say so.
