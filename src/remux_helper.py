@@ -150,6 +150,8 @@ import mp4_audio_boxes
 # audio_flags: reads the matrix and surround flags that Dolby and DTS sound carries inside its own frames (D-155,
 # D-156).
 import audio_flags
+# IAMF (Eclipsa Audio) copies: layout tables, source rules, command and checks (D-309).
+import iamf_create
 # remux_trim: the rules of an optional trim in the Remux workflow (D-154 to D-157).
 import remux_trim
 # lossless: re-compresses the few pictures before a keyframe without loss, and proves it.
@@ -19402,8 +19404,9 @@ def plain_inspection(movie, path):
             # Store the message for both blockers.
             errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
     # Build the result: the kinds of track present, errors, empty ALAC groups, loss predictions, a note and the track list.
-    return {'capabilities': sorted({stream['codec_type'] for stream in movie['streams']}),
-            'formatErrors': errors, 'alacSourceGroups': [], 'container': '', 'leftOut': left_out, 'appleCopy': [],
+    extra_capabilities, iamf = iamf_report(movie, path)
+    return {'capabilities': sorted({stream['codec_type'] for stream in movie['streams']} | extra_capabilities),
+            'iamfPlan': iamf, 'formatErrors': errors, 'alacSourceGroups': [], 'container': '', 'leftOut': left_out, 'appleCopy': [],
             'plainFormats': copies, **loss_fields(path, errors), 'copyNote': 'This kind of file is copied as it is. For track options, save it '
             'as MKV first and then remux that file.',
             'tracks': [f'{stream["index"] + 1}. {stream["codec_type"]} · {stream.get("codec_name", "unknown")}'
@@ -19528,6 +19531,141 @@ def queue_aac_plan(movie, languages, layouts):
 
 
 # Report supported options and blockers before the user adds a file to the queue.
+# The IAMF settings the app sends with every worker start (D-309): how the sound is stored, which compressed codec, and
+# whether Dolby Atmos and DTS:X may be copied as a labelled speaker-mix-only file. Safe defaults; dispatch() fills them in.
+iamf_settings = {'coding': 'follow', 'lossy': 'opus', 'approximate': False}
+
+
+# Whether this FFmpeg can write IAMF at all, and with Opus. Output: (can write IAMF, has libopus). Starts FFmpeg to list its
+# muxers and encoders; a missing FFmpeg means neither.
+def iamf_tool_support():
+    try:
+        muxers = run(tool('ffmpeg'), '-hide_banner', '-v', 'error', '-muxers')
+        encoders = run(tool('ffmpeg'), '-hide_banner', '-v', 'error', '-encoders')
+    except (RuntimeError, OSError):
+        return False, False
+    return bool(re.search(r'^\s*\S*E\S*\s+iamf\b', muxers, re.M)), 'libopus' in encoders
+
+
+# The candidate tracks for an IAMF copy, each with the facts only the worker can give. Inputs: probe, file path (or None),
+# the settings dict and an optional track number. Output: list of (stream, facts). Reads the file to look for matrix flags.
+def iamf_candidates(movie, path, options, only_track=None):
+    iamf_tracks = iamf_track_indices(movie)
+    candidates = []
+    for stream in iamf_create.audio_streams(movie):
+        if only_track is not None and stream['index'] != only_track:
+            continue
+        facts = {'lossless': is_lossless_source(stream), 'ambisonic': is_ambisonic(stream),
+                 'in_iamf': stream['index'] in iamf_tracks, 'auro': 'holds' if holds_auro(stream) else None,
+                 'setting': options['coding'], 'lossy_codec': options['lossy'], 'aac_ok': False,
+                 'approximate': bool(options['approximate']), 'matrix': None}
+        # A matrix or extension flag is looked for only in Dolby and DTS sound, and only when the file is known.
+        if path is not None and stream.get('codec_name') in audio_flags.READERS:
+            try:
+                found = audio_flags.stream_flags(tool('ffmpeg'), path, stream['index'], stream['codec_name'], limit=200,
+                                                 ffprobe=tool('ffprobe'))
+            except (subprocess.CalledProcessError, OSError, RuntimeError):
+                found = None
+            words = sorted({audio_flags.describe(key) for key in (found or {})} - {'no matrix or extension flag'})
+            facts['matrix'] = ', '.join(words) or None
+        candidates.append((stream, facts))
+    return candidates
+
+
+# What an IAMF copy of this file would be: the track chosen, what it costs the sound and every refusal. Inputs: the probe,
+# the file path (or None) and optional settings (defaults: iamf_settings). Output: a dict for the app (the `iamfPlan`):
+# available, track, kind, statement, label, layout, coding, estimatedBytes, refusals, checker. Writes nothing.
+def iamf_plan(movie, path=None, options=None):
+    options = dict(iamf_settings, **(options or {}))
+    result = iamf_create.choose_track(iamf_candidates(movie, path, options))
+    chosen = result['chosen']
+    plan = {'available': result['available'], 'refusals': result['refusals'],
+            'checker': 'reference decoder' if iamf_create.reference_decoder() else 'own read-back'}
+    if chosen:
+        seconds = float(movie.get('format', {}).get('duration') or 0)
+        plan.update(track=chosen['track'], kind=chosen['kind'], statement=chosen['statement'], label=chosen['label'],
+                    layout=chosen['layout'], coding=chosen['coding']['label'],
+                    estimatedBytes=iamf_create.estimated_bytes(chosen, seconds))
+    return plan
+
+
+# The IAMF part of an inspection. Output: (capability words to add, the iamfPlan or None). Starts FFmpeg to list its muxers.
+def iamf_report(movie, path):
+    can_iamf, has_opus = iamf_tool_support()
+    words = set()
+    if can_iamf:
+        words.add('iamf-create')
+        if has_opus:
+            words.add('iamf-opus')
+    audio = any(stream['codec_type'] == 'audio' for stream in movie['streams'])
+    return words, (iamf_plan(movie, path) if can_iamf and audio else None)
+
+
+# Makes the IAMF copy (D-309): chooses the track, measures loudness, writes into a working folder, checks the result by
+# reading it back (and with the reference decoder when one is present), and only then puts the file in place. The original
+# is never touched, an existing file is never replaced, and any failure leaves nothing behind.
+# Inputs: the job (its 'iamf' value may hold coding, lossy, approximate, track and agreed), the source, the destination,
+# the source's probe, and `statistics` for the app. Output: none. Raises RuntimeError with a plain reason.
+def run_iamf_job(job, source, destination, movie, statistics):
+    options = job.get('iamf') if isinstance(job.get('iamf'), dict) else {}
+    # The IAMF file is always an MP4 and always a new name.
+    if destination.suffix.lower() != iamf_create.OUTPUT_EXTENSION:
+        raise RuntimeError('An IAMF copy is saved as an MP4 file. Nothing was saved.')
+    if os.path.lexists(destination):
+        raise RuntimeError('That output already exists. Choose a new name. Nothing was saved.')
+    can_write, has_opus = iamf_tool_support()
+    if not can_write:
+        raise RuntimeError('This FFmpeg cannot write IAMF files. Install FFmpeg 9.0 or newer. Nothing was saved.')
+    used = dict(iamf_settings, **{key: options[key] for key in ('coding', 'lossy', 'approximate') if key in options})
+    choice = iamf_create.choose_track(iamf_candidates(movie, source, used, options.get('track')))
+    for line in choice['refusals']:
+        progress('IAMF: ' + line)
+    if not choice['available']:
+        raise RuntimeError('No sound track in this file can be made into an IAMF copy. ' +
+                           (choice['refusals'][0] if choice['refusals'] else 'It has no sound.') + ' Nothing was saved.')
+    plan = choice['chosen']
+    coding = plan['coding']
+    if not coding['lossless'] and not has_opus:
+        raise RuntimeError('This FFmpeg has no Opus encoder, which compressed IAMF sound needs. Nothing was saved.')
+    writer = first_line(tool('ffmpeg'), '-version').replace('ffmpeg version ', '').split(' Copyright')[0]
+    progress(f"IAMF: making an IAMF copy of track {plan['track'] + 1} ({plan['sourceLayout']}, {plan['layout']}, "
+             f"{plan['sourceBits'] or '?'}-bit, {plan['sourceRate']} Hz): {len(plan['substreams'])} sound streams of "
+             f"{coding['label']} ({plan['kind']}). Writer: FFmpeg {writer}.")
+    progress('IAMF: ' + plan['statement'])
+    if plan['renamed']:
+        progress("IAMF: the rear pair of this 5.1 track is stored as IAMF's surround pair (the usual 5.1 equivalence).")
+    # A loss is stated first and must have been agreed (D-082 pattern); an exact copy is only stated.
+    if plan['kind'] != 'exact' and options.get('agreed') is not True:
+        raise RuntimeError(f"This IAMF copy is {plan['kind']} and was not agreed to, so it was not made. Nothing was saved.")
+    seconds = float(movie.get('format', {}).get('duration') or 0)
+    needed = int(iamf_create.estimated_bytes(plan, seconds) * 1.2) + 50_000_000
+    if shutil.disk_usage(destination.parent).free < needed:
+        raise RuntimeError(f'Not enough free space beside the destination: about {needed // 1_000_000 + 1} MB is needed. '
+                           'Nothing was saved.')
+    decoder = iamf_create.reference_decoder()
+    with job_control.staging('.meedya-audio-', destination.parent) as folder:
+        partial = Path(folder, destination.name)
+        statistics('Measuring the loudness')
+        loudness = iamf_create.measure_loudness(tool('ffmpeg'), source, plan)
+        stereo = loudness['stereo']
+        progress(f"IAMF: loudness measured on FFmpeg's own mix: stereo {stereo['integrated']} LUFS, "
+                 f"true peak {stereo['true_peak']} dBTP.")
+        statistics('Writing the IAMF file')
+        run(*iamf_create.build_command(tool('ffmpeg'), source, plan, partial, loudness))
+        statistics('Checking the IAMF file')
+        verdict = iamf_create.verify_file(tool('ffmpeg'), tool('ffprobe'), source, partial, plan, decoder)
+        if not verdict['ok']:
+            raise RuntimeError(f"IAMF copy not saved: {verdict['problems'][0]}. Nothing was kept.")
+        progress('IAMF: checked: ' + '; '.join(verdict['lines']) + f". Checker used: {verdict['method']}. Not checked on "
+                 'this Mac: playback by an IAMF player.')
+        # Once the new file exists a stop is too late.
+        job_control.watch(destination)
+        # A hard link cannot replace a file that appeared meanwhile, unlike a rename.
+        os.link(partial, destination)
+    progress(f'IAMF: saved {destination.name}. The original is unchanged.')
+    print('MEEDYA_PROGRESS=1.000', flush=True)
+
+
 # Builds the report of what a file can do (capabilities, blockers, losses, HDR, companions) before the user adds it to the queue.
 # Input: movie (ffprobe dict), path (optional file). Output: one dict of facts for the app. Side effects: runs ffprobe, reads the file and may scan it for HDR and captions.
 def queue_inspection(movie, path=None):
@@ -19676,7 +19814,10 @@ def queue_inspection(movie, path=None):
     # The plan, from the run's own function.
     aac_plan = queue_aac_plan(movie, source_title_languages(path, movie) if path is not None else {}, layouts)
     # Return everything the app needs in one dict.
-    return {'capabilities': sorted(capabilities), 'formatErrors': errors, 'alacSourceGroups': groups,
+    # IAMF copy (D-309): what FFmpeg can write, and what a copy of this file would be.
+    extra_capabilities, iamf = iamf_report(movie, path)
+    capabilities.update(extra_capabilities)
+    return {'capabilities': sorted(capabilities), 'iamfPlan': iamf, 'formatErrors': errors, 'alacSourceGroups': groups,
             'companionPlans': plans, 'ceaPlans': cea_plans, 'aacPlan': aac_plan,
             'leftOut': left_out,
             # Replacing the original is offered only for the video containers it can really replace.
@@ -20784,6 +20925,18 @@ def run_native_job(job, batch=False):
         statistics(stage_name)
         # Probe the source.
         movie = probe(source)
+        # FFmpeg copies IAMF sound into MKV, MOV and WebM with a success status but loses the IAMF structure (#336), so
+        # those outputs are refused before anything is written.
+        if iamf_groups(movie) and extension in iamf_create.OUTPUTS_THAT_LOSE_IAMF:
+            raise RuntimeError(f'This file holds IAMF (Eclipsa Audio) sound, and a {extension[1:].upper()} file cannot keep it: '
+                               'FFmpeg would copy the sound but lose the IAMF structure without saying so. Choose MP4. '
+                               'Nothing was saved.')
+        # An IAMF copy is its own job and never takes the remux paths below (the .mp4 branches would copy the tracks).
+        if job.get('iamf') not in (None, False):
+            stage_name = 'Making the IAMF copy'
+            statistics(stage_name)
+            run_iamf_job(job, source, destination, movie, statistics)
+            return
         # The file the person chose and its probe. The Queue decides the Stereoscopic choice from this original, so the job
         # does too, even when a cut or a temporary MKV later replaces source and movie (#475 d).
         stereo_source, stereo_movie = source, movie
@@ -32480,6 +32633,9 @@ def dispatch():
             # Keep a private copy of the pipe for answers, and give every tool the worker starts an empty input as before.
             take_answer_channel()
         # TheTVDB key and PIN (the catalogue login values), stripped of spaces.
+        # IAMF copy settings (D-309); anything not understood keeps the safe default.
+        iamf_settings.update(coding=settings.get('iamfCoding') if settings.get('iamfCoding') in ('follow', 'lossless', 'lossy') else 'follow',
+                             lossy='opus', approximate=settings.get('iamfApproximate') in (True, 'true', '1', 1))
         tvdb_credentials = (settings['key'].strip(), settings['pin'].strip())
         # TMDB credential, empty if none.
         tmdb_credential = settings.get('tmdb', '').strip()
