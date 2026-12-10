@@ -154,6 +154,8 @@ import audio_flags
 import dts_variant
 # stereo_kind: the one table of two-channel sound kinds (stereo, binaural, matrixed, made for headphones; D-316, D-318).
 import stereo_kind as sound_kinds
+# meedyameta_fields: the MeedyaMeta custom fields the Metadata editor shows and changes (D-317).
+import meedyameta_fields
 # IAMF (Eclipsa Audio) copies: layout tables, source rules, command and checks (D-309).
 import iamf_create
 # remux_trim: the rules of an optional trim in the Remux workflow (D-154 to D-157).
@@ -32201,6 +32203,10 @@ def prepare_track_property_edits(document, requested, state):
             output = library.mp4_track_properties(path)
             # Build the expected result by applying the edits to a copy of the headers read before the edit.
             expected = deepcopy(native)
+            # The sound markers are checked by their own reader, so leave them out of this comparison.
+            for item in (*expected.values(), *output.values()):
+                item['tags'] = {tag for tag in item['tags']
+                                if not tag.startswith(library.TRACK_METADATA_TAG_PREFIX)}
             # Apply each requested track edit to the expected copy, keyed by stream index.
             for key, edits in changes.items():
                 # The expected record for that track.
@@ -32262,7 +32268,7 @@ def prepare_track_property_edits(document, requested, state):
 
 
 # Describe editable fields and visible tracks, including protected technical tracks.
-def metadata_editor_document(source, movie, record):
+def metadata_editor_document(source, movie, record, custom=None):
     # Start with the common field labels.
     labels = dict(METADATA_FIELDS)
     # Episodes have extra fields (show, season, episode, network).
@@ -32343,6 +32349,16 @@ def metadata_editor_document(source, movie, record):
                                 f'{stream.get("codec_name", "unknown")} · {tags.get("language", "und")}'})
     # The document: file identity (to detect later change), record type, fields and tracks.
     document = {'revision': list(file_revision(source)), 'kind': record['type'], 'fields': fields, 'tracks': tracks}
+    # The MeedyaMeta custom fields (D-317): file sections and, on each audio track, the sound-mark picker.
+    if custom is not None:
+        document['meedyaMeta'] = {'sections': meedyameta_fields.sections(custom['file'], record, custom['matroska'])}
+        audio = [stream for stream in movie['streams'] if stream['codec_type'] == 'audio']
+        by_id = {track['id']: track for track in tracks}
+        for stream in audio:
+            findings = stereo_findings(movie, stream) if stream.get('channels') == 2 else []
+            mark = meedyameta_fields.track_mark(custom, stream, len(audio), findings)
+            if mark and by_id[str(stream['index'])]['editable']:
+                by_id[str(stream['index'])]['mark'] = mark
     # A television recording can only be shown.
     if source.suffix.lower() in plain_copy.TELEVISION:
         # Tell the app why, with the standard text.
@@ -32360,8 +32376,58 @@ TELEVISION_READ_ONLY = ('A television recording (a transport stream) is shown as
                         'in place. Save it as MKV, MP4 or MOV from Remuxing, then open that file here.')
 
 
+# Check the MeedyaMeta edits of one save and turn them into the writer's plan, or None when there are none. Changes the
+# record's catalogue IDs so the sidecars and the stored record agree with the file. custom: meedyameta_fields.read().
+def prepare_meedyameta_edits(source, record, document, changes, state, matroska_tools, custom):
+    requested = changes.get('meedyaMeta')
+    if not requested:
+        return None
+    if custom is None or 'meedyaMeta' not in document:
+        raise ValueError('Only the fields shown in the editor may be changed.')
+    rows = [row for section in document['meedyaMeta']['sections'] for row in section['fields']]
+    fields, marks = meedyameta_fields.check(rows, document['tracks'], requested,
+                                            lambda value: editor_language(value)[0])
+    if not fields and not marks:
+        return None
+    movie = probe(source)
+    meedyameta_fields.check_together(custom['file'], fields, movie['format'].get('duration'))
+    audio = sum(stream['codec_type'] == 'audio' for stream in movie['streams'])
+    edit = meedyameta_fields.plan(custom, fields, marks, audio)
+    if custom['matroska']:
+        keys, native = state[0], state[1]
+        edit['uids'] = {index: native[keys[str(index)]]['properties']['uid'] for index in edit['tracks']}
+    for key, provider in (('IMDbId', 'imdb'), ('TMDbId', 'tmdb')):
+        if key in fields:
+            ids = record.setdefault('ids', {})
+            if fields[key]:
+                ids[provider] = fields[key]
+            else:
+                ids.pop(provider, None)
+    for line in meedyameta_fields.summary(rows, document['tracks'], fields, marks):
+        progress(f'Tag change: {line}.')
+
+    def verify(path, written):
+        meedyameta_fields.verify(read_meedyameta(path, written, matroska_tools), fields, marks, audio)
+
+    edit['verify'] = verify
+    return edit
+
+
+# The MeedyaMeta fields a file holds now. matroska_tools: (mkvpropedit, mkvextract, ...) for an MKV, else None.
+def read_meedyameta(path, movie, matroska_tools):
+    if not matroska_tools:
+        return meedyameta_fields.read(path, movie)
+    native = library.mkv_track_properties(path, tool('mkvmerge'))
+    media = [stream for stream in movie['streams'] if stream['codec_type'] != 'attachment'
+             and not stream.get('disposition', {}).get('attached_pic')]
+    uids = {stream['index']: item['properties']['uid'] for stream, item in zip(media, native)}
+    return meedyameta_fields.read(path, movie, uids=uids,
+                                  matroska_tags=library.matroska_tags(path, matroska_tools[1]))
+
+
 # Verify descriptive and track edits before packaging or replacing the source.
-def save_metadata_editor(source, record, document, changes, log_path, matroska_tools, state=None, batch=False):
+def save_metadata_editor(source, record, document, changes, log_path, matroska_tools, state=None, batch=False,
+                         custom=None):
     # The file must still be the one that was shown: its identity must equal the one in the document.
     if changes.get('revision') != document['revision']:
         # Stop: another program changed the file during editing.
@@ -32448,8 +32514,10 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
     requested = changes.get('trackProperties', {})
     # Validate them and get a checker, only when there are any.
     track_properties, verify_properties = prepare_track_property_edits(document, requested, state) if requested else ({}, None)
+    # The MeedyaMeta fields and sound marks (D-317), checked against what was shown.
+    extras = prepare_meedyameta_edits(source, record, document, changes, state, matroska_tools, custom)
     # Saving must change something.
-    if not edited_fields and not track_names and not track_properties:
+    if not edited_fields and not track_names and not track_properties and not extras:
         # Refuse a save that would change nothing.
         raise ValueError('Change a metadata field or track property before saving.')
 
@@ -32484,7 +32552,7 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
         return library.package(source, output, record, probe, artwork, faststart=faststart,
                                matroska_tools=matroska_tools, track_names=track_names, edited_fields=edited_fields,
                                track_properties=track_properties, verify_track_properties=verify_properties,
-                               media_only=replace_original)
+                               media_only=replace_original, custom=extras)
 
     # Remove leftover working files in the folder that will be written into.
     leftovers.tidy(source.parent if replace_original else Path(changes['destination']), progress)
@@ -32583,8 +32651,10 @@ def run_metadata_job(path, mode="--metadata", edits=None, batch=False):
             if record['type'] == 'episode':
                 # Fill in show, season and episode taken from the file name.
                 apply_filename_episode(record, library.episode_from_filename(source))
+            # The MeedyaMeta fields the file holds, for the editor's own sections; a television recording is shown only.
+            custom = None if source.suffix.lower() in plain_copy.TELEVISION else read_meedyameta(source, movie, matroska)
             # Build the editor description the app shows.
-            document = metadata_editor_document(source, movie, record)
+            document = metadata_editor_document(source, movie, record, custom)
             # Replacement is offered only when allowed and the file is not read-only.
             document['replaceAllowed'] = replace_allowed and 'readOnlyReason' not in document
             # A television recording has no editable tracks, so there is nothing to read the state of.
@@ -32596,7 +32666,8 @@ def run_metadata_job(path, mode="--metadata", edits=None, batch=False):
                 print('MEEDYA_METADATA=' + json.dumps(document), flush=True)
             else:
                 # Save the edits (the app has already shown the document).
-                save_metadata_editor(source, record, document, edits, log_path, matroska, state, batch=batch)
+                save_metadata_editor(source, record, document, edits, log_path, matroska, state, batch=batch,
+                                     custom=custom)
     # Any error is caught here so it is reported once, in the log and to the app.
     except Exception as error:
         # Write the error and traceback to the run log and tell the app which step failed.

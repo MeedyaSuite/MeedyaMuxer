@@ -592,7 +592,7 @@ def verify(found, fields, marks, audio_count, findings=None):
         if values != ({value} if value else set()):
             raise ValueError(f'The new value of "{item["label"]}" did not read back.')
     for index, value in marks.items():
-        scope = mark_scope(found, index, audio_count)
+        scope = mark_scope(found, int(index), audio_count)
         present = [key for key in MARKS if marked(scope, key)]
         if present != ([] if value == 'none' else [value]):
             raise ValueError('The sound mark did not read back.')

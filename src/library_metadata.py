@@ -680,6 +680,13 @@ TRACK_METADATA_TAG_PREFIX = b'org.meedyasuite.track-metadata:'
 TRACK_METADATA_KEYS = {'source_id', 'filename', 'mimetype', 'isBinaural', 'isHeadphoneProcessed', 'isDownmix'}
 
 
+# The name (casefold) inside a per-track marker 'tagc' value, or None when the value is not one of ours.
+def _marker_key(value):
+    if not value.startswith(TRACK_METADATA_TAG_PREFIX):
+        return None
+    return value[len(TRACK_METADATA_TAG_PREFIX):].rstrip(b'\0').partition(b':')[0].decode('utf-8', 'replace').casefold()
+
+
 # Index native characteristic tags by the track IDs that carry them.
 # mp4_characteristic_ids(path, *characteristics, prefixes=()): find which tracks carry which 'tagc' characteristic tags.
 # Returns a dict mapping each requested tag (and any tag starting with one of prefixes) to the set of track IDs that have it. Read-only.
@@ -1062,6 +1069,14 @@ def write_mp4_track_properties(path, updates):
                 media.append((b'elng', bytes(4) + language.encode('ascii') + b'\0'))
                 # Rebuild the media box.
                 boxes[b'mdia'] = encode_boxes(media)
+
+            # The sound marks of one track (D-317): drop the old markers of these names, then add the new ones.
+            if 'marks' in change:
+                removed, added = change['marks']['remove'], change['marks']['add']
+                user = [(name, data) for name, data in atoms(boxes.get(b'udta', b''))
+                        if name != b'tagc' or _marker_key(data) not in removed]
+                user += [(b'tagc', TRACK_METADATA_TAG_PREFIX + f'{key}:{value}'.encode('utf-8')) for key, value in added]
+                boxes[b'udta'] = encode_boxes(user)
 
             # Apply tag and reference changes.
             for key, value in change.items():
@@ -2288,7 +2303,7 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
 # Write file-level native tags and the library record into the staged MP4.
 # write_mp4(path, record, resolution, cover=None, *, edited_fields=()): write the library tags into a staged MP4/MOV file. path is a Path. It adds or replaces the iTunes-style metadata inside the user data box of the movie index.
 # If the movie index is not at the end of the file ("front index"), the file is edited without moving any media data: the udta box is resized using the free padding box, or the whole index is appended to the file end and the old one renamed 'free'. Raises ValueError for a compressed or fragmented index that cannot be relocated, or on a size mismatch. Side effect: writes to the file.
-def write_mp4(path, record, resolution, cover=None, *, edited_fields=()):
+def write_mp4(path, record, resolution, cover=None, *, edited_fields=(), custom=None):
     # Open for in-place editing.
     with path.open('r+b') as file:
         # Inspect the file: moov info, old user data info, body, iTunes children and meta position.
@@ -2297,6 +2312,10 @@ def write_mp4(path, record, resolution, cover=None, *, edited_fields=()):
         current = list(atoms(dict(meta)[b'ilst']))
         # Compute the new tag list.
         keep = packaged_items(current, record, resolution, cover, edited_fields)
+        # The MeedyaMeta fields the person changed in the Metadata editor (D-317).
+        if custom:
+            import meedyameta_fields
+            keep = meedyameta_fields.apply_mp4(keep, custom)
         # Turn the new tag pairs back into box bytes.
         ilst = encode_boxes(keep)
         # Rebuild meta with new list.
@@ -2634,12 +2653,54 @@ def matroska_track_text(tags):
     return result
 
 
+# Remove the MeedyaMeta entries a save replaces: global ones named in custom['file_remove'], and each marked track's own.
+# custom: meedyameta_fields.plan() plus 'uids' {stream index: track UID}. Returns the (level, name) pairs removed.
+def _remove_custom_tags(existing, custom):
+    uids = {custom['uids'][index]: change for index, change in custom['tracks'].items()}
+    replaced = set()
+    for tag in list(existing.findall('Tag')):
+        level = matroska_tag_level(tag)
+        if level is None:
+            aimed = [child for child in tag.find('Targets') if child.tag.endswith('UID')]
+            if len(aimed) != 1 or aimed[0].tag != 'TrackUID' or int(aimed[0].text or 0) not in uids:
+                continue
+            names = uids[int(aimed[0].text)]['remove']
+        else:
+            names = custom['file_remove']
+        for simple in tag.findall('Simple'):
+            if simple.findtext('Name', '').casefold() in names:
+                if level is not None:
+                    replaced.add((int(level), simple.findtext('Name', '').upper()))
+                tag.remove(simple)
+        if not tag.findall('Simple'):
+            existing.remove(tag)
+    return replaced
+
+
+def _add_custom_tags(existing, custom):
+    blocks = [(None, custom['file_add'])]
+    blocks += [(custom['uids'][index], change['add']) for index, change in custom['tracks'].items()]
+    for uid, values in blocks:
+        if not values:
+            continue
+        tag = ET.SubElement(existing, 'Tag')
+        targets = ET.SubElement(tag, 'Targets')
+        if uid is None:
+            ET.SubElement(targets, 'TargetTypeValue').text = '50'
+        else:
+            ET.SubElement(targets, 'TrackUID').text = str(uid)
+        for name, text in values:
+            simple = ET.SubElement(tag, 'Simple')
+            ET.SubElement(simple, 'Name').text = name
+            ET.SubElement(simple, 'String').text = text
+
+
 # Merge native Matroska tags and optional track preferences, then verify readback.
 # write_matroska(path, record, workspace, tools, *, track_names=None, track_properties=None, edited_fields=(), resolution=None): write the library record and per-track settings into a Matroska (MKV) file, then read the tags back to confirm.
 # path is the MKV file (a Path); record the catalog record (a dict); workspace a Path to a scratch folder where the tag XML file is written; tools is a tuple whose first item is the mkvpropedit program and second the mkvextract program (the third is unused here). track_names maps a track selector to a new title; track_properties maps a selector to a dict of flags and (UID, text) tag values; edited_fields names record fields a person changed by hand; resolution is the dimensions() result.
 # Tags are written in three scopes (the Matroska "target type" levels): 50 for the item (MOVIE or EPISODE), 60 for the SEASON and 70 for the series COLLECTION. Tags the app does not manage are kept. Returns (set of (level, name) pairs that were replaced, whether the segment title was changed). Raises RuntimeError if mkvpropedit fails and ValueError if the read-back does not contain every tag written. Side effects: writes metadata.xml in workspace, runs mkvpropedit on the file, runs mkvextract.
 # Docs: https://www.matroska.org/technical/tagging.html and https://mkvtoolnix.download/doc/mkvpropedit.html
-def write_matroska(path, record, workspace, tools, *, track_names=None, track_properties=None, edited_fields=(), resolution=None):
+def write_matroska(path, record, workspace, tools, *, track_names=None, track_properties=None, edited_fields=(), resolution=None, custom=None):
     # Unpack the tools: edit is mkvpropedit, extract is mkvextract; the third item is not needed here.
     edit, extract, _ = tools
     # Read the tags the file already has (an XML element) so unrelated tags can be preserved.
@@ -2701,6 +2762,8 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
     # A name nobody edited whose values the file already states stays exactly as it is written.
     # Matroska tag names for the fields a person edited by hand. Those are always rewritten even if the value looks the same.
     edited = {MATROSKA_FIELDS[field] for field in edited_fields if field in MATROSKA_FIELDS}
+    # A changed MeedyaMeta field may share a name with one of ours (IMDB, TMDB), which is then never "unchanged".
+    edited |= {name.upper() for name in (custom or {}).get('file_remove', ())}
     # Visit each scope group (level, (target name, pairs)).
     for value, (target, group) in list(groups.items()):
         # held collects the plain values already in the file at this level, by upper-case name.
@@ -2768,6 +2831,9 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
         if not tag.findall('Simple'):
             # Remove it.
             existing.remove(tag)
+    # The MeedyaMeta fields the person changed (D-317): take the old entries out before the new blocks are added.
+    if custom:
+        replaced |= _remove_custom_tags(existing, custom)
     # Add the new blocks.
     for value, (target, fields) in groups.items():
         # Skip a group with nothing to write.
@@ -2790,6 +2856,9 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
             ET.SubElement(simple, 'Name').text = name
             # The tag text.
             ET.SubElement(simple, 'String').text = text
+    # The new MeedyaMeta values: one block for the file and one for each marked track.
+    if custom:
+        _add_custom_tags(existing, custom)
     # Existing track-scoped DESCRIPTION, COMMENT and SOURCE tags keyed by (track UID, name).
     track_text = matroska_track_text(existing)
     # Walk the per-track settings.
@@ -5122,7 +5191,7 @@ def refuse_dts_uhd(movie):
 # source and target are the two MKV paths; movie is the ffprobe result of the source; track_names, track_properties map a stream
 # index to a new name or property updates; replaced is a set of (level, tag name) the job rewrote; retitled says the segment title
 # was changed. Returns the sorted list of plain-words losses from matroska_keep.differences (empty means all kept).
-def _matroska_edit_losses(source, target, movie, track_names, track_properties, replaced, retitled):
+def _matroska_edit_losses(source, target, movie, track_names, track_properties, replaced, retitled, custom=None):
     """Everything a tagged MKV copy does not hold as its source does, apart from what was asked to change."""
     # Imported here, only when needed (matroska_keep itself imports modules that read MP4 files).
     import matroska_keep
@@ -5152,6 +5221,10 @@ def _matroska_edit_losses(source, target, movie, track_names, track_properties, 
         # Remember each text tag written for this track so the tag comparison does not report it as a change.
         texts.update((value[0], MKV_TRACK_TEXT_TAGS[key]) for key, value in updates.items()
                      if key in MKV_TRACK_TEXT_TAGS)
+        # The sound marks this job rewrote on the track.
+        if custom and stream['index'] in custom['tracks']:
+            texts.update((custom['uids'][stream['index']], name.upper())
+                         for name in custom['tracks'][stream['index']]['remove'])
         # A plain copy of source track number 'position', with the elements the job edited exempt from the comparison.
         tracks.append(matroska_keep.Track(position, 'copy', edited=edited))
 
@@ -5195,7 +5268,7 @@ def package(*arguments, update_progress=None, **named):
 # (callable run on the result); media_only (return after the media file is placed, with no sidecars).
 # Returns the video size dict from dimensions(). Raises ValueError with a plain sentence for any refusal or failed verification,
 # RuntimeError for APAC audio. Side effects: writes files in the scratch folder and finally in output; runs cp and MKVToolNix.
-def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False):
+def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None):
     # Accept str or Path for both arguments.
     source, output = Path(source), Path(output)
     # Never write into a name that is taken, including a broken symlink (exists() is False for those, is_symlink() catches them).
@@ -5256,6 +5329,14 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             # Store them under the writer's selector.
             property_selectors[selector] = track_properties[stream['index']]
     # If any requested stream index did not match a stream, the file changed since the person looked at it.
+    # MP4 sound marks travel with the track properties, so one index rewrite does both.
+    marked_tracks = custom['tracks'] if custom else {}
+    mark_selectors = {}
+    if not matroska:
+        for stream in before['streams']:
+            if stream['index'] in marked_tracks:
+                change = marked_tracks[stream['index']]
+                mark_selectors[int(stream['id'], 0)] = {'marks': {'remove': change['remove'], 'add': change['add']}}
     if len(track_selectors) != len(track_names) or len(property_selectors) != len(track_properties):
         # Plain sentence for the person.
         raise ValueError('The selected tracks changed. Reload the source.')
@@ -5328,7 +5409,8 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             # write_matroska returns the (level, tag name) pairs it replaced and whether it changed the segment title.
             replaced, retitled = write_matroska(
                 target, record, Path(scratch), matroska_tools, track_names=track_selectors,
-                track_properties=property_selectors, edited_fields=edited_fields, resolution=resolution)
+                track_properties=property_selectors, edited_fields=edited_fields, resolution=resolution,
+                custom=custom)
             # The third item of matroska_tools is a function that hashes every media packet of a file.
             packet_hashes = matroska_tools[2]
             # Fingerprint the original's packets first, then the tagged copy's: they must be the same.
@@ -5345,13 +5427,13 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             steps.next()
             # Names of anything the tagged copy no longer holds, ignoring what the job changed on purpose. (walrus := assigns and tests in one step.)
             if lost := _matroska_edit_losses(source, target, before, track_names, track_properties, replaced,
-                                             retitled):
+                                             retitled, custom):
                 # Say exactly what would be lost; nothing is published.
                 raise ValueError(f'The tagged copy would not keep: {", ".join(lost)}. Nothing was saved.')
         # MP4 / MOV branch: edit the boxes directly.
         else:
             # Write the Apple-style tags (title, date, plot, quality code and so on) and the cover into the movie index.
-            write_mp4(target, record, resolution, chosen_cover, edited_fields=edited_fields)
+            write_mp4(target, record, resolution, chosen_cover, edited_fields=edited_fields, custom=custom)
             # Read the titles of the SOURCE movie index, to decide whether a title box must be written.
             with source.open('rb') as file:
                 # movie_titles looks inside the movie children (index 2 of the tuple).
@@ -5365,7 +5447,9 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
                 # relocate=True lets the index move to the end of the file when it grows (allowed here because the media is verified afterwards).
                 write_mp4_track_names(target, track_selectors, relocate=True)
             # Track property edits (flags, alternate groups and so on); an empty dict changes nothing.
-            write_mp4_track_properties(target, property_selectors)
+            write_mp4_track_properties(target, {
+                track: {**property_selectors.get(track, {}), **mark_selectors.get(track, {})}
+                for track in {*property_selectors, *mark_selectors}})
             # The caller supplied the fast-start step (move the index to the front).
             if faststart:
                 # faststart is the worker's fast-start step: it checks every sample and keeps the file as it is, with
@@ -5390,6 +5474,9 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         if verify_track_properties:
             # Expected to raise when the properties were not stored.
             verify_track_properties(target)
+        # Read the MeedyaMeta fields back from the written file.
+        if custom:
+            custom['verify'](target, after)
         # MKV tagging leaves attached pictures alone, so each must still be there with the same name.
         if matroska:
             # attached(movie): the tag dicts (file name, mime type) of each attached picture stream, as a list.
@@ -5413,6 +5500,14 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
                     continue
                 # Copy of the stream facts without 'index', since a rewrite may renumber streams.
                 comparable = {k: v for k, v in stream.items() if k != 'index'}
+                # A sound mark this save changed is expected to differ in the track's tags.
+                if stream['index'] in marked_tracks:
+                    marks = marked_tracks[stream['index']]['remove']
+                    tags = {k: v for k, v in comparable.get('tags', {}).items() if k.casefold() not in marks}
+                    if tags:
+                        comparable['tags'] = tags
+                    else:
+                        comparable.pop('tags', None)
                 # The property edits requested for this stream.
                 updates = track_properties.get(stream['index'], {})
                 # Lower-cased names of the text tags (description, comment, source) the job wrote; case-insensitive because tag names vary in case.
