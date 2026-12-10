@@ -256,15 +256,11 @@ def read(path, movie, *, uids=None, matroska_tags=None):
 
 
 def entries(found, item):
-    """The (spelled name, value) pairs a field has in one scope of a file."""
+    """The (spelled name, value) pairs a field has in one scope of a file, under either domain."""
     scope = []
-    for domain, name in item['names']:
-        for spelled, value in found.get(name.casefold(), []):
-            # The domain of an MP4 box must match; a Matroska name has none.
-            if not isinstance(spelled, tuple) or spelled[0] == domain:
-                scope.append((spelled, value))
-    for name in item['mkv_names']:
-        scope += [(spelled, value) for spelled, value in found.get(name.casefold(), []) if isinstance(spelled, str)]
+    for name in dict.fromkeys([name.casefold() for _, name in item['names']]
+                              + [name.casefold() for name in item['mkv_names']]):
+        scope += found.get(name, [])
     return scope
 
 
