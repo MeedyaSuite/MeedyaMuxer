@@ -19,6 +19,7 @@ from unittest.mock import patch
 SRC = Path(__file__).resolve().parents[1] / 'src'
 sys.path.insert(0, str(SRC))
 import file_claims  # noqa: E402
+import leftovers  # noqa: E402
 
 # A throwaway process: waits for the "go" file, tries one claim, says how it went, and (if it won) holds it until the
 # "done" file appears. argv: src folder, go file, done file, path, role.
@@ -162,6 +163,21 @@ class ClaimTests(ClaimCase):
                 self.assertEqual(file_claims.held_by_other(source), {})
             finally:
                 os.close(descriptor)
+
+
+# The leftover check while another copy is open.
+class LeftoverTests(ClaimCase):
+    def test_an_unmarked_folder_counts_as_in_use_while_another_copy_is_open(self):
+        folder = self.base / '.meedya-job-abc'
+        folder.mkdir()
+        old = time.time() - leftovers.UNMARKED_AGE - 60
+        os.utime(folder, (old, old))
+        self.assertFalse(leftovers.describe(folder)['inUse'])
+        os.environ['MEEDYA_OTHER_COPIES'] = '1'
+        self.assertTrue(leftovers.describe(folder)['inUse'])
+        self.assertEqual(leftovers.sweep([leftovers.describe(folder)], self.fail), [])
+        with self.assertRaises(ValueError):
+            leftovers.move_to_trash(folder, self.fail)
 
 
 # The real worker, started on a file another "copy" (this test process) holds.
