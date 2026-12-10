@@ -21082,6 +21082,10 @@ def app_version_line():
     # The app's own version text may already carry the build ("v0.24.1 · build 73 ...").
     if version and build and 'build' not in version:
         version = f'{version} · build {build}'
+    # A second or later copy of the app says its number (D-326).
+    copy = os.getenv('MEEDYA_COPY', '')
+    if version and copy.isdigit() and int(copy) > 1:
+        version = f'{version} · copy {copy}'
     return f'MeedyaMuxer {version}' if version else 'MeedyaMuxer (version unknown)'
 
 

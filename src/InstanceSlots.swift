@@ -117,6 +117,12 @@ final class InstanceSlots {
         number == nil || (!allowed && (earlierOpen || olderOpen))
     }
 
+    /// Why the Mac is left alone after the queue while other copies are open, or nil. The words end "because ...".
+    static func finishBlocker(others: [Int], olderOpen: Bool) -> String? {
+        if let number = others.min() { return "another copy of MeedyaMuxer (copy \(number)) is open" }
+        return olderOpen ? "another copy of MeedyaMuxer is open" : nil
+    }
+
     /// The window title: unchanged for copy 1, numbered from copy 2.
     static func windowTitle(_ name: String, number: Int?) -> String {
         guard let number, number > 1 else { return name }

@@ -59,6 +59,11 @@ struct InstanceCheck {
             require(InstanceSlots.windowTitle("MeedyaMuxer", number: 2) == "MeedyaMuxer — copy 2", "copy 2 is numbered")
             require(InstanceSlots.notificationPrefix(number: 1) == "", "copy 1 notifications are unchanged")
             require(InstanceSlots.notificationPrefix(number: 3) == "Copy 3: ", "copy 3 notifications are numbered")
+            require(InstanceSlots.finishBlocker(others: [], olderOpen: false) == nil, "alone, nothing blocks")
+            require(InstanceSlots.finishBlocker(others: [3, 2], olderOpen: true)
+                    == "another copy of MeedyaMuxer (copy 2) is open", "another copy blocks")
+            require(InstanceSlots.finishBlocker(others: [], olderOpen: true) == "another copy of MeedyaMuxer is open",
+                    "an older build blocks")
             require(InstanceSlots.workerEnvironment(launch: "x", number: 2, otherOpen: true)
                     == ["MEEDYA_INSTANCE": "x", "MEEDYA_COPY": "2", "MEEDYA_OTHER_COPIES": "1"], "worker environment")
             say("ok")
