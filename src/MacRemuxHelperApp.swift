@@ -191,7 +191,7 @@ private struct AudioSettings: View {
             Toggle("Suggest sound tracks that may be larger than needed", isOn: $suggestsReencode)
             SettingNote(summary: "Only a hint in a file's options; sound is kept as it is unless you choose to re-encode it.",
                         detail: "For example, Dolby Digital stereo at 640 kb/s, where 192 to 256 kb/s is usual. Each file's "
-                        + "options let you keep a Dolby Digital or Dolby Digital Plus track (the default) or re-encode it to a "
+                        + "options let you keep a Dolby Digital, Dolby Digital Plus or plain DTS track (the default) or re-encode it to a "
                         + "smaller one, and list what would not be kept before the job is queued.")
             // How the sound of an Eclipsa Audio (IAMF) copy is stored. There is no AAC choice (D-312).
             Picker("IAMF sound coding", selection: Binding(

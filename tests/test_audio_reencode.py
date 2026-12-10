@@ -37,7 +37,7 @@ class RuleTests(unittest.TestCase):
         fine = {'acmod': 2, 'bit_rate': 640000}
         self.assertIsNone(reencode.ineligible(stream(), fine))
         for track, settings, spatial in (
-                (stream(codec_name='truehd'), fine, False), (stream(codec_name='dts'), fine, False),
+                (stream(codec_name='truehd'), fine, False),
                 (stream(codec_name='aac'), fine, False), (stream(codec_name='mp3'), fine, False),
                 (stream(channels=8, channel_layout='7.1'), fine, False),
                 (stream(codec_name='eac3', profile='Dolby Digital Plus + Dolby Atmos'), fine, False),
@@ -48,6 +48,31 @@ class RuleTests(unittest.TestCase):
     def test_worker_calls_atmos_spatial(self):
         self.assertTrue(worker.reencode_spatial(stream(profile='Dolby Digital Plus + Dolby Atmos'), set()))
         self.assertFalse(worker.reencode_spatial(stream(), set()))
+
+    def test_only_plain_dts_is_offered(self):
+        def dts(**changes):
+            return stream(codec_name='dts', bit_rate='1536000', **dict({'profile': 'DTS'}, **changes))
+        for profile in ('DTS', 'DTS-ES'):
+            self.assertTrue(worker.reencode_plain_dts({'streams': []}, dts(profile=profile)), profile)
+        for profile in ('DTS-HD MA', 'DTS-HD HRA', 'DTS-HD MA + DTS:X', 'DTS-HD MA + DTS:X IMAX', 'DTS Express',
+                        'DTS 96/24', '', 'something new'):
+            self.assertFalse(worker.reencode_plain_dts({'streams': []}, dts(profile=profile)), profile)
+        self.assertFalse(worker.reencode_plain_dts({'streams': []}, dts(tags={'title': 'DTS Headphone:X'})))
+        self.assertIsNotNone(reencode.ineligible(dts(), {'acmod': 7}, False, False))
+        self.assertIsNotNone(reencode.ineligible(dts(channels=7, channel_layout='6.1'), {'acmod': 7}))
+        for channels, rate, expected in ((6, 1509, True), (6, 755, True), (6, 640, False), (2, 384, True),
+                                         (2, 320, False), (5, 448, False)):
+            self.assertEqual(reencode.oversized(dts(channels=channels), rate), expected, (channels, rate))
+
+    def test_dts_losses(self):
+        settings = {'acmod': 7, 'dialnorm': -27, 'es_matrix': True, 'lt_rt': False}
+        for codec in ('ac3', 'aac'):
+            headings = [item['heading'] for item in reencode.losses(settings, codec)]
+            self.assertIn('DTS-ES matrix mark', headings)
+            self.assertNotIn('Other Dolby details', headings)
+        self.assertIn('Dialogue level', headings)
+        self.assertIn('Not recommended', reencode.not_recommended('aac', 6, 384, settings))
+        self.assertEqual(reencode.carried(settings, 'ac3'), {'dialnorm': -27})
 
     def test_rates(self):
         self.assertEqual(reencode.rate_choices('ac3', 2, 640), (192, [96, 112, 128, 160, 192, 224, 256, 320, 384, 448]))
@@ -193,6 +218,55 @@ class RealClipTests(unittest.TestCase):
                 output, lines, _ = self.run_remux(source, f'aac-out.{extension}', 'aac', 192)
                 self.assertEqual([t['codec_name'] for t in self.sound(output)], ['aac'], lines)
                 self.assertTrue(any('Dialogue level' in line for line in lines), lines)
+
+    def dts_clip(self, name, sound, version=None, level=0, es=False):
+        """A clip with FFmpeg's experimental DTS encoder (fixtures only). The header's encoder version, dialogue
+        level and ES bit are then set by hand, since the encoder has no options for them."""
+        raw = self.root / f'{name}.dts'
+        subprocess.run([FFMPEG, '-v', 'error', '-y', *TONE, *sound, '-c:a', 'dca', '-strict', '-2', str(raw)],
+                       check=True)
+        data = bytearray(raw.read_bytes())
+        if version is not None:
+            at, starts = data.find(b'\x7f\xfe\x80\x01'), 0
+            while at >= 0:
+                head = int.from_bytes(data[at:at + 16], 'big')
+                # Bit positions from the start of a frame without a header CRC (ETSI TS 102 114, Table 5-1).
+                for first, width, value in ((89, 4, version), (95, 3, int(es)), (100, 4, level)):
+                    shift = 128 - first - width
+                    head = head & ~(((1 << width) - 1) << shift) | value << shift
+                data[at:at + 16] = head.to_bytes(16, 'big')
+                starts += 1
+                at = data.find(b'\x7f\xfe\x80\x01', at + 96)
+            self.assertGreater(starts, 10)
+            raw.write_bytes(bytes(data))
+        path = self.root / f'{name}.mkv'
+        subprocess.run([FFMPEG, '-v', 'error', '-y', *PICTURE, '-i', str(raw), '-map', '0:v', '-map', '1:a', '-c:v',
+                        'mpeg4', '-c:a', 'copy', str(path)], check=True)
+        return path
+
+    def test_plain_dts_is_offered_and_its_level_carried(self):
+        source = self.dts_clip('level', (*SIX, '-b:a', '1536k'), version=7, level=4, es=True)
+        found = self.settings(source)
+        self.assertEqual((found['dialnorm'], found['es_matrix'], found['dependent']), (-27, True, False))
+        listed = worker.reencode_inspection(worker.probe(source), source)
+        self.assertEqual([(t['oversized'], t['label'].startswith('DTS 5.1')) for t in listed], [(True, True)])
+        self.assertIn('DTS-ES matrix mark', str(listed[0]['formats'][0]['losses']))
+        for codec, rate in (('ac3', 448), ('eac3', 640), ('aac', 384)):
+            for extension in ('mkv', 'mp4'):
+                with self.subTest(codec=codec, extension=extension):
+                    output, lines, commands = self.run_remux(source, f'dts-{codec}.{extension}', codec, rate)
+                    self.assertEqual(self.sound(output)[0]['codec_name'], codec, lines)
+                    self.assertNotIn('-drc_scale:1', [part for command in commands for part in command])
+                    self.assertTrue(any('re-encoded to' in line and 'DTS-ES matrix mark' in line for line in lines))
+                    if codec != 'aac':
+                        self.assertEqual(self.settings(output)['dialnorm'], -27)
+
+    def test_dts_stereo(self):
+        source = self.dts_clip('stereo', ('-ac', '2', '-b:a', '768k'))
+        output, lines, _ = self.run_remux(source, 'dts-stereo-out.mkv', 'ac3', 192)
+        self.assertEqual((self.sound(output)[0]['codec_name'], self.sound(output)[0]['bit_rate']), ('ac3', '192000'),
+                         lines)
+        self.assertLess(abs(self.onset(output) - self.onset(source)), 100)
 
     def test_a_delayed_track_stays_delayed(self):
         for extension in ('mkv', 'mp4'):

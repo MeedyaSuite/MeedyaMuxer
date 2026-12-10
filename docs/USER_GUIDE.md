@@ -169,7 +169,7 @@ Some sound tracks use more data than they need, for example Dolby Digital stereo
 
 **What happens.** The track is replaced in the new file. The original file is not changed. Some sound quality is lost for good in the new track, and encoding it again later would lose more.
 
-**Which tracks.** Dolby Digital and Dolby Digital Plus, from one to six channels, in MKV, MP4, M4V or MOV files, into MKV, MP4 or MOV. Never offered for: lossless tracks, Atmos and other spatial sound, DTS (including DTS-HD and DTS:X), Auro-3D, IAMF, AAC, Opus, MP3, tracks over six channels (such as 7.1), two separate mono programmes in one track, a track that cannot be read, audio-only outputs, or joins.
+**Which tracks.** Dolby Digital, Dolby Digital Plus and plain DTS (including DTS-ES matrix), from one to six channels, in MKV, MP4, M4V or MOV files, into MKV, MP4 or MOV. Never offered for: lossless tracks, Atmos and other spatial sound, any DTS other than plain DTS (DTS-HD Master Audio or High Resolution, DTS:X, DTS-UHD, DTS Express, DTS 96/24, discrete DTS-ES 6.1, headphone mixes, and DTS whose kind is not recognised), Auro-3D, IAMF, AAC, Opus, MP3, tracks over six channels (such as 7.1), two separate mono programmes in one track, a track that cannot be read, audio-only outputs, or joins.
 
 **Formats and bit rates** (only rates below the track's own are offered):
 
@@ -184,6 +184,8 @@ The number in brackets is the one first picked. All are in kb/s. Dolby Digital a
 **What is kept.** Re-encoding to Dolby Digital or Dolby Digital Plus keeps the settings the encoder can write: dialogue level, Dolby Surround, Headphone and Surround EX marks, downmix preference and levels, mixing level, room type, copyright marks and service type (where the new format allows it). The timing stays in step with the picture.
 
 **What is never kept.** Dynamic range compression values, so night mode on a receiver or television has no effect on the new track. **AAC also cannot carry** the dialogue level (so it may play louder on Dolby equipment; for a level of -27 dB, about 4 dB louder), the surround and headphone marks, or the downmix preference. AAC is marked **not recommended** for such tracks, and so is Dolby Digital Plus below 128 kb/s stereo or 384 kb/s 5.1.
+
+**DTS sources.** DTS is never a target. The DTS dialogue level is turned into the matching Dolby dialogue level for a Dolby target; AAC cannot carry it. The DTS-ES matrix mark, an Lt/Rt matrix mark and the downmix details inside the sound are not kept (AAC is marked not recommended for matrix-marked tracks). A plain 5.1 DTS track over 640 kb/s is suggested as larger than needed. FFmpeg's DTS decoder has no setting for dynamic range compression and is not known to apply it; this was not tested with a track that carries it.
 
 **Checks.** The new track's format, speakers, sample rate, bit rate, length (within one frame), start time and settings are checked, and it is decoded from start to end. If a check fails, the file is made again with that track kept as it was, and the Run Log says why. A track you re-encode gets no added AAC copy and is not touched by the automatic AAC replacement below.
 

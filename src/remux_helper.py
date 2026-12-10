@@ -6771,6 +6771,24 @@ def reencode_spatial(stream, iamf_tracks):
             or needs_spatial_render(stream, iamf_tracks))
 
 
+def reencode_plain_dts(movie, stream):
+    """Whether a DTS track is plain core DTS (or DTS-ES matrix): never DTS-HD, DTS:X, DTS-UHD, DTS Express, 96/24, a
+    headphone mix or a kind that is not recognised. True for tracks that are not DTS."""
+    if stream.get('codec_name') != 'dts':
+        return True
+    ddts, path = None, str((movie.get('format') or {}).get('filename') or '')
+    # An MP4 or MOV can mark a headphone mix in its settings box only.
+    if path.lower().endswith(('.mp4', '.m4v', '.mov')):
+        try:
+            sound = [item['index'] for item in movie['streams'] if item.get('codec_type') == 'audio']
+            entries = mp4_audio_boxes.audio_entries(path) or []
+            ddts = dict(zip(sound, entries)).get(stream['index'], {}).get('ddts_representation')
+        except (OSError, ValueError, KeyError):
+            return False
+    kind = dts_variant.classify(stream, ddts=ddts)
+    return bool(kind) and kind['key'] in ('dts_core', 'dts_es') and not kind['headphone']
+
+
 def reencode_formats(movie, stream, settings):
     """What one eligible track can become: {codec: {rates, default, notRecommended, losses, target}} (D-327).
     `target` holds the speaker layout, sample rate and filter for that codec; it is not sent to the app."""
@@ -6829,7 +6847,15 @@ def reencode_choice(source, movie, stream, item, iamf_tracks):
     if stream.get('codec_name') in reencode.SOURCE_NAMES:
         settings = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), source, stream['index'],
                                            stream['codec_name'])
-    why = reencode.ineligible(stream, settings, reencode_spatial(stream, iamf_tracks))
+    why = reencode.ineligible(stream, settings, reencode_spatial(stream, iamf_tracks),
+                              reencode_plain_dts(movie, stream))
+    # DTS can carry its extensions in some frames only, so every frame of a chosen track is looked at.
+    if not why and stream['codec_name'] == 'dts':
+        for frame in reencode.packets(tool('ffmpeg'), tool('ffprobe'), source, stream['index'], 'dts'):
+            found = reencode.read_frame(frame, 'dts')
+            if not found or found['dependent']:
+                why = 'Part of the track is not plain DTS.'
+                break
     if why:
         raise ValueError(f'Track {number} cannot be re-encoded. {why}')
     offered = reencode_formats(movie, stream, settings).get(item['codec'])
@@ -20090,7 +20116,8 @@ def reencode_inspection(movie, path):
         if stream.get('codec_type') != 'audio' or stream.get('codec_name') not in reencode.SOURCE_NAMES:
             continue
         settings = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), path, stream['index'], stream['codec_name'])
-        if reencode.ineligible(stream, settings, reencode_spatial(stream, iamf_tracks)):
+        if reencode.ineligible(stream, settings, reencode_spatial(stream, iamf_tracks),
+                               reencode_plain_dts(movie, stream)):
             continue
         formats = reencode_formats(movie, stream, settings)
         if not formats:
@@ -20123,7 +20150,7 @@ def reencode_request(job):
 
 
 def report_oversized_kept(movie, chosen, report):
-    """One hint per Dolby track that may use more data than it needs and was left as it is."""
+    """One hint per Dolby or plain DTS track that may use more data than it needs and was left as it is."""
     iamf_tracks = iamf_track_indices(movie)
     for stream in movie['streams']:
         if (stream.get('codec_type') != 'audio' or stream.get('codec_name') not in reencode.SOURCE_NAMES
@@ -20131,7 +20158,8 @@ def report_oversized_kept(movie, chosen, report):
             continue
         rate = reencode.source_rate(stream, None)
         # The sound's own header is not read here, so an ordinary one stands in for it.
-        if reencode.ineligible(stream, {'acmod': 2}, reencode_spatial(stream, iamf_tracks)):
+        if reencode.ineligible(stream, {'acmod': 2}, reencode_spatial(stream, iamf_tracks),
+                               reencode_plain_dts(movie, stream)):
             continue
         if reencode.oversized(stream, rate):
             report(f'Track {stream["index"] + 1} ({reencode_label(stream, rate)}) may use more data than it needs '

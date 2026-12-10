@@ -10,8 +10,8 @@ offer another source format (DTS, for example) add its reader and a row to the t
 # subprocess runs ffprobe and ffmpeg without a shell (https://docs.python.org/3/library/subprocess.html).
 import subprocess
 
-# Source codecs that can be re-encoded. DTS is deliberately absent (not offered unless the owner says so).
-SOURCE_NAMES = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus'}
+# Source codecs that can be re-encoded. 'dts' means plain core DTS only; the worker asks dts_variant which kind it is.
+SOURCE_NAMES = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus', 'dts': 'DTS'}
 # Target codecs, in the order the app lists them. DTS is never a target (D-327: FFmpeg's encoder is experimental).
 TARGET_NAMES = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus', 'aac': 'AAC'}
 # Dolby Digital's fixed table of bit rates (kb/s); the encoder silently changes anything else.
@@ -198,9 +198,43 @@ def _eac3(bits, found):
             found['ad_conv_type'] = bits.take(1)
 
 
+def _dts(frame):
+    """Settings of one plain DTS core frame (ETSI TS 102 114 V1.6.1, 5.4), in the same terms as the Dolby readers.
+    The dialogue level is the Dolby figure that turns playback down by as much as DTS's own normalisation gain does."""
+    bits = _Bits(frame[:20])
+    bits.take(32 + 1 + 5)
+    crc, blocks, size, amode, sfreq = bits.take(1), bits.take(7) + 1, bits.take(14) + 1, bits.take(6), bits.take(4)
+    rate = {3: 32000, 8: 44100, 13: 48000}.get(sfreq)
+    if not rate or amode > 9:
+        raise ValueError('not a plain DTS frame')
+    bits.take(5 + 1 + 1 + 1 + 1 + 1 + 3)            # rate, fixed bit, DYNF, TIMEF, AUXF, HDCD, extension kind
+    extension = bits.take(1)
+    bits.take(1)
+    lfe = bits.take(2)
+    bits.take(1 + (16 if crc else 0) + 1)
+    version = bits.take(4)
+    bits.take(2)
+    es = bits.take(3) & 1
+    bits.take(2)
+    level = bits.take(4)
+    gain = 16 + level if version == 6 else level if version == 7 else 0
+    return {
+        # The Dolby channel code that behaves the same here: mono, dual mono, stereo, or with surrounds.
+        'acmod': {0: 1, 1: 0, 2: 2, 3: 2, 4: 2}.get(amode, 7), 'lfe': int(bool(lfe)), 'sample_rate': rate,
+        'bit_rate': size * 8 * rate // (blocks * 32), 'dialnorm': -max(1, 31 - gain),
+        'es_matrix': bool(es), 'lt_rt': amode == 4,
+        # Any core extension (96/24, discrete 6.1) or a DTS-HD substream means this is not plain DTS.
+        'dependent': bool(extension) or frame.find(b'\x64\x58\x20\x25', 4) > 0}
+
+
 def read_frame(frame, codec):
     """Every setting one Dolby frame states, or None when it cannot be read. `dependent` is True when the packet also
     holds a further substream (as 7.1 Dolby Digital Plus does)."""
+    if codec == 'dts':
+        try:
+            return _dts(frame) if frame[:4] == b'\x7f\xfe\x80\x01' else None
+        except ValueError:
+            return None
     if codec not in SOURCE_NAMES or frame[:2] != b'\x0b\x77':
         return None
     found = {}
@@ -256,11 +290,13 @@ def source_rate(stream, settings):
     return round((rate or (settings or {}).get('bit_rate') or 0) / 1000)
 
 
-def ineligible(stream, settings, spatial=False):
+def ineligible(stream, settings, spatial=False, plain_dts=True):
     """Why this track is never offered, or None when it may be. `spatial` is the worker's own finding (Atmos, DTS:X,
-    Auro-3D, IAMF or another spatial format)."""
+    Auro-3D, IAMF or another spatial format); `plain_dts` is False for any DTS that is not plain core DTS."""
     if stream.get('codec_type') != 'audio' or stream.get('codec_name') not in SOURCE_NAMES:
-        return 'Only Dolby Digital and Dolby Digital Plus tracks can be re-encoded.'
+        return 'Only Dolby Digital, Dolby Digital Plus and plain DTS tracks can be re-encoded.'
+    if stream.get('codec_name') == 'dts' and not plain_dts:
+        return 'Only plain DTS can be re-encoded; this is another kind of DTS, or its kind is not known.'
     if spatial or 'atmos' in str(stream.get('profile') or '').lower():
         return 'Spatial sound (such as Dolby Atmos) would be lost.'
     if bucket(stream.get('channels') or 0) is None:
@@ -272,7 +308,7 @@ def ineligible(stream, settings, spatial=False):
     if settings is None:
         return 'The track could not be read, so it is left alone.'
     if settings.get('dependent'):
-        return 'The track has extra channels in a second stream, which would be lost.'
+        return 'The track has extra channels or an extension, which would be lost.'
     if settings.get('acmod') == 0:
         return 'Two separate mono programmes (dual mono) would be merged.'
     if not source_rate(stream, settings):
@@ -289,6 +325,8 @@ def oversized(stream, rate):
         return rate > 320
     if 3 <= channels <= 5:
         return rate > 448
+    if channels == 6 and stream.get('codec_name') == 'dts':
+        return rate > 640
     # 5.1: 640 is the usual Blu-ray Dolby Digital rate, so only an unusually large Dolby Digital Plus track is flagged.
     return channels == 6 and stream.get('codec_name') == 'eac3' and rate > 1024
 
@@ -312,7 +350,7 @@ def rate_choices(codec, channels, rate):
 
 def flagged_matrix(settings):
     """Whether the track says it is Dolby Surround, Headphone or Surround EX / Pro Logic IIz."""
-    return (settings.get('dsur_mode') == 2 or settings.get('dheadphone_mode') == 2
+    return (bool(settings.get('es_matrix') or settings.get('lt_rt')) or settings.get('dsur_mode') == 2 or settings.get('dheadphone_mode') == 2
             or settings.get('dsurex_mode') in (2, 3))
 
 
@@ -396,10 +434,20 @@ def losses(settings, codec, refused=()):
         found.append(item('Language code inside the sound', 'The track keeps its ordinary language tag.'))
     if settings.get('time_code'):
         found.append(item('Time code inside the sound', 'Players do not use it.'))
+    dts = 'es_matrix' in settings
+    if settings.get('es_matrix'):
+        found.append(item('DTS-ES matrix mark', 'A receiver will not bring out the extra back centre channel by '
+                                                'itself.'))
+    if settings.get('lt_rt'):
+        found.append(item('Lt/Rt matrix mark', 'Players will not switch surround decoding on by themselves.'))
+    if dts:
+        found.append(item('Other DTS details', 'Downmix and other details inside the sound are not kept; players use '
+                                               'their own way of folding the sound down.'))
     if codec == 'aac':
         level = settings.get('dialnorm', -31)
         if level != -31:
-            found.append(item('Dialogue level', f'The track may play {31 + level} dB louder on Dolby equipment.'))
+            found.append(item('Dialogue level', f'The track may play {31 + level} dB louder than the original on '
+                                                'equipment that applies the level.'))
         for name, value, heading in (('dsur_mode', (2,), 'Dolby Surround flag'),
                                      ('dheadphone_mode', (2,), 'Dolby Headphone flag'),
                                      ('dsurex_mode', (2, 3), 'Surround EX flag')):
@@ -411,8 +459,9 @@ def losses(settings, codec, refused=()):
         if 'audio_service_type' in settings:
             found.append(item('Service type', 'The mark for commentary, description and the like inside the sound is '
                                               'not kept. The track keeps its title and flags.'))
-        found.append(item('Other Dolby details', 'Mixing level, room type and copyright marks inside the sound are '
-                                                 'not kept.'))
+        if not dts:
+            found.append(item('Other Dolby details',
+                              'Mixing level, room type and copyright marks inside the sound are not kept.'))
     elif 'audio_service_type' in refused:
         found.append(item('Service type', 'The new format cannot hold it for these speakers.'))
     return found
