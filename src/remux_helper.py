@@ -7986,7 +7986,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         # ...remember it to write after the copy.
                         audio_start_edits[index] = start_edit
             # A new AAC copy in MP4 or MOV, without carried edit lists.
-            if codec == 'aac' and extension in QUICKTIME_EXTENSIONS and not carry:
+            if codec and targets[index].get('reencode') and extension in QUICKTIME_EXTENSIONS and not carry:
+                # The new encoder adds its own start-up samples; MP4 and MOV need an edit that skips them, or a
+                # delayed track would start early by that much (measured: 256 for Dolby, 2112 for Apple AAC).
+                delay = Fraction(stream.get('start_time') or '0')
+                if delay > 0:
+                    samples = 256 if codec != 'aac' else 2048 if aac_encoder == 'libfdk_aac' else 2112
+                    audio_start_edits[index] = delay, Fraction(samples, int(targets[index]['rate']))
+            elif codec == 'aac' and extension in QUICKTIME_EXTENSIONS and not carry:
                 # Its start offset as an exact fraction.
                 delay = Fraction(stream.get('start_time') or '0')
                 # A positive start means audio begins later than the video.

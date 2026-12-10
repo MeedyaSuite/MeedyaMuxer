@@ -194,6 +194,18 @@ class RealClipTests(unittest.TestCase):
                 self.assertEqual([t['codec_name'] for t in self.sound(output)], ['aac'], lines)
                 self.assertTrue(any('Dialogue level' in line for line in lines), lines)
 
+    def test_a_delayed_track_stays_delayed(self):
+        for extension in ('mkv', 'mp4'):
+            source = self.root / f'delayed.{extension}'
+            subprocess.run([FFMPEG, '-v', 'error', '-y', *PICTURE, '-itsoffset', '0.5', *TONE, '-map', '0:v', '-map',
+                            '1:a', '-c:v', 'mpeg4', '-ac', '2', '-c:a', 'ac3', '-b:a', '640k', str(source)],
+                           check=True)
+            for codec in ('ac3', 'aac'):
+                with self.subTest(extension=extension, codec=codec):
+                    output, lines, _ = self.run_remux(source, f'delayed-{codec}-out.{extension}', codec, 192)
+                    self.assertEqual(self.sound(output)[0]['codec_name'], codec, lines)
+                    self.assertLess(abs(self.onset(output) - self.onset(source)), 100)
+
     def test_a_failed_check_keeps_the_source_track(self):
         source = self.make('keep.mkv', ('-ac', '2', '-c:a', 'ac3', '-b:a', '640k'))
         with mock.patch.object(reencode, 'check', return_value=(['made to fail'], 0)):

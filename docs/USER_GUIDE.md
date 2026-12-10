@@ -161,6 +161,34 @@ This setting is in **Settings**, under **Audio**, and is **off** by default (D-2
 - The questions in the Advanced remux are unchanged: they still ask, and Keep Original is still the default.
 - The setting is read when a job is made. **Tried:** the decision rules on generated Dolby Digital and Dolby Digital Plus clips. **Not tried:** a long run on real broadcast recordings.
 
+### Re-encoding sound tracks that are larger than needed
+
+Some sound tracks use more data than they need, for example Dolby Digital stereo at 640 kb/s where 192 to 256 kb/s is usual. You may re-encode such a track to a smaller one. It is **optional**: **Keep (default)** copies the track exactly, and nothing is re-encoded unless you choose it for that track in that file.
+
+**Where.** In the Run Queue, open a file's options. Each track that can be re-encoded is listed with its language, format, speakers and rate. Choose **Re-encode to…** and a bit rate. What will not be kept is listed there before you queue the job; choosing the re-encode is your agreement. The queue row then says, for example, "Track 2 re-encoded to Dolby Digital 192 kb/s". The hint "May use more data than it needs" can be turned off in **Settings**, under **Audio** (**Suggest sound tracks that may be larger than needed**).
+
+**What happens.** The track is replaced in the new file. The original file is not changed. Some sound quality is lost for good in the new track, and encoding it again later would lose more.
+
+**Which tracks.** Dolby Digital and Dolby Digital Plus, from one to six channels, in MKV, MP4, M4V or MOV files, into MKV, MP4 or MOV. Never offered for: lossless tracks, Atmos and other spatial sound, DTS (including DTS-HD and DTS:X), Auro-3D, IAMF, AAC, Opus, MP3, tracks over six channels (such as 7.1), two separate mono programmes in one track, a track that cannot be read, audio-only outputs, or joins.
+
+**Formats and bit rates** (only rates below the track's own are offered):
+
+| Format | Mono | Stereo | 3.0 to 5.1 |
+|---|---|---|---|
+| Dolby Digital | 64 to 192 (96) | 96 to 448 (192) | 320 to 640 (448) |
+| Dolby Digital Plus | 64 to 192 (96) | 96 to 640 (192) | 320 to 1024 (640) |
+| AAC | 64 to 128 (96) | 128 to 320 (192) | 256 to 640 (384) |
+
+The number in brackets is the one first picked. All are in kb/s. Dolby Digital and Dolby Digital Plus are constant rate. AAC uses Apple's encoder with the chosen rate as a target, so a simple sound may come out smaller (a build that uses Fraunhofer FDK uses a constant rate).
+
+**What is kept.** Re-encoding to Dolby Digital or Dolby Digital Plus keeps the settings the encoder can write: dialogue level, Dolby Surround, Headphone and Surround EX marks, downmix preference and levels, mixing level, room type, copyright marks and service type (where the new format allows it). The timing stays in step with the picture.
+
+**What is never kept.** Dynamic range compression values, so night mode on a receiver or television has no effect on the new track. **AAC also cannot carry** the dialogue level (so it may play louder on Dolby equipment; for a level of -27 dB, about 4 dB louder), the surround and headphone marks, or the downmix preference. AAC is marked **not recommended** for such tracks, and so is Dolby Digital Plus below 128 kb/s stereo or 384 kb/s 5.1.
+
+**Checks.** The new track's format, speakers, sample rate, bit rate, length (within one frame), start time and settings are checked, and it is decoded from start to end. If a check fails, the file is made again with that track kept as it was, and the Run Log says why. A track you re-encode gets no added AAC copy and is not touched by the automatic AAC replacement below.
+
+**Not tried:** real disc audio, listening tests, and playback on Apple devices or a receiver.
+
 ### Protect tracks that can't be checked
 
 This setting is in **Settings**, under **Audio**, and is on unless you switch it off.
@@ -897,7 +925,7 @@ The Settings window lists every section in a sidebar on the left, so none is hid
 - **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).
 - **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
-- **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing), and **Replace stereo Dolby Digital with AAC automatically**, which is off unless you switch it on (see Remuxing).
+- **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing), and **Replace stereo Dolby Digital with AAC automatically**, which is off unless you switch it on (see Remuxing), and **Suggest sound tracks that may be larger than needed**, which is on and only hints (see Remuxing).
 - **Catalogs**: keys for online catalogs, the IMDb data folder, and **Automatic Lookup** (when a lookup runs, which catalogs, and what happens when it is not sure).
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 
