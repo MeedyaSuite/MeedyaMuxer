@@ -225,10 +225,9 @@ def start_run_log():
     LOG.addHandler(handler)
     # Send a crash traceback (a fatal error inside the interpreter) to the same file as the rest of the log.
     faulthandler.enable(file=handler.stream)
-    # The app can pass its own version in the environment; the walrus operator := tests and names it in one step.
-    if version := os.getenv('MEEDYA_APP_VERSION'):
-        # Record the app version at the top of the log so a bug report shows which build ran.
-        LOG.info('App version: %s', version)
+    # Every Run Log (a remux, a join, a join check, a metadata save) starts with the version and build line, so a pasted log
+    # shows which MeedyaMuxer made it. app_version_line reads the app's own text from the environment or its Info.plist.
+    LOG.info('%s', app_version_line())
     # Return the log's path (so it can be shown to the person) and the handler (so close_run_log can detach it).
     return Path(name), handler
 
@@ -1869,7 +1868,7 @@ def stereo_layout_reason(movie, extension, writes_layout=False, choice='auto'):
         if len([view for view in str(stream.get('view_ids_available', '')).split(',') if view.strip()]) > 1:
             # The sentence about the file, the limit and the way out.
             return ('This 3D video has two views, one for each eye, stored together in the MKV. This app cannot copy both views '
-                    'from an MKV into MP4 or MOV, so the new file would show one eye only. Keep it as MKV. Nothing was saved.')
+                    'from an MKV into MP4 or MOV, so the new file would lose the second view and no longer be 3D. Keep it as MKV. Nothing was saved.')
         # A layout MP4 cannot state: right eye first, or one with no MP4 box at all.
         if mode in STEREO_LAYOUT_WORDS:
             # Name it in words; the right-eye-first ones would be written with the eyes swapped.
@@ -15825,8 +15824,9 @@ def ask_uncertain(file_name, kind, options, why, tried, job=None):
         # Ask for the text, with a prompt that fits the choice.
         text = catalog_search_phrase('Search for which name?' if selected == NAME_ROW
                                      else 'Enter a catalog ID or a link to the entry.',
-                                     # Offer the first searched name as the default for a name search.
-                                     tried[0] if selected == NAME_ROW and tried else '')
+                                     # Offer the first searched name as the default for a name search, but only a plain name:
+                                     # never an earlier typed link or number (#491).
+                                     catalog_lookup.plain_name_default(tried) if selected == NAME_ROW else '')
         # Return the text under 'name' or 'id'; an empty answer means skip (conditional expression).
         return {'action': 'name' if selected == NAME_ROW else 'id', 'text': text} if text else {'action': 'skip'}
     # Anything else (cancel) means skip this file.
@@ -20540,8 +20540,9 @@ def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     # Tell the user where it is.
     progress(f'Run log: {log_path}')
-    # Say which MeedyaMuxer version and build made this log, so a pasted log shows it without the file.
-    progress(app_version_line())
+    # Show the version and build line on screen too. start_run_log already wrote it to the Run Log, so it is printed here and
+    # not logged a second time.
+    print(app_version_line(), flush=True)
     # Say which FFmpeg is used.
     report_ffmpeg_choice()
     # Emit structured statistics separately from the text transcript.

@@ -248,6 +248,8 @@ NS_PER_SECOND = Fraction(chapters.NS)
 SNAP_MAX_PICTURES = 1_500_000
 # Picture lists already read in this worker, keyed by (path, size, modified time in ns), so a second Generate on the same unchanged file does not read every packet again (#476 a). At most two files are kept.
 _PICTURE_CACHE = {}
+# Held while the cache is read or changed, so two threads cannot drop or add entries at the same moment (#486 item 3).
+_PICTURE_LOCK = threading.Lock()
 
 
 # The picture times (nanoseconds) of a file, from the cache when the file is unchanged, else read with ffprobe and remembered. Raises what frame_times raises; failures are never cached.
@@ -256,16 +258,19 @@ def cached_picture_grid(source, tools, index, max_pictures):
     stat = os.stat(source)
     key = (str(source), stat.st_size, stat.st_mtime_ns)
     # Already read.
-    if key in _PICTURE_CACHE:
+    with _PICTURE_LOCK:
+        cached = _PICTURE_CACHE.get(key)
+    if cached is not None:
         # Reuse (a copy, so a caller cannot change the cached list).
-        return list(_PICTURE_CACHE[key])
+        return list(cached)
     # Read and convert to whole nanoseconds.
     grid = [chapters.seconds_to_ns(time) for time in frame_times(str(source), tools, index, max_pictures)]
     # Keep only two files: drop the oldest first.
-    while len(_PICTURE_CACHE) >= 2:
-        _PICTURE_CACHE.pop(next(iter(_PICTURE_CACHE)))
-    # Remember it.
-    _PICTURE_CACHE[key] = grid
+    with _PICTURE_LOCK:
+        while len(_PICTURE_CACHE) >= 2:
+            _PICTURE_CACHE.pop(next(iter(_PICTURE_CACHE)))
+        # Remember it.
+        _PICTURE_CACHE[key] = grid
     # Return a copy.
     return list(grid)
 
