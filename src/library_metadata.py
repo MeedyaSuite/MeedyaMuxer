@@ -675,7 +675,9 @@ FORCED_SUBTITLES_TAG = b'public.subtitles.forced-only'
 # Prefix of project-specific tags that carry per-track metadata.
 TRACK_METADATA_TAG_PREFIX = b'org.meedyasuite.track-metadata:'
 # Names of the per-track metadata values stored behind that prefix.
-TRACK_METADATA_KEYS = {'source_id', 'filename', 'mimetype'}
+# The last three are the sound marks of one track (D-317, D-318); finish_probe puts them in the stream's tags and a remux
+# carries them.
+TRACK_METADATA_KEYS = {'source_id', 'filename', 'mimetype', 'isBinaural', 'isHeadphoneProcessed', 'isDownmix'}
 
 
 # Index native characteristic tags by the track IDs that carry them.

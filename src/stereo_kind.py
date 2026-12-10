@@ -66,8 +66,9 @@ SOURCES = ('sound', 'box', 'tag', 'name')
 
 
 def has_tag(tags, name):
-    """True when a file's tags (as FFprobe reports them, any letter case) switch `name` on."""
-    return any(str(key).casefold() == name.casefold() and str(value).strip().casefold() in ('y', 'yes', 'true', '1')
+    """True when a file's tags (as FFprobe reports them, any letter case, with or without the MeedyaMeta: prefix that
+    Matroska tags may carry) switch `name` on."""
+    return any(str(key).casefold().removeprefix('meedyameta:') == name.casefold() and str(value).strip().casefold() in ('y', 'yes', 'true', '1')
                for key, value in (tags or {}).items())
 
 
@@ -127,6 +128,11 @@ def classify(stream, flags=None, file_tags=None, file_name='', sound_streams=1, 
         elif (dts or {}).get('lt_rt'):
             add('dts_ltrt', 'box')
         plain = flags.get('amode') == 2
+    # A mark on this track itself (set in the Metadata editor, D-317).
+    if has_tag(tags, TAG_BINAURAL):
+        add('binaural', 'tag')
+    if has_tag(tags, TAG_DOWNMIX):
+        add('fold_down', 'tag')
     title = ' '.join(str(tags.get(key, '')) for key in ('title', 'TITLE', 'handler_name', 'name'))
     for kind, pattern in TITLE_SIGNS:
         if re.search(pattern, title, re.I):
