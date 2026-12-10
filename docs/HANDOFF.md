@@ -18,6 +18,10 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 10 Dece
 - **Next build** needs a new owner approval. Check the notary profile `MWBMPartners-Notary` first: it vanished again on
   10 December between a successful check and the build. The IAMF decoder is built with `tools/build-iamfdec.zsh`
   (a copy and its BUILDINFO are inside the build 81 app).
+- **Separate copies (D-324 to D-326, #513), for build 82:** built on branch `instances` (from `wip`), not pushed, not
+  reviewed, never run as an app; `CFBundleVersion` is still 81. Still to do: Opus review; try by hand (New Instance with
+  the setting on and off; `open -n` and a `build/release` copy with it off, including whether files are handed over; two
+  copies queueing one file; shut-down countdown with copy 2 open; Settings in both; a Finder open with two copies).
 - **Build 82 / later:** IAMF as an extra track in the movie; adding joins while a queue runs, saving the queue
   (#503, #506); OCR step 4; #507, #508, #509, #502, #501, #505 and the older follow-ups (#455, #472, #473, #480, #483,
   #486, #488, #489, #490, #491, #493, #496).
