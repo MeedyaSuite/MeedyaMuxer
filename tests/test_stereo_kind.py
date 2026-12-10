@@ -5,11 +5,14 @@
 said it; that copies are tagged isHeadphoneProcessed and never isBinaural; and that a join keeps a tag only when every
 part has it. Clip tests use generated files and are skipped without FFmpeg (and MKVToolNix for the MKV ones)."""
 from pathlib import Path
+import json
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
@@ -79,6 +82,83 @@ class ClassifyTests(unittest.TestCase):
         self.assertNotIn('ISBINAURAL', new)
         self.assertIn('TITLE', new)
         self.assertIn('ISHEADPHONEPROCESSED', new)
+
+
+@unittest.skipUnless(FFMPEG and MKVTOOLNIX and shutil.which('mkvmerge'), 'FFmpeg and MKVToolNix are needed')
+class MatroskaTargetedTagTests(unittest.TestCase):
+    """Changing a sound tag never loses the tags of chapters, editions, attachments or tracks (all that
+    mkvpropedit --tags global: would otherwise replace)."""
+
+    KEPT = {('', 'GLOBAL'), ('TrackUID', 'TRACK'), ('ChapterUID', 'CHAP'), ('EditionUID', 'EDIT'),
+            ('AttachmentUID', 'ATT')}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix='sound-tags-')
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def run_tool(self, *command):
+        return subprocess.run(list(map(str, command)), check=True, capture_output=True, text=True).stdout
+
+    def make(self, name, *extra, value='v'):
+        note = self.folder / 'note.txt'
+        note.write_text('x')
+        chapters = self.folder / 'chapters.txt'
+        chapters.write_text('CHAPTER01=00:00:00.000\nCHAPTER01NAME=one\n')
+        sound = self.folder / 'sound.mka'
+        self.run_tool(FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'aac', sound)
+        path = self.folder / name
+        self.run_tool('mkvmerge', '-o', path, '--chapters', chapters, '--attachment-mime-type', 'text/plain',
+                      '--attach-file', note, sound)
+        info = json.loads(self.run_tool('mkvmerge', '-J', path))
+        found = self.folder / 'chapters.xml'
+        self.run_tool('mkvextract', path, 'chapters', found)
+        uids = found.read_text(encoding='utf-8-sig')
+        entry = lambda target, name: (f'<Tag><Targets>{target}</Targets><Simple><Name>{name}</Name>'
+                                      '<String>v</String></Simple></Tag>')
+        target = lambda kind, number: f'<{kind}>{number}</{kind}>'
+        tags = self.folder / 'tags.xml'
+        tags.write_text('<Tags>' + entry('', 'GLOBAL')
+                        + entry(target('TrackUID', info['tracks'][0]['properties']['uid']), 'TRACK')
+                        + entry(target('ChapterUID', re.search(r'<ChapterUID>(\d+)', uids).group(1)), 'CHAP')
+                        + entry(target('EditionUID', re.search(r'<EditionUID>(\d+)', uids).group(1)), 'EDIT')
+                        + entry(target('AttachmentUID', info['attachments'][0]['properties']['uid']), 'ATT')
+                        + ''.join(entry('', name).replace('>v<', f'>{value}<') for name in extra) + '</Tags>')
+        self.run_tool('mkvpropedit', path, '--tags', f'all:{tags}')
+        return path
+
+    def held(self, path):
+        tags = library.matroska_tags(path, shutil.which('mkvextract'))
+        found = set()
+        for tag in tags.findall('Tag'):
+            aimed = [child.tag for child in tag.find('Targets') if child.tag.endswith('UID')]
+            found |= {(aimed[0] if aimed else '', simple.findtext('Name')) for simple in tag.findall('Simple')}
+        return found
+
+    def test_adding_and_removing_a_sound_tag(self):
+        path = self.make('a.mkv')
+        self.assertLessEqual(self.KEPT, self.held(path))
+        worker._write_matroska_sound_tags(path, (), (stereo_kind.TAG_HEADPHONE,))
+        self.assertEqual(self.held(path), self.KEPT | {('', 'ISHEADPHONEPROCESSED')})
+        worker._write_matroska_sound_tags(path, (stereo_kind.TAG_HEADPHONE,), ())
+        self.assertEqual(self.held(path), self.KEPT)
+
+    def test_remux_and_export_path(self):
+        # tag_headphone_processed is what the remux, plain copy and audio export call on their written file.
+        path = self.make('a.mkv')
+        movie = {'format': {}, 'streams': [stereo()]}
+        lines = []
+        with patch.object(worker, 'stereo_findings', return_value=[('dts_headphone', 'sound')]):
+            worker.tag_headphone_processed(movie, movie['streams'], path, lines.append)
+        self.assertEqual(self.held(path), self.KEPT | {('', 'ISHEADPHONEPROCESSED')}, lines)
+
+    def test_join_path(self):
+        # The joined file holds a binaural tag only the first clip has, which the join takes out again.
+        path = self.make('a.mkv', 'ISBINAURAL', value='Y')
+        movies = [{'format': {'tags': {'ISBINAURAL': 'Y'}}, 'streams': [stereo()]},
+                  {'format': {'tags': {}}, 'streams': [stereo()]}]
+        worker.settle_joined_sound_tags(movies, path, lambda line: None)
+        self.assertEqual(self.held(path), self.KEPT)
 
 
 class GroupingTests(unittest.TestCase):

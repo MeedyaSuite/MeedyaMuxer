@@ -31173,7 +31173,7 @@ def hidden_join_notice(count):
 # clip's file name and then the joined file's own tags. No sidecar files, NFO or artwork are made for a join. The tags
 # go in through the same writer the Metadata tab uses, which checks that the picture and sound packets are unchanged.
 # Nothing here can fail the join: on any problem the checked, untagged file is the one that is published.
-def tag_joined_file(output, first_clip, destination, scratch, extension):
+def tag_joined_file(output, first_clip, destination, scratch, extension, batch=False):
     try:
         # Matroska tools are only needed (and only looked up) for an MKV output.
         matroska = matroska_package_tools() if extension == '.mkv' else None
@@ -31187,9 +31187,10 @@ def tag_joined_file(output, first_clip, destination, scratch, extension):
         # A snapshot of the record before the lookup (sorted keys, default=str for non-JSON values) so changes can be
         # detected.
         before = json.dumps(record, sort_keys=True, default=str)
-        # Look the record up in the catalogs, using the Settings choices; the final False is the batch flag: this is a
-        # single job, so the provider question can still be shown in 'ask' mode.
-        lookup_for_job(record, first_clip, hint, destination, False)
+        # Look the record up in the catalogs, using the Settings choices. As for a queued remux, a queued join (batch)
+        # never shows the provider question (D-216); an unsure match follows the "When a lookup is not sure" setting
+        # (D-215).
+        lookup_for_job(record, first_clip, hint, destination, batch)
         # Remove any catalog artwork: a join makes no artwork files.
         record.pop('catalog_artwork', None)
         # If the record is the same as before, the lookup found nothing to add.
@@ -31226,7 +31227,7 @@ def tag_joined_file(output, first_clip, destination, scratch, extension):
 # Inputs: job (dict with 'sources', 'destination' and the optional choices read below), nested (True when this join is a step inside another job), staged (True when the file is only an intermediate step).
 # Returns what a caller that goes on to use the file needs (see the docstring). Errors: ValueError with a plain message for anything the user can fix.
 # Side effects: writes a run log (unless nested), staging folders beside the destination, the output file, and changes the shared detail_approval state.
-def run_join_job(job, nested=False, staged=False):
+def run_join_job(job, nested=False, staged=False, batch=False):
     """Join the clips named in the job. Returns what a caller that goes on to use the file needs (D-154): the real
     start and end of each cut section on its source's own timeline, the start methods used, and the notes made.
 
@@ -31756,7 +31757,7 @@ def run_join_job(job, nested=False, staged=False):
                 # Record the step name, so a failure message can say where the join stopped.
                 at('Looking up catalog metadata')
                 # Look up catalog tags and write them; the result is the file to publish.
-                output = tag_joined_file(output, originals[0], destination, scratch, extension)
+                output = tag_joined_file(output, originals[0], destination, scratch, extension, batch)
             # A request to stop waits while the file is put under its name.
             with job_control.unstoppable():
                 # Publish the file at the destination; this can no longer be stopped.
@@ -32407,14 +32408,14 @@ def prepare_meedyameta_edits(source, record, document, changes, state, matroska_
         progress(f'Tag change: {line}.')
 
     def verify(path, written):
-        meedyameta_fields.verify(read_meedyameta(path, written, matroska_tools), fields, marks, audio)
+        meedyameta_fields.verify(read_meedyameta(path, written, matroska_tools, plain_only=True), fields, marks, audio)
 
     edit['verify'] = verify
     return edit
 
 
 # The MeedyaMeta fields a file holds now. matroska_tools: (mkvpropedit, mkvextract, ...) for an MKV, else None.
-def read_meedyameta(path, movie, matroska_tools):
+def read_meedyameta(path, movie, matroska_tools, *, plain_only=False):
     if not matroska_tools:
         return meedyameta_fields.read(path, movie)
     native = library.mkv_track_properties(path, tool('mkvmerge'))
@@ -32422,7 +32423,8 @@ def read_meedyameta(path, movie, matroska_tools):
              and not stream.get('disposition', {}).get('attached_pic')]
     uids = {stream['index']: item['properties']['uid'] for stream, item in zip(media, native)}
     return meedyameta_fields.read(path, movie, uids=uids,
-                                  matroska_tags=library.matroska_tags(path, matroska_tools[1]))
+                                  matroska_tags=library.matroska_tags(path, matroska_tools[1]),
+                                  plain_only=plain_only)
 
 
 # Verify descriptive and track edits before packaging or replacing the source.
@@ -33049,7 +33051,7 @@ def dispatch():
     # --join: join clips described by the JSON argument (run_join_job).
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
         # Run the join; its result is not needed here.
-        run_join_job(json.loads(sys.argv[2]))
+        run_join_job(json.loads(sys.argv[2]), batch=batch)
     # --join-check: report whether the clips could be joined, without writing media.
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
         # Run the check.

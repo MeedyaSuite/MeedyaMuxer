@@ -208,16 +208,20 @@ def unshared_tags(tag_sets):
 
 
 def matroska_global_tags(xml_text, drop=(), add=()):
-    """The global tags of an MKV (mkvextract's XML) without the tags called `drop` and with those called `add` switched on:
-    new XML text, or '' when no global tag
-    is left. Tags of tracks, chapters and editions are not global and are left out, as `--tags global:` writes only these."""
+    """What `mkvpropedit --tags global:` must write back: every tag of an MKV (mkvextract's XML) that names no track, with
+    the whole-file ones changed (those called `drop` taken out, those called `add` switched on). New XML text, or '' when
+    nothing is left. mkvpropedit replaces every tag without a TrackUID, so the tags of chapters, editions and attachments
+    are written back exactly as they are; track tags it keeps by itself, so they are left out."""
     root = safe_xml.fromstring(xml_text) if xml_text.strip() else ElementTree.Element('Tags')
     wanted = {name.casefold() for name in (*drop, *add)}
     kept = ElementTree.Element('Tags')
     for tag in root.findall('Tag'):
         targets = tag.find('Targets')
+        if targets is not None and targets.find('TrackUID') is not None:
+            continue
         if targets is not None and any(targets.find(uid) is not None
-                                       for uid in ('TrackUID', 'ChapterUID', 'EditionUID', 'AttachmentUID')):
+                                       for uid in ('ChapterUID', 'EditionUID', 'AttachmentUID')):
+            kept.append(tag)
             continue
         for simple in tag.findall('Simple'):
             if str(simple.findtext('Name') or '').casefold() in wanted:

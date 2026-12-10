@@ -58,11 +58,11 @@ class RoundTrips(unittest.TestCase):
         home.start()
         self.addCleanup(home.stop)
 
-    def save(self, source, document=None, file=None, tracks=None, expect=None, **more):
+    def save(self, source, document=None, file=None, tracks=None, expect=None, titles=None, **more):
         """Export a package with these MeedyaMeta edits and return the new media file."""
         document = document or inspect(source)
         destination = Path(tempfile.mkdtemp(dir=self.folder))
-        edits = dict(revision=document['revision'], destination=str(destination), fields={}, tracks={},
+        edits = dict(revision=document['revision'], destination=str(destination), fields={}, tracks=titles or {},
                      trackProperties={}, replaceOriginal=False,
                      meedyaMeta={'file': file or {}, 'tracks': tracks or {}})
         edits.update(more)
@@ -135,6 +135,69 @@ class RoundTrips(unittest.TestCase):
             self.assertNotIn(key, held['file'])
         none = self.save(cleared, last, tracks={first: 'none'})
         self.assertEqual([t['mark']['value'] for t in inspect(none)['tracks'] if 'mark' in t], ['none'] * audio)
+
+    def mark_with_title(self, name, audio):
+        """The app changes the track name in the same save as the mark (MetadataMarks.title)."""
+        source = self.folder / name
+        make(source, audio)
+        document = inspect(source)
+        track = next(track for track in document['tracks'] if 'mark' in track)
+        first = track['id']
+        plain, named = 'Main sound', 'Main sound (Binaural)'
+        saved = self.save(source, document, tracks={first: 'binaural'}, titles={first: named})
+        again = inspect(saved)
+        held = next(track for track in again['tracks'] if track['id'] == first)
+        self.assertEqual((held['title'], held['mark']['value']), (named, 'binaural'))
+        unmarked = self.save(saved, again, tracks={first: 'none'}, titles={first: plain})
+        last = next(track for track in inspect(unmarked)['tracks'] if track['id'] == first)
+        self.assertEqual((last['title'], last['mark']['value']), (plain, 'none'))
+
+    def test_mark_with_title_mp4_one_track(self):
+        self.mark_with_title('one.mp4', 1)
+
+    def test_mark_with_title_mp4_several_tracks(self):
+        self.mark_with_title('two.mp4', 2)
+
+    def test_mark_with_title_mov_one_track(self):
+        self.mark_with_title('one.mov', 1)
+
+    def test_mark_with_title_mov_several_tracks(self):
+        self.mark_with_title('two.mov', 2)
+
+    def test_mark_with_title_mkv_one_track(self):
+        self.mark_with_title('one.mkv', 1)
+
+    def test_mark_with_title_mkv_several_tracks(self):
+        self.mark_with_title('two.mkv', 2)
+
+    def test_mkv_tags_that_were_not_edited_are_kept(self):
+        """A season's or series' own tag, and a language or nested entry beside the plain one, stay."""
+        source = self.folder / 'kept.mkv'
+        make(source)
+        entry = lambda name, value, more='': f'<Simple><Name>{name}</Name><String>{value}</String>{more}</Simple>'
+        level = lambda number, body: f'<Tag><Targets><TargetTypeValue>{number}</TargetTypeValue></Targets>{body}</Tag>'
+        nested = entry('Inner', 'x')
+        xml = self.folder / 'tags.xml'
+        xml.write_text('<Tags>'
+                       + level(70, entry('IMDB', 'tt7000000')) + level(60, entry('IMDB', 'tt6000000'))
+                       + level(50, entry('IMDB', 'tt5000000')
+                               + entry('IMDB', 'tt5000001', '<TagLanguage>fre</TagLanguage>')
+                               + entry('IMDB', 'tt5000002', nested))
+                       + level(30, entry('MeedyaMeta:AIEnhanceDetail', 'song'))
+                       + '</Tags>')
+        subprocess.run(['mkvpropedit', str(source), '--tags', f'global:{xml}'], check=True, capture_output=True)
+        document = inspect(source)
+        self.assertEqual(rows(document)['IMDbId']['value'], 'tt5000000')
+        saved = self.save(source, document, file={'IMDbId': 'tt1234567', 'AIEnhanceDetail': 'new'})
+        tags = library.matroska_tags(saved, shutil.which('mkvextract'))
+        held = [(library.matroska_tag_level(tag), simple.findtext('Name'), simple.findtext('String'))
+                for tag in tags.findall('Tag') for simple in tag.findall('Simple')]
+        for kept in (('70', 'IMDB', 'tt7000000'), ('60', 'IMDB', 'tt6000000'), ('50', 'IMDB', 'tt5000001'),
+                     ('50', 'IMDB', 'tt5000002'), ('30', 'MeedyaMeta:AIEnhanceDetail', 'new')):
+            self.assertIn(kept, held)
+        self.assertNotIn('tt5000000', [value for _, _, value in held])
+        again = inspect(saved)
+        self.assertEqual(rows(again)['IMDbId']['value'], 'tt1234567')
 
     def test_mp4_one_track(self):
         self.round_trip('one.mp4', 1)

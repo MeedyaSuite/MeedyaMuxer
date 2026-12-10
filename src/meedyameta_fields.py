@@ -225,32 +225,44 @@ def _mkv_key(name):
     return name[len(MKV_PREFIX):] if name.casefold().startswith(MKV_PREFIX.casefold()) else name
 
 
-def read_matroska(tags, uids):
-    """tags: the XML element of mkvextract. uids: {stream index: track UID}. Returns the same shape as read()."""
+def read_matroska(tags, uids, *, plain_only=False):
+    """tags: the XML element of mkvextract. uids: {stream index: track UID}. Returns the same shape as read().
+
+    Whole-file tags are read at the item's own levels only (library.CUSTOM_TAG_LEVELS), never a season's or series'. An
+    entry with its own language or nested tags is read only when no plain entry has that name; plain_only (checking a
+    save, which keeps such entries) never reads it."""
     by_uid = {uid: index for index, uid in (uids or {}).items()}
-    file_tags, tracks = {}, {}
+    found = {}
     for tag in tags.findall('Tag'):
         targets = tag.find('Targets')
         specific = [] if targets is None else [child for child in targets if child.tag.endswith('UID')]
         if not specific:
-            into = file_tags
+            if library.matroska_tag_level(tag) not in library.CUSTOM_TAG_LEVELS:
+                continue
+            scope = None
         elif len(specific) == 1 and specific[0].tag == 'TrackUID' and (specific[0].text or '').isdecimal() \
                 and int(specific[0].text) in by_uid:
-            into = tracks.setdefault(by_uid[int(specific[0].text)], {})
+            scope = by_uid[int(specific[0].text)]
         else:
             continue
         for simple in tag.findall('Simple'):
             name = simple.findtext('Name', '')
             value = simple.findtext('String')
             if name and value is not None:
-                _add(into, _mkv_key(name), name, value)
+                found.setdefault((scope, name.casefold()), []).append((library._plain_entry(simple), name, value))
+    file_tags, tracks = {}, {}
+    for (scope, _), held in found.items():
+        into = file_tags if scope is None else tracks.setdefault(scope, {})
+        plain = [entry for entry in held if entry[0]]
+        for _, name, value in plain if plain or plain_only else held:
+            _add(into, _mkv_key(name), name, value)
     return {'file': file_tags, 'tracks': tracks}
 
 
-def read(path, movie, *, uids=None, matroska_tags=None):
+def read(path, movie, *, uids=None, matroska_tags=None, plain_only=False):
     """The custom tags a file holds now: {'matroska': bool, 'file': {...}, 'tracks': {stream index: {...}}}."""
     if matroska_tags is not None:
-        return dict(read_matroska(matroska_tags, uids), matroska=True)
+        return dict(read_matroska(matroska_tags, uids, plain_only=plain_only), matroska=True)
     ids = {stream['index']: int(stream['id'], 0) for stream in movie['streams'] if stream.get('id')}
     return {'matroska': False, 'file': read_mp4_file_tags(path), 'tracks': read_mp4_track_marks(path, ids)}
 

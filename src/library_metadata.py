@@ -2653,40 +2653,62 @@ def matroska_track_text(tags):
     return result
 
 
-# Remove the MeedyaMeta entries a save replaces: global ones named in custom['file_remove'], and each marked track's own.
+# The whole-file levels that describe the item itself: the song or part (30) and the film, episode or album (50, also the
+# level of a tag that states none). The Metadata editor shows and changes MeedyaMeta fields at these levels only, so the
+# season's (60) and the series' (70) own tags are never touched by it.
+CUSTOM_TAG_LEVELS = ('30', '50')
+
+
+# Remove the MeedyaMeta entries a save replaces: whole-file ones named in custom['file_remove'] at the item's own levels,
+# and each marked track's own. An entry with its own language or nested tags is left when a plain entry of the same name
+# is there, because the plain one is what the editor showed; with no plain one, it is what was shown and so is replaced.
 # custom: meedyameta_fields.plan() plus 'uids' {stream index: track UID}. Returns the (level, name) pairs removed.
 def _remove_custom_tags(existing, custom):
     uids = {custom['uids'][index]: change for index, change in custom['tracks'].items()}
-    replaced = set()
-    for tag in list(existing.findall('Tag')):
+    # (scope, name) -> [(tag, simple, level)]; the scope is a track UID, or None for the whole file.
+    found = {}
+    for tag in existing.findall('Tag'):
         level = matroska_tag_level(tag)
         if level is None:
             aimed = [child for child in tag.find('Targets') if child.tag.endswith('UID')]
             if len(aimed) != 1 or aimed[0].tag != 'TrackUID' or int(aimed[0].text or 0) not in uids:
                 continue
-            names = uids[int(aimed[0].text)]['remove']
+            scope = int(aimed[0].text)
+            names = uids[scope]['remove']
+        elif level in CUSTOM_TAG_LEVELS:
+            scope, names = None, custom['file_remove']
         else:
-            names = custom['file_remove']
+            continue
         for simple in tag.findall('Simple'):
-            if simple.findtext('Name', '').casefold() in names:
-                if level is not None:
-                    replaced.add((int(level), simple.findtext('Name', '').upper()))
-                tag.remove(simple)
-        if not tag.findall('Simple'):
-            existing.remove(tag)
+            name = simple.findtext('Name', '').casefold()
+            if name in names:
+                found.setdefault((scope, name), []).append((tag, simple, level))
+    replaced = set()
+    for entries in found.values():
+        plain = [entry for entry in entries if _plain_entry(entry[1])]
+        for tag, simple, level in plain or entries:
+            if level is not None:
+                replaced.add((int(level), simple.findtext('Name', '').upper()))
+            tag.remove(simple)
+            if not tag.findall('Simple') and tag in list(existing):
+                existing.remove(tag)
     return replaced
 
 
-def _add_custom_tags(existing, custom):
-    blocks = [(None, custom['file_add'])]
-    blocks += [(custom['uids'][index], change['add']) for index, change in custom['tracks'].items()]
-    for uid, values in blocks:
+# Add the new MeedyaMeta values. A whole-file name that was held for the song or part (level 30) and not at level 50
+# goes back to level 30 (removed: what _remove_custom_tags took out).
+def _add_custom_tags(existing, custom, removed=()):
+    song = {name for level, name in removed if level == 30} - {name for level, name in removed if level == 50}
+    blocks = [(None, '30', [pair for pair in custom['file_add'] if pair[0].upper() in song]),
+              (None, '50', [pair for pair in custom['file_add'] if pair[0].upper() not in song])]
+    blocks += [(custom['uids'][index], None, change['add']) for index, change in custom['tracks'].items()]
+    for uid, level, values in blocks:
         if not values:
             continue
         tag = ET.SubElement(existing, 'Tag')
         targets = ET.SubElement(tag, 'Targets')
         if uid is None:
-            ET.SubElement(targets, 'TargetTypeValue').text = '50'
+            ET.SubElement(targets, 'TargetTypeValue').text = level
         else:
             ET.SubElement(targets, 'TrackUID').text = str(uid)
         for name, text in values:
@@ -2795,6 +2817,10 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
             kept_names = unchanged
     # replaced records which (level, name) pairs were removed so the caller can report what changed.
     replaced = set()
+    # The MeedyaMeta fields the person changed (D-317) are taken out first, while the plain entries that tell what the
+    # editor showed are all still there.
+    removed = _remove_custom_tags(existing, custom) if custom else set()
+    replaced |= removed
     # Walk a copy of the existing tag blocks (a list, because blocks may be removed while looping).
     for tag in list(existing.findall('Tag')):
         # Its scope level.
@@ -2831,9 +2857,6 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
         if not tag.findall('Simple'):
             # Remove it.
             existing.remove(tag)
-    # The MeedyaMeta fields the person changed (D-317): take the old entries out before the new blocks are added.
-    if custom:
-        replaced |= _remove_custom_tags(existing, custom)
     # Add the new blocks.
     for value, (target, fields) in groups.items():
         # Skip a group with nothing to write.
@@ -2858,7 +2881,7 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
             ET.SubElement(simple, 'String').text = text
     # The new MeedyaMeta values: one block for the file and one for each marked track.
     if custom:
-        _add_custom_tags(existing, custom)
+        _add_custom_tags(existing, custom, removed)
     # Existing track-scoped DESCRIPTION, COMMENT and SOURCE tags keyed by (track UID, name).
     track_text = matroska_track_text(existing)
     # Walk the per-track settings.
@@ -5522,8 +5545,9 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
                     if 'language' in updates:
                         # |= adds both names to the exclusion set.
                         excluded |= {'language', 'language_ietf'}
-                    # Keep only the tags that were not deliberately changed.
-                    tags = {k: v for k, v in stream.get('tags', {}).items() if k.casefold() not in excluded}
+                    # Keep only the tags that were not deliberately changed. Start from comparable's tags, which already
+                    # have any changed sound mark taken out: the app changes the mark and the title in one save.
+                    tags = {k: v for k, v in comparable.get('tags', {}).items() if k.casefold() not in excluded}
                     # Put back what is left, or remove the key when nothing is left so both sides look alike.
                     if tags:
                         # Replace with the filtered tags.
