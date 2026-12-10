@@ -520,7 +520,7 @@ if '-i' in arguments or '-o1' in arguments:
         sys.exit(0)
 output = arguments[arguments.index('-o3') + 1]
 if mode == 'crash':
-    os.kill(os.getpid(), signal.SIGSEGV)
+    os.kill(os.getpid(), signal.SIGKILL)  # a signal death without a macOS crash report (SIGSEGV pops "Python quit unexpectedly")
 if mode == 'slow':
     time.sleep(60)
 if mode == 'exit1':
