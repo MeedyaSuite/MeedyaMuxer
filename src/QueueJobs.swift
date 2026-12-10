@@ -23,6 +23,16 @@ enum QueueJobKind: String, CaseIterable {
         }
     }
 
+    /// The first line of a job's row in the queue.
+    func rowTitle(source: String, clips: Int, output: String) -> String {
+        switch self {
+        case .remux: return "\(source) → \(output)"
+        case .iamfCopy: return "IAMF copy · \(source) → \(output)"
+        case .join: return "Join · \(clips == 1 ? "1 clip" : "\(clips) clips") → \(output)"
+        case .metadataSave: return "Metadata · \(source) → \(output)"
+        }
+    }
+
     /// The words before the name on the status line while a job runs alone.
     var runningWords: String {
         switch self {

@@ -116,6 +116,29 @@ class AddJoinToQueue(unittest.TestCase):
         self.assertIn('Button("Add to Queue", action: workflow.addJoinToQueue)', APP)
 
 
+class QueueRows(unittest.TestCase):
+    # Scenario: both tabs show the same rows with a state badge; Edit, Move and Remove are locked while the queue runs.
+    def test_rows_have_a_state_edit_move_and_remove(self):
+        rows = function('private func pendingQueue(')
+        for needed in ('JobStateBadge(state: .waiting)', 'job.rowTitle', 'workflow.editPendingJob(job.id)',
+                       'workflow.movePendingJob(job.id, by: -1)', 'workflow.movePendingJob(job.id, by: 1)',
+                       'workflow.removePendingJob(job.id)'):
+            self.assertIn(needed, rows)
+        self.assertIn('!running', function('func canMovePendingJob('))
+        self.assertIn('guard !running', function('func editPendingJob('))
+        # D-231, D-247: the Queue tab and the Remuxing tab still use this list.
+        self.assertIn('pendingQueue(expanded: true)', APP)
+
+    # Scenario: Edit releases the name, never loses the tab's clips without asking, and never drops a typed section.
+    def test_edit_is_careful(self):
+        join = function('private func editJoinJob(')
+        self.assertLess(join.index('unit == .leaveOut'), join.index('removePendingJob(job.id)'))
+        self.assertLess(join.index('alert.runModal()'), join.index('removePendingJob(job.id)'))
+        remux = function('private func editRemuxJob(')
+        self.assertLess(remux.index('sources.contains(job.source)'), remux.index('removePendingJob(paired.id)'))
+        self.assertIn('.leaveOut', remux)
+
+
 @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg is needed')
 class BatchJoin(unittest.TestCase):
     # Scenario: a queued join is `--batch --join`. It must make the same file contents as `--join`.

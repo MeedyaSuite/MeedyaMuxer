@@ -2230,6 +2230,8 @@ private struct QueuedRemux: Identifiable {
     var joinInputs: [URL] = []
     /// The Joining tab as it was when the join was prepared, to check it again before it runs.
     var joinSetup: JoinSetup? = nil
+    /// The chapters edited for this remux, given back with the file if the job returns to the list.
+    var chapters: ChapterDocument? = nil
     /// The word for the kind in the Run Log banner.
     var kind: String { jobKind.bannerWord }
     /// Every file the job reads.
@@ -2238,6 +2240,9 @@ private struct QueuedRemux: Identifiable {
     var files: QueueFiles {
         QueueFiles(inputs: inputs, removes: trashesSourceAfterExport || replacesOriginal ? [source] : [])
     }
+    /// The row's first line, and the same in words for VoiceOver.
+    var rowTitle: String { jobKind.rowTitle(source: source.lastPathComponent, clips: joinInputs.count, output: outputName) }
+    var spokenTitle: String { rowTitle.replacingOccurrences(of: " → ", with: ", saved as ") }
     // Name shown in the queue: the file the job works on, or the new file's name for a join.
     var name: String { jobKind == .join ? outputName : source.lastPathComponent }
 }
@@ -3942,6 +3947,94 @@ final class Workflow: ObservableObject {
         if pendingJobs.isEmpty && sources.isEmpty { status = "Add video or audio files to begin." }
     }
 
+    /// Whether a waiting job may move one place up (-1) or down (1): never while the queue runs, and never so that a file
+    /// is moved to the Trash or replaced before a job that still reads it.
+    func canMovePendingJob(_ id: UUID, by offset: Int) -> Bool {
+        guard !running, let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return false }
+        return QueueJobRules.canMove(pendingJobs.map(\.files), from: index, by: offset)
+    }
+
+    /// Moves a waiting job one place.
+    func movePendingJob(_ id: UUID, by offset: Int) {
+        guard canMovePendingJob(id, by: offset), let index = pendingJobs.firstIndex(where: { $0.id == id }),
+              let changed = QueueJobRules.moved(pendingJobs, from: index, by: offset) else { return }
+        pendingJobs = changed
+    }
+
+    /// Takes a waiting job back to the tab it was set up on and lets go of its name. Adding it again asks every question
+    /// again, so what is shown stays what is approved (D-315).
+    func editPendingJob(_ id: UUID) {
+        guard !running, !inspecting, let job = pendingJobs.first(where: { $0.id == id }) else { return }
+        switch job.jobKind {
+        case .remux: editRemuxJob(job)
+        case .join: editJoinJob(job)
+        case .metadataSave: break
+        // The copy belongs to its file's own job; edit that one.
+        case .iamfCopy: break
+        }
+    }
+
+    /// Back to the Remux list, with its options. Its IAMF copy goes with it, because the options ask for it again.
+    private func editRemuxJob(_ job: QueuedRemux) {
+        guard !sources.contains(job.source) else {
+            status = "\(job.name) is already in the Remux list. Remove it there first."
+            return
+        }
+        guard job.inspection != nil else { return }
+        // A section typed in the other unit could not come back, and the file would be queued whole.
+        if TrimUnitSwitch.restore(jobUnit: job.trimUnit, currentUnit: joinUnit, hasSection: job.trimRange != nil,
+                                  typedSections: typedTrimSections) == .leaveOut {
+            status = "The trim section of \(job.name) was typed in the other unit (Time/Frame). Change the unit back, then press Edit."
+            return
+        }
+        for paired in pendingJobs where paired.id == job.id || (paired.jobKind == .iamfCopy && paired.source == job.source) {
+            removePendingJob(paired.id)
+        }
+        restore(job)
+        tab = .remuxing
+        status = "\(job.name) is back in the list. Add it to the queue again when it is ready."
+    }
+
+    /// Back to the Joining tab.
+    private func editJoinJob(_ job: QueuedRemux) {
+        guard let setup = job.joinSetup else { return }
+        // The tab's own sections are replaced, so only the Remux tab's typed sections count.
+        let typed = remuxRanges.values.filter { !($0.start + $0.end).trimmingCharacters(in: .whitespaces).isEmpty }.count
+        let cut = setup.ranges.values.contains { !($0.start + $0.end).trimmingCharacters(in: .whitespaces).isEmpty }
+        let unit = TrimUnitSwitch.restore(jobUnit: setup.unit, currentUnit: joinUnit, hasSection: cut, typedSections: typed)
+        if unit == .leaveOut {
+            status = "The sections of this join were typed in the other unit (Time/Frame). Change the unit back, then press Edit."
+            return
+        }
+        // Clips already there are never thrown away without asking.
+        if !joinList.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Replace the clips in the Joining tab?"
+            alert.informativeText = "The clips now listed there are cleared and the clips of this job take their place. Your files are not changed."
+            alert.addButton(withTitle: "Keep the Clips")
+            alert.addButton(withTitle: "Replace Them")
+            guard alert.runModal() == .alertSecondButtonReturn, !running else { return }
+        }
+        removePendingJob(job.id)
+        clearJoinClips()
+        if unit == .putBackInJobUnit { joinUnit = setup.unit }
+        joinFormat = setup.format
+        joinFolder = setup.folder
+        joinList = setup.clips
+        joinRanges = setup.ranges
+        joinAuro = setup.auro
+        joinTypedName = setup.typedName
+        joinSelection = setup.clips.first?.id
+        joinedFile = nil
+        joinInformation = []
+        // As when clips are added: the Auro-3D menus and checks.
+        let files = setup.clips.map(\.url)
+        readAuroTracks(files)
+        detectAuro(files)
+        tab = .joining
+        status = "The join is back in the Joining tab. Add it to the queue again when it is ready."
+    }
+
     /// Look at a job that stopped for a detail that was not on the agreed list. The person can run it again with those
     /// details added to what it may leave out, or close the review. Nothing was saved by the stopped job.
     /// - Parameter stopped: id of the stopped-job record. Shows a dialog; on "run again" the job is re-queued at the front with those details added to what it may leave out (so the person has agreed to them).
@@ -4891,6 +4984,8 @@ final class Workflow: ObservableObject {
         alacOverrides[job.source] = job.alacOverride
         // The name the person typed.
         customNames[job.source] = job.typedName
+        // Chapters edited for it, unless newer ones are there.
+        if editedChapters[job.source] == nil { editedChapters[job.source] = job.chapters }
         // The trim comes back too: without it the file would be queued whole, and a replace option could then replace the original.
         // The section comes back only in the unit it was typed in (#440): the shared rule decides.
         switch TrimUnitSwitch.restore(jobUnit: job.trimUnit, currentUnit: joinUnit, hasSection: job.trimRange != nil,
@@ -5662,7 +5757,7 @@ final class Workflow: ObservableObject {
                                arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
                                replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
                                alacOverride: alacOverrides[source], trimRange: self.trimRange(source), trimUnit: joinUnit, outputName: filename,
-                               typedName: customNames[source])
+                               typedName: customNames[source], chapters: editedChapters[source])
         }
         // Each IAMF copy goes BEFORE its file's normal job, so it reads the original even when that job replaces or trashes it.
         let withCopies = jobs.flatMap { main -> [QueuedRemux] in
@@ -10049,16 +10144,32 @@ struct MacRemuxHelperApp: App {
                             // Name and settings column.
                             VStack(alignment: .leading, spacing: 2) {
                                 // 'source name → output name', one line, middle cut.
-                                Text("\(job.name) → \(job.outputName)").lineLimit(1).truncationMode(.middle)
+                                Text(job.rowTitle).lineLimit(1).truncationMode(.middle)
                                     // VoiceOver reads it in words, since the arrow symbol is not spoken well.
-                                    .accessibilityLabel("\(job.name), saved as \(job.outputName)")
+                                    .accessibilityLabel(job.spokenTitle)
                                 // Short summary of the settings stored with this job.
                                 Text(job.settingsSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             // Tooltip shows the full source path, output name and settings.
-                            .help(job.source.path + "\nSaved as " + job.outputName + "\n" + job.settingsSummary)
+                            .help(job.inputs.map(\.path).joined(separator: "\n") + "\nSaved as " + job.outputName + "\n" + job.settingsSummary)
                             // Gap.
                             Spacer()
+                            // Back to its tab, up and down. All locked while a run is active.
+                            if job.jobKind != .iamfCopy {
+                                Button { workflow.editPendingJob(job.id) } label: { Image(systemName: "pencil") }
+                                    .buttonStyle(.borderless)
+                                    .help("Take this job back to its tab to change it")
+                                    .accessibilityLabel("Edit \(job.name)")
+                                    .disabled(workflow.running || workflow.inspecting)
+                            }
+                            Button { workflow.movePendingJob(job.id, by: -1) } label: { Image(systemName: "arrow.up") }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Move \(job.name) up")
+                                .disabled(!workflow.canMovePendingJob(job.id, by: -1))
+                            Button { workflow.movePendingJob(job.id, by: 1) } label: { Image(systemName: "arrow.down") }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Move \(job.name) down")
+                                .disabled(!workflow.canMovePendingJob(job.id, by: 1))
                             // Button with an icon label.
                             Button {
                                 // Removes the job from the queue (the source file is untouched).
