@@ -223,6 +223,10 @@ private struct GeneralSettings: View {
     @State private var place = InstallPlace.Where.development
     // Keep the Mac awake while jobs run; on by default.
     @AppStorage(AwakeKeeper.key) private var keepAwake = true
+    // Whether more than one copy of the app may be open (D-325); off by default.
+    @AppStorage(InstanceSlots.settingKey) private var allowMoreCopies = false
+    // How many copies are open, read when the page appears.
+    @State private var openCopies = 1
     // What the Mac does when the whole queue finishes (stored as the choice's raw string).
     @AppStorage(CompletionChoice.key) private var whenFinished = CompletionChoice.nothing.rawValue
     // Whether the finish action also runs when some jobs failed; off by default.
@@ -293,6 +297,16 @@ private struct GeneralSettings: View {
                         + "cancel it. Never after a stopped queue, and never while a chapter or metadata change is unsaved. It "
                         + "also happens on battery. The first time, macOS asks whether MeedyaMuxer may control System Events "
                         + "(Privacy & Security, Automation); if you say no, nothing happens and the Run Log says why.")
+            // More than one copy of the app at a time (D-324, D-325).
+            Toggle("Allow more than one copy of MeedyaMuxer to be open at a time", isOn: $allowMoreCopies)
+                .onChange(of: allowMoreCopies) { _ in openCopies = ThisCopy.openCount }
+                .help("Use Jobs > New Instance to open another copy. Two copies never work on the same file.")
+            SettingNote(summary: "Off unless you choose it. Use Jobs > New Instance to open another copy. Two copies never "
+                        + "work on the same file, and the Mac is not put to sleep or shut down while another copy is open.")
+            if !allowMoreCopies && openCopies > 1 {
+                SettingNote(summary: "\(openCopies) copies are open now. They stay open until you quit them; new copies "
+                            + "will not open.")
+            }
             // Choose wrap or scroll-sideways for the MediaInfo, FFprobe and Measurements views.
             Picker("Long lines in the Properties text views", selection: $longLines) {
                 // One entry per mode; the raw string is both the label and the stored value.
@@ -351,6 +365,7 @@ private struct GeneralSettings: View {
         .onAppear {
             // Set the install-location state.
             check()
+            openCopies = ThisCopy.openCount
             // Re-ask macOS whether System Events control is allowed (the user may have changed it in System Settings).
             automation.refresh()
         }
@@ -638,6 +653,155 @@ private struct PictureLimitSettings: View {
 
 // The product name shown in window titles, dialogs and the Run Log header.
 private let appTitle = "MeedyaMuxer"
+
+/// This copy of the app among the copies open now (D-324, D-325, D-326; InstanceSlots.swift and FileClaims.swift).
+@MainActor
+private enum ThisCopy {
+    // Taken the first time it is read, at launch, and kept until the app ends.
+    static let slots = InstanceSlots(folder: InstanceSlots.supportFolder.appendingPathComponent("instances"),
+                                     build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "",
+                                     bundle: Bundle.main.bundleURL.path)
+    static let claims = FileClaims(folder: InstanceSlots.supportFolder.appendingPathComponent("claims"),
+                                   launch: slots.record.launch, copy: slots.number ?? 0)
+    static let settingsLock = SettingsLock(folder: InstanceSlots.supportFolder.appendingPathComponent("instances"))
+    /// This copy's number; nil when every slot was taken.
+    static var number: Int? { slots.number }
+    /// True while this launch is handing over to a copy already open, and will quit.
+    static var steppingAside = false
+    /// Files opened with a launch that is handing over.
+    static var handedFiles: [URL] = []
+
+    /// Running copies that take no slot: build 81 and older, told by their Info.plist, or (should that plist have been
+    /// replaced under a running copy) one that started well before this one and holds no slot.
+    static var olderCopies: [NSRunningApplication] {
+        let identifiers = [AppIdentity.bundleID] + AppIdentity.previousBundleIDs
+        let slotted = Set(slots.others().map(\.pid))
+        let started = NSRunningApplication.current.launchDate ?? Date()
+        return NSWorkspace.shared.runningApplications.filter { app in
+            guard let identifier = app.bundleIdentifier, identifiers.contains(identifier), !app.isTerminated,
+                  app.processIdentifier != getpid() else { return false }
+            let info = app.bundleURL.flatMap { NSDictionary(contentsOf: $0.appendingPathComponent("Contents/Info.plist")) }
+            if info?[InstanceSlots.infoKey] == nil { return true }
+            guard !slotted.contains(app.processIdentifier), let launched = app.launchDate else { return false }
+            return launched < started.addingTimeInterval(-10)
+        }
+    }
+
+    /// Whether any other copy of the app is open.
+    static var otherOpen: Bool { !slots.others().isEmpty || !olderCopies.isEmpty }
+    /// How many copies are open, this one included.
+    static var openCount: Int { 1 + slots.others().count + olderCopies.count }
+    /// What every worker is told about this copy.
+    static var environment: [String: String] {
+        InstanceSlots.workerEnvironment(launch: slots.record.launch, number: number, otherOpen: otherOpen)
+    }
+
+    /// Jobs > New Instance: another copy of this app, or a plain refusal when nine are open.
+    static func openAnother() {
+        guard slots.others().count < InstanceSlots.maximum - 1 else { return say("Nine copies are already open.") }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
+            guard let error else { return }
+            let reason = error.localizedDescription
+            DispatchQueue.main.async { MainActor.assumeIsolated { say("Another copy could not be opened. " + reason) } }
+        }
+    }
+
+    private static func say(_ words: String) {
+        let alert = NSAlert()
+        alert.messageText = words
+        alert.runModal()
+    }
+
+    /// A launch that gives way: hands its files to the open copy, brings that copy forward and quits. A message is shown
+    /// only when the open copy is another build, or when every copy number is taken.
+    static func handOver() {
+        let open = olderCopies.first
+            ?? (slots.earlier() + slots.others()).lazy.compactMap { NSRunningApplication(processIdentifier: $0.pid) }.first
+        let bundle = open?.bundleURL
+        let info = bundle.flatMap { NSDictionary(contentsOf: $0.appendingPathComponent("Contents/Info.plist")) }
+        let build = info?["CFBundleVersion"] as? String ?? "unknown"
+        let finish = {
+            open?.activate(options: [.activateIgnoringOtherApps])
+            NSApplication.shared.terminate(nil)
+        }
+        if number == nil || (open != nil && build != slots.record.build) {
+            NSApplication.shared.setActivationPolicy(.accessory)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = number == nil ? "Nine copies are already open." : "Another MeedyaMuxer is already open"
+            if number != nil, let bundle {
+                alert.informativeText = "Build \(build), in \(bundle.deletingLastPathComponent().path), is open, so this "
+                    + "one (build \(slots.record.build)) will quit. Quit the open one first to use this one."
+            }
+            alert.runModal()
+        }
+        guard !handedFiles.isEmpty, let bundle else { return finish() }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = false
+        NSWorkspace.shared.open(handedFiles, withApplicationAt: bundle, configuration: configuration) { _, _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { finish() } }
+        }
+    }
+}
+
+/// A Settings page of a copy that does not hold the Settings lock: a banner, and its controls greyed out.
+private struct SettingsGate<Content: View>: View {
+    @ObservedObject var lock: SettingsLock
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !lock.mine {
+                Label("Another copy of MeedyaMuxer has Settings open. Close Settings there to change settings here.",
+                      systemImage: "lock")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color.secondary.opacity(0.12))
+            }
+            content().disabled(!lock.mine)
+        }
+        .background(SettingsLockWindow(lock: lock))
+    }
+}
+
+/// Holds the Settings lock while the window this view is in is open. The window is only hidden when closed, so this
+/// follows the window rather than the view appearing.
+private struct SettingsLockWindow: NSViewRepresentable {
+    let lock: SettingsLock
+
+    final class Reader: NSView {
+        var lock: SettingsLock?
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            let lock = lock
+            let centre = NotificationCenter.default
+            observers = [
+                centre.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { _ in lock?.take() },
+                centre.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in lock?.release() },
+            ]
+            DispatchQueue.main.async { lock?.take() }
+        }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    }
+
+    func makeNSView(context: Context) -> Reader {
+        let view = Reader()
+        view.lock = lock
+        return view
+    }
+
+    func updateNSView(_ view: Reader, context: Context) {}
+}
 
 /// The bottom-right label (D-224): the version and the build number, as in the release tag and DMG name.
 private let appVersion: String = {
@@ -8210,6 +8374,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
+                // A launch that gives way to an open copy does none of the launch work (D-325).
+                if ThisCopy.steppingAside { return ThisCopy.handOver() }
                 InstallAlerts.atLaunch()
                 // Look for temporary files an earlier run may have left behind.
                 Workflow.shared.findLeftovers()
@@ -8221,14 +8387,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Before any window opens: with the setting off, a launch that finds another copy open gives way to it (D-325).
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        let allowed = UserDefaults.standard.bool(forKey: InstanceSlots.settingKey)
+        ThisCopy.steppingAside = InstanceSlots.stepsAside(allowed: allowed, number: ThisCopy.number,
+                                                          earlierOpen: !ThisCopy.slots.earlier().isEmpty,
+                                                          olderOpen: !ThisCopy.olderCopies.isEmpty)
+        // No Dock icon and no windows while it hands over.
+        if ThisCopy.steppingAside { NSApplication.shared.setActivationPolicy(.prohibited) }
+    }
+
     /// Receive files from Open With and the Dock icon.
     func application(_ application: NSApplication, open urls: [URL]) {
+        if ThisCopy.steppingAside { ThisCopy.handedFiles += urls; return }
         // Hand the opened files to the workflow, which adds them to the list.
         Workflow.shared.openFiles(urls)
     }
 
     /// Leave no preview tool running behind the app.
     func applicationWillTerminate(_ notification: Notification) {
+        // A launch that gave way started nothing.
+        if ThisCopy.steppingAside { return }
         // Release any "keep awake" holds taken during a job.
         AwakeKeeper.shared.releaseAll()
         // Stop listening for shutdown.
@@ -9425,6 +9604,8 @@ private struct AppCommands: Commands {
     // The shared job model; @ObservedObject re-evaluates the menus whenever a @Published value on it changes so enabled states stay current.
     // See https://developer.apple.com/documentation/swiftui/observedobject
     @ObservedObject var workflow: Workflow
+    // Whether Settings allows more than one copy: Jobs > New Instance is shown only then (D-325).
+    let allowsMoreCopies: Bool
 
     // The per-file options sheet is editing a listed file, so job commands wait for it to close.
     // True while any per-file sheet (options editor, trim, chapter editor) is open. Menu job commands use it to disable themselves.
@@ -9508,6 +9689,11 @@ private struct AppCommands: Commands {
                 .disabled(editing || workflow.running || workflow.inspecting)
             // Reveal the log folder; always allowed.
             Button("Open Logs") { workflow.openLogs() }
+            // Another, separate copy of the app (D-324), when Settings allows it.
+            if allowsMoreCopies {
+                Divider()
+                Button("New Instance") { ThisCopy.openAnother() }.keyboardShortcut("n", modifiers: [.command, .option])
+            }
         }
     }
 
@@ -9607,6 +9793,8 @@ struct MacRemuxHelperApp: App {
     @StateObject private var workflow = Workflow.shared
     // Whether joining looks up catalogue titles online; off by default.
     @AppStorage(JoinLookup.key) private var joinLookup = false
+    // Read here so that the New Instance menu command follows the setting at once.
+    @AppStorage(InstanceSlots.settingKey) private var allowMoreCopies = false
     // Read here so that the Auro-3D lines follow the setting as soon as it changes.
     // Whether unchecked Auro-3D audio is protected (kept untouched); on by default.
     @AppStorage(AudioSettings.protectUncheckedKey) private var protectUnchecked = true
@@ -9614,7 +9802,8 @@ struct MacRemuxHelperApp: App {
     // Runs once at launch.
     init() {
         // Moves preferences from the old app name's settings into the current ones, so users keep their choices.
-        AppIdentity.migratePreferences()
+        // Only copy 1 does it: it replaces the whole settings domain (D-326).
+        if ThisCopy.number == 1 { AppIdentity.migratePreferences() }
     }
 
     // The one-line status text under the queue: 'Inspecting files...' while looking at inputs, otherwise the Workflow status.
@@ -11478,7 +11667,7 @@ struct MacRemuxHelperApp: App {
     // The app's scenes: main window, Guide window and Settings window.
     var body: some Scene {
         // Main window; id lets the app open it by name.
-        Window(appTitle, id: "main") {
+        Window(InstanceSlots.windowTitle(appTitle, number: ThisCopy.number), id: "main") {
             // Column layout with no spacing.
             VStack(spacing: 0) {
                 // Banner offering to install the app into Applications once the user is done.
@@ -11638,7 +11827,7 @@ struct MacRemuxHelperApp: App {
         // App-wide menu commands.
         .commands {
             // Main app menu commands.
-            AppCommands(workflow: workflow)
+            AppCommands(workflow: workflow, allowsMoreCopies: allowMoreCopies)
             // Chapter menu commands.
             ChapterCommands()
         }
@@ -11651,6 +11840,8 @@ struct MacRemuxHelperApp: App {
             // One fixed frame for every section, so changing section never resizes the window (D-180).
             // Settings shell builds each section's page from this closure.
             SettingsShell(page: { section in
+                // Only one copy at a time may change settings (D-326).
+                SettingsGate(lock: ThisCopy.settingsLock) {
                 // Choose by section.
                 switch section {
                 // General.
@@ -11675,6 +11866,7 @@ struct MacRemuxHelperApp: App {
                 case .catalogs: CatalogSettings()
                 // Credits.
                 case .credits: CatalogCredits()
+                }
                 }
             // Footer guide button.
             }, footer: { GuideButton(topic: "Settings") })
