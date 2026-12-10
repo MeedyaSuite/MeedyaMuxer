@@ -6810,9 +6810,10 @@ final class Workflow: ObservableObject {
     func remuxNow() {
         // Stop silently if the button should be disabled, no worker script is found, or no job could be prepared.
         guard canRemuxNow, let script = jobEngine(),
-              let job = prepareJobs(runnable).first else { return }
-        // Run just this one job; passing `first` tells startRun not to take jobs from the waiting queue.
-        startRun(script, first: job)
+              case let jobs = prepareJobs(runnable), !jobs.isEmpty else { return }
+        // Run all of this file's jobs (its IAMF copy, if asked for, then the normal one); passing them tells startRun
+        // not to take jobs from the waiting queue.
+        startRun(script, alone: jobs)
     }
 
     /// Runs every waiting remux job one after another. Does nothing if a job is already running or the queue is empty.
@@ -6831,9 +6832,9 @@ final class Workflow: ObservableObject {
     /// Rules: a stopped job returns to the waiting list; a job stopped for unagreed details goes to the review list
     /// and the queue carries on; any other failure is counted and the queue carries on.
     /// Dispatch prepared jobs and reset per-job statistics at each transition.
-    private func startRun(_ script: URL, first: QueuedRemux? = nil) {
-        // True when the whole waiting queue is being run (no single job passed in).
-        let includesWaiting = first == nil
+    private func startRun(_ script: URL, alone: [QueuedRemux] = []) {
+        // True when the whole waiting queue is being run (no jobs passed in).
+        let includesWaiting = alone.isEmpty
         // Clear any stop request left from an earlier run.
         clearStop()
         // Ask for notification permission up front so the finished notice can show.
@@ -6841,7 +6842,7 @@ final class Workflow: ObservableObject {
         // Mark the app as busy.
         running = true
         // The job shown as running; nil until the loop picks one.
-        activeJob = first
+        activeJob = alone.first
         // Forget the previous run's summary line.
         queueResult = ""
         // Fresh progress counters; for a single job the waiting jobs are not counted.
@@ -6864,16 +6865,14 @@ final class Workflow: ObservableObject {
             var reviews = 0
             // Whether the user pressed Stop and the last job was actually cut short.
             var stopped = false
-            // The job to run next; starts as the single job (or nil for a queue run).
-            var next = first
+            // The jobs still to run alone, in order (empty for a queue run).
+            var next = alone
             // How many jobs of this run have started, for the job's place in the queue.
             var startedCount = 0
             // Continue while a single job remains or, in a queue run, jobs are waiting.
-            while next != nil || (includesWaiting && !pendingJobs.isEmpty) {
-                // Take the single job first, then remove from the front of the waiting list.
-                let job = next ?? pendingJobs.removeFirst()
-                // Clear it so a single run does not repeat.
-                next = nil
+            while !next.isEmpty || (includesWaiting && !pendingJobs.isEmpty) {
+                // Take the file's own jobs first, in order, then remove from the front of the waiting list.
+                let job = next.isEmpty ? pendingJobs.removeFirst() : next.removeFirst()
                 // This job's place in the queue: the ones started so far plus the ones still waiting (queue runs only).
                 startedCount += 1
                 let place: (number: Int, of: Int)? = includesWaiting ? (startedCount, startedCount + pendingJobs.count) : nil
@@ -6961,6 +6960,12 @@ final class Workflow: ObservableObject {
                 updateQueueProgress()
                 // If the user pressed Stop, leave the loop; the remaining jobs stay waiting.
                 if stopRequested { break }
+            }
+            // Jobs of a single file's run that never started (after a stop): their reserved names are let go and the file
+            // goes back in the list, so nothing silently disappears.
+            for job in next {
+                reservedDestinations.remove(job.destinationKey)
+                restore(job)
             }
             // How many jobs were processed.
             let count = queueProgress?.completed ?? 0

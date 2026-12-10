@@ -4,6 +4,8 @@
 played on an IAMF player."""
 # contextlib captures what the worker prints.
 import contextlib
+# errno names the "this drive cannot make hard links" error.
+import errno
 # io holds the captured text.
 import io
 # os lists the leftover files.
@@ -58,15 +60,97 @@ class IamfWorkerTests(unittest.TestCase):
         return path
 
     # Runs a job through run_native_job. Returns (exit code or None, printed text).
-    def run_job(self, job):
+    # Without a real reference decoder (MEEDYA_IAMFDEC) a stand-in path is used as "the checker" and its decoder step passes,
+    # so the other checks of the job are still tried. `checker=False` leaves the real situation alone.
+    def run_job(self, job, checker=True):
         out, err = io.StringIO(), io.StringIO()
         code = None
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                worker.run_native_job(job)
-            except SystemExit as stop:
-                code = stop.code
+        real_checked, real_problems = iamf_create.checked_decoder, iamf_create.reference_problems
+        stand_in = '/stand-in/iamfdec'
+        patches = []
+        if checker and not real_checked():
+            patches = [mock.patch.object(iamf_create, 'checked_decoder', lambda *a, **k: real_checked(*a, **k) or stand_in),
+                       mock.patch.object(iamf_create, 'reference_problems',
+                                         lambda decoder, *a, **k: [] if decoder == stand_in else real_problems(decoder, *a, **k))]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    worker.run_native_job(job)
+                except SystemExit as stop:
+                    code = stop.code
         return code, out.getvalue() + err.getvalue()
+
+    # Scenario: with no usable reference decoder the job refuses plainly and saves nothing, however well FFmpeg's own read-back
+    # would have gone (D-309: a copy is never saved unchecked).
+    def test_no_checker_means_no_copy(self):
+        target = self.folder / 'nochecker_IAMF.mp4'
+        with mock.patch.object(iamf_create, 'checked_decoder', return_value=None):
+            code, text = self.run_job({'source': str(self.flac), 'destination': str(target), 'iamf': {}}, checker=False)
+        self.assertEqual(code, 1)
+        self.assertIn('The IAMF checker is missing', text)
+        self.assertFalse(target.exists())
+        self.assertEqual([p.name for p in self.folder.iterdir() if p.name.startswith('.')], [])
+
+    # Scenario: inspection looks only at the first seconds of a Dolby or DTS track for matrix flags, never the whole film.
+    def test_inspection_reads_only_the_start_for_flags(self):
+        with mock.patch.object(worker.audio_flags, 'stream_flags', return_value={}) as flags:
+            worker.queue_inspection(worker.probe(self.ac3), str(self.ac3))
+        self.assertTrue(flags.called)
+        for call in flags.call_args_list:
+            self.assertEqual(call.kwargs.get('seconds'), worker.IAMF_FLAG_SECONDS)
+        self.assertLessEqual(worker.IAMF_FLAG_SECONDS, 10)
+
+    # Scenario: the job examines its candidate track for Auro-3D, and a track that could not be checked is refused (D-069),
+    # so a 24-bit lossless track is never turned into a lossy copy that loses heights silently.
+    def test_unchecked_auro_track_is_refused(self):
+        target = self.folder / 'auro_IAMF.mp4'
+
+        def cannot_check(label, path, movie, tracks, report=None):
+            for track in tracks:
+                worker.mark_unchecked_auro(track)
+            return []
+        with mock.patch.object(worker, 'detect_auro', side_effect=cannot_check) as detect, \
+                mock.patch.object(worker, 'may_carry_auro', return_value=True):
+            code, text = self.run_job({'source': str(self.flac), 'destination': str(target),
+                                       'iamf': {'coding': 'lossy', 'agreed': True}})
+        self.assertTrue(detect.called)
+        self.assertEqual(code, 1)
+        self.assertIn('could not be checked for Auro-3D', text)
+        self.assertFalse(target.exists())
+
+    # Scenario: a track found to hold Auro-3D is refused too.
+    def test_auro_track_is_refused(self):
+        target = self.folder / 'auro2_IAMF.mp4'
+
+        def finds_it(label, path, movie, tracks, report=None):
+            for track in tracks:
+                track['auro'] = True
+            return []
+        with mock.patch.object(worker, 'detect_auro', side_effect=finds_it), mock.patch.object(worker, 'may_carry_auro', return_value=True):
+            code, text = self.run_job({'source': str(self.flac), 'destination': str(target), 'iamf': {}})
+        self.assertEqual(code, 1)
+        self.assertIn('Auro-3D', text)
+        self.assertFalse(target.exists())
+
+    # Scenario: a drive that cannot make hard links (exFAT, a share) still gets the file, through the publish fallbacks, and
+    # an existing file is still never replaced.
+    def test_publishes_on_a_drive_without_hard_links(self):
+        target = self.folder / 'nolink_IAMF.mp4'
+        real_link = os.link
+
+        def refuse(source, destination, *a, **k):
+            if str(destination) == str(target):
+                raise OSError(errno.ENOTSUP, 'Operation not supported')
+            return real_link(source, destination, *a, **k)
+        with mock.patch.object(os, 'link', side_effect=refuse):
+            code, text = self.run_job({'source': str(self.flac), 'destination': str(target), 'iamf': {}})
+        self.assertIsNone(code, text)
+        self.assertTrue(target.exists())
+        self.assertEqual([p.name for p in self.folder.iterdir() if p.name.startswith('.')], [])
+        self.assertIn('library.publish_file(partial, destination)',
+                      Path(worker.__file__).read_text(encoding='utf-8').split('def run_iamf_job')[1].split('def queue_inspection')[0])
 
     # Scenario: the inspection says IAMF can be made and gives an exact plan for the lossless track and a small-loss plan
     # for the compressed one, naming the checker. A failure means the app would show the wrong promise.
@@ -100,7 +184,7 @@ class IamfWorkerTests(unittest.TestCase):
         self.assertIn('IAMF: making an IAMF copy of track 1', text)
         self.assertIn('every channel was read back and matches the original exactly', text)
         self.assertIn('Checker used:', text)
-        self.assertIn('Not checked on this Mac: playback by an IAMF player', text)
+        self.assertIn('Not checked: playback on a real IAMF device', text)
         self.assertEqual([p.name for p in self.folder.iterdir() if p.name.startswith('.')], [])
         groups = worker.iamf_groups(worker.probe(target))
         self.assertEqual(len(groups), 2)

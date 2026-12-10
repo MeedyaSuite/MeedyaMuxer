@@ -38,6 +38,8 @@ import tempfile
 # Path finds the decoder bundled in the app.
 from pathlib import Path
 
+import dts_variant
+
 # The file name ending of the finished file, before the extension: <name>_IAMF.mp4 (plan, step 1a).
 OUTPUT_SUFFIX = '_IAMF'
 # The extension of the finished file.
@@ -216,11 +218,10 @@ def immersive_kind(stream):
     return None
 
 
-# Whether the track is DTS-UHD (DTS:X Profile 2), which is copy-only (D-310).
+# Whether the track is DTS-UHD (DTS:X Profile 2), which is copy-only (D-310). One test for the whole app: dts_variant's, which
+# reads the dtsx/dtsy tag.
 def is_dts_uhd(stream):
-    # FFmpeg may name the codec or the profile; both are checked in lower case.
-    text = f"{stream.get('codec_name', '')} {stream.get('profile') or ''}".casefold()
-    return 'uhd' in text or 'profile 2' in text
+    return dts_variant.is_dts_uhd(stream)
 
 
 # The bit depth of the sound a source decodes to, as a number (0 when it cannot be told). Input: FFprobe stream.
@@ -800,6 +801,25 @@ def decoder_samples(text):
     return int(found[-1]) if found else None
 
 
+# The real byte count of a WAV file's sound. The decoder writes the length as a 32-bit number, so for a long film (4 GiB or
+# more) the header holds the true length modulo 2^32. Inputs: the length the header states, where the sound starts and the
+# file's size. Output: the file's own length when the header is that length wrapped round, else the header's number.
+def true_data_size(declared, offset, file_size):
+    actual = max(0, file_size - offset)
+    return actual if actual >= declared and (actual - declared) % (1 << 32) == 0 else declared
+
+
+# The FFmpeg input arguments that read a decoder WAV as plain 24-bit sound with the header skipped, so a header whose length
+# wrapped at 4 GiB cannot confuse FFmpeg. Input: the WAV path. Output: list of arguments ending in the input. Raises
+# RuntimeError when the file has no readable header.
+def wav_input_args(wav):
+    info = wav_info(wav)
+    if not info:
+        raise RuntimeError('the reference decoder wrote a sound file that cannot be read')
+    return ['-f', 's24le', '-ar', str(info['rate']), '-ac', str(info['channels']), '-skip_initial_bytes', str(info['offset']),
+            '-i', str(wav)]
+
+
 # What a WAV file's header says. Input: a path. Output: {'channels', 'rate', 'bits', 'data' (byte count of the sound),
 # 'offset' (where the sound starts)} or None when it is not a readable WAV file. Reads only the headers.
 def wav_info(path):
@@ -822,7 +842,8 @@ def wav_info(path):
                 elif name == b'data':
                     if not info:
                         return None
-                    return dict(info, data=size, offset=handle.tell())
+                    offset = handle.tell()
+                    return dict(info, data=true_data_size(size, offset, os.path.getsize(path)), offset=offset)
                 else:
                     handle.seek(size + size % 2, 1)
     except OSError:
@@ -832,12 +853,12 @@ def wav_info(path):
 # One hash per channel of a sound stream, from a single FFmpeg pass. Inputs: FFmpeg path, the file, the stream number in it
 # and one FFmpeg filter per wanted channel (each cuts one channel out as mono, e.g. 'pan=mono|c0=FL'). Output: list of
 # SHA-256 texts of the 24-bit samples, in the order of the filters. Raises RuntimeError when FFmpeg fails.
-def channel_hashes(ffmpeg, path, stream_number, filters):
+def channel_hashes(ffmpeg, path, stream_number, filters, input_args=None):
     count = len(filters)
     graph = f'[0:{stream_number}]asplit={count}' + ''.join(f'[a{k}]' for k in range(count))
     graph += ''.join(f';[a{k}]{text}[m{k}]' for k, text in enumerate(filters))
     maps = [item for k in range(count) for item in ('-map', f'[m{k}]')]
-    done = subprocess.run([ffmpeg, '-v', 'error', '-nostdin', '-i', str(path), '-filter_complex', graph, *maps, '-c:a',
+    done = subprocess.run([ffmpeg, '-v', 'error', '-nostdin', *(input_args or ['-i', str(path)]), '-filter_complex', graph, *maps, '-c:a',
                            'pcm_s24le', '-f', 'streamhash', '-hash', 'sha256', '-'], capture_output=True, text=True)
     found = re.findall(r'^(\d+),\s*\d+,\s*([0-9a-f]{64})\s*$', done.stdout, re.M)
     if done.returncode or len(found) != count:
@@ -886,7 +907,7 @@ def compressed_reference_problems(ffmpeg, source, wav, plan, samples):
     outputs = [f'c{k}=c{k}' for k in range(count)] + [f'c{count + k}=c{k}-c{count + k}' for k in range(count)]
     # "N channels" is spelled out because FFmpeg refuses the short form "20c".
     graph += f";[s][d]amerge=inputs=2,pan={2 * count} channels|{'|'.join(outputs)},astats=metadata=0:reset=0"
-    done = subprocess.run([ffmpeg, '-nostats', '-nostdin', '-v', 'info', '-i', str(source), '-i', str(wav),
+    done = subprocess.run([ffmpeg, '-nostats', '-nostdin', '-v', 'info', '-i', str(source), *wav_input_args(wav),
                            '-filter_complex', graph, '-f', 'null', '-'], capture_output=True, text=True)
     levels = parse_stats(done.stderr)['rms']
     if done.returncode or len(levels) != 2 * count:
@@ -908,7 +929,7 @@ def scene_reference_problems(ffmpeg, source, wav, plan, samples):
     want = expected_sample_count(ffmpeg, source, plan)
     if abs(want - samples) > (0 if plan['sourceRate'] == plan['coding']['rate'] else 4):
         return [f'the reference decoder gave {samples} samples instead of {want}']
-    heard = sound_stats(ffmpeg, ['-i', str(wav)], '0:0')
+    heard = sound_stats(ffmpeg, wav_input_args(wav), '0:0')
     original = sound_stats(ffmpeg, ['-i', str(source)], f"0:{plan['track']}")
     loud = lambda stats: any(level > -80 for level in stats['rms'])
     if loud(original) and not loud(heard):
@@ -961,7 +982,7 @@ def reference_problems(decoder, finished, plan, ffmpeg, source, seconds=0.0, tim
                 return compressed_reference_problems(ffmpeg, source, wav, plan, samples)
             channels = decoder_channels(plan)
             want = channel_hashes(ffmpeg, source, plan['track'], [f'pan=mono|c0={origin}' for _, origin in channels])
-            found = channel_hashes(ffmpeg, wav, 0, [f'pan=mono|c0=c{k}' for k in range(len(channels))])
+            found = channel_hashes(ffmpeg, wav, 0, [f'pan=mono|c0=c{k}' for k in range(len(channels))], wav_input_args(wav))
         except RuntimeError as error:
             return [f'the reference decoder\'s sound could not be compared: {error}']
         return [f'{name} came back from the reference decoder different from the original'

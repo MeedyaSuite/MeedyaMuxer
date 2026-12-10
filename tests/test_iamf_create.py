@@ -20,6 +20,7 @@ import sys
 import tempfile
 # unittest is the test runner.
 import unittest
+import unittest.mock
 
 # src/ first on the import path so the module under test loads.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -85,7 +86,7 @@ class RuleTests(unittest.TestCase):
             (stream(codec='iamf'), facts(), 'already IAMF'),
             (stream(codec='mpegh_3d_audio'), facts(), 'MPEG-H'),
             (stream(codec='ac4'), facts(), 'AC-4'),
-            (stream(codec='dts', profile='DTS-UHD'), facts(), 'DTS-UHD'),
+            (stream(codec='dts', profile='DTS-UHD', codec_tag_string='dtsx'), facts(), 'DTS-UHD'),
             (stream(), facts(auro='holds'), 'Auro-3D'),
             (stream(), facts(auro='unchecked'), 'D-069'),
             (stream(), facts(matrix='Dolby Surround (Pro Logic)'), 'Pro Logic'),
@@ -623,6 +624,75 @@ class ReferenceStandInTests(unittest.TestCase):
         self.assertEqual(ic.checked_decoder({ic.REFERENCE_ENVIRONMENT: good}, ()), good)
         self.assertIsNone(ic.checked_decoder({ic.REFERENCE_ENVIRONMENT: with_aac}, ()))
         self.assertIsNone(ic.checked_decoder({}, ()))
+
+
+# The decoder's WAV header holds the sound length in 32 bits, which wraps at 4 GiB (a long film). Nothing here makes a big file.
+class WavSizeTests(unittest.TestCase):
+    # Writes a small 24-bit WAV whose header states `declared` bytes of sound but which holds `actual` bytes.
+    def wav(self, folder, declared, actual, channels=2, rate=48000):
+        head = (b'RIFF' + (36 + declared).to_bytes(4, 'little') + b'WAVEfmt ' + (16).to_bytes(4, 'little')
+                + (1).to_bytes(2, 'little') + channels.to_bytes(2, 'little') + rate.to_bytes(4, 'little')
+                + (rate * channels * 3).to_bytes(4, 'little') + (channels * 3).to_bytes(2, 'little') + (24).to_bytes(2, 'little')
+                + b'data' + declared.to_bytes(4, 'little'))
+        path = os.path.join(folder, 'c.wav')
+        with open(path, 'wb') as handle:
+            handle.write(head + bytes(range(256)) * (actual // 256) + bytes(actual % 256))
+        return path
+
+    # Scenario: a header that wrapped at 4 GiB gives the file's own length; an honest or a damaged header is left alone.
+    def test_true_data_size(self):
+        big = 5 * 2 ** 30
+        wrapped = big % 2 ** 32
+        self.assertEqual(ic.true_data_size(wrapped, 44, 44 + big), big)
+        self.assertEqual(ic.true_data_size(1000, 44, 44 + 1000), 1000)
+        # A header that is not a wrapped copy of the real length is never trusted over the file, and never inflated.
+        self.assertEqual(ic.true_data_size(1000, 44, 44 + 999), 1000)
+        self.assertEqual(ic.true_data_size(1000, 44, 44 + 2000), 1000)
+        # Exactly 4 GiB wraps to 0.
+        self.assertEqual(ic.true_data_size(0, 44, 44 + 2 ** 32), 2 ** 32)
+
+    # Scenario: wav_info reports the wrapped size from the file length (file size faked, no big file is made).
+    def test_wav_info_uses_the_file_length(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.wav(folder, 600, 600)
+            self.assertEqual(ic.wav_info(path)['data'], 600)
+            with unittest.mock.patch.object(os.path, 'getsize', return_value=44 + 600 + 2 ** 32):
+                self.assertEqual(ic.wav_info(path)['data'], 600 + 2 ** 32)
+
+    # Scenario: FFmpeg is given the WAV as plain 24-bit sound with the header skipped, with explicit rate and channels.
+    def test_wav_input_arguments_skip_the_header(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.wav(folder, 600, 600, channels=6, rate=96000)
+            args = ic.wav_input_args(path)
+            self.assertEqual(args, ['-f', 's24le', '-ar', '96000', '-ac', '6', '-skip_initial_bytes', '44', '-i', path])
+            with open(path, 'wb') as handle:
+                handle.write(b'not a wav')
+            with self.assertRaises(RuntimeError):
+                ic.wav_input_args(path)
+
+    # Scenario: with a header that states a wrong length, FFmpeg still hashes every sample, because it ignores the header.
+    @unittest.skipUnless(FFMPEG, 'FFmpeg is needed')
+    def test_wrong_header_length_does_not_change_the_hash(self):
+        with tempfile.TemporaryDirectory() as folder:
+            clean = self.wav(folder, 6 * 3 * 1000, 6 * 3 * 1000, channels=6)
+            first = ic.channel_hashes(FFMPEG, clean, 0, ['pan=mono|c0=c0', 'pan=mono|c0=c5'], ic.wav_input_args(clean))
+            os.rename(clean, os.path.join(folder, 'clean.wav'))
+            broken = self.wav(folder, 8, 6 * 3 * 1000, channels=6)
+            second = ic.channel_hashes(FFMPEG, broken, 0, ['pan=mono|c0=c0', 'pan=mono|c0=c5'], ic.wav_input_args(broken))
+            self.assertEqual(first, second)
+            self.assertEqual(len(first), 2)
+
+
+# One test for DTS-UHD across the app (D-310): the creation code asks the same question as the rest.
+class DtsUhdAgreementTests(unittest.TestCase):
+    def test_same_answer_as_dts_variant(self):
+        import dts_variant
+        for item in ({'codec_tag_string': 'dtsx', 'codec_name': 'dts'}, {'codec_tag_string': 'dtsy'}, {'codec_name': 'dts', 'profile': 'DTS-HD MA'},
+                     {'codec_name': 'dts', 'profile': 'DTS-HD MA + DTS:X'}, {'codec_name': 'dtsuhd'}):
+            with self.subTest(item=item):
+                self.assertEqual(ic.is_dts_uhd(item), dts_variant.is_dts_uhd(item))
+        self.assertTrue(ic.is_dts_uhd({'codec_tag_string': 'dtsx'}))
+        self.assertFalse(ic.is_dts_uhd({'codec_name': 'dts', 'profile': 'DTS-HD MA'}))
 
 
 if __name__ == '__main__':

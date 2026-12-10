@@ -357,10 +357,14 @@ iamf_stage=${MEEDYA_IAMFDEC_BUILD:-}
 if [[ -n "$iamf_stage" ]]; then
     # Program in that folder.
     iamf_binary="$iamf_stage/iamfdec"
+    # Its build record, written by the build script next to it.
+    iamf_record="$iamf_stage/BUILDINFO"
 # Otherwise reuse the copy inside the previous local build (the MediaInfo pattern; nothing is downloaded).
 else
     # Program inside the earlier app.
     iamf_binary="$default_destination/Contents/MacOS/iamfdec"
+    # The record that build kept beside it.
+    iamf_record="$default_destination/Contents/Resources/iamfdec-BUILDINFO"
 fi
 # The program must exist.
 if [[ ! -x "$iamf_binary" ]]; then
@@ -369,10 +373,31 @@ if [[ ! -x "$iamf_binary" ]]; then
     # Abort.
     exit 1
 fi
+# The build record must be there, and must say this program was built with our own convex_hull_mw.c (D-312) and is this very file.
+if [[ ! -f "$iamf_record" ]]; then
+    # Explain the refusal.
+    print -u2 "The IAMF decoder has no BUILDINFO record beside it; rebuild it with tools/build-iamfdec.zsh. See README.md."
+    # Abort.
+    exit 1
+fi
+# The SHA-256 of our replacement routine as it is in this source tree, and of the program being shipped.
+iamf_hull_sha=$(/usr/bin/shasum -a 256 "$iamf_notes/convex_hull_mw.c" | /usr/bin/awk '{print $1}')
+iamf_binary_sha=$(/usr/bin/shasum -a 256 "$iamf_binary" | /usr/bin/awk '{print $1}')
+# The routine's hash must be recorded in BUILDINFO. The program's own hash is checked when it comes straight from the build
+# folder; the copy inside an earlier app was signed afterwards, so its bytes legitimately differ from the record.
+if ! /usr/bin/grep -q "^convex_hull_mw.c sha256: $iamf_hull_sha\$" "$iamf_record" \
+    || { [[ -n "$iamf_stage" ]] && ! /usr/bin/grep -q "^iamfdec sha256: $iamf_binary_sha\$" "$iamf_record"; }; then
+    # Explain the refusal.
+    print -u2 "The IAMF decoder does not match its BUILDINFO or was not built with this source tree's convex_hull_mw.c; rebuild it with tools/build-iamfdec.zsh."
+    # Abort.
+    exit 1
+fi
 # Destination inside the app.
 iamf_target="$bundle/Contents/MacOS/iamfdec"
 # Copy the real file (-L follows links).
 cp -L "$iamf_binary" "$iamf_target"
+# Keep the build record in the app, so the next build that reuses this copy can check it too.
+cp "$iamf_record" "$bundle/Contents/Resources/iamfdec-BUILDINFO"
 # Fail unless it supports this CPU.
 /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$iamf_target"
 # Library lines come after the file name; fail if any is outside /usr/lib or /System/Library, because only macOS-supplied libraries can be relied on.

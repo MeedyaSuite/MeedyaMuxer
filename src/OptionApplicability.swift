@@ -154,6 +154,8 @@ struct IAMFPlan: Decodable, Equatable {
 enum IAMFCopy {
     /// The worker's capability word: FFmpeg can write IAMF files.
     static let capability = "iamf-create"
+    /// The worker's capability word: the reference IAMF decoder is present and passed its own report, so a copy can be checked.
+    static let checkerCapability = "iamf-check"
     /// The ending of the new file's name, before ".mp4".
     static let nameSuffix = "_IAMF"
     /// The extension of the new file: it is always an MP4.
@@ -447,6 +449,8 @@ enum OptionRules {
     static let noAACChange = "No AAC copy for this file needs a change of rate, precision or speaker labels." // AAC reason text
     /// IAMF: this FFmpeg cannot write IAMF files.
     static let iamfNeedsFFmpeg = "This needs an FFmpeg that can write IAMF files (FFmpeg 9.0 or newer)." // IAMF reason text
+    /// IAMF: the reference decoder that checks every copy is missing or did not pass its own report.
+    static let iamfNeedsChecker = "The IAMF checker is missing, so no IAMF copy can be made safely."
     /// IAMF: a trimmed file.
     static let iamfNotTrimmed = "The IAMF copy is made from the whole file, so it is not offered for a trimmed file." // IAMF reason text
     /// IAMF: no track can be converted and the worker gave no reason.
@@ -577,6 +581,7 @@ enum OptionRules {
         case .iamf: // Eclipsa Audio (IAMF) copy
             if !caps.contains("audio") { return .doesNotApply(noAudio) } // no sound
             if !caps.contains(IAMFCopy.capability) { return .doesNotApply(iamfNeedsFFmpeg) } // FFmpeg cannot write it
+            if !caps.contains(IAMFCopy.checkerCapability) { return .doesNotApply(iamfNeedsChecker) } // no real-decoder check, no copy (D-309)
             if facts.trimmed { return .doesNotApply(iamfNotTrimmed) } // the copy is made from the whole file
             guard let plan = facts.iamfPlan else { return .doesNotApply(iamfNoTrack) } // no plan, no copy: never guessed
             // The first refusal is the most useful reason: it names the track and says why in plain words.

@@ -427,7 +427,7 @@ struct OptionRulesCheck {
 
         // --- Eclipsa Audio (IAMF) copy (D-309) ---------------------------------------------------------------------------
         // A file FFmpeg can write IAMF for, with an exact plan.
-        let iamfExact = facts(#"{"capabilities":["audio","iamf-create","iamf-opus"],"iamfPlan":{"available":true,"track":1,"kind":"exact","statement":"S","layout":"5.1","coding":"24-bit uncompressed audio","estimatedBytes":1000,"refusals":[],"checker":"own read-back"}}"#)
+        let iamfExact = facts(#"{"capabilities":["audio","iamf-create","iamf-check","iamf-opus"],"iamfPlan":{"available":true,"track":1,"kind":"exact","statement":"S","layout":"5.1","coding":"24-bit uncompressed audio","estimatedBytes":1000,"refusals":[],"checker":"own read-back"}}"#)
         expect(judge(.iamf, iamfExact) == .applies, "IAMF copy applies when the plan is available")
         expect(!(try! JSONDecoder().decode(IAMFPlan.self, from: Data(#"{"available":true,"kind":"exact"}"#.utf8))).needsAgreement, "an exact copy needs no agreement")
         expect((try! JSONDecoder().decode(IAMFPlan.self, from: Data(#"{"available":true,"kind":"small loss"}"#.utf8))).needsAgreement, "a small-loss copy needs agreement")
@@ -439,16 +439,20 @@ struct OptionRulesCheck {
         wantsIAMF.iamf = true
         expect(OptionRules.effective(wantsIAMF, facts: iamfExact).iamf, "a ticked IAMF copy is sent when it applies")
         // The worker's refusal is the reason shown, and the tick is not sent.
-        let iamfRefused = facts(#"{"capabilities":["audio","iamf-create"],"iamfPlan":{"available":false,"refusals":["track 1 cannot be converted: it is stereo, so an IAMF copy would add nothing."]}}"#)
+        let iamfRefused = facts(#"{"capabilities":["audio","iamf-create","iamf-check"],"iamfPlan":{"available":false,"refusals":["track 1 cannot be converted: it is stereo, so an IAMF copy would add nothing."]}}"#)
         expect(judge(.iamf, iamfRefused) == .doesNotApply("track 1 cannot be converted: it is stereo, so an IAMF copy would add nothing."), "the worker's reason is shown")
         expect(!OptionRules.effective(wantsIAMF, facts: iamfRefused).iamf, "a refused IAMF copy is not sent")
         // FFmpeg without the IAMF writer: the capability word is missing.
         let iamfNoWriter = facts(#"{"capabilities":["audio"],"iamfPlan":{"available":true,"kind":"exact"}}"#)
         expect(judge(.iamf, iamfNoWriter) == .doesNotApply(OptionRules.iamfNeedsFFmpeg), "no IAMF writer, no IAMF copy")
+        // The reference decoder is missing: the tick box is not offered, in plain words.
+        let iamfNoChecker = facts(#"{"capabilities":["audio","iamf-create"],"iamfPlan":{"available":true,"kind":"exact"}}"#)
+        expect(judge(.iamf, iamfNoChecker) == .doesNotApply(OptionRules.iamfNeedsChecker), "no checker, no IAMF copy")
+        expect(OptionRules.iamfNeedsChecker.contains("The IAMF checker is missing"), "the reason says so plainly")
         // No audio.
         expect(judge(.iamf, facts(#"{"capabilities":["video","iamf-create"]}"#)) == .doesNotApply(OptionRules.noAudio), "no sound, no IAMF copy")
         // An older worker that sent no plan at all: not offered, never guessed.
-        expect(judge(.iamf, facts(#"{"capabilities":["audio","iamf-create"]}"#)) == .doesNotApply(OptionRules.iamfNoTrack), "no plan, no IAMF copy")
+        expect(judge(.iamf, facts(#"{"capabilities":["audio","iamf-create","iamf-check"]}"#)) == .doesNotApply(OptionRules.iamfNoTrack), "no plan, no IAMF copy")
         // A trimmed file: the copy would be of the whole file, so it is not offered.
         var iamfTrimmed = iamfExact
         iamfTrimmed.trimmed = true

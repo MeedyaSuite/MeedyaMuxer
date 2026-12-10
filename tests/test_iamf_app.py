@@ -137,6 +137,34 @@ class JobPins(unittest.TestCase):
         self.assertIn('OptionRules.applicability(of: .iamf', wanted)
         self.assertIn('trashesSourceAfterExport: false', block(APP, r'private func iamfJob\('))
 
+    # Scenario: Remux Now runs ALL of a file's prepared jobs (the IAMF copy, then the normal one), not only the first, and a
+    # stop puts the file back in the list from the job that has its facts.
+    def test_remux_now_runs_every_prepared_job(self):
+        now = block(APP, r'func remuxNow\(\)')
+        self.assertNotIn('.first', now)
+        self.assertIn('startRun(script, alone: jobs)', now)
+        run = APP[APP.index('private func startRun('):]
+        self.assertIn('next.removeFirst()', run)
+        self.assertIn('for job in next {', run)
+        self.assertIn('restore(job)', run)
+        self.assertIn('reservedDestinations.remove(job.destinationKey)', run)
+
+    # Scenario: the tick box needs the checker too, with plain words, and the app's own read-back stays an extra step.
+    def test_tick_box_needs_the_checker(self):
+        self.assertIn('static let checkerCapability = "iamf-check"', RULES)
+        self.assertIn('!caps.contains(IAMFCopy.checkerCapability)', RULES)
+        self.assertIn('The IAMF checker is missing', RULES)
+        self.assertIn("words.add('iamf-check')", WORKER)
+
+    # Scenario: the build refuses an IAMF decoder with no BUILDINFO or one not built with our convex_hull_mw.c.
+    def test_build_checks_the_decoder_record(self):
+        self.assertIn('iamf_record', BUILD)
+        self.assertIn('convex_hull_mw.c sha256: $iamf_hull_sha', BUILD)
+        self.assertIn('iamfdec sha256: $iamf_binary_sha', BUILD)
+        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+        self.assertIn('MEEDYA_IAMFDEC_BUILD', readme)
+        self.assertIn('tools/build-iamfdec.zsh', readme)
+
     # Scenario: no new Swift file was added, so the build list is unchanged by this feature.
     def test_no_new_swift_file(self):
         self.assertNotIn('IAMF', BUILD.split('-o "$bundle/Contents/MacOS/MeedyaMuxer"')[0].split('swiftc')[-1])
@@ -154,8 +182,8 @@ class GuidePins(unittest.TestCase):
 
     # Scenario: the Run Log wording promised in the guide is the worker's own.
     def test_run_log_wording_matches_the_worker(self):
-        self.assertIn('playback by an IAMF player', WORKER)
-        self.assertIn('Not checked on this Mac: playback by an IAMF player.', GUIDE)
+        self.assertIn('playback on a real IAMF device', WORKER)
+        self.assertIn('Not checked: playback on a real IAMF device.', GUIDE)
 
 
 if __name__ == '__main__':

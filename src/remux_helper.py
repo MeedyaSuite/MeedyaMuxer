@@ -19563,6 +19563,10 @@ def iamf_tool_support():
     return bool(re.search(r'^\s*\S*E\S*\s+iamf\b', muxers, re.M)), 'libopus' in encoders
 
 
+# How many seconds from the start are read when looking for a matrix or extension flag, so inspection never reads a whole film.
+IAMF_FLAG_SECONDS = 5
+
+
 # The candidate tracks for an IAMF copy, each with the facts only the worker can give. Inputs: probe, file path (or None),
 # the settings dict and an optional track number. Output: list of (stream, facts). Reads the file to look for matrix flags.
 def iamf_candidates(movie, path, options, only_track=None):
@@ -19572,14 +19576,15 @@ def iamf_candidates(movie, path, options, only_track=None):
         if only_track is not None and stream['index'] != only_track:
             continue
         facts = {'lossless': is_lossless_source(stream), 'ambisonic': is_ambisonic(stream),
-                 'in_iamf': stream['index'] in iamf_tracks, 'auro': 'holds' if holds_auro(stream) else None,
+                 'in_iamf': stream['index'] in iamf_tracks,
+                 'auro': (None if not holds_auro(stream) else ('unchecked' if auro_protection(stream) == 'unchecked' else 'holds')),
                  'setting': options['coding'], 'lossy_codec': options['lossy'], 'aac_ok': False,
                  'approximate': bool(options['approximate']), 'matrix': None}
         # A matrix or extension flag is looked for only in Dolby and DTS sound, and only when the file is known.
         if path is not None and stream.get('codec_name') in audio_flags.READERS:
             try:
                 found = audio_flags.stream_flags(tool('ffmpeg'), path, stream['index'], stream['codec_name'], limit=200,
-                                                 ffprobe=tool('ffprobe'))
+                                                 ffprobe=tool('ffprobe'), seconds=IAMF_FLAG_SECONDS)
             except (subprocess.CalledProcessError, OSError, RuntimeError):
                 found = None
             words = sorted({audio_flags.describe(key) for key in (found or {})} - {'no matrix or extension flag'})
@@ -19635,7 +19640,15 @@ def run_iamf_job(job, source, destination, movie, statistics):
     can_write, has_opus = iamf_tool_support()
     if not can_write:
         raise RuntimeError('This FFmpeg cannot write IAMF files. Install FFmpeg 9.0 or newer. Nothing was saved.')
+    # The reference decoder is the check D-309 requires; without a working one nothing is made (a copy is never saved unchecked).
+    decoder = iamf_create.checked_decoder()
+    if decoder is None:
+        raise RuntimeError('The IAMF checker is missing, so the IAMF copy was not made. Nothing was saved.')
     used = dict(iamf_settings, **{key: options[key] for key in ('coding', 'lossy', 'approximate') if key in options})
+    # Auro-3D (D-012, D-069): the candidate tracks are examined, so a track that holds it or could not be checked is refused.
+    wanted = [stream for stream in iamf_create.audio_streams(movie)
+              if options.get('track') is None or stream['index'] == options.get('track')]
+    detect_auro('IAMF', source, movie, wanted)
     choice = iamf_create.choose_track(iamf_candidates(movie, source, used, options.get('track')))
     for line in choice['refusals']:
         progress('IAMF: ' + line)
@@ -19661,7 +19674,6 @@ def run_iamf_job(job, source, destination, movie, statistics):
     if shutil.disk_usage(destination.parent).free < needed:
         raise RuntimeError(f'Not enough free space beside the destination: about {needed // 1_000_000 + 1} MB is needed. '
                            'Nothing was saved.')
-    decoder = iamf_create.checked_decoder()
     with job_control.staging('.meedya-audio-', destination.parent) as folder:
         partial = Path(folder, destination.name)
         statistics('Measuring the loudness')
@@ -19675,12 +19687,12 @@ def run_iamf_job(job, source, destination, movie, statistics):
         verdict = iamf_create.verify_file(tool('ffmpeg'), tool('ffprobe'), source, partial, plan, decoder)
         if not verdict['ok']:
             raise RuntimeError(f"IAMF copy not saved: {verdict['problems'][0]}. Nothing was kept.")
-        progress('IAMF: checked: ' + '; '.join(verdict['lines']) + f". Checker used: {verdict['method']}. Not checked on "
-                 'this Mac: playback by an IAMF player.')
+        progress('IAMF: checked: ' + '; '.join(verdict['lines']) + f". Checker used: {verdict['method']}. Not checked: "
+                 'playback on a real IAMF device.')
         # Once the new file exists a stop is too late.
         job_control.watch(destination)
-        # A hard link cannot replace a file that appeared meanwhile, unlike a rename.
-        os.link(partial, destination)
+        # Never replaces a file that appeared meanwhile; falls back for drives that cannot make hard links (exFAT, shares).
+        library.publish_file(partial, destination)
     progress(f'IAMF: saved {destination.name}. The original is unchanged.')
     print('MEEDYA_PROGRESS=1.000', flush=True)
 
