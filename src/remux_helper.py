@@ -15781,6 +15781,149 @@ def catalog_skip_all_set(raw):
         catalog_skip_all = True
 
 
+# The private, unbuffered reader of the app's answers (D-305). None unless the app's settings said answers come by this
+# channel; then it holds a copy of the worker's standard input, while descriptor 0 itself points at /dev/null.
+ANSWER_STREAM = None
+
+# The number of the next catalog question this process asks, and the number of the last one asked (None when none).
+catalog_question_next = 1
+catalog_question_last = None
+
+# The most characters of typed text (a name, an ID or a link) taken from an answer.
+ANSWER_TEXT_LIMIT = 500
+
+# The most options a question shows, as in the dialog.
+QUESTION_OPTION_LIMIT = 15
+
+
+# Builds the JSON object for one catalog question shown in the app window (D-305). Pure.
+# Inputs: question_id (whole number); file_name; kind ('episode', 'movie' or a music kind); options, candidate dictionaries;
+# why; tried, names searched; job (path, position, wanted) as in job_lines; levels, parallel to options, 'sure',
+# 'possible' or None (None for the whole value means no badges). Returns a dictionary that json.dumps can write.
+def catalog_question_payload(question_id, file_name, kind, options, why, tried, job=None, levels=None):
+    # Job facts, empty when not known.
+    job = job or {}
+    # What was read from the file.
+    wanted = job.get('wanted') or {}
+    # The position pair as a list, or None when not known.
+    position = list(job['position']) if job.get('position') else None
+    # The kind in the app's words.
+    shown_kind = 'episode' if kind == 'episode' else 'music' if kind in catalog_lookup.MUSIC_KINDS else 'film'
+    # At most 15 options, each with a one-line label, the catalog's name and the match level.
+    rows = []
+    # Walk the options that are shown.
+    for index, option in enumerate(options[:QUESTION_OPTION_LIMIT]):
+        # The level, kept only when it is one of the two the app knows.
+        level = levels[index] if levels and index < len(levels) else None
+        # One row; the label has runs of spaces squashed, as in the dialog.
+        rows.append({'label': ' '.join(catalog_lookup.label(kind, option).split()),
+                     'catalog': catalog_lookup.PROVIDER_LABELS.get(option.get('provider'), option.get('provider') or ''),
+                     'level': level if level in (catalog_lookup.SURE, catalog_lookup.POSSIBLE) else None})
+    # The finished question.
+    return {
+        'id': question_id, 'file': file_name, 'path': job.get('path') or '', 'position': position,
+        'read': {key: wanted.get(key) for key in ('show', 'title', 'year', 'season', 'episode')},
+        'why': why, 'tried': [name for name in tried if name], 'kind': shown_kind, 'options': rows,
+        # TheTVDB's rule: its credit is shown whenever one of its entries is offered.
+        'tvdb_credit': any(option.get('provider') == 'tvdb' for option in options[:QUESTION_OPTION_LIMIT]),
+        # A plain name to pre-fill the search box; never a link or number (#491).
+        'name_default': catalog_lookup.plain_name_default(tried)}
+
+
+# Reads one answer line from the app (D-305). Pure. Inputs: line, the text read ('' means the input ended); question_id;
+# row_count, how many options were shown. Returns None when the line is for another question (keep waiting), otherwise a
+# dictionary: {'action': 'pick', 'index': i} (0-based into the options sent), {'action': 'name' | 'id', 'text': t},
+# {'action': 'skip'} or {'action': 'skip_all'}. A bad answer comes back as skip with a 'problem' sentence for the Run Log.
+def parse_catalog_answer(line, question_id, row_count):
+    # The input ended: nobody can answer any more.
+    if not line:
+        # Skip, saying why.
+        return {'action': 'skip', 'problem': 'the app closed the answer channel'}
+    # The line must be a JSON object.
+    try:
+        # Parse it.
+        reply = json.loads(line)
+    # Not JSON.
+    except ValueError:
+        # Skip, saying why.
+        return {'action': 'skip', 'problem': 'the answer was not understood'}
+    # Anything but an object is not an answer.
+    if not isinstance(reply, dict):
+        # Skip, saying why.
+        return {'action': 'skip', 'problem': 'the answer was not understood'}
+    # An answer to an earlier question (or none) is ignored; a boolean is not a number here.
+    if type(reply.get('id')) is not int or reply['id'] != question_id:
+        # Keep waiting.
+        return None
+    # What the person chose.
+    action = reply.get('action')
+    # A chosen entry.
+    if action == 'pick':
+        # The row must exist.
+        index = reply.get('index')
+        # Whole number within the rows shown.
+        if type(index) is int and 0 <= index < row_count:
+            # The caller finds the candidate.
+            return {'action': 'pick', 'index': index}
+        # Skip, saying why.
+        return {'action': 'skip', 'problem': 'the chosen row does not exist'}
+    # Skip this file, or every unsure file.
+    if action in ('skip', 'skip_all'):
+        # Nothing more is needed.
+        return {'action': action}
+    # A typed name or a typed ID or link.
+    if action in ('name', 'id'):
+        # The text, trimmed and capped.
+        text = reply.get('text')
+        # Only text counts.
+        text = text.strip()[:ANSWER_TEXT_LIMIT].strip() if isinstance(text, str) else ''
+        # Empty text means skip.
+        if not text:
+            # Skip, saying why.
+            return {'action': 'skip', 'problem': 'the typed text was empty'}
+        # The typed text.
+        return {'action': action, 'text': text}
+    # An action nobody knows.
+    return {'action': 'skip', 'problem': 'the answer was not understood'}
+
+
+# Asks the question in the app window and waits for the answer (D-305). Inputs as ask_uncertain. Returns the same shape.
+# No timeout: it waits until an answer line arrives, the input ends (skip) or the job is stopped (Cancelled).
+def ask_in_app(file_name, kind, options, why, tried, job=None, levels=None):
+    # These module-level numbers are changed below.
+    global catalog_question_next, catalog_question_last
+    # This question's number.
+    question_id = catalog_question_next
+    # The next question gets the next number.
+    catalog_question_next += 1
+    # Remember it so the end line can name it.
+    catalog_question_last = question_id
+    # Tell the app, in a line with this run's token (D-216).
+    app_message('MEEDYA_CATALOG_QUESTION', catalog_question_payload(question_id, file_name, kind, options, why, tried, job, levels))
+    # The number of rows shown.
+    rows = min(len(options), QUESTION_OPTION_LIMIT)
+    # Read lines until one is for this question.
+    while True:
+        # Blocks here; a stop request raises Cancelled (job_control).
+        line = ANSWER_STREAM.readline().decode('utf-8', 'replace')
+        # Read the line.
+        answer = parse_catalog_answer(line, question_id, rows)
+        # Another question's answer: keep waiting.
+        if answer is None:
+            # Next line.
+            continue
+        # A problem is noted once, in the Run Log.
+        if answer.get('problem'):
+            # Say what happened.
+            catalog_note(f'{file_name}: skipped, because {answer["problem"]}.')
+        # A chosen row becomes the candidate.
+        if answer['action'] == 'pick':
+            # The same shape the dialog gives.
+            return {'action': 'pick', 'candidate': options[answer['index']]}
+        # Everything else is already in the right shape.
+        return {key: value for key, value in answer.items() if key != 'problem'}
+
+
 # Pause and ask which entry a file is, naming the file and showing the close matches (D-215). Cancel skips this file.
 # The three extra choices shown under the match list: search another name, enter an id or link, skip all uncertain files.
 NAME_ROW, ID_ROW, ALL_ROW = 'Search another name…', 'Enter a catalog ID or link…', 'Skip all uncertain files in this run'
@@ -15822,7 +15965,11 @@ def job_lines(job):
 # 'movie'); options, candidate dictionaries; why, the reason the lookup is unsure; tried, the names searched.
 # Returns a dictionary with 'action' set to pick (and the candidate), skip_all, name or id (and the typed text), or skip.
 # Side effect: a dialog.
-def ask_uncertain(file_name, kind, options, why, tried, job=None):
+def ask_uncertain(file_name, kind, options, why, tried, job=None, levels=None):
+    # When the app handed over its answer channel (D-305), the question is a sheet in the app window, not a dialog.
+    if ANSWER_STREAM is not None:
+        # Ask in the app and return its answer in the same shape as the dialog gives.
+        return ask_in_app(file_name, kind, options, why, tried, job, levels)
     # Number each of the first 15 options, using the catalog label with spaces squashed to single spaces.
     rows = [f'{index + 1}. {" ".join(catalog_lookup.label(kind, option).split())}'
             for index, option in enumerate(options[:15])]
@@ -16464,7 +16611,7 @@ def ticked_providers(kind, providers):
 # 'skipped' or 'none'. Side effects: network, dialogs, app messages, run log lines.
 def lookup_automatic(record, source, episode_hint=None, destination=None, extras=None, found=None, concert=False):
     # Allows this function to set the module-level skip-all flag.
-    global catalog_skip_all
+    global catalog_skip_all, catalog_question_last
     # Episode or movie (a music record is a track or an album, below).
     music = record['type'] == 'music'
     # The lookup kind: 'episode' or 'movie'.
@@ -16540,13 +16687,19 @@ def lookup_automatic(record, source, episode_hint=None, destination=None, extras
         catalog_note(f'{source.name}: not asking which entry it is, because the app did not start this run; skipped.')
     # What the question needs to name the job: the full path, the position when known, and what was read from the file.
     job = {'path': str(destination or source), 'position': JOB_POSITION, 'wanted': wanted}
+    # No question has been asked for this file yet.
+    catalog_question_last = None
     # Run the lookup: sure matches are applied, the rest asked, held or skipped as the settings say.
     outcome = catalog_lookup.resolve(
         kind, wanted, providers, uncertain,
         # Callback that asks the owner when unsure.
-        lambda options, why, tried: ask_uncertain(source.name, kind, options, why, tried, job),
+        lambda options, why, tried, levels: ask_uncertain(source.name, kind, options, why, tried, job, levels),
         # Notes and the record to update.
         catalog_note, record)
+    # A question was shown in the app: tell it to close the sheet whatever the answer was (D-305).
+    if catalog_question_last is not None:
+        # The end line names the last question.
+        app_message('MEEDYA_CATALOG_QUESTION_END', {'id': catalog_question_last})
     # The owner chose skip all.
     if outcome.skip_all:
         # Remember it.
@@ -32266,6 +32419,42 @@ STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--join-check'], ['--auro-detect']
 
 
 # Read worker settings from standard input and route the requested operation.
+# Reads the settings line from descriptor 0 one byte at a time, so nothing after the line is taken into a buffer (D-305).
+# Returns the line as text (without its line break); input that ends first gives what was read.
+def read_settings_line():
+    # The bytes of the line.
+    data = bytearray()
+    # One byte at a time, up to the line break or the end of input.
+    while True:
+        # Read one byte; empty means the input ended.
+        byte = os.read(0, 1)
+        # End of input, or the line break.
+        if not byte or byte == b'\n':
+            # Stop.
+            break
+        # Keep it.
+        data += byte
+    # The line as text.
+    return data.decode('utf-8')
+
+
+# Moves the app's answer pipe to a private reader and points descriptor 0 at /dev/null (D-305). Side effect: sets
+# ANSWER_STREAM and replaces descriptor 0.
+def take_answer_channel():
+    # global lets this function set the module-level reader.
+    global ANSWER_STREAM
+    # A private copy of the pipe; os.dup makes it non-inheritable, so no tool can inherit it.
+    copy = os.dup(0)
+    # Unbuffered, so a line is never held back or read ahead.
+    ANSWER_STREAM = os.fdopen(copy, 'rb', buffering=0)
+    # Descriptor 0 now reads nothing, as a tool always saw when the app closed the input.
+    null = os.open('/dev/null', os.O_RDONLY)
+    # Point descriptor 0 at it.
+    os.dup2(null, 0)
+    # The extra descriptor is no longer needed.
+    os.close(null)
+
+
 def dispatch():
     # These module-level names are rebound below, so global is needed.
     global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN, JOB_POSITION
@@ -32275,8 +32464,12 @@ def dispatch():
     if sys.argv[1:2] == ['--settings-input']:
         # Remove that flag so the rest of the arguments are plain.
         del sys.argv[1]
-        # Parse the whole of standard input as one JSON object.
-        settings = json.load(sys.stdin)
+        # Parse the first line of standard input as one JSON object; the rest stays unread for the app's answers (D-305).
+        settings = json.loads(read_settings_line())
+        # The app asks for its answers to come on the same pipe (D-305).
+        if settings.get('answers') == 'app':
+            # Keep a private copy of the pipe for answers, and give every tool the worker starts an empty input as before.
+            take_answer_channel()
         # TheTVDB key and PIN (the catalogue login values), stripped of spaces.
         tvdb_credentials = (settings['key'].strip(), settings['pin'].strip())
         # TMDB credential, empty if none.
