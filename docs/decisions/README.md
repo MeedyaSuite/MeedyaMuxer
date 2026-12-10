@@ -327,3 +327,4 @@ machine-detectable:
 | [D-319](319-the-contents-of-build-81-are-approved-and-making-the-build-itself-still-needs-a-separate-approval.md) | 2026-12-10 | The contents of build 81 are approved; making the build itself still needs a separate approval | in force |
 | [D-320](320-save-leaves-old-tag-names-as-they-are-in-build-81-and-the-renaming-is-a-tracker-issue.md) | 2026-12-10 | Save leaves old tag names as they are in build 81; the renaming is a tracker issue | in force |
 | [D-321](321-how-the-metadata-editor-writes-sound-marks-and-meedyameta-fields.md) | 2026-12-10 | How the Metadata editor writes sound marks and MeedyaMeta fields | in force |
+| [D-322](322-the-owner-approved-merging-building-notarising-and-publishing-build-81.md) | 2026-12-10 | The owner approved merging, building, notarising and publishing build 81 | in force |
