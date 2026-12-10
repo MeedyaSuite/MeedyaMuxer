@@ -78,6 +78,12 @@ The per-track placement prompt is implemented locally for Advanced and Remux Now
 - Verify that the original audio, spatial groups and presentation metadata survive in the output. Where the container or toolchain cannot preserve them, explain the blocker and stop the export.
 - Ask the owner whether to accept a supplied compatibility mix in this helper or implement spatial rendering in MeedyaConverter. Verify on actual media before claiming either workflow works.
 
+### Eclipsa Audio (IAMF) copy (D-309, D-312)
+
+- Build 81 adds the tick box "Also make an Eclipsa Audio (IAMF) copy" (Edit Options and batch options), the Settings, Audio picker "IAMF sound coding" (Follow the source, Always lossless, Lossy (Opus); no AAC, D-312) and the setting "Allow approximate speaker mixes from Atmos and DTS:X" (off). The app queues the copy as its own job, named `<name>_IAMF.mp4`, just before the file's normal job; the worker side is `src/iamf_create.py` and `run_iamf_job`. A copy that is not exact is shown in a notice first and sent with `agreed`.
+- Tried: option rules and notice words (`tests/option_rules_check.swift`), source pins (`tests/test_iamf_app.py`), the full app type-check. Not tried: clicking through the window, playback on a real IAMF device. Not yet reviewed.
+- Staged under #350 and the 1b list: IAMF track inside the movie output, per-track source choice, 9.1.6, version 2.
+
 ## 6. Verify chapter-index remuxes and startup reporting
 
 [Issue #6](https://github.com/MeedyaSuite/MacRemuxHelper/issues/6)
