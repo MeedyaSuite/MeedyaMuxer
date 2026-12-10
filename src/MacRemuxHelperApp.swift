@@ -660,7 +660,8 @@ private enum ThisCopy {
     // Taken the first time it is read, at launch, and kept until the app ends.
     static let slots = InstanceSlots(folder: InstanceSlots.supportFolder.appendingPathComponent("instances"),
                                      build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "",
-                                     bundle: Bundle.main.bundleURL.path)
+                                     bundle: Bundle.main.bundleURL.path,
+                                     replacing: InstanceSlots.replacedProcess(ProcessInfo.processInfo.environment))
     static let claims = FileClaims(folder: InstanceSlots.supportFolder.appendingPathComponent("claims"),
                                    launch: slots.record.launch, copy: slots.number ?? 0)
     static let settingsLock = SettingsLock(folder: InstanceSlots.supportFolder.appendingPathComponent("instances"))
@@ -679,7 +680,7 @@ private enum ThisCopy {
         let started = NSRunningApplication.current.launchDate ?? Date()
         return NSWorkspace.shared.runningApplications.filter { app in
             guard let identifier = app.bundleIdentifier, identifiers.contains(identifier), !app.isTerminated,
-                  app.processIdentifier != getpid() else { return false }
+                  app.processIdentifier != getpid(), app.processIdentifier != slots.replacing else { return false }
             let info = app.bundleURL.flatMap { NSDictionary(contentsOf: $0.appendingPathComponent("Contents/Info.plist")) }
             if info?[InstanceSlots.infoKey] == nil { return true }
             guard !slotted.contains(app.processIdentifier), let launched = app.launchDate else { return false }
@@ -691,6 +692,10 @@ private enum ThisCopy {
     static var otherOpen: Bool { !slots.others().isEmpty || !olderCopies.isEmpty }
     /// How many copies are open, this one included.
     static var openCount: Int { 1 + slots.others().count + olderCopies.count }
+    /// Whether this launch does the install work: a copy an install has just opened always does.
+    static var seesToInstall: Bool {
+        ProcessInfo.processInfo.environment[InstallPlace.installedToVariable] != nil || !otherOpen || number == 1
+    }
     /// What every worker is told about this copy.
     static var environment: [String: String] {
         InstanceSlots.workerEnvironment(launch: slots.record.launch, number: number, otherOpen: otherOpen)
@@ -728,8 +733,10 @@ private enum ThisCopy {
     /// A launch that gives way: hands its files to the open copy, brings that copy forward and quits. A message is shown
     /// only when the open copy is another build, or when every copy number is taken.
     static func handOver() {
-        let open = olderCopies.first
-            ?? (slots.earlier() + slots.others()).lazy.compactMap { NSRunningApplication(processIdentifier: $0.pid) }.first
+        let candidates = olderCopies.map { (pid: $0.processIdentifier, since: $0.launchDate?.timeIntervalSince1970 ?? 0) }
+            + slots.others().filter { $0.pid > 0 }.map { (pid: $0.pid, since: $0.since) }
+        let open = InstanceSlots.target(candidates.filter { NSRunningApplication(processIdentifier: $0.pid) != nil })
+            .flatMap { NSRunningApplication(processIdentifier: $0) }
         let bundle = open?.bundleURL
         let info = bundle.flatMap { NSDictionary(contentsOf: $0.appendingPathComponent("Contents/Info.plist")) }
         let build = info?["CFBundleVersion"] as? String ?? "unknown"
@@ -748,12 +755,34 @@ private enum ThisCopy {
             }
             alert.runModal()
         }
-        guard !handedFiles.isEmpty, let bundle else { return finish() }
+        guard let bundle else {
+            notHandedOver("The open copy of MeedyaMuxer could not be found.")
+            return finish()
+        }
+        guard !handedFiles.isEmpty else { return finish() }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = false
-        NSWorkspace.shared.open(handedFiles, withApplicationAt: bundle, configuration: configuration) { _, _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { finish() } }
+        NSWorkspace.shared.open(handedFiles, withApplicationAt: bundle, configuration: configuration) { _, error in
+            let reason = error?.localizedDescription
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let reason { notHandedOver("The open copy did not take the files. \(reason)") }
+                    finish()
+                }
+            }
         }
+    }
+
+    /// Never quits without saying so when something went wrong: names the files that were not passed on.
+    private static func notHandedOver(_ why: String) {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = why
+        let names = handedFiles.map(\.lastPathComponent).joined(separator: "\n")
+        alert.informativeText = names.isEmpty ? "This copy will quit."
+            : "This copy will quit. Open these files in the other copy:\n\(names)"
+        alert.runModal()
     }
 }
 
@@ -8302,7 +8331,12 @@ final class InstallAlerts: InstallQuestions {
         // OpenConfiguration says how to launch.
         let configuration = NSWorkspace.OpenConfiguration()
         // Pass the install marker variables to the new copy.
+        // The new copy is told which process is quitting, so it does not give way to it (D-325), and this one lets its
+        // copy number go first, so the new one is copy 1.
+        var environment = environment
+        environment[InstallPlace.installedByVariable] = String(getpid())
         configuration.environment = environment
+        ThisCopy.slots.release()
         // The same app is running (this one), so a new instance is asked for.
         configuration.createsNewApplicationInstance = true
         // Launch the other copy; the completion closure runs on a background queue.
@@ -8316,6 +8350,8 @@ final class InstallAlerts: InstallQuestions {
                     // This copy quits only once the other one is open.
                     // A nil reason means the open worked, so quit now; otherwise carry on to the message.
                     guard let reason else { NSApp.terminate(nil); return }
+                    // This copy stays for now, so it takes its number back.
+                    ThisCopy.slots.take()
                     // Alert for the failure.
                     let alert = NSAlert()
                     // Title depends on whether the app had been moved.
@@ -8487,7 +8523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 if ThisCopy.steppingAside { return ThisCopy.handOver() }
-                if !ThisCopy.otherOpen || ThisCopy.number == 1 { InstallAlerts.atLaunch() }
+                if ThisCopy.seesToInstall { InstallAlerts.atLaunch() }
                 // Look for temporary files an earlier run may have left behind.
                 // Another copy's running job owns files that would look left over (D-326).
                 if !ThisCopy.otherOpen { Workflow.shared.findLeftovers() }

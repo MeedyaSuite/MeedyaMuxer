@@ -15,13 +15,21 @@ final class LockFile {
 
     private init(_ descriptor: Int32) { self.descriptor = descriptor }
 
-    /// Takes the lock without waiting. Nil when another holds it or the file cannot be opened.
+    /// How a try at the lock ended. `unusable`: the file cannot be made or the disk cannot lock it, which is not the
+    /// same as another holding it.
+    enum Attempt { case held(LockFile), busy, unusable }
+
+    /// Takes the lock without waiting.
     /// O_CLOEXEC keeps the programs this app starts from holding the lock after the app has ended.
-    static func take(_ place: URL) -> LockFile? {
+    static func attempt(_ place: URL) -> Attempt {
         let descriptor = open(place.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { return nil }
-        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { close(descriptor); return nil }
-        return LockFile(descriptor)
+        guard descriptor >= 0 else { return .unusable }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            let busy = errno == EWOULDBLOCK
+            close(descriptor)
+            return busy ? .busy : .unusable
+        }
+        return .held(LockFile(descriptor))
     }
 
     /// Whether another holder has the lock on this file. A missing file is not locked.
@@ -30,7 +38,7 @@ final class LockFile {
         guard descriptor >= 0 else { return false }
         defer { close(descriptor) }
         // A shared try fails only while someone holds the exclusive lock; closing lets it go again.
-        return flock(descriptor, LOCK_SH | LOCK_NB) != 0
+        return flock(descriptor, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
     }
 
     /// Replaces the file's content.
@@ -69,24 +77,55 @@ final class InstanceSlots {
     }
 
     let folder: URL
-    let record: Record
+    private(set) var record: Record
     /// This copy's number, or nil when every slot is taken.
-    let number: Int?
-    private let held: LockFile?
+    private(set) var number: Int?
+    private var held: LockFile?
+    /// The process that installed or opened this copy and is quitting; it is not counted as another copy.
+    let replacing: Int32?
+
+    /// The installing copy's process number from the environment it gave this one.
+    static func replacedProcess(_ environment: [String: String]) -> Int32? {
+        environment["MEEDYA_INSTALLED_BY"].flatMap { Int32($0) }
+    }
 
     /// Takes the first free slot in `folder`.
     init(folder: URL, build: String, bundle: String, pid: Int32 = getpid(), launch: String = UUID().uuidString,
-         now: Double = Date().timeIntervalSince1970) {
+         now: Double = Date().timeIntervalSince1970, replacing: Int32? = nil) {
         self.folder = folder
+        self.replacing = replacing
+        record = Record(launch: launch, pid: pid, copy: 0, build: build, bundle: bundle, since: now)
+        take()
+    }
+
+    /// Takes the first free slot. Where slot files cannot be made or locked, this copy is copy 1 and nothing is held:
+    /// the app must not refuse to start for that.
+    func take() {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var taken: (Int, LockFile)?
         for slot in 1...Self.maximum {
-            if let lock = LockFile.take(Self.place(folder, slot)) { taken = (slot, lock); break }
+            switch LockFile.attempt(Self.place(folder, slot)) {
+            case .busy:
+                continue
+            case .unusable:
+                number = 1
+                return
+            case .held(let lock):
+                // Emptied at once, so an earlier holder's record is never read as this one's.
+                lock.write(Data())
+                number = slot
+                held = lock
+                record.copy = slot
+                if let data = try? JSONEncoder().encode(record) { lock.write(data) }
+                return
+            }
         }
-        number = taken?.0
-        held = taken?.1
-        record = Record(launch: launch, pid: pid, copy: taken?.0 ?? 0, build: build, bundle: bundle, since: now)
-        if let held, let data = try? JSONEncoder().encode(record) { held.write(data) }
+        number = nil
+    }
+
+    /// Lets the slot go ahead of quitting, so a copy this one is about to open can take it.
+    func release() {
+        held?.write(Data())
+        held = nil
     }
 
     private static func place(_ folder: URL, _ slot: Int) -> URL { folder.appendingPathComponent("slot-\(slot).lock") }
@@ -94,9 +133,11 @@ final class InstanceSlots {
     /// The other copies open now. A slot just taken and not yet written gives a record with only its number.
     func others() -> [Record] {
         (1...Self.maximum).compactMap { slot in
-            guard slot != number, LockFile.isHeld(Self.place(folder, slot)) else { return nil }
+            guard held == nil || slot != number, LockFile.isHeld(Self.place(folder, slot)) else { return nil }
             if let data = try? Data(contentsOf: Self.place(folder, slot)),
-               let found = try? JSONDecoder().decode(Record.self, from: data), found.copy == slot { return found }
+               let found = try? JSONDecoder().decode(Record.self, from: data), found.copy == slot {
+                return found.pid == replacing ? nil : found
+            }
             return Record(launch: "", pid: 0, copy: slot, build: "", bundle: "", since: 0)
         }
     }
@@ -115,6 +156,11 @@ final class InstanceSlots {
     ///   olderOpen a copy that takes no slots (build 81 or older) is running.
     static func stepsAside(allowed: Bool, number: Int?, earlierOpen: Bool, olderOpen: Bool) -> Bool {
         number == nil || (!allowed && (earlierOpen || olderOpen))
+    }
+
+    /// The copy a launch hands over to: the one that started first.
+    static func target(_ open: [(pid: Int32, since: Double)]) -> Int32? {
+        open.min { ($0.since, $0.pid) < ($1.since, $1.pid) }?.pid
     }
 
     /// Why the Mac is left alone after the queue while other copies are open, or nil. The words end "because ...".
@@ -156,8 +202,16 @@ final class SettingsLock: ObservableObject {
 
     /// When the Settings window opens or comes to the front.
     func take() {
-        if held == nil { held = LockFile.take(place) }
-        if mine != (held != nil) { mine = held != nil }
+        var allowed = held != nil
+        if !allowed {
+            switch LockFile.attempt(place) {
+            case .held(let lock): held = lock; allowed = true
+            // Where it cannot be locked at all, settings stay usable.
+            case .unusable: allowed = true
+            case .busy: break
+            }
+        }
+        if mine != allowed { mine = allowed }
     }
 
     /// When the Settings window closes.

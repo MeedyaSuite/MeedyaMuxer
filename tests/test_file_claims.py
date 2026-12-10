@@ -4,6 +4,8 @@
 # Purpose: real processes race for src/file_claims.py claims, and the real worker is started on a claimed file to show
 # that every entry point refuses before it does anything. HOME is a scratch folder throughout; nothing real is touched.
 """Two copies never work on the same file; a crashed copy never leaves one blocked."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -112,6 +114,42 @@ class ClaimTests(ClaimCase):
             pass
         self.assertEqual(list(file_claims.folder().iterdir()), [])
 
+    def test_a_worker_keeps_the_file_after_its_app_has_died(self):
+        source = self.base / 'film.mkv'
+        source.touch()
+        go = self.base / 'go'
+        go.touch()
+        app = self.racer(go, self.base / 'never', source, launch='one', copy='2')
+        self.assertEqual(app.stdout.readline().strip(), 'claimed')
+        worker = self.racer(go, self.base / 'never', source, launch='one', copy='2')
+        self.assertEqual(worker.stdout.readline().strip(), 'claimed')
+        app.kill()
+        app.wait(timeout=10)
+        self.assertEqual(file_claims.held_by_other(source)['copy'], 2)
+        with self.assertRaises(file_claims.ClaimedElsewhere):
+            with file_claims.claim([source], 'source', 'a remux'):
+                pass
+        worker.kill()
+        worker.wait(timeout=10)
+        with file_claims.claim([source], 'source', 'a remux'):
+            pass
+        self.assertEqual(list(file_claims.folder().iterdir()), [])
+
+    def test_a_claims_folder_that_cannot_be_used_does_not_fail_the_job(self):
+        library = Path(os.environ['HOME'], 'Library')
+        library.touch()
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), file_claims.claim([self.base / 'a', self.base / 'b'], 'source', 'a join'):
+            pass
+        self.assertEqual(said.getvalue().count('files could not be claimed'), 1)
+
+    def test_a_disk_that_cannot_lock_does_not_fail_the_job(self):
+        said = io.StringIO()
+        with patch.object(file_claims.fcntl, 'flock', side_effect=OSError(45, 'Operation not supported')), \
+                contextlib.redirect_stdout(said), file_claims.claim([self.base / 'a'], 'source', 'a join'):
+            pass
+        self.assertEqual(said.getvalue().count('files could not be claimed'), 1)
+
     def test_the_same_copy_carries_on_and_does_not_take_over(self):
         source = self.base / 'film.mkv'
         source.touch()
@@ -132,7 +170,8 @@ class ClaimTests(ClaimCase):
         link = self.base / 'again.mkv'
         link.symlink_to(source)
         with file_claims.claim_all([(source, 'source'), (link, 'source'), (self.base / 'FILM.mkv', 'output')], 'a join'):
-            self.assertEqual(len(list(file_claims.folder().iterdir())), 1)
+            # One file claimed once: the claim and this process's own worker claim.
+            self.assertEqual(len(list(file_claims.folder().iterdir())), 2)
 
     def test_all_claims_are_taken_or_none(self):
         free, busy = self.base / 'free.mkv', self.base / 'busy.mkv'

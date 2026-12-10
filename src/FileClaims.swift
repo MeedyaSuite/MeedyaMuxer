@@ -91,6 +91,8 @@ final class FileClaims {
                 // The claims folder cannot be written: the worker meets the same fault and refuses the job.
                 guard descriptor >= 0 else { break }
                 if flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+                    // A disk that cannot lock: carry on unclaimed (the worker says so in the Run Log).
+                    if errno != EWOULDBLOCK { close(descriptor); break }
                     let holder = Self.read(descriptor)
                     close(descriptor)
                     // This launch's own worker holds it.
@@ -106,6 +108,13 @@ final class FileClaims {
                 ftruncate(descriptor, 0)
                 if let data = try? JSONEncoder().encode(record) {
                     _ = data.withUnsafeBytes { pwrite(descriptor, $0.baseAddress, $0.count, 0) }
+                }
+                // A worker of a copy that has since died may still be working on the file.
+                if let other = worker(key, path: want.path) {
+                    unlink(place.path)
+                    close(descriptor)
+                    refusals.append(Self.refusal(want.path, other.pid == 0 ? nil : other))
+                    break
                 }
                 held[key] = Held(descriptor: descriptor, place: place)
                 break
@@ -128,13 +137,30 @@ final class FileClaims {
     func heldByOther(_ path: String) -> Holder? {
         let key = Self.key(path)
         guard held[key] == nil else { return nil }
-        let descriptor = open(place(key).path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        return holder(place(key), path: path) ?? worker(key, path: path)
+    }
+
+    /// Another launch's holder of one claim file, or nil.
+    private func holder(_ place: URL, path: String) -> Holder? {
+        let descriptor = open(place.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
-        guard flock(descriptor, LOCK_SH | LOCK_NB) != 0 else { return nil }
+        guard flock(descriptor, LOCK_SH | LOCK_NB) != 0, errno == EWOULDBLOCK else { return nil }
         let found = Self.read(descriptor)
         if found?.launch == launch { return nil }
         return found ?? Holder(launch: "", copy: 0, pid: 0, role: "", path: path, what: "")
+    }
+
+    /// Another launch's running worker on this key (`<key>.<process>.worker.claim`), or nil. An empty one belongs to a
+    /// worker still claiming, which looks at the main claim again before it starts.
+    private func worker(_ key: String, path: String) -> Holder? {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for name in names where name.hasPrefix("\(key).") && name.hasSuffix(".worker.claim") {
+            let place = folder.appendingPathComponent(name)
+            let size = (try? FileManager.default.attributesOfItem(atPath: place.path))?[.size] as? Int ?? 0
+            if size > 0, let found = holder(place, path: path) { return found }
+        }
+        return nil
     }
 
     /// The holder's content, or nil when it cannot be read or was left by a process that has ended.

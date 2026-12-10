@@ -136,25 +136,26 @@ def claim_all(wanted, what):
         if path:
             unique.setdefault(key(path), (str(path), role))
     held = []
+    problem = None
     try:
-        if unique:
-            folder().mkdir(parents=True, exist_ok=True)
         # In key order, so two jobs wanting the same two files cannot each take one and both refuse for ever.
         for found, (path, role) in sorted(unique.items()):
-            place = folder() / f'{found}.claim'
-            descriptor = _take(place, {'launch': launch, 'copy': int(copy) if copy.isdigit() else 0,
-                                       'pid': os.getpid(), 'role': role, 'path': path, 'what': what})
-            if descriptor is not None:
-                held.append((place, descriptor))
+            record = {'launch': launch, 'copy': int(copy) if copy.isdigit() else 0, 'pid': os.getpid(), 'role': role,
+                      'path': path, 'what': what}
+            try:
+                folder().mkdir(parents=True, exist_ok=True)
+                _claim_one(found, record, held)
+            except OSError as error:
+                # A claims folder that cannot be used, or a disk that cannot lock, must not fail the job.
+                problem = error
+        if problem is not None:
+            print('Run Log: files could not be claimed, so another copy of MeedyaMuxer is not stopped from using them '
+                  f'({problem}).', flush=True)
         yield
     finally:
-        for place, descriptor in held:
-            # Removed while still locked, so nobody can lock the old file and think it holds the claim.
-            try:
-                os.unlink(place)
-            except OSError:
-                pass
-            os.close(descriptor)
+        # The worker claim (first for each file) is let go last.
+        for place, descriptor in reversed(held):
+            _drop(place, descriptor)
 
 
 # The same for files that all have one role.
@@ -162,10 +163,9 @@ def claim(paths, role, what):
     return claim_all([(path, role) for path in paths], what)
 
 
-# The claim another process holds on path, as its content, or None when the file is free. A claim of this copy of the app
-# counts as free. A held claim that cannot be read is returned as an empty dict.
-def held_by_other(path):
-    place = folder() / f'{key(path)}.claim'
+# Who else holds one claim file: its content, {} when a held claim cannot be read, or None when it is free or this
+# copy's own.
+def _holder(place, launch):
     try:
         descriptor = os.open(place, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError:
@@ -176,9 +176,87 @@ def held_by_other(path):
             return None
         except BlockingIOError:
             found = _read(descriptor)
-        launch = os.environ.get('MEEDYA_INSTANCE', '')
+        except OSError:
+            return None
         if found and launch and found.get('launch') == launch:
             return None
         return found or {}
     finally:
         os.close(descriptor)
+
+
+# Another copy's running worker on this key, or None. Every worker holds <key>.<process>.worker.claim for as long as it
+# runs, so a file stays taken when the app that started the worker has died. An empty one belongs to a worker still
+# claiming, which looks at the main claim again before it starts. Files left by ended workers are removed.
+def _worker(found, launch, own=None):
+    for place in folder().glob(f'{found}.*.worker.claim'):
+        if place == own:
+            continue
+        try:
+            descriptor = os.open(place, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.unlink(place)
+                continue
+            except OSError:
+                pass
+            if os.fstat(descriptor).st_size == 0:
+                continue
+        finally:
+            os.close(descriptor)
+        holder = _holder(place, launch)
+        if holder is not None:
+            return holder
+    return None
+
+
+# Make and lock this process's own worker claim, still empty.
+def _own(found):
+    place = folder() / f'{found}.{os.getpid()}.worker.claim'
+    while True:
+        descriptor, mine = _lock(place)
+        if mine:
+            os.ftruncate(descriptor, 0)
+            return place, descriptor
+        # Somebody is only looking at it.
+        os.close(descriptor)
+        time.sleep(0.01)
+
+
+def _drop(place, descriptor):
+    # Removed while still locked, so nobody can lock the old file and think it holds the claim.
+    try:
+        os.unlink(place)
+    except OSError:
+        pass
+    os.close(descriptor)
+
+
+# Claim one file for this worker: its own worker claim, then the main claim (unless this copy's app holds it). What is
+# held is added to held.
+def _claim_one(found, record, held):
+    place = folder() / f'{found}.claim'
+    own = _own(found)
+    held.append(own)
+    main = _take(place, record)
+    if main is not None:
+        held.append((place, main))
+    os.pwrite(own[1], json.dumps(record).encode('utf-8'), 0)
+    other = _worker(found, record['launch'], own[0])
+    if other is None and main is None:
+        # The app may have ended since its claim was read, and another copy taken it.
+        other = _holder(place, record['launch'])
+    if other is not None:
+        raise ClaimedElsewhere(refusal(record['path'], other or None))
+
+
+# The claim another process holds on path, as its content, or None when the file is free. A claim of this copy of the app
+# counts as free. A held claim that cannot be read is returned as an empty dict.
+def held_by_other(path):
+    found = key(path)
+    launch = os.environ.get('MEEDYA_INSTANCE', '')
+    holder = _holder(folder() / f'{found}.claim', launch)
+    return holder if holder is not None else _worker(found, launch)

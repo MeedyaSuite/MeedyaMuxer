@@ -87,6 +87,37 @@ class InstanceCopyTests(unittest.TestCase):
         # With the setting off, a new launch takes number 1 but still gives way to copy 2, which was open first.
         self.assertEqual(self.line(self.start('slot', folder, 0)), '1 true 1')
 
+    def test_a_copy_opened_by_a_quitting_installer_stays_and_is_copy_1(self):
+        folder = self.base / 'instances'
+        installer = self.start('installer', folder)
+        pid = self.line(installer)
+        # Even before the installer lets its number go, it is not given way to.
+        self.assertEqual(self.run_once('replaced', folder, pid), ['2 false 0'])
+        installer.stdin.write('release\n')
+        installer.stdin.flush()
+        self.assertEqual(self.line(installer), 'released')
+        self.assertEqual(self.run_once('replaced', folder, pid), ['1 false 0'])
+
+    def test_unusable_folders_do_not_stop_the_app(self):
+        blocked = self.base / 'file'
+        blocked.touch()
+        self.assertEqual(self.run_once('unusable', blocked / 'instances'), ['ok'])
+
+    def test_the_app_sees_a_worker_whose_app_has_died(self):
+        source = self.base / 'film.mkv'
+        source.touch()
+        claims = file_claims.folder()
+        with patch.dict(os.environ, {'MEEDYA_INSTANCE': 'dead-app', 'MEEDYA_COPY': '2'}):
+            # The worker's claim alone, as when its app has gone.
+            app = self.start('hold', claims, 'dead-app', 2, source, 'source')
+            self.assertEqual(self.line(app), 'held')
+            with file_claims.claim([source], 'source', 'a join'):
+                app.kill()
+                app.wait(timeout=10)
+                other = self.start('hold', claims, 'new-app', 1, source, 'source')
+                self.assertIn('MeedyaMuxer copy 2 (a join)', self.line(other))
+        self.assertEqual(self.line(self.start('hold', claims, 'new-app', 1, source, 'source')), 'held')
+
     def test_the_app_and_the_worker_give_the_same_keys(self):
         (self.base / 'Folder').mkdir()
         (self.base / 'Folder' / 'real.mkv').touch()

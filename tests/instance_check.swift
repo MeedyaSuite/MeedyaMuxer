@@ -27,6 +27,22 @@ struct InstanceCheck {
                                                  earlierOpen: !slots.earlier().isEmpty, olderOpen: false)
             say("\(slots.number ?? 0) \(aside) \(slots.others().count)")
             _ = readLine()
+        // replaced <folder> <pid>: a copy opened by process <pid>, which is quitting.
+        case "replaced":
+            let slots = InstanceSlots(folder: URL(fileURLWithPath: arguments[1]), build: "81", bundle: "/tmp/x.app",
+                                      replacing: InstanceSlots.replacedProcess(["MEEDYA_INSTALLED_BY": arguments[2]]))
+            let aside = InstanceSlots.stepsAside(allowed: false, number: slots.number,
+                                                 earlierOpen: !slots.earlier().isEmpty, olderOpen: false)
+            say("\(slots.number ?? 0) \(aside) \(slots.others().count)")
+        // installer <folder>: take a slot, say its process number; on "release" let it go and stay alive.
+        case "installer":
+            let slots = InstanceSlots(folder: URL(fileURLWithPath: arguments[1]), build: "81", bundle: "/tmp/x.app")
+            say("\(getpid())")
+            if readLine() == "release" {
+                slots.release()
+                say("released")
+                _ = readLine()
+            }
         // keys <path>...: the claim key of each path.
         case "keys":
             for path in arguments.dropFirst() { say(FileClaims.key(path)) }
@@ -45,6 +61,9 @@ struct InstanceCheck {
                 _ = readLine()
             }
         case "rules":
+            require(InstanceSlots.target([(pid: 5, since: 20), (pid: 9, since: 10)]) == 9, "the earliest start is chosen")
+            require(InstanceSlots.target([]) == nil, "no copy, no target")
+            require(InstanceSlots.replacedProcess([:]) == nil, "an ordinary launch replaces nothing")
             for allowed in [false, true] {
                 require(InstanceSlots.stepsAside(allowed: allowed, number: nil, earlierOpen: false, olderOpen: false),
                         "no slot left always gives way")
@@ -75,6 +94,16 @@ struct InstanceCheck {
             require(first.mine && !second.mine, "the first takes it")
             first.release(); second.take()
             require(!first.mine && second.mine, "it is free once released")
+            say("ok")
+        // unusable <folder>: where slot files cannot be made, this copy is copy 1 and Settings stays usable.
+        case "unusable":
+            let slots = InstanceSlots(folder: URL(fileURLWithPath: arguments[1]), build: "81", bundle: "/tmp/x.app")
+            require(slots.number == 1 && slots.others().isEmpty, "copy 1")
+            let lock = SettingsLock(folder: URL(fileURLWithPath: arguments[1]))
+            lock.take()
+            require(lock.mine, "settings usable")
+            let claims = FileClaims(folder: URL(fileURLWithPath: arguments[1]), launch: "a", copy: 1)
+            require(claims.hold([.init(path: "/tmp/x.mkv", role: .source, what: "a join")]).isEmpty, "no refusal")
             say("ok")
         default:
             require(false, "unknown mode")
