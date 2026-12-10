@@ -988,6 +988,27 @@ def dts_headphone_facts(worker, movie):
     return {'streams': found}
 
 
+# The flags the first packets of each two-channel Dolby or DTS track state (D-316). Output: {'streams': {index text:
+# {'_stereo_flags': {...}}}}. A stream that states nothing adds nothing. Runs ffprobe and ffmpeg.
+def stereo_flag_facts(worker, movie):
+    """Dolby Surround, Dolby Headphone and DTS stereo flags of the two-channel tracks."""
+    found = {}
+    name = str(((movie or {}).get('format') or {}).get('filename') or '')
+    for stream in streams_of(movie):
+        if kinds(stream) != 'audio' or stream.get('channels') != 2 or stream.get('codec_name') not in ('ac3', 'eac3', 'dts'):
+            continue
+        # One stream failing must not hide the others.
+        try:
+            import stereo_kind
+            flags = stereo_kind.read_flags(worker.tool('ffmpeg'), name, stream['index'], stream['codec_name'],
+                                           ffprobe=worker.tool('ffprobe'))
+        except Exception:  # noqa: BLE001 - an advisory check
+            continue
+        if flags:
+            found[str(stream['index'])] = {'_stereo_flags': flags}
+    return {'streams': found}
+
+
 # Chooses which checks apply to this file.
 def make_checks(worker, run_tool, path, movie, mediainfo=None):
     """[(name, function, limit seconds)] for this file.
@@ -1000,6 +1021,7 @@ def make_checks(worker, run_tool, path, movie, mediainfo=None):
     # the work until properties_read runs them.
     checks = [('audio kind', lambda: audio_facts(worker, movie), 5),
               ('DTS headphone flag', lambda: dts_headphone_facts(worker, movie), 15),
+              ('stereo kind', lambda: stereo_flag_facts(worker, movie), 15),
               ('recording details', lambda: recording_facts(movie), 5)]
     # True if there is at least one real video stream (not cover art).
     video = any(kinds(s) == 'video' and not (s.get('disposition') or {}).get('attached_pic') for s in streams_of(movie))

@@ -152,6 +152,8 @@ import mp4_audio_boxes
 import audio_flags
 # The central DTS table (D-310, D-311): kinds, headphone mixes and their Run Log wording.
 import dts_variant
+# stereo_kind: the one table of two-channel sound kinds (stereo, binaural, matrixed, made for headphones; D-316, D-318).
+import stereo_kind as sound_kinds
 # IAMF (Eclipsa Audio) copies: layout tables, source rules, command and checks (D-309).
 import iamf_create
 # remux_trim: the rules of an optional trim in the Remux workflow (D-154 to D-157).
@@ -4009,6 +4011,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
         # Compare the two files, and ask the user to agree to anything lost (agree_to_losses raises if they do not).
         agree_to_losses([*apple_copy_losses(source, before, partial, probe(partial)), *user_lost], report,
                         'Choose another output, or agree to leave these out.')
+        tag_headphone_processed(before, [t for t in before['streams'] if t.get('codec_type') == 'audio'], partial, report)
         # Rewrite the layout so playback can start before the whole file is read (the moov atom at the front).
         optimise_layout(partial, report)
         # Only report progress when the caller gave a progress function.
@@ -6396,6 +6399,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         # Carry over recording details and report any role that is lost.
         keep_recording_details(source, partial, report,
                                plain_copy.lost_roles(working, probe(partial), extension))
+        tag_headphone_processed(before, [t for t in tracks if t.get('codec_type') == 'audio'], partial, report)
         # Rewrite the layout so playback can start before the whole file is read.
         optimise_layout(partial, report)
         # Only report progress when asked.
@@ -6568,6 +6572,8 @@ def export_audio(source, destination, report, update_progress=None, lookup=False
             f'{role.replace("_", " ")} flag on audio track {number}'
             for number, (old, new) in enumerate(zip(kept, written_roles), 1)
             for role in sorted(plain_copy.roles(old) - plain_copy.roles(new) - {'default'})])
+        # Headphone-processed sound is marked on the copy (D-318).
+        tag_headphone_processed(before, kept, partial, report)
         # Rewrite the layout so playback can start early.
         optimise_layout(partial, report)
         # Only report progress when asked.
@@ -7455,7 +7461,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     reviewed_subtitles = {index: draft for index, draft in reviewed_subtitles.items()
                                           if index != source_index}
         # A DTS headphone mix that is converted keeps its sound but not the marking (D-311); the original stays.
-        for line in headphone_conversion_notes(source, planned, tool):
+        for line in headphone_conversion_notes(source, planned, tool, before):
             report(line)
         # Tell the user what is next.
         report('Copying tracks and encoding selected audio companions…')
@@ -7922,6 +7928,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                                                              title_languages.get(stream['index']))):
                     # A companion track gets the plain name made for its codec and layout instead.
                     title = plain
+                # A two-channel copy carries the kind of sound in its name (D-316).
+                if target['channels'] == 2 and not target.get('matrix'):
+                    title = sound_kinds.title_with_kinds(title, stereo_findings(before, encoded_from))
                 # Predicted tags start as a copy of the source's.
                 tags = predicted['tags'] = source_tags.copy()
                 # Store the final title in the predicted tags.
@@ -8022,6 +8031,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     label = language_display_name(title_languages.get(stream['index']) or language)
                     # Title it by language and codec title.
                     renamed = f'{title_case_track_label(label)} · {title}'
+            # An automatic name of a converted two-channel copy keeps the kind of sound too (D-316).
+            if (renamed and codec and stream['codec_type'] == 'audio' and targets[index]['channels'] == 2
+                    and not targets[index].get('matrix')):
+                renamed = sound_kinds.title_with_kinds(renamed, stereo_findings(
+                    before, source_streams.get(alac_replacements.get(stream['index']), stream)))
             # A new title exists.
             if renamed:
                 # Predicted tags are the user's tags.
@@ -9219,6 +9233,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if matroska_copy:
             # Verify the details.
             verify_matroska_details(source, partial, matroska_plan, left_out, report, renamed)
+        # Headphone-processed sound is marked on the copy (D-318). Before the index moves, which an MP4 tag needs.
+        tag_headphone_processed(before, [track for track, _, _ in planned if track['codec_type'] == 'audio'], partial, report)
         # Last of all the edits to the file: the index goes to the front, with a reserve (D-116).
         # The checks are over; the bar stands at 95 percent.
         checks.done()
@@ -11179,6 +11195,12 @@ def scan_stereo_bitstream(source, stream, split_hints=False):
                     if len(header) + len(body) != frame_size:
                         # Return 'unknown': a frame size below the DTS minimum means the header was misread.
                         return 'unknown'
+                    # A two-channel Dolby Digital frame can say "Dolby Headphone" or "Surround EX" in the alternate syntax,
+                    # past the header read above. Such a track is never plain (D-316).
+                    if codec == 'ac3' and mode != 'unknown':
+                        flags = audio_flags.ac3_flags(header + body)
+                        if flags != audio_flags.UNREADABLE and 2 in (flags['dheadphonmod'], flags['dsurexmod']):
+                            mode = 'matrix'
                     # E-AC-3 fields are inside the frame, so decode them from the whole frame.
                     if codec == 'eac3':
                         # Look for matrix and metadata flags.
@@ -12456,14 +12478,14 @@ def plan_mp4_fallbacks(source, before, planned, streams, confirm, languages=None
         # An AAC fallback with no guess can use a companion that has the same source group, if the person is asked.
         if codec == 'aac' and index not in suggestions and confirm:
             # The group that identifies the source of the companion.
-            group = companion_source_group(planned[index][0], languages)
+            group = companion_source_group(planned[index][0], languages, before)
             # Layouts that only differ in naming the rear channels 'side' count as the same.
             equivalent_layouts = {'5.0(side)': '5.0', '5.1(side)': '5.1'}
             # This track's layout.
             layout = track.get('channel_layout')
             # AAC companions from the same group and channel count whose layout is equivalent.
             compatible = [other for other, target in audio.items() if planned[other][1] == 'aac'
-                          and companion_source_group(planned[other][0], languages) == group and group[2] is None
+                          and companion_source_group(planned[other][0], languages, before) == group and group[2] is None
                           and layout and target.get('channels') == track.get('channels')
                           and equivalent_layouts.get(layout, layout) == equivalent_layouts.get(
                               target.get('channel_layout'), target.get('channel_layout'))]
@@ -20066,10 +20088,10 @@ def plan_track_companions(track, movie, wanted, extension, speaker_fallback, lay
             # Record why the Auro-3D track cannot be copied to this codec.
             return skipped.append((codec, blocker))
         # The language/role group of this track.
-        group = companion_source_group(track, languages)
+        group = companion_match_key(track, languages, movie)
         # Audio tracks that might already be an equivalent (for ALAC only those in the same group).
         equivalents = [existing for existing in streams if existing['codec_type'] == 'audio'
-                       and (codec != 'alac' or companion_source_group(existing, languages) == group)]
+                       and (codec != 'alac' or companion_match_key(existing, languages, movie) == group)]
         # A relabelled copy is looked for under its new speaker names.
         # Check against the layout the copy will have, if it differs.
         probe_track = dict(track, channel_layout=target['layout']) if target['layout'] != layout else track
@@ -20204,7 +20226,7 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     # Gives the grouping key: a track on its own when its group is "separate", else (language, roles). Input: track. Output: tuple.
     def group_key(track):
         # Language, roles, and a flag that is set when the track needs its own decision.
-        language, roles, separate = companion_source_group(track, languages)
+        language, roles, separate = companion_source_group(track, languages, movie)
         # Tracks needing their own group (unknown language or special mix) get their own key; others group by language and roles.
         return ('track', track['index']) if separate is not None else (language, roles)
 
@@ -20274,9 +20296,10 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
             # The language for this track, if known.
             language = (languages or {}).get(index)
             # Record what is added: codec, layout, title, encoder and the most space it can take.
-            adds.append({'codec': codec, 'layout': target['layout'],
-                         'title': (companion_title(track, codec, target, language)
-                                   or auto_track_title(track, predicted, codec, language)),
+            name = companion_title(track, codec, target, language) or auto_track_title(track, predicted, codec, language)
+            if target['channels'] == 2:
+                name = sound_kinds.title_with_kinds(name, stereo_findings(movie, track))
+            adds.append({'codec': codec, 'layout': target['layout'], 'title': name,
                          'encoder': companion_encoder(codec, target), 'upToBytes': companion_upper_bytes(
                              track, target, movie)})
             # Remember the target for the run.
@@ -20327,18 +20350,41 @@ def alac_source_priority(track):
 
 
 # Group similar tracks so automatic companions are not duplicated.
-# Gives a track its companion group (language, roles, and whether it needs a separate decision), so automatic companions are not duplicated.
-# Input: track, languages. Output: tuple (language code, roles tuple, track index or None). No side effects.
-def companion_source_group(track, languages=None, headphone_flagged=False):
-    # The roles (commentary, description...).
-    _, roles = audio_language_and_role(track)
-    # The language code of the track, or '' when unknown.
-    language = subtitle_language_code(track, languages or {})
-    # Normalised role names, sorted into a tuple ("visual_impaired" becomes "descriptions").
-    roles = tuple(sorted({'descriptions' if role == 'visual_impaired' else role for role in roles}))
-    # Tags shown to the user (title, handler name and so on).
-    tags = user_tags(track)
+# The flags the first packets of a Dolby or DTS track state. The time of change is part of the key, so a changed file is
+# read again.
+@lru_cache(maxsize=256)
+def _cached_stereo_flags(path, stamp, index, codec):
+    return sound_kinds.read_flags(tool('ffmpeg'), path, index, codec, ffprobe=tool('ffprobe'))
+
+
+# What says which kind of two-channel sound a track is (D-316, D-318). Inputs: movie (a probe result; its file name and
+# file tags are used when present) and track (one of its streams). Output: the list of (kind, source) of sound_kinds.classify.
+# Side effects: may run ffmpeg and ffprobe briefly; a flag that cannot be read adds nothing.
+def stereo_findings(movie, track):
+    container = (movie or {}).get('format') or {}
+    path = str(container.get('filename') or '')
+    codec = track.get('codec_name')
+    flags, ddts = {}, None
+    if path and codec in ('ac3', 'eac3', 'dts') and (track.get('channels') == 2 or codec == 'dts'):
+        try:
+            flags = _cached_stereo_flags(path, os.stat(path).st_mtime_ns, track['index'], codec)
+            # The MP4 or MOV settings box of a DTS track (D-311), used only when the packets state nothing.
+            if codec == 'dts' and path.lower().endswith(('.mp4', '.m4v', '.m4a', '.mov')):
+                sound = [item['index'] for item in movie['streams'] if item.get('codec_type') == 'audio']
+                entries = mp4_audio_boxes.audio_entries(path) or []
+                ddts = dict(zip(sound, entries)).get(track['index'], {}).get('ddts_representation')
+        except (OSError, subprocess.CalledProcessError, ValueError, RuntimeError, KeyError):
+            LOG.info('The sound flags of stream %s could not be read.', track.get('index'), exc_info=True)
+    dts = dts_variant.classify(track, representation=flags.get('representation'), ddts=ddts) if codec == 'dts' else None
+    sound_streams = sum(item.get('codec_type') == 'audio' for item in (movie or {}).get('streams', ())) or 1
+    return sound_kinds.classify(track, flags, container.get('tags'), Path(path).name, sound_streams, dts)
+
+
+# The special mixes a track's own title names (isolated score, alternate mix and so on) and the kind of two-channel sound
+# when it is not ordinary stereo, however that is known (D-316). Output: tuple of labels, empty for an ordinary track.
+def companion_mix(track, movie=None):
     # Title, handler name and name joined into one text to search.
+    tags = user_tags(track)
     title = ' '.join(tags.get(key, '') for key in ('title', 'handler_name', 'name'))
     # Labels of special mixes found in the title, by regular expression (case-insensitive).
     mix = tuple(label for label, pattern in (
@@ -20346,8 +20392,21 @@ def companion_source_group(track, languages=None, headphone_flagged=False):
         ('isolated score', r'\b(?:isolated score|music only)\b'),
         ('alternate mix', r'\b(?:alternate mix|original mix|theatrical mix|near.field|home theater mix)\b'),
     ) if re.search(pattern, title, re.I))
-    # A DTS track whose stream is flagged as a headphone mix is a binaural mix even when its title is plain (D-311); the caller reads the flag.
-    mix = mix + ('binaural',) if headphone_flagged and 'binaural' not in mix else mix
+    return mix + tuple(label for label in sound_kinds.mix_labels(stereo_findings(movie, track)) if label not in mix)
+
+
+# Gives a track its companion group (language, roles, and whether it needs a separate decision), so automatic companions are not duplicated.
+# Input: track, languages, movie (the probe result the track is from, for the sound's flags and the file's tags; may be None).
+# Output: tuple (language code, roles tuple, track index or None). Side effects: see stereo_findings.
+def companion_source_group(track, languages=None, movie=None):
+    # The roles (commentary, description...).
+    _, roles = audio_language_and_role(track)
+    # The language code of the track, or '' when unknown.
+    language = subtitle_language_code(track, languages or {})
+    # Normalised role names, sorted into a tuple ("visual_impaired" becomes "descriptions").
+    roles = tuple(sorted({'descriptions' if role == 'visual_impaired' else role for role in roles}))
+    # Special mixes and kinds of two-channel sound.
+    mix = companion_mix(track, movie)
     # Unknown languages and explicitly distinct mixes need their own source decisions.
     # Separate when the language is unknown or a special mix was found.
     separate = track['index'] if language in {'', 'und'} or mix else None
@@ -20355,12 +20414,99 @@ def companion_source_group(track, languages=None, headphone_flagged=False):
     return language, roles, separate
 
 
+# The key under which an existing companion counts as equivalent to a source: language, roles and the special mix. Unlike
+# the group, two tracks of the same special mix match, so a second run adds no copy of a copy that is already there. A
+# track of unknown language and a special mix of unknown language match nothing.
+def companion_match_key(track, languages=None, movie=None):
+    language, roles, separate = companion_source_group(track, languages, movie)
+    mix = companion_mix(track, movie)
+    if language in {'', 'und'}:
+        return language, roles, track['index'] if separate is not None else None
+    return language, roles, tuple(sorted(mix))
+
+
+# Containers whose file tags this app can change after writing.
+MATROSKA_TAGGED = ('.mkv', '.mka', '.webm')
+MP4_TAGGED = ('.mp4', '.m4v', '.m4a', '.mov')
+
+
+# Change the sound tags of a written Matroska file: leave out `drop`, switch on `add`. Only the global tags are rewritten.
+def _write_matroska_sound_tags(path, drop, add):
+    with tempfile.TemporaryDirectory(prefix='meedya-tags-') as folder:
+        found = Path(folder) / 'found.xml'
+        run(tool('mkvextract'), str(path), 'tags', str(found))
+        text = found.read_text(encoding='utf-8-sig') if found.is_file() else ''
+        new = sound_kinds.matroska_global_tags(text, drop, add)
+        written = Path(folder) / 'new.xml'
+        written.write_text(new, encoding='utf-8')
+        run(tool('mkvpropedit'), str(path), '--tags', f'global:{written if new else ""}')
+
+
+# Write MeedyaMuxer's isHeadphoneProcessed tag to a written copy (D-318). Inputs: movie (the source's probe), kept (the
+# source stream of every sound track of the output), output (the written file, before its index is moved to the front).
+# The tag belongs to the whole file, so it is written only when every sound track in it is headphone-processed. Never
+# writes isBinaural. A tag that cannot be written is reported, not fatal: the sound and the track names are unchanged.
+def tag_headphone_processed(movie, kept, output, report):
+    held = [sound_kinds.headphone_processed(stereo_findings(movie, stream)) for stream in kept]
+    if not any(held):
+        return
+    suffix = Path(output).suffix.lower()
+    if not all(held) or suffix not in MATROSKA_TAGGED + MP4_TAGGED:
+        report('The headphone-processed tag is not written: it describes the whole file, and '
+               + ('not every sound track here is headphone-processed.' if not all(held) else
+                  f'{suffix} files are not tagged by this app.'))
+        return
+    try:
+        if sound_kinds.has_tag((probe(output).get('format') or {}).get('tags'), sound_kinds.TAG_HEADPHONE):
+            return
+        if suffix in MATROSKA_TAGGED:
+            _write_matroska_sound_tags(output, (), (sound_kinds.TAG_HEADPHONE,))
+        else:
+            library.write_mp4_tags(output, [(b'----', library.freeform(
+                sound_kinds.TAG_HEADPHONE, sound_kinds.TAG_VALUE, sound_kinds.HEADPHONE_DOMAIN))])
+        report(f'Marked the new file as headphone-processed ({sound_kinds.TAG_HEADPHONE}).')
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, struct.error) as error:
+        report(f'The headphone-processed tag could not be written: {error}')
+
+
+# A join keeps a sound tag only when every part has it (D-316). The joined file takes the first clip's tags, so any that
+# not every clip has is taken out again. Inputs: movies (the clips' probes, in order), output (the joined file), report.
+# Raises when a tag that must go cannot be removed, so a file is never published claiming what only one part had.
+def settle_joined_sound_tags(movies, output, report):
+    tag_sets = [(movie.get('format') or {}).get('tags') for movie in movies]
+    drop = [name for name in sound_kinds.unshared_tags(tag_sets) if name != sound_kinds.TAG_HEADPHONE]
+    # A part is headphone-processed when every sound track in it is, whether its sound or its tag says so.
+    parts = []
+    for movie in movies:
+        sound = [stream for stream in movie['streams'] if stream.get('codec_type') == 'audio']
+        parts.append(bool(sound) and all(sound_kinds.headphone_processed(stereo_findings(movie, s)) for s in sound))
+    if any(parts) and not all(parts):
+        drop.append(sound_kinds.TAG_HEADPHONE)
+    suffix = Path(output).suffix.lower()
+    if drop:
+        report(f'The clips differ, so these sound tags are not in the joined file: {", ".join(drop)}.')
+        held = (probe(output).get('format') or {}).get('tags')
+        if any(sound_kinds.has_tag(held, name) for name in drop):
+            if suffix in MATROSKA_TAGGED:
+                _write_matroska_sound_tags(output, drop, ())
+            else:
+                library.remove_mp4_freeform(output, drop)
+    if movies and all(parts):
+        sound = [s for s in movies[0]['streams'] if s.get('codec_type') == 'audio']
+        tag_headphone_processed(movies[0], sound, output, report)
+
+
 # Run Log lines for DTS headphone mixes that are about to be converted (an AAC, ALAC or FLAC copy). Inputs: source (the file), planned (the
 # list of (stream, codec, ...) the job will write), tool (finds a program path). Output: a list of sentences, empty when no planned conversion
 # starts from a flagged headphone mix. The flag is read from the first packets only. A failure to read adds nothing. D-311.
-def headphone_conversion_notes(source, planned, tool):
+def headphone_conversion_notes(source, planned, tool, movie=None):
     """Plain sentences for converted copies of DTS headphone mixes: the sound is kept, the marking is not."""
     lines = []
+    # Dolby and matrix markings held inside the sound (D-316); the DTS headphone sentence follows below.
+    for stream, codec, *_ in planned:
+        if codec and movie and (line := sound_kinds.loss_line(stream['index'] + 1, stereo_findings(movie, stream))):
+            if line not in lines:
+                lines.append(line)
     for stream, codec, *_ in planned:
         # Only a conversion of a classic DTS track can lose the marking.
         if not codec or stream.get('codec_name') != 'dts':
@@ -20449,7 +20595,7 @@ def queued_aac_companions(movie, layouts, allow_changes, report, languages=None)
             # Skip this stream after the report.
             continue
         # Add to the group.
-        groups.setdefault(companion_source_group(stream, languages), []).append((stream, target))
+        groups.setdefault(companion_source_group(stream, languages, movie), []).append((stream, target))
     # Chosen AAC sources: stream index to target.
     selected = {}
     # Go through each language-and-role group.
@@ -20460,8 +20606,9 @@ def queued_aac_companions(movie, layouts, allow_changes, report, languages=None)
             pair[0].get('channel_layout') == pair[1]['layout'], -pair[0]['index'],
         ))
         # Existing AAC tracks in the same group with the same channels and layout.
+        wanted_key = companion_match_key(stream, languages, movie)
         matches = [str(existing['index'] + 1) for existing in streams if existing['codec_type'] == 'audio'
-                   and existing['codec_name'] == 'aac' and companion_source_group(existing, languages) == group
+                   and existing['codec_name'] == 'aac' and companion_match_key(existing, languages, movie) == wanted_key
                    and existing.get('channels') == target['channels']
                    and existing.get('channel_layout') == target['layout']]
         # Track number for messages.
@@ -20497,7 +20644,7 @@ def alac_source_groups(movie, candidates, languages=None):
             # Move to the next stream.
             continue
         # Companion group of the track.
-        language, roles, separate = companion_source_group(track, languages)
+        language, roles, separate = companion_source_group(track, languages, movie)
         # Tracks needing their own decision are not grouped.
         if separate is not None:
             # Move to the next stream: this track gets its own copy and no choice.
@@ -31593,6 +31740,8 @@ def run_join_job(job, nested=False, staged=False):
                 require_room(scratch, file_bytes(output), 'arranging the file for web use')
                 # Tell the progress meter.
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
+            # A sound tag is kept only when every clip has it, and headphone-processed clips are marked (D-316, D-318).
+            settle_joined_sound_tags(original_movies, output, progress)
             # A file that is only a step in a larger job is not made fast start (see the docstring).
             if not staged:
                 # Make the file start-playable (index at the front for MP4 and MOV).
