@@ -1,33 +1,52 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 10 December 2026.
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 10 December 2026, before a reboot.
 
-## Current state (10 December 2026)
+## Build 82 (planned v0.31.0 build 82): in progress, NOT approved to build or publish
 
-- **Build 81 (v0.30.0) is published** as the pre-release `v0.30.0-build81-alpha` (source `4cde8d3` on `alpha`, PR #511,
-  D-322: one-build approval, not reusable). DMG `MeedyaMuxer-0.30.0-build81-macOS-arm64.dmg`, SHA-256
-  `f777d9fbdc80d1d6d4e258ff945172fed62e51e9cadfe7af065d72fcef4c2eb6`; app and DMG notarised and stapled; signature,
-  join smoke test and an IAMF copy with the bundled checker passed from the published disk image. Full suite 270/270.
-- **Contents:** in-app catalogue question (D-305); IAMF copy with the bundled AOM decoder as checker (D-309, D-312);
-  DTS naming, DTS-UHD refusal, DTS headphone (D-310, D-311); stereo kinds and "Made for headphones" (D-316, D-318);
-  metadata editor fields and marks (D-317, D-320, D-321); Run Log version line and job banners (D-314); queued joins and
-  metadata saves (D-313, D-315).
-- **Never done:** nobody has clicked the new screens (queue, metadata editor, IAMF tick box, Run Log banners); no real
-  IAMF device, DTS-UHD, headphone-flagged or MeedyaDL binaural file was used.
-- **Next: quick build 82 (planned v0.31.0), only two features** (build approval not given yet):
-  optional re-encode of oversized audio tracks with a chosen format and bitrate (D-323, #512, in research); separate app
-  copies as a setting, off by default (D-324, D-325, D-326, #513, being built on branch `instances`).
-- **Release notes for that step:** check the notary profile `MWBMPartners-Notary` first: it vanished again on 10 December
-  between a successful check and the build 81 build. The IAMF decoder is built with `tools/build-iamfdec.zsh`
-  (a copy and its BUILDINFO are inside the build 81 app).
-- **Later builds** (earlier listed as "build 82"): IAMF as an extra track in the movie; adding joins while a queue runs,
-  saving the queue (#503, #506); OCR step 4; #507, #508, #509, #502, #501, #505 and the older follow-ups (#455, #472,
-  #473, #480, #483, #486, #488, #489, #490, #491, #493, #496).
-- **Waiting on the owner:** real disc subtitle files for the OCR accuracy check; the karaoke `overlay.mov` player
-  results (#488).
-- **Channels:** `beta`, `release-candidate` and `main` are untouched. `build/release/` in the main checkout holds
-  build 81.
-- **Read first:** [plans/resume-guide.md](plans/resume-guide.md), [plans/run-plan.md](plans/run-plan.md) (section 7 is the
-  release procedure), [RELEASE_CHANNELS.md](RELEASE_CHANNELS.md), [decisions/README.md](decisions/README.md) (search it
-  before asking the owner), [USER_GUIDE.md](USER_GUIDE.md).
+Contents: optional re-encode of large sound tracks (D-323, D-327, D-328, D-331, #512); separate app copies, setting off
+by default (D-324 to D-326, #513); join speed fixes (#519) and the exact-start fault (#520), both in this build (D-329);
+optional quick join check, off by default (D-330).
+
+| Branch (all pushed) | Commit | State |
+|---|---|---|
+| `instances` | `f2abb6b` | Done. Reviewed, serious findings fixed and re-checked. Ready to merge. Small items: #518. |
+| `audio-reencode` | `01f95d7` | Built (271/271 modules before review). Opus review found 3 serious faults; fixes are in the last "WIP before reboot" commit: **unfinished, untested**. Finish, test, then re-check only the fixes. |
+| `join-speed` (based on `instances`) | `00f3166` | #519 items 1 and 2 committed; later work is in the "WIP before reboot" commit: **unfinished, untested** (`src/packet_memory.py`). |
+
+**The three review fixes wanted on `audio-reencode`:** (1) with a re-encode never replace or trash the original (app and
+worker, D-331); (2) plain-DTS check must look for the DTS-HD marker only after the core frame, and a "not plain" finding
+keeps the track instead of failing the job; (3) changing dialogue level or surround settings: scan first, keep the track,
+say so. Also: stale MKV statistics tags, no invented "AC3" title, no old-format title, inspection errors must not break.
+
+**Still to build on `join-speed`:** #519 items 3 to 8 (full list and measurements: [plans/build82-research.md](plans/build82-research.md)),
+the D-330 quick check, #521 early detection, and the #520 fix (`mkvmerge --default-duration` per evenly spaced video
+track in `append_join_clips` and `assemble_section`; `verify_section` compares copied frame lengths; quick cut omits
+`-ss` at or before 0; errors name the clip and time). HARD RULE: the final full packet check is never loosened.
+
+**Then:** merge the three into `wip` (new Python/Swift files must be in `BuildApp.command`), full suite, independent Opus
+review of join speed and of the merged result, update USER_GUIDE and issues, ask the owner to approve build 82
+(AskUserQuestion), bump version, release as in [plans/run-plan.md](plans/run-plan.md) section 7.
+
+**Before the release build:** test the notary profile `MWBMPartners-Notary` (it has vanished before). Decoder and
+MediaInfo tool builds were copied to `build/tool-builds/` (`mi79`, `iamfdec-out`) in the main checkout, because the
+session scratch folder does not survive a reboot.
+
+## Published
+
+Build 81 (v0.30.0), pre-release `v0.30.0-build81-alpha`, source `4cde8d3` on `alpha`. `beta`, `release-candidate` and
+`main` untouched. Nobody has clicked build 81's new screens.
+
+## Waiting on the owner
+
+Real disc subtitle files for the OCR check; karaoke `overlay.mov` results (#488). Told, no action required: the 4K join
+of 10 December is not frame-exact (#520) and has no catalog tags (#521), so keep its sources until re-joined; the
+internal disk had only 17 GB free.
+
+## Later builds
+
+IAMF as an extra track in the movie; adding jobs while a queue runs and saving the queue (#503, #506); OCR step 4;
+#501, #502, #505, #507 to #509, #514 to #516, #522, #523 and older follow-ups.
+
+Agent worktrees under `.claude/worktrees/` are left in place; do not delete or prune without the owner's approval.
