@@ -408,5 +408,222 @@ class GeneratedFileTests(unittest.TestCase):
         self.assertEqual(result['problems'], [])
 
 
+    # --- The real reference decoder (D-312). All skipped unless MEEDYA_IAMFDEC names a built iamfdec. ---
+
+    # The finished file for one layout, the plan, and the result of the reference check. Returns (plan, problems, target).
+    def reference_run(self, layout, count, rate=48000, setting='follow', codec='pcm_s24le', extra=(), name=None, seconds=1.0,
+                      suffix='.wav'):
+        source = self.source(layout, count, f'r_{name or layout}_{rate}_{setting}{suffix}', rate=rate, codec=codec, extra=extra,
+                             seconds=seconds)
+        plan = ic.classify_track(self.describe(source), facts(setting=setting, lossless=codec != 'libopus'))
+        self.assertTrue(plan['ok'], plan)
+        target, done = self.write(source, plan, f'r_{name or layout}_{rate}_{setting}.mp4')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return plan, source, target
+
+    # Scenario: every offered layout at 44.1, 48 and 96 kHz, as 24-bit uncompressed sound, decodes bit for bit.
+    @unittest.skipUnless(ic.reference_decoder(), 'MEEDYA_IAMFDEC does not name a reference IAMF decoder')
+    def test_reference_decoder_lossless_every_layout_and_rate(self):
+        counts = {'5.1': 6, '5.1(side)': 6, '7.1': 8, '3.1.2': 6, '5.1.2': 8, '5.1.4': 10, '7.1.2': 10, '7.1.4': 12}
+        for rate in (44100, 48000, 96000):
+            for layout, count in counts.items():
+                with self.subTest(layout=layout, rate=rate):
+                    plan, source, target = self.reference_run(layout, count, rate)
+                    self.assertEqual(plan['coding']['codec'], 'pcm')
+                    problems = ic.reference_problems(ic.reference_decoder(), target, plan, FFMPEG, source, 1.0)
+                    self.assertEqual(problems, [])
+
+    # Scenario: 16-bit FLAC (the other lossless coding) also decodes bit for bit.
+    @unittest.skipUnless(ic.reference_decoder(), 'MEEDYA_IAMFDEC does not name a reference IAMF decoder')
+    def test_reference_decoder_flac_16_bit(self):
+        # A FLAC file holds at most 8 channels, so the 5.1 and 7.1 layouts are the ones a FLAC source can have.
+        for rate in (44100, 48000, 96000):
+            for layout, count in (('5.1', 6), ('7.1', 8)):
+                with self.subTest(layout=layout, rate=rate):
+                    plan, source, target = self.reference_run(layout, count, rate, codec='flac',
+                                                              extra=('-sample_fmt', 's16'), name='flac', suffix='.flac')
+                    self.assertEqual(plan['coding']['codec'], 'flac')
+                    self.assertEqual(ic.reference_problems(ic.reference_decoder(), target, plan, FFMPEG, source, 1.0), [])
+
+    # Scenario: every layout as Opus keeps its level and length through the reference decoder (Opus is stored at 48 kHz, so a
+    # 44.1 kHz source is resampled and checked at 48 kHz).
+    @unittest.skipUnless(ic.reference_decoder(), 'MEEDYA_IAMFDEC does not name a reference IAMF decoder')
+    def test_reference_decoder_opus_every_layout(self):
+        counts = {'5.1': 6, '7.1': 8, '3.1.2': 6, '5.1.2': 8, '5.1.4': 10, '7.1.2': 10, '7.1.4': 12}
+        for rate in (44100, 48000, 96000):
+            for layout, count in counts.items():
+                with self.subTest(layout=layout, rate=rate):
+                    plan, source, target = self.reference_run(layout, count, rate, setting='lossy')
+                    self.assertEqual(plan['coding']['codec'], 'opus')
+                    problems = ic.reference_problems(ic.reference_decoder(), target, plan, FFMPEG, source, 1.0)
+                    self.assertEqual(problems, [])
+
+    # Scenario: an ambisonic scene (orders 1 to 3, uncompressed and Opus) plays with the right length and is not silent.
+    @unittest.skipUnless(ic.reference_decoder(), 'MEEDYA_IAMFDEC does not name a reference IAMF decoder')
+    def test_reference_decoder_ambisonics(self):
+        for order in (1, 2, 3):
+            count = (order + 1) ** 2
+            inputs, labels = [], ''
+            for number in range(count):
+                inputs += ['-f', 'lavfi', '-i', f'sine=f={200 + number * 60}:d=1:r=48000']
+                labels += f'[{number}]'
+            source = self.folder / f'refamb{order}.opus'
+            subprocess.run([FFMPEG, '-v', 'error', '-y', *inputs, '-filter_complex',
+                            f'{labels}join=inputs={count}:channel_layout=ambisonic {order}[a]', '-map', '[a]', '-c:a',
+                            'libopus', '-mapping_family', '2', str(source)], check=True)
+            for setting in ('follow', 'lossless'):
+                with self.subTest(order=order, setting=setting):
+                    plan = ic.classify_track(self.describe(source), facts(lossless=False, ambisonic=True, setting=setting))
+                    self.assertTrue(plan['ok'], plan)
+                    target, done = self.write(source, plan, f'refamb{order}_{setting}.mp4')
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(ic.reference_problems(ic.reference_decoder(), target, plan, FFMPEG, source, 1.0), [])
+
+    # Scenario: a file written with its streams in the WRONG order must fail the reference check by itself, for lossless and
+    # for Opus. FFmpeg accepts the wrong order silently; the decoder then plays the channels in the wrong places.
+    @unittest.skipUnless(ic.reference_decoder(), 'MEEDYA_IAMFDEC does not name a reference IAMF decoder')
+    def test_reference_decoder_rejects_a_misordered_file(self):
+        source = self.source('7.1', 8, 'refmis.wav')
+        for setting in ('follow', 'lossy'):
+            with self.subTest(setting=setting):
+                right = ic.classify_track(self.describe(source), facts(setting=setting))
+                swapped = copy.deepcopy(right)
+                swapped['substreams'][0], swapped['substreams'][1] = swapped['substreams'][1], swapped['substreams'][0]
+                target, done = self.write(source, swapped, f'refmis_{setting}.mp4')
+                self.assertEqual(done.returncode, 0, done.stderr)
+                problems = ic.reference_problems(ic.reference_decoder(), target, right, FFMPEG, source, 1.0)
+                self.assertTrue(problems)
+
+    # Scenario: the whole of `verify_file` with the real decoder catches a misordered file and passes a right one.
+    @unittest.skipUnless(ic.reference_decoder(), 'MEEDYA_IAMFDEC does not name a reference IAMF decoder')
+    def test_verify_file_uses_the_decoder_result(self):
+        plan, source, target = self.reference_run('5.1', 6, name='vf')
+        good = ic.verify_file(FFMPEG, FFPROBE, source, target, plan, ic.reference_decoder())
+        self.assertTrue(good['ok'], good)
+        bad = ic.verify_file(FFMPEG, FFPROBE, source, target, plan, ic.reference_decoder(),
+                             reference_check=lambda *arguments: ['stand-in problem'])
+        self.assertEqual(bad['problems'], ['stand-in problem'])
+
+
+# A stand-in for the reference decoder: a small Python program that behaves the way the measured decoder does in one chosen
+# way. `mode` is one of: 'zero' (exit 0, "Get 0 samples"), 'crash' (killed by a signal), 'slow' (never finishes in time),
+# 'short-path' (acts like the real decoder: writes sound only when the output name is short and has no folder part, and
+# its WAV header disagrees with what it reported, so a run that gets that far is recognisable), 'exit1' (exits 1).
+STAND_IN = """#!/usr/bin/env python3
+import os, signal, sys, time
+mode = {mode!r}
+arguments = sys.argv[1:]
+if '-i' in arguments or '-o1' in arguments:
+    print('codec capability: iamf.005.005.ipcm;iamf.005.005.Opus;iamf.005.005.fLaC' + {extra!r})
+    if '-o1' in arguments:
+        sys.exit(0)
+output = arguments[arguments.index('-o3') + 1]
+if mode == 'crash':
+    os.kill(os.getpid(), signal.SIGSEGV)
+if mode == 'slow':
+    time.sleep(60)
+if mode == 'exit1':
+    sys.exit(1)
+if mode == 'zero' or len(output.encode()) >= 128 or '/' in output:
+    sys.stderr.write('===================== Get 0 frames\\n===================== Get 0 samples\\n')
+    sys.exit(0)
+with open(output, 'wb') as handle:
+    handle.write(b'RIFF' + (36).to_bytes(4, 'little') + b'WAVEfmt ' + (16).to_bytes(4, 'little') + (1).to_bytes(2, 'little')
+                 + (6).to_bytes(2, 'little') + (48000).to_bytes(4, 'little') + (864000).to_bytes(4, 'little')
+                 + (18).to_bytes(2, 'little') + (24).to_bytes(2, 'little') + b'data' + (100).to_bytes(4, 'little') + bytes(100))
+sys.stderr.write('===================== Get 50 samples\\n')
+sys.exit(0)
+"""
+
+# The smallest plan `reference_problems` reads before it reaches FFmpeg.
+STAND_IN_PLAN = {'scene': False, 'layout': '5.1', 'track': 0, 'sourceRate': 48000,
+                 'coding': {'rate': 48000, 'lossless': True, 'codec': 'pcm'},
+                 'substreams': [{'channels': ['FL', 'FR'], 'source': ['FL', 'FR']}]}
+
+
+# The reference check's handling of a decoder that fails in the ways the real one does (D-312), with stand-in programs.
+class ReferenceStandInTests(unittest.TestCase):
+    # One scratch folder per test.
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    # A stand-in decoder file in the given mode; returns its path.
+    def stand_in(self, mode, extra=''):
+        path = self.folder / f'iamfdec_{mode}'
+        path.write_text(STAND_IN.format(mode=mode, extra=extra))
+        path.chmod(0o755)
+        return str(path)
+
+    # Scenario: the real decoder exits 0 and prints "Get 0 samples" when it cannot play a file; that is a failure.
+    def test_exit_zero_with_no_samples_fails(self):
+        problems = ic.reference_problems(self.stand_in('zero'), '/x/in.mp4', STAND_IN_PLAN, 'ffmpeg', '/x/s.wav')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('wrote no sound', problems[0])
+
+    # Scenario: a decoder that crashes means the check could not run, which also fails the job.
+    def test_crash_fails_as_could_not_run(self):
+        problems = ic.reference_problems(self.stand_in('crash'), '/x/in.mp4', STAND_IN_PLAN, 'ffmpeg', '/x/s.wav')
+        self.assertEqual(len(problems), 1)
+        self.assertIn('could not run', problems[0])
+
+    # Scenario: an error exit code fails; a decoder that cannot be started fails; one that never ends is stopped.
+    def test_error_exit_missing_program_and_timeout_fail(self):
+        for decoder, wording in ((self.stand_in('exit1'), 'could not run'), (str(self.folder / 'nothing'), 'could not be started')):
+            with self.subTest(wording=wording):
+                problems = ic.reference_problems(decoder, '/x/in.mp4', STAND_IN_PLAN, 'ffmpeg', '/x/s.wav')
+                self.assertEqual(len(problems), 1)
+                self.assertIn(wording, problems[0])
+        problems = ic.reference_problems(self.stand_in('slow'), '/x/in.mp4', STAND_IN_PLAN, 'ffmpeg', '/x/s.wav', timeout=1)
+        self.assertEqual(len(problems), 1)
+        self.assertIn('took too long', problems[0])
+
+    # Scenario: the real decoder cuts output paths at 128 bytes. The check must give it a short, folder-free output name
+    # whatever the length of the finished file's path, and a sound file whose header disagrees with what the decoder
+    # reported is refused.
+    def test_output_path_stays_short_and_a_mismatched_wav_fails(self):
+        long_input = '/very/long/' + 'folder_name_' * 20 + '/in.mp4'
+        problems = ic.reference_problems(self.stand_in('short-path'), long_input, STAND_IN_PLAN, 'ffmpeg', '/x/s.wav')
+        self.assertEqual(len(problems), 1)
+        # Reaching this message means the decoder was handed a short name (a long one makes the stand-in report no samples).
+        self.assertIn('does not match what it reported', problems[0])
+        command = ic.reference_command('/d/iamfdec', long_input, ic.CHECK_WAV_NAME, 1, 48000)
+        self.assertLess(len(command[command.index('-o3') + 1].encode()), 128)
+
+    # Scenario: the decoder's own odd spellings are kept: -s attached to its number, -d as a separate argument.
+    def test_command_spellings(self):
+        command = ic.reference_command('/d/iamfdec', '/x/in.mp4', 'c.wav', 9, 96000)
+        self.assertIn('-s9', command)
+        self.assertEqual(command[command.index('-d') + 1], '24')
+        self.assertIn('-disable_limiter', command)
+        self.assertEqual(command[-1], '/x/in.mp4')
+
+    # Scenario: not enough free space for the decoded sound stops the check before it starts, and says so.
+    def test_not_enough_space_fails_before_running(self):
+        decoder = self.stand_in('short-path')
+        problems = ic.reference_problems(decoder, '/x/in.mp4', STAND_IN_PLAN, 'ffmpeg', '/x/s.wav', seconds=1e9)
+        self.assertEqual(len(problems), 1)
+        self.assertIn('free space', problems[0])
+
+    # Scenario: every layout the app offers has a decoder setting and a channel order of the right length.
+    def test_decoder_tables_cover_every_layout(self):
+        for layout in ic.LAYOUTS:
+            with self.subTest(layout=layout):
+                self.assertIn(layout, ic.DECODER_LAYOUT_IDS)
+                self.assertEqual(sorted(ic.DECODER_CHANNEL_ORDER[layout]), sorted(ic.layout_channels(layout)))
+
+    # Scenario: the capability word needs the program AND a self-report with Opus, FLAC and PCM and no AAC (mp4a).
+    def test_self_report_decides_the_check_capability(self):
+        good = self.stand_in('zero')
+        with_aac = self.stand_in('exit1', extra=';iamf.005.005.mp4a.40.2')
+        self.assertTrue(ic.decoder_self_report_ok(good))
+        self.assertFalse(ic.decoder_self_report_ok(with_aac))
+        self.assertFalse(ic.decoder_self_report_ok(str(self.folder / 'nothing')))
+        self.assertEqual(ic.checked_decoder({ic.REFERENCE_ENVIRONMENT: good}, ()), good)
+        self.assertIsNone(ic.checked_decoder({ic.REFERENCE_ENVIRONMENT: with_aac}, ()))
+        self.assertIsNone(ic.checked_decoder({}, ()))
+
+
 if __name__ == '__main__':
     unittest.main()

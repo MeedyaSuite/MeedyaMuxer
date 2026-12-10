@@ -19596,7 +19596,7 @@ def iamf_plan(movie, path=None, options=None):
     result = iamf_create.choose_track(iamf_candidates(movie, path, options))
     chosen = result['chosen']
     plan = {'available': result['available'], 'refusals': result['refusals'],
-            'checker': 'reference decoder' if iamf_create.reference_decoder() else 'own read-back'}
+            'checker': 'reference decoder' if iamf_create.checked_decoder() else 'own read-back'}
     if chosen:
         seconds = float(movie.get('format', {}).get('duration') or 0)
         plan.update(track=chosen['track'], kind=chosen['kind'], statement=chosen['statement'], label=chosen['label'],
@@ -19613,6 +19613,9 @@ def iamf_report(movie, path):
         words.add('iamf-create')
         if has_opus:
             words.add('iamf-opus')
+        # The bundled reference decoder is present and its own report says it has no AAC (D-312): files are checked with it.
+        if iamf_create.checked_decoder():
+            words.add('iamf-check')
     audio = any(stream['codec_type'] == 'audio' for stream in movie['streams'])
     return words, (iamf_plan(movie, path) if can_iamf and audio else None)
 
@@ -19658,7 +19661,7 @@ def run_iamf_job(job, source, destination, movie, statistics):
     if shutil.disk_usage(destination.parent).free < needed:
         raise RuntimeError(f'Not enough free space beside the destination: about {needed // 1_000_000 + 1} MB is needed. '
                            'Nothing was saved.')
-    decoder = iamf_create.reference_decoder()
+    decoder = iamf_create.checked_decoder()
     with job_control.staging('.meedya-audio-', destination.parent) as folder:
         partial = Path(folder, destination.name)
         statistics('Measuring the loudness')
