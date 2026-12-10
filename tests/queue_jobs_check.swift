@@ -42,6 +42,9 @@ struct QueueJobsCheck {
         check(QueueJobKind.remux.rowTitle(source: "a.mkv", clips: 0, output: "a.mp4") == "a.mkv → a.mp4", "remux row")
         check(QueueJobKind.join.rowTitle(source: "a.mkv", clips: 3, output: "j.mkv") == "Join · 3 clips → j.mkv", "join row")
 
+        check(QueueJobKind.metadataSave.rowTitle(source: "a.mkv", clips: 0, output: "a.mkv") == "Metadata · a.mkv → a.mkv",
+              "metadata row")
+
         // Words.
         check(QueueJobKind.allCases.map(\.bannerWord) == ["Remux", "IAMF copy", "Join", "Metadata"], "banner words")
         check(QueueJobRules.clashMessage(a).contains("a.mkv"), "the message names the file")

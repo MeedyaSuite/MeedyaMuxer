@@ -148,6 +148,47 @@ class QuitWithWaitingJobs(unittest.TestCase):
         self.assertEqual(quit.count('QueueJobRules.waitingWords(waiting)'), 2)
 
 
+class QueuedMetadataSave(unittest.TestCase):
+    # Scenario: Save and Add to Queue ask through one function; the queued save carries its edits to the worker.
+    def test_one_function_asks_and_the_edits_travel_with_the_job(self):
+        for name in ('fileprivate func saveMetadata(', 'fileprivate func queueMetadataSave('):
+            text = function(name)
+            self.assertIn('askMetadataSave(document', text)
+            self.assertIn('QueueJobRules.clash(', text)
+            self.assertNotIn('NSOpenPanel', text)
+            self.assertNotIn('NSAlert', text)
+        ask = function('private func askMetadataSave(')
+        self.assertIn('"Replace the original file?"', ask)
+        self.assertIn('metadataEdits: job.metadataSetup?.edits', function('private func startRun('))
+        self.assertIn('guard !running', function('fileprivate func queueMetadataSave('))
+
+    # Scenario: a queued package export shows no completion dialog, which would hold the queue up; one run by hand does.
+    def test_a_queued_package_shows_no_dialog(self):
+        worker = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+        self.assertIn('run_metadata_job(sys.argv[2], sys.argv[1], edits, batch=batch)', worker)
+        self.assertIn('    if batch:\n        return\n    # Show the completion dialog', worker)
+
+
+class StaleRevision(unittest.TestCase):
+    # Scenario: the file changed after the save was queued. Expects a refusal and nothing written or changed.
+    def test_a_changed_file_fails_safely_and_changes_nothing(self):
+        sys.path.insert(0, str(ROOT / 'src'))
+        import remux_helper as worker
+        with tempfile.TemporaryDirectory() as holder:
+            folder = Path(holder).resolve()
+            source = folder / 'film.mp4'
+            source.write_bytes(b'changed since it was read')
+            before = source.read_bytes()
+            document = {'revision': list(worker.file_revision(source)), 'fields': [{'id': 'title', 'value': 'Old'}],
+                        'tracks': []}
+            stale = dict(revision=[0, 0, 0, 0, 0], fields={'title': 'New'}, tracks={}, replaceOriginal=False,
+                         destination=str(folder))
+            with self.assertRaisesRegex(ValueError, 'changed while editing'):
+                worker.save_metadata_editor(source, {'type': 'movie'}, document, stale, None, None, batch=True)
+            self.assertEqual(source.read_bytes(), before)
+            self.assertEqual([p.name for p in folder.iterdir()], ['film.mp4'])
+
+
 @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg is needed')
 class BatchJoin(unittest.TestCase):
     # Scenario: a queued join is `--batch --join`. It must make the same file contents as `--join`.

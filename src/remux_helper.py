@@ -32212,7 +32212,7 @@ TELEVISION_READ_ONLY = ('A television recording (a transport stream) is shown as
 
 
 # Verify descriptive and track edits before packaging or replacing the source.
-def save_metadata_editor(source, record, document, changes, log_path, matroska_tools, state=None):
+def save_metadata_editor(source, record, document, changes, log_path, matroska_tools, state=None, batch=False):
     # The file must still be the one that was shown: its identity must equal the one in the document.
     if changes.get('revision') != document['revision']:
         # Stop: another program changed the file during editing.
@@ -32384,13 +32384,16 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
             raise
     # Say where the package was saved, so the run log and the app show it.
     progress(f'Saved tagged copy and sidecars: {output}')
+    # A queued save never stops the queue at a dialog (D-313); the line above already names the folder.
+    if batch:
+        return
     # Show the completion dialog: the quality label and picture size on one line, then the path.
     confirm_completion('Library package saved', f'{res["quality"]} · {res["width"]} × {res["height"]}\n{output}',
                        output, log_path)
 
 
 # Route inspect, local edit or catalog lookup requests and keep diagnostics scoped to the job.
-def run_metadata_job(path, mode="--metadata", edits=None):
+def run_metadata_job(path, mode="--metadata", edits=None, batch=False):
     # Start the run log; the handler is closed in the finally block.
     log_path, handler = start_run_log()
     try:
@@ -32444,7 +32447,7 @@ def run_metadata_job(path, mode="--metadata", edits=None):
                 print('MEEDYA_METADATA=' + json.dumps(document), flush=True)
             else:
                 # Save the edits (the app has already shown the document).
-                save_metadata_editor(source, record, document, edits, log_path, matroska, state)
+                save_metadata_editor(source, record, document, edits, log_path, matroska, state, batch=batch)
     # Any error is caught here so it is reported once, in the log and to the app.
     except Exception as error:
         # Write the error and traceback to the run log and tell the app which step failed.
@@ -32807,7 +32810,7 @@ def dispatch():
         # Edit commands carry a JSON document in the settings.
         edits = json.loads(settings['metadataEdits']) if sys.argv[1] == '--metadata-edit' else None
         # Run the metadata job with the mode, and the edits for --metadata-edit.
-        run_metadata_job(sys.argv[2], sys.argv[1], edits)
+        run_metadata_job(sys.argv[2], sys.argv[1], edits, batch=batch)
     # Chapter commands (the CHAPTER_COMMANDS list).
     elif len(sys.argv) == 3 and sys.argv[1] in CHAPTER_COMMANDS:
         try:

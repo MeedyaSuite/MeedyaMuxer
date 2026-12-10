@@ -2193,6 +2193,16 @@ private struct JoinSetup {
     let notes: [String]
 }
 
+/// The set-up of a metadata save: the tags as read, the changes made to them, and the frozen request.
+private struct MetadataSetup {
+    let document: MetadataDocument
+    let fields: [String: String]
+    let tracks: [String: String]
+    let trackProperties: [String: [String: String]]
+    // The JSON the worker is given; it holds the revision of the file that was read, so a changed file is refused.
+    let edits: String
+}
+
 /// Keeps an immutable snapshot of a job’s arguments and destination reservation.
 private struct QueuedRemux: Identifiable {
     // Identity for SwiftUI lists.
@@ -2232,6 +2242,8 @@ private struct QueuedRemux: Identifiable {
     var joinSetup: JoinSetup? = nil
     /// The chapters edited for this remux, given back with the file if the job returns to the list.
     var chapters: ChapterDocument? = nil
+    /// A queued metadata save: what the editor held, and the edits as the worker reads them.
+    var metadataSetup: MetadataSetup? = nil
     /// The word for the kind in the Run Log banner.
     var kind: String { jobKind.bannerWord }
     /// Every file the job reads.
@@ -3968,7 +3980,7 @@ final class Workflow: ObservableObject {
         switch job.jobKind {
         case .remux: editRemuxJob(job)
         case .join: editJoinJob(job)
-        case .metadataSave: break
+        case .metadataSave: editMetadataJob(job)
         // The copy belongs to its file's own job; edit that one.
         case .iamfCopy: break
         }
@@ -3993,6 +4005,32 @@ final class Workflow: ObservableObject {
         restore(job)
         tab = .remuxing
         status = "\(job.name) is back in the list. Add it to the queue again when it is ready."
+    }
+
+    /// Back to the Metadata tab, with the changes as they were.
+    private func editMetadataJob(_ job: QueuedRemux) {
+        guard let setup = job.metadataSetup else { return }
+        // Unsaved changes there are never thrown away without asking.
+        if metadataDraft.hasEdits {
+            let alert = NSAlert()
+            alert.messageText = "Discard the changes in the Metadata tab?"
+            alert.informativeText = "The tab holds changes that are not saved. The changes of this job take their place."
+            alert.addButton(withTitle: "Keep Editing")
+            alert.addButton(withTitle: "Discard Them")
+            guard alert.runModal() == .alertSecondButtonReturn, !running else { return }
+        }
+        removePendingJob(job.id)
+        pendingMetadata = nil
+        metadataSource = job.source
+        let draft = MetadataDraft()
+        draft.fields = setup.fields
+        draft.tracks = setup.tracks
+        draft.trackProperties = setup.trackProperties
+        draft.editing = true
+        metadataDraft = draft
+        metadataDocument = setup.document
+        metadataStatus = "These changes are back from the queue. Save them or add them to the queue again."
+        tab = .metadata
     }
 
     /// Back to the Joining tab.
@@ -4673,18 +4711,17 @@ final class Workflow: ObservableObject {
         }
     }
 
-    /// Confirm same-path replacement or choose a package destination before invoking the verified editor.
-    /// Two modes. replaceOriginal true: after a confirmation, the verified edits are written at the current path and the original goes to the Trash. Otherwise: a new library package folder is written where the person picks and the original is untouched. The worker is run with --metadata-edit and the edits as JSON.
-    fileprivate func saveMetadata(_ document: MetadataDocument, fields: [String: String], tracks: [String: String],
-                                  trackProperties: [String: [String: String]], replaceOriginal: Bool) {
-        // Only when idle with a file and the worker.
-        guard !running, !inspecting, !joining, let script = engine, let source = metadataSource else { return }
+    /// The replace confirmation or the folder choice, and the request the worker reads. "Save" and "Add to Queue" both
+    /// come here, so they cannot ask differently. Nil on Cancel.
+    private func askMetadataSave(_ document: MetadataDocument, source: URL, fields: [String: String], tracks: [String: String],
+                                 trackProperties: [String: [String: String]], replaceOriginal: Bool)
+        -> (destination: String?, edits: String)? {
         // Folder for the package, or nil when replacing the original.
         let destination: String?
         // Replace mode.
         if replaceOriginal {
             // Some files cannot be replaced safely.
-            guard document.replaceAllowed else { return }
+            guard document.replaceAllowed else { return nil }
             // Ask first because the original is moved.
             let confirmation = NSAlert()
             // Headline.
@@ -4698,7 +4735,7 @@ final class Workflow: ObservableObject {
             // Destructive-style second button.
             confirmation.addButton(withTitle: "Replace Original").hasDestructiveAction = true
             // Stop unless the second button was chosen.
-            guard confirmation.runModal() == .alertSecondButtonReturn else { return }
+            guard confirmation.runModal() == .alertSecondButtonReturn else { return nil }
             // No folder needed.
             destination = nil
         // Package mode.
@@ -4718,7 +4755,7 @@ final class Workflow: ObservableObject {
             // Start next to the file.
             picker.directoryURL = source.deletingLastPathComponent()
             // Cancel returns.
-            guard picker.runModal() == .OK, let folder = picker.url else { return }
+            guard picker.runModal() == .OK, let folder = picker.url else { return nil }
             // The chosen folder.
             destination = folder.path
         }
@@ -4730,8 +4767,69 @@ final class Workflow: ObservableObject {
         guard let data = try? JSONEncoder().encode(edits) else {
             // Say so.
             metadataStatus = "Could not prepare the metadata changes."
+            return nil
+        }
+        return (destination, String(decoding: data, as: UTF8.self))
+    }
+
+    /// Keeps a metadata save in the queue (D-313, D-315). It saves exactly as the buttons beside it do: a new copy, or the
+    /// original replaced only after the same confirmation, asked now.
+    fileprivate func queueMetadataSave(_ document: MetadataDocument, fields: [String: String], tracks: [String: String],
+                                       trackProperties: [String: [String: String]], replaceOriginal: Bool) {
+        // Metadata jobs are added before the queue runs (D-315).
+        guard !running, !inspecting, !joining, let source = metadataSource else { return }
+        if replaceOriginal && !document.replaceAllowed { return }
+        let files = QueueFiles(inputs: [source], removes: replaceOriginal ? [source] : [])
+        // Said before any question.
+        if let file = QueueJobRules.clash(new: files, existing: queuedFiles) {
+            metadataStatus = QueueJobRules.clashMessage(file)
             return
         }
+        guard let request = askMetadataSave(document, source: source, fields: fields, tracks: tracks,
+                                            trackProperties: trackProperties, replaceOriginal: replaceOriginal),
+              !running else { return }
+        // The new copy is a folder named after the file, the name the worker uses.
+        let folder = request.destination.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? source.deletingLastPathComponent()
+        let name = replaceOriginal ? source.lastPathComponent
+            : source.deletingPathExtension().lastPathComponent + " - library package"
+        let key = OutputNamer.reservationKey(folder: folder, name: name)
+        // Nothing is ever written over, and no two jobs take one name (D-143).
+        if !replaceOriginal && FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) {
+            metadataStatus = "\(name) is already in that folder. Choose another folder."
+            return
+        }
+        if reservedDestinations.contains(key) {
+            metadataStatus = "A job in the queue already saves \(name) there."
+            return
+        }
+        reservedDestinations.insert(key)
+        pendingJobs.append(QueuedRemux(source: source, folder: folder, destinationKey: key, trashesSourceAfterExport: false,
+                                       settingsSummary: replaceOriginal ? "Metadata · replaces the original (old file to Trash)"
+                                                                        : "Metadata · tagged copy and sidecars",
+                                       arguments: ["--metadata-edit", source.path], replacesOriginal: replaceOriginal,
+                                       outputName: name, jobKind: .metadataSave,
+                                       metadataSetup: MetadataSetup(document: document, fields: fields, tracks: tracks,
+                                                                    trackProperties: trackProperties, edits: request.edits)))
+        // The changes are now with the job.
+        metadataDraft.resetEdits()
+        metadataStatus = "\(source.lastPathComponent): the changes were added to the queue."
+        status = metadataStatus
+    }
+
+    /// Confirm same-path replacement or choose a package destination before invoking the verified editor.
+    /// Two modes. replaceOriginal true: after a confirmation, the verified edits are written at the current path and the original goes to the Trash. Otherwise: a new library package folder is written where the person picks and the original is untouched. The worker is run with --metadata-edit and the edits as JSON.
+    fileprivate func saveMetadata(_ document: MetadataDocument, fields: [String: String], tracks: [String: String],
+                                  trackProperties: [String: [String: String]], replaceOriginal: Bool) {
+        // Only when idle with a file and the worker.
+        guard !running, !inspecting, !joining, let script = engine, let source = metadataSource else { return }
+        // Never replace a file a waiting job still needs.
+        if replaceOriginal, let file = QueueJobRules.clash(new: QueueFiles(inputs: [source], removes: [source]),
+                                                           existing: queuedFiles) {
+            metadataStatus = QueueJobRules.clashMessage(file)
+            return
+        }
+        guard let request = askMetadataSave(document, source: source, fields: fields, tracks: tracks,
+                                            trackProperties: trackProperties, replaceOriginal: replaceOriginal) else { return }
         // Lock the interface.
         running = true
         // New log.
@@ -4743,7 +4841,7 @@ final class Workflow: ObservableObject {
             // Run the worker with the edits JSON as its input.
             let success = await run(script, arguments: ["--metadata-edit", source.path],
                                     // the JSON text.
-                                    name: source.lastPathComponent, metadataEdits: String(decoding: data, as: UTF8.self)) { _ in }
+                                    name: source.lastPathComponent, metadataEdits: request.edits) { _ in }
             // Unlock.
             running = false
             // Replaced: read the file again to show the saved tags.
@@ -4802,12 +4900,16 @@ final class Workflow: ObservableObject {
         let isJoin = joining || activeJob?.jobKind == .join
         // A job of a queue run goes back to the front of the queue.
         let queued = queueProgress?.includesWaitingJobs == true
-        alert.messageText = isJoin ? "Stop joining?" : "Stop this remux?"
+        let isTags = activeJob?.jobKind == .metadataSave
+        alert.messageText = isJoin ? "Stop joining?" : isTags ? "Stop saving the tags?" : "Stop this remux?"
         // Body: what is removed and what is kept; a stopped remux puts a waiting job back at the front and stops the queue.
         alert.informativeText = isJoin
             // Text for a join.
             ? "The unfinished joined file is removed. Your clips are not changed."
                 + (queued ? " The job goes back to the front of the queue, and the queue stops." : "")
+            : isTags
+            ? "The unfinished copy is removed and your file is not changed. The job goes back to the front of the queue, "
+                + "and the queue stops."
             // Text for a remux.
             : "The unfinished output is removed and your source file is not changed. A queued job goes back to "
                 // Second half of the remux text.
@@ -7117,7 +7219,7 @@ final class Workflow: ObservableObject {
                     self.estimator?.step(StepReport(step: $0.phase, kind: nil, inner: nil, bytes: nil, left: nil, later: nil),
                                          now: ProcessInfo.processInfo.systemUptime)
                 // Collect the unagreed-details list sent by the worker.
-                }, unagreed: { unagreedItems = $0 }, jobPosition: place) { fraction in
+                }, metadataEdits: job.metadataSetup?.edits, unagreed: { unagreedItems = $0 }, jobPosition: place) { fraction in
                     // Ignore progress values that are not finite numbers, or when progress tracking is gone.
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     // Move forward only, capped at 1, so the bar never goes backwards.
@@ -7146,6 +7248,8 @@ final class Workflow: ObservableObject {
                     // Record it as stopped, with a note that nothing was saved.
                     finishedJobs.append(FinishedJob(name: job.name, state: .stopped, note: aloneJoin
                         ? "Stopped. Nothing was saved. The clips are still in the Joining tab."
+                        // A copy finished as Stop was pressed is kept by the worker, so nothing is claimed about that.
+                        : job.jobKind == .metadataSave ? "Stopped. The job is waiting again. See the Run Log for anything already saved."
                         : "Stopped. Nothing was saved. The job is waiting again."))
                     // A stopped job returns to the waiting list (front of the queue) or to its single-job slot so it can be run again.
                     if includesWaiting { pendingJobs.insert(job, at: 0) } else { restore(job) }
@@ -8714,6 +8818,22 @@ private struct MetadataEditor: View {
                     }
                     // Nothing to export until something changed.
                     .disabled(!draft.hasEdits)
+                    // The same two ways of saving, kept in the queue (D-313).
+                    Menu("Add to Queue") {
+                        Button("Export Library Package…") {
+                            workflow.queueMetadataSave(document, fields: draft.fields, tracks: draft.tracks,
+                                                       trackProperties: draft.trackProperties, replaceOriginal: false)
+                        }
+                        Button("Replace Original…") {
+                            workflow.queueMetadataSave(document, fields: draft.fields, tracks: draft.tracks,
+                                                       trackProperties: draft.trackProperties, replaceOriginal: true)
+                        }
+                        .disabled(!document.replaceAllowed)
+                    }
+                    .fixedSize()
+                    .disabled(!draft.hasEdits || workflow.running)
+                    .help(workflow.running ? "Changes can be added to the queue only while nothing is running."
+                          : "Keep these changes in the Queue tab to save later")
                     // Saves over the original file.
                     Button("Save Changes…") {
                         // Same edits, but replaceOriginal true: the old version goes to the Trash.
