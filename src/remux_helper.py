@@ -6724,7 +6724,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
-          edited_chapters=None, replace_stereo_hints=False, stereoscopic=None):
+          edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -9170,8 +9170,17 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Last of all the edits to the file: the index goes to the front, with a reserve (D-116).
         # The checks are over; the bar stands at 95 percent.
         checks.done()
-        # Optimise the layout with progress from 95 to 99 percent.
-        optimise_layout(partial, report, (lambda value: update_progress(0.95 + 0.04 * value)) if update_progress else None)
+        # When a library package follows (B81-b), the package's own last step moves the index to the front and checks every
+        # sample (D-116), so the file is written once and not twice. Only when nothing later edits this file in place: edited
+        # chapters and carried chapter pictures use the reserve that this step leaves behind the index.
+        if (package_follows and extension in QUICKTIME_EXTENSIONS and edited_chapters is None
+                and source.suffix.lower() not in CHAPTER_PICTURE_SOURCES and web_optimised.enabled()):
+            # Say why the index stays where it is for now.
+            report('The index is not moved to the front here: the library package that follows moves it once, '
+                   'last, and checks every sample, so the whole file is written once and not twice.')
+        else:
+            # Optimise the layout with progress from 95 to 99 percent.
+            optimise_layout(partial, report, (lambda value: update_progress(0.95 + 0.04 * value)) if update_progress else None)
         # Bitmap and text subtitle sidecars are written to a folder beside the output.
         if pgs_tracks or text_sidecars:
             # The folder, inside staging, where the sidecar files are built.
@@ -21133,7 +21142,9 @@ def run_native_job(job, batch=False):
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
-                            replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice)
+                            replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice,
+                            # With a package the working copy goes to the package and is never published itself (B81-b).
+                            package_follows=bool(package and quicktime))
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar

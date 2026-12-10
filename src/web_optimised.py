@@ -147,6 +147,36 @@ def temporary_name(path):
     return path.with_name(f'.mm-{secrets.token_hex(6)}.tmp')
 
 
+# The Run Log sentence saying why a rewrite happens. Inputs: path, reserve (bytes kept after the index), size (bytes).
+# Output: one plain sentence naming the cause and the size written. Never raises: an unreadable file gives the general text.
+def rewrite_reason(path, reserve, size):
+    """Why the whole file is rewritten: the index is at the end, or it is in front with too little space after it."""
+    # Try to read the layout; a problem here must not stop the job.
+    try:
+        # Where the index is.
+        place = mp4_edits.index_place(path)
+        # The spare room right behind the index.
+        spare = mp4_edits.reserve_after_index(path)
+    # Only reading problems are caught.
+    except (ValueError, OSError, *DAMAGE):
+        # The general sentence.
+        place, spare = None, 0
+    # What is about to be written, in the message's words.
+    written = f'Rewriting the whole file (about {gigabytes(size)}) with the index first, because'
+    # The index is at the end: the tags or the cover did not fit in the space after it, or the writer put it there.
+    if place == 'end':
+        # The usual cause for a package.
+        return (f'{written} the index is at the end of the file (the cover and tags did not fit in the space after '
+                'the index, or the file was written that way).')
+    # The index is in front but the room behind it is below what later edits need.
+    if place == 'front':
+        # Say how much room there is against what is kept.
+        return (f'{written} the index is first but only {spare // 1024} KB of spare room follows it, and '
+                f'{reserve // 1024} KB is kept for later edits.')
+    # Layout could not be read for the reason line.
+    return f'{written} the file is not laid out with the index first.'
+
+
 # Make a file web-optimised if the setting allows it. Inputs: path (the finished output); say (a function that takes one
 # line for the Run Log, default does nothing); update_progress (optional progress callback passed to the rewrite);
 # free_bytes (override for the free-space figure, used by tests); setting (True or False overrides the environment
@@ -193,7 +223,10 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
     # The finally clause below removes the temporary file whatever happens.
     try:
         # Writes and checks the new file; returns False without writing when it turns out to be fast-start already.
-        if not mp4_edits.make_fast_start(path, temporary, reserve, update_progress):
+        if not mp4_edits.make_fast_start(
+                path, temporary, reserve, update_progress,
+                # Said once, after every refusal check, just before the rewrite starts (B81-b).
+                about_to_write=lambda: say(rewrite_reason(path, reserve, path.stat().st_size))):
             # Nothing to swap.
             return 'already'
         # Copy dates, permissions and extended attributes so the swap does not change how the file looks in Finder.

@@ -26,7 +26,7 @@ import web_optimised
 
 
 # A rewrite stand-in: writes a small new file at the target and says the swap is needed.
-def fake_rewrite(source, target, reserve, update_progress=None):
+def fake_rewrite(source, target, reserve, update_progress=None, about_to_write=None):
     # Write the stand-in new file.
     Path(target).write_bytes(b'new file')
     # True means "a rewrite was made".
