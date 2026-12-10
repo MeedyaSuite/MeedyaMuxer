@@ -1339,6 +1339,27 @@ def write_mp4_tags(path, items, replace=False):
         file.truncate()
 
 
+# Take the free-form iTunes tags called `names` (any domain, any letter case) out of an MP4 or MOV, in place. Each such
+# box is renamed to 'free' (padding) at the same size, so no byte moves and the index may be anywhere. Used by joins
+# (D-316). Raises ValueError for an unexpected layout.
+def remove_mp4_freeform(path, names):
+    wanted = {name.casefold().encode() for name in names}
+    with Path(path).open('r+b') as file:
+        found = [(0, file.seek(0, 2))]
+        # Walk moov > udta > meta > ilst; meta is a full box, so its children start 4 bytes later.
+        for kind, skip in ((b'moov', 0), (b'udta', 0), (b'meta', 4), (b'ilst', 0)):
+            found = [(offset + header + skip, offset + size) for start, end in found
+                     for key, offset, size, header in list(find_boxes(file, start, end)) if key == kind]
+        for start, end in found:
+            for key, offset, size, header in list(find_boxes(file, start, end)):
+                if key != b'----':
+                    continue
+                file.seek(offset + header)
+                if dict(atoms(file.read(size - header))).get(b'name', b'')[4:].lower() in wanted:
+                    file.seek(offset + 4)
+                    file.write(b'free')
+
+
 # Write every cover picture into a staged MP4 or MOV, with the name and description each one had.
 # write_mp4_covers(path, pictures, details): put all cover pictures into the 'covr' tag, in order (the first is the front cover), and keep each picture's name and description in a freeform tag with a SHA-256 of the picture so they are only trusted while they still match. pictures is a list of bytes; details a list of dicts.
 # Requires a tail movie index. Raises ValueError for an ambiguous layout or an unsupported picture type. Side effect: rewrites the index in place.

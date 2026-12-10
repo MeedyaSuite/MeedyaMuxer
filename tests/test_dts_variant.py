@@ -429,7 +429,9 @@ class HeadphoneTests(unittest.TestCase):
         named = dict(plain, tags={'title': 'DTS Headphone:X', 'language': 'eng'})
         self.assertIsNone(remux_helper.companion_source_group(plain)[2])
         self.assertEqual(remux_helper.companion_source_group(named)[2], 1)
-        self.assertEqual(remux_helper.companion_source_group(plain, None, True)[2], 1)
+        # A flagged mix with a plain title: the flag is read from the file (D-311, D-316).
+        with mock.patch.object(remux_helper, 'stereo_findings', return_value=[('dts_headphone', 'sound')]):
+            self.assertEqual(remux_helper.companion_source_group(plain)[2], 1)
 
 
 if __name__ == '__main__':

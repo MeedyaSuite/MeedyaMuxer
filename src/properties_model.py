@@ -26,6 +26,8 @@ import re
 
 # The central table of DTS kinds (D-310): DTS-UHD / DTS:X Profile 2, IMAX Enhanced and the classic family.
 import dts_variant
+# The one table of two-channel sound kinds (D-316, D-318).
+import stereo_kind
 # Fraction keeps frame rates exact (24000/1001 stays a ratio, never a rounded float).
 # https://docs.python.org/3/library/fractions.html
 from fractions import Fraction
@@ -1151,6 +1153,9 @@ AUDIO_FACTS = [
     ('audio.profile', 'Profile', 'Coding', S, 'text', 'codec', 'profile', (mi_audio_profile, 'Format_Profile', 'Format')),
     # DTS-UHD settings read from the udts box (D-310): IMAX Enhanced (only when a tool reports it), decoder profile, what the sound is made of, speaker mask, presentations.
     # Headphone mix (D-311): from the stream flag, the ddts box or the track's own name; Headphone:X 2.0 cannot be read from a file.
+    # Two-channel sound by kind, each saying how it is known (D-316); headphone-processed and binaural sit together (D-318).
+    ('audio.stereo_kind', 'Stereo kind', 'Coding', S, 'text', 'only', None, None),
+    ('audio.headphones', 'Made for headphones', 'Coding', S, 'text', 'only', None, None),
     ('audio.dts_headphone', 'Headphone mix', 'Coding', S, 'text', 'only', None, None),
     ('audio.dts_headphone_x2', 'DTS Headphone:X 2.0', 'Coding', S, 'text', 'only', None, None),
     ('audio.dts_lt_rt', 'DTS matrix encoding', 'Coding', S, 'text', 'only', None, None),
@@ -1985,6 +1990,27 @@ def video_badges(facts):
     return found
 
 
+# The "Stereo kind" and "Made for headphones" rows of one audio stream (D-316, D-318). Inputs: the stream's FFprobe and
+# MediaInfo entries, our facts for it (with the flags read) and the whole FFprobe answer (for the file name, its tags and the
+# number of sound tracks). Output: {fact id: text}, empty for a track that is not two channels and states nothing.
+def stereo_facts_of(ff, mi, ours_facts, ffprobe):
+    container = (ffprobe or {}).get('format') or {}
+    sound = sum(isinstance(item, dict) and item.get('codec_type') == 'audio' for item in (ffprobe or {}).get('streams', []))
+    name = str(container.get('filename') or '').rsplit('/', 1)[-1]
+    flags = dict(ours_facts.get('_stereo_flags') or {})
+    representation = ours_facts.get('_dts_representation', flags.get('representation'))
+    dts = dts_variant.classify(ff, mi, ours_facts.get('_dts_udts'), representation, ours_facts.get('_dts_ddts'))
+    findings = stereo_kind.classify(ff, flags, container.get('tags'), name, sound or 1, dts)
+    made = [item for item in findings if item[0] in stereo_kind.MADE_FOR_HEADPHONES]
+    other = [item for item in findings if item not in made]
+    facts = {}
+    if made:
+        facts['audio.headphones'] = stereo_kind.describe(made)
+    if other or not made and ff.get('channels') == 2:
+        facts['audio.stereo_kind'] = stereo_kind.describe(other)
+    return facts
+
+
 # The badges for an audio stream: spatial formats (Atmos, DTS:X, Apple APAC, IAMF, MPEG-H, Ambisonics), Auro-3D and Lossless. Input: the stream's facts. Output: a list of badges.
 def audio_badges(facts):
     # Dict comprehension: fact id to fact, for quick lookups below.
@@ -2015,6 +2041,18 @@ def audio_badges(facts):
     headphone = by_id.get('audio.dts_headphone')
     if headphone and headphone['value'].startswith('Yes'):
         found.append(badge('Headphones', 'spatial', 'The DTS sound says it was processed for headphone playback.', headphone['sources']))
+    # Dolby Headphone and tagged sound made for headphones (D-316, D-318); a name alone gives no badge.
+    made = by_id.get('audio.headphones')
+    if made:
+        stated = any(f'{name}: the sound says so' in made['value'] for name in ('Dolby Headphone',))
+        tagged = f'(tagged {stereo_kind.TAG_HEADPHONE})' in made['value']
+        if (stated or tagged) and not any(b['text'] == 'Headphones' for b in found):
+            why = ('The sound says it is Dolby Headphone: processed for headphones.' if stated else
+                   f'Processed for headphones, from the {stereo_kind.TAG_HEADPHONE} tag on the file.')
+            found.append(badge('Headphones', 'spatial', why, made['sources']))
+        if 'Binaural (tagged by MeedyaDL)' in made['value']:
+            found.append(badge('Binaural', 'spatial', 'Binaural (tagged by MeedyaDL). This comes from a tag on the file, '
+                               'not from the sound itself.', made['sources']))
     # IMAX Enhanced, only when a tool reported it (D-310); never shown as absent.
     imax = by_id.get('audio.dts_imax')
     # The fact exists only when a tool said so.
@@ -2290,6 +2328,8 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
             ours_facts = {**(ours_facts or {}), **dts_variant.property_facts(
                 ff, mi, (ours_facts or {}).get('_dts_udts'), (ours_facts or {}).get('_dts_representation'),
                 (ours_facts or {}).get('_dts_ddts'))}
+            if ff:
+                ours_facts.update(stereo_facts_of(ff, mi, ours_facts, ffprobe))
         # Every source's raw values for this section kind.
         values, read_ff, read_mi = collect(kind, ff, mi, ours_facts, problems)
         # The merged facts, in catalogue order.

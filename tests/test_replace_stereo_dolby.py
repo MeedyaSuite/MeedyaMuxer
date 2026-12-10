@@ -62,6 +62,8 @@ class StatusAndRuleTests(unittest.TestCase):
         cls.level = cls.make('level.ac3', '-c:a', 'ac3', '-ac', '2', '-dsur_mode', 'off', '-dialnorm', '-24')
         # Stereo marked as Dolby Surround (matrix) encoded.
         cls.matrix = cls.make('matrix.ac3', '-c:a', 'ac3', '-ac', '2', '-dsur_mode', 'on')
+        # Stereo marked as Dolby Headphone (alternate syntax, D-316): the header read alone calls it plain.
+        cls.headphone = cls.make('hp.ac3', '-c:a', 'ac3', '-ac', '2', '-dsur_mode', 'off', '-dheadphone_mode', 'on')
         # 5.1 surround.
         cls.surround = cls.make('surround.ac3', '-c:a', 'ac3', '-ac', '6')
         # Dolby Digital Plus: plain and with a dialogue level.
@@ -109,6 +111,13 @@ class StatusAndRuleTests(unittest.TestCase):
         # The Plus case uses its own product name in the text.
         self.assertIn('Dolby Digital Plus stereo track 1',
                       worker.automatic_replace_reason(self.elevel, self.stream(self.elevel), plain_target()))
+
+    # A Dolby Headphone track is never plain, so it is never replaced (D-316).
+    def test_dolby_headphone_is_never_replaced(self):
+        stream = self.stream(self.headphone)
+        self.assertEqual(worker.audio_preservation_status(self.headphone, stream), 'matrix')
+        self.assertEqual(worker.audio_preservation_status(self.headphone, stream, True), 'matrix')
+        self.assertIsNone(worker.automatic_replace_reason(self.headphone, stream, plain_target()))
 
     # Matrix, surround and a changed AAC target are never replaced (the answer is None). A failure means information
     # that an AAC copy would lose could be thrown away.
