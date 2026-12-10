@@ -582,9 +582,9 @@ class TrimmedSoundTests(unittest.TestCase):
 
         # Fake reader with the real signature. For files in a working folder (path contains 'meedya-job') it reports a
         # flag set without the Surround mode; otherwise it gives the real answer.
-        def lose(ffmpeg, path, index, codec, limit=None, ffprobe='ffprobe'):
+        def lose(ffmpeg, path, index, codec, limit=None, ffprobe='ffprobe', seconds=None):
             # Real answer (also needed so the real reader runs on every path).
-            found = real(ffmpeg, path, index, codec, limit, ffprobe)
+            found = real(ffmpeg, path, index, codec, limit, ffprobe, seconds)
             # Backslash line continuation below: the whole conditional expression is one statement.
             return {(('acmod', 2), ('dheadphonmod', None), ('dsurexmod', None), ('dsurmod', 1)): 1} \
                 if 'meedya-job' in str(path) else found
