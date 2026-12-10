@@ -29,8 +29,14 @@ import math
 import os
 # re parses FFmpeg's text output.
 import re
+# shutil checks free disk space before the big decoded sound file is written.
+import shutil
 # subprocess starts FFmpeg and FFprobe without a shell (https://docs.python.org/3/library/subprocess.html).
 import subprocess
+# tempfile makes the short-named working folder the reference decoder runs in.
+import tempfile
+# Path finds the decoder bundled in the app.
+from pathlib import Path
 
 # The file name ending of the finished file, before the extension: <name>_IAMF.mp4 (plan, step 1a).
 OUTPUT_SUFFIX = '_IAMF'
@@ -41,6 +47,26 @@ OUTPUT_EXTENSION = '.mp4'
 OUTPUTS_THAT_LOSE_IAMF = ('.mkv', '.mov', '.webm')
 # The environment variable that names a reference decoder (libiamf's iamfdec, built without AAC) for developer tests.
 REFERENCE_ENVIRONMENT = 'MEEDYA_IAMFDEC'
+# The file name of the bundled reference decoder, in Contents/MacOS.
+DECODER_NAME = 'iamfdec'
+# The decoder's own number for each speaker system (its `-s` option), measured by decoding real files (D-312):
+# 5.1 = B (1), 5.1.2 = C (2), 5.1.4 = D (3), 7.1 = I (8), 7.1.4 = J (9), 7.1.2 = extension 712 (10), 3.1.2 = extension 312 (11).
+DECODER_LAYOUT_IDS = {'5.1': 1, '5.1.2': 2, '5.1.4': 3, '7.1': 8, '7.1.4': 9, '7.1.2': 10, '3.1.2': 11}
+# An ambisonic scene is rendered to plain stereo (system A, 0) for its check: only length and "not silent" are compared.
+DECODER_SCENE_LAYOUT_ID = 0
+# The order of the channels in the decoder's WAV, by IAMF channel name, measured per layout with a different tone on every
+# channel (D-312). Note the 7.1 family: side pair before the back pair, unlike IAMF's own storage order.
+DECODER_CHANNEL_ORDER = {
+    '5.1': ['FL', 'FR', 'FC', 'LFE', 'SL', 'SR'],
+    '5.1.2': ['FL', 'FR', 'FC', 'LFE', 'SL', 'SR', 'TFL', 'TFR'],
+    '5.1.4': ['FL', 'FR', 'FC', 'LFE', 'SL', 'SR', 'TFL', 'TFR', 'TBL', 'TBR'],
+    '7.1': ['FL', 'FR', 'FC', 'LFE', 'SL', 'SR', 'BL', 'BR'],
+    '7.1.2': ['FL', 'FR', 'FC', 'LFE', 'SL', 'SR', 'BL', 'BR', 'TFL', 'TFR'],
+    '7.1.4': ['FL', 'FR', 'FC', 'LFE', 'SL', 'SR', 'BL', 'BR', 'TFL', 'TFR', 'TBL', 'TBR'],
+    '3.1.2': ['FL', 'FR', 'FC', 'LFE', 'TFL', 'TFR'],
+}
+# The decoder's output file name inside its working folder (short, because it cuts longer output paths at 128 bytes).
+CHECK_WAV_NAME = 'c.wav'
 # Sample rates a lossless IAMF track may have (anything else is refused rather than resampled).
 LOSSLESS_RATES = (44100, 48000, 96000)
 # Whether AAC sound may be offered. It is not (D-312): FFmpeg 9.1's writer refuses AAC in IAMF, and even if a later one
@@ -536,21 +562,73 @@ def measure_loudness(ffmpeg, source, plan):
 
 # --- Checking --------------------------------------------------------------------------------------------------------
 
-# The reference decoder (libiamf's iamfdec, built without AAC), when one can be used. Inputs: an environment dict, and a
-# list of other places to look (such as the copy inside the app). Output: the path, or None. No side effects.
-def reference_decoder(environment=None, extra=()):
+# Where the bundled reference decoder sits: Contents/MacOS/iamfdec, beside the other bundled programs (the same place
+# `tool('mediainfo')` looks). This module lives in Contents/Resources, so the folder above it is Contents. Output: a path (text).
+def bundled_decoder():
+    return str(Path(__file__).resolve().parent.parent / 'MacOS' / DECODER_NAME)
+
+
+# The reference decoder (libiamf's iamfdec, built without AAC), when one can be found. MEEDYA_IAMFDEC (used by tests) wins;
+# then the extra places given; with none given, the copy bundled in the app. Inputs: an environment dict, and a list of other
+# places to look. Output: the path, or None. No side effects.
+def reference_decoder(environment=None, extra=None):
     environment = os.environ if environment is None else environment
+    extra = (bundled_decoder(),) if extra is None else extra
     for candidate in [environment.get(REFERENCE_ENVIRONMENT), *extra]:
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
     return None
 
 
-# The command that decodes a file with the reference decoder to a 24-bit WAV in the layout's own speaker system. Inputs:
-# decoder path, the IAMF file, the output WAV. Output: arguments. The flags are libiamf iamfdec's own: -i input, -o output,
-# -d output bit depth, -disable_limiter so the samples are not changed. Not run in this module's tests (see tests).
-def reference_command(decoder, iamf_file, output_wav):
-    return [decoder, '-i', str(iamf_file), '-o', str(output_wav), '-d', '24', '-disable_limiter']
+# What the decoder says it can read, from its own `codec capability:` line. Input: the decoder's output text. Output: the
+# list of codec words (for example ['iamf.005.005.ipcm', 'iamf.005.005.Opus', 'iamf.005.005.fLaC']), or None when the line is
+# missing. No side effects.
+def decoder_capability(text):
+    match = re.search(r'codec capability:\s*(\S+)', text)
+    return match.group(1).split(';') if match else None
+
+
+# Whether a decoder file is the build this app expects: it runs, reports what it can read, can read Opus, FLAC and PCM, and
+# has NO AAC (an `mp4a` word would mean a different build, one this module's rules were not measured on). The decoder is
+# asked to open a file that is not there, which still makes it print the line. Input: the decoder path. Output: bool.
+# Runs the decoder for a moment.
+def decoder_self_report_ok(decoder):
+    try:
+        done = subprocess.run([decoder, '-i1', '-o1', os.devnull], capture_output=True, text=True, errors='replace',
+                              timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    words = decoder_capability(done.stdout + done.stderr)
+    if not words:
+        return False
+    joined = ' '.join(words)
+    return 'mp4a' not in joined.casefold() and 'Opus' in joined and 'fLaC' in joined and 'ipcm' in joined
+
+
+# Answers of `decoder_self_report_ok`, kept for the life of the worker: {(path, modification time, size): bool}.
+_SELF_REPORTS = {}
+
+
+# The reference decoder that may be used to check files: found AND its self-report is the expected one (capability word
+# `iamf-check`). Inputs as `reference_decoder`. Output: the path, or None.
+def checked_decoder(environment=None, extra=None):
+    decoder = reference_decoder(environment, extra)
+    if not decoder:
+        return None
+    status = os.stat(decoder)
+    key = (decoder, status.st_mtime_ns, status.st_size)
+    if key not in _SELF_REPORTS:
+        _SELF_REPORTS[key] = decoder_self_report_ok(decoder)
+    return decoder if _SELF_REPORTS[key] else None
+
+
+# The command that decodes a file with the reference decoder to a 24-bit WAV. Inputs: decoder path, the IAMF file, the output
+# WAV (a SHORT name: the decoder cuts longer paths at 128 bytes), the decoder's speaker-system number and the sample rate.
+# Output: arguments. The spellings are the decoder's own and were measured: `-s` takes its number attached (-s1; "-s 1"
+# silently gives two channels), while `-d` takes its number as the next argument ("-d24" gives 16-bit sound).
+def reference_command(decoder, iamf_file, output_wav, layout_id, rate):
+    return [decoder, '-i1', '-o3', str(output_wav), f'-s{layout_id}', '-r', str(rate), '-d', '24', '-disable_limiter',
+            str(iamf_file)]
 
 
 # The plan of checks for one finished file, as plain data the worker can show and the tests can read. Inputs: a plan from
@@ -648,7 +726,8 @@ def parse_stats(text):
 # Log lines]}. Reads both files completely. Never changes either.
 def verify_file(ffmpeg, ffprobe, source, finished, plan, decoder=None, reference_check=None):
     method = check_plan(plan, decoder)['method']
-    problems = structure_problems(read_file(ffprobe, finished), plan)
+    movie = read_file(ffprobe, finished)
+    problems = structure_problems(movie, plan)
     lines = []
     expected = plan['substreams']
     if not problems:
@@ -668,8 +747,10 @@ def verify_file(ffmpeg, ffprobe, source, finished, plan, decoder=None, reference
         lines.append('every channel was read back' + (' and matches the original exactly' if plan['coding']['lossless']
                                                        else ' and matches the original in level and length'))
     if decoder and not problems:
-        # The hook for the real-decoder check (a separate function, D-312): called with the decoder and the finished file.
-        problems += (reference_check or reference_problems)(decoder, finished)
+        # The real-decoder check (D-312). The length in seconds lets it check free space first; `reference_check` replaces it
+        # in tests.
+        seconds = max([float(item.get('duration') or 0) for item in movie.get('streams', [])] or [0.0])
+        problems += (reference_check or reference_problems)(decoder, finished, plan, ffmpeg, source, seconds)
     return {'ok': not problems, 'problems': problems, 'method': method, 'lines': lines}
 
 
@@ -712,16 +793,179 @@ def lossy_problem(ffmpeg, source, finished, plan, number, part):
     return None
 
 
-# Problems found by the reference decoder: it must read the file and write sound. Inputs: FFmpeg path, decoder path and the
-# IAMF file. Output: list of sentences. The decoder exits 0 on a refusal, so the written sound is counted instead.
-def reference_problems(decoder, finished):
-    import tempfile
-    with tempfile.TemporaryDirectory() as folder:
-        wav = os.path.join(folder, 'reference.wav')
-        done = subprocess.run(reference_command(decoder, finished, wav), capture_output=True, text=True)
-        if done.returncode or not os.path.exists(wav) or os.path.getsize(wav) < 1000:
-            return ['the reference IAMF decoder could not play the file']
+# The number the decoder prints as "Get N samples" (sound samples per channel it wrote), or None when it never printed one.
+# Input: the decoder's output text. Output: int or None. The decoder exits 0 even when it fails, so this line is the answer.
+def decoder_samples(text):
+    found = re.findall(r'Get (\d+) samples', text)
+    return int(found[-1]) if found else None
+
+
+# What a WAV file's header says. Input: a path. Output: {'channels', 'rate', 'bits', 'data' (byte count of the sound),
+# 'offset' (where the sound starts)} or None when it is not a readable WAV file. Reads only the headers.
+def wav_info(path):
+    info = {}
+    try:
+        with open(path, 'rb') as handle:
+            head = handle.read(12)
+            if head[:4] != b'RIFF' or head[8:12] != b'WAVE':
+                return None
+            while True:
+                chunk = handle.read(8)
+                if len(chunk) < 8:
+                    return None
+                name, size = chunk[:4], int.from_bytes(chunk[4:], 'little')
+                if name == b'fmt ':
+                    body = handle.read(size)
+                    info = {'channels': int.from_bytes(body[2:4], 'little'), 'rate': int.from_bytes(body[4:8], 'little'),
+                            'bits': int.from_bytes(body[14:16], 'little')}
+                    handle.seek(size % 2, 1)
+                elif name == b'data':
+                    if not info:
+                        return None
+                    return dict(info, data=size, offset=handle.tell())
+                else:
+                    handle.seek(size + size % 2, 1)
+    except OSError:
+        return None
+
+
+# One hash per channel of a sound stream, from a single FFmpeg pass. Inputs: FFmpeg path, the file, the stream number in it
+# and one FFmpeg filter per wanted channel (each cuts one channel out as mono, e.g. 'pan=mono|c0=FL'). Output: list of
+# SHA-256 texts of the 24-bit samples, in the order of the filters. Raises RuntimeError when FFmpeg fails.
+def channel_hashes(ffmpeg, path, stream_number, filters):
+    count = len(filters)
+    graph = f'[0:{stream_number}]asplit={count}' + ''.join(f'[a{k}]' for k in range(count))
+    graph += ''.join(f';[a{k}]{text}[m{k}]' for k, text in enumerate(filters))
+    maps = [item for k in range(count) for item in ('-map', f'[m{k}]')]
+    done = subprocess.run([ffmpeg, '-v', 'error', '-nostdin', '-i', str(path), '-filter_complex', graph, *maps, '-c:a',
+                           'pcm_s24le', '-f', 'streamhash', '-hash', 'sha256', '-'], capture_output=True, text=True)
+    found = re.findall(r'^(\d+),\s*\d+,\s*([0-9a-f]{64})\s*$', done.stdout, re.M)
+    if done.returncode or len(found) != count:
+        raise RuntimeError('Decoding failed: ' + done.stderr.strip()[-300:])
+    return [digest for _, digest in sorted(found, key=lambda item: int(item[0]))]
+
+
+# The channels the reference decoder writes, in its own order, as IAMF channel names, and the source channel each one must
+# equal. Inputs: a plan. Output: list of (IAMF name, source channel name). The order was measured on the real decoder
+# (libiamf 2.0.1) by decoding files with a different tone on every channel: it is the ITU order, which for the 5.1 family is
+# FL FR FC LFE SL SR (then heights) and for the 7.1 family is FL FR FC LFE SL SR BL BR (then heights).
+def decoder_channels(plan):
+    names = DECODER_CHANNEL_ORDER[plan['layout']]
+    source = {}
+    for part in plan['substreams']:
+        source.update(zip(part['channels'], part['source']))
+    return [(name, source[name]) for name in names]
+
+
+# The number of samples per channel the source gives at the rate the file stores. Inputs: FFmpeg path, source, plan.
+# Output: int. Reads the whole source once.
+def expected_sample_count(ffmpeg, source, plan):
+    rate = plan['coding']['rate']
+    chain = 'pan=mono|c0=c0' + (f',aresample={rate}' if plan['sourceRate'] != rate else '')
+    return sound_stats(ffmpeg, ['-i', str(source)], f"0:{plan['track']}", chain)['count']
+
+
+# Compares the decoded WAV with the source for a compressed file: level and length, channel by channel. Inputs: FFmpeg path,
+# source, the WAV, the plan, the decoder's own sample count. Output: list of problem sentences.
+def compressed_reference_problems(ffmpeg, source, wav, plan, samples):
+    problems = []
+    rate = plan['coding']['rate']
+    want = expected_sample_count(ffmpeg, source, plan)
+    if abs(want - samples) > (0 if plan['sourceRate'] == rate else 4):
+        return [f'the reference decoder gave {samples} samples instead of {want}']
+    channels = decoder_channels(plan)
+    count = len(channels)
+    names = [name for name, _ in channels]
+    # Source side: each channel cut out BY NAME as mono (pan with several named channels at once mixes them wrongly, measured),
+    # at the stored rate, then joined in the decoder's order. Decoder side: the WAV as it is.
+    resample = f',aresample={rate}' if plan['sourceRate'] != rate else ''
+    graph = f"[0:{plan['track']}]asplit={count}" + ''.join(f'[a{k}]' for k in range(count))
+    graph += ''.join(f';[a{k}]pan=mono|c0={origin}{resample},aformat=sample_fmts=fltp:channel_layouts=mono[s{k}]'
+                     for k, (_, origin) in enumerate(channels))
+    graph += ';' + ''.join(f'[s{k}]' for k in range(count)) + f'amerge=inputs={count}[s];[1:0]aformat=sample_fmts=fltp[d]'
+    outputs = [f'c{k}=c{k}' for k in range(count)] + [f'c{count + k}=c{k}-c{count + k}' for k in range(count)]
+    # "N channels" is spelled out because FFmpeg refuses the short form "20c".
+    graph += f";[s][d]amerge=inputs=2,pan={2 * count} channels|{'|'.join(outputs)},astats=metadata=0:reset=0"
+    done = subprocess.run([ffmpeg, '-nostats', '-nostdin', '-v', 'info', '-i', str(source), '-i', str(wav),
+                           '-filter_complex', graph, '-f', 'null', '-'], capture_output=True, text=True)
+    levels = parse_stats(done.stderr)['rms']
+    if done.returncode or len(levels) != 2 * count:
+        return ['the reference decoder\'s sound could not be compared: ' + done.stderr.strip()[-200:]]
+    for k, name in enumerate(names):
+        sound, difference = levels[k], levels[count + k]
+        # A silent source channel must stay silent; any other must differ from the original by far less than its own level.
+        if sound == float('-inf') or sound < -80:
+            if difference > -60:
+                problems.append(f'{name}: a silent channel did not stay silent in the reference decoder')
+        elif difference > sound - 10:
+            problems.append(f'{name}: the reference decoder played different sound from the original')
+    return problems
+
+
+# What the reference decoder's rendering of an ambisonic scene must show: the right length, and sound (when the source has
+# any). The decoder renders a scene to speakers, so nothing more exact can be said. Inputs and output as above.
+def scene_reference_problems(ffmpeg, source, wav, plan, samples):
+    want = expected_sample_count(ffmpeg, source, plan)
+    if abs(want - samples) > (0 if plan['sourceRate'] == plan['coding']['rate'] else 4):
+        return [f'the reference decoder gave {samples} samples instead of {want}']
+    heard = sound_stats(ffmpeg, ['-i', str(wav)], '0:0')
+    original = sound_stats(ffmpeg, ['-i', str(source)], f"0:{plan['track']}")
+    loud = lambda stats: any(level > -80 for level in stats['rms'])
+    if loud(original) and not loud(heard):
+        return ['the reference decoder played the ambisonic scene as silence']
     return []
+
+
+# Problems found by the reference decoder (D-312). It decodes the finished file to a 24-bit WAV, in the file's own speaker
+# layout, and the WAV is compared with the source: bit for bit for lossless sound (each channel against the source channel of
+# that name), level and length for Opus, and length and "not silent" for an ambisonic scene (a scene is rendered to speakers).
+# Inputs: decoder path, the IAMF file, the plan, FFmpeg path, the source file, the length in seconds (to check free space
+# first; 0 when unknown) and an optional timeout in seconds. Output: list of plain sentences, empty when it passed. Any
+# failure to RUN the check (crash, no samples, time out, no space, unreadable output) is a problem too, so the job fails
+# rather than saving a file that was not checked. The decoder exits 0 even on failure, so its "Get N samples" line and the
+# WAV's size are read instead. It truncates output paths at 128 bytes, so it is run inside a fresh short-named folder with a
+# one-word output name. The WAV is big and is deleted with the folder in every case.
+def reference_problems(decoder, finished, plan, ffmpeg, source, seconds=0.0, timeout=None):
+    layout_id = DECODER_SCENE_LAYOUT_ID if plan['scene'] else DECODER_LAYOUT_IDS.get(plan['layout'])
+    if layout_id is None:
+        return [f"the reference decoder cannot be told to use the {plan['layout']} layout, so the file could not be checked with it"]
+    rate = plan['coding']['rate']
+    # The decoded channel count: two for a scene (rendered to stereo), otherwise the layout's own.
+    width = 2 if plan['scene'] else len(DECODER_CHANNEL_ORDER[plan['layout']])
+    with tempfile.TemporaryDirectory(prefix='mm-') as folder:
+        needed = int(seconds * rate * width * 3 * 1.02) + 20_000_000
+        if seconds and shutil.disk_usage(folder).free < needed:
+            return [f'the check with the reference decoder could not run: about {needed // 1_000_000 + 1} MB of free space is needed']
+        wav = os.path.join(folder, CHECK_WAV_NAME)
+        try:
+            done = subprocess.run(reference_command(decoder, os.path.abspath(finished), CHECK_WAV_NAME, layout_id, rate), cwd=folder,
+                                  capture_output=True, text=True, errors='replace',
+                                  timeout=timeout or max(600, int(seconds * 2)))
+        except subprocess.TimeoutExpired:
+            return ['the reference IAMF decoder took too long, so the check could not run']
+        except OSError as error:
+            return [f'the reference IAMF decoder could not be started ({error}), so the check could not run']
+        if done.returncode:
+            return [f'the reference IAMF decoder stopped with an error (code {done.returncode}), so the check could not run']
+        samples = decoder_samples(done.stdout + done.stderr)
+        if not samples:
+            return ['the reference IAMF decoder could not play the file: it wrote no sound']
+        info = wav_info(wav)
+        if (not info or info['channels'] != width or info['bits'] != 24 or info['rate'] != rate
+                or info['data'] != samples * width * 3 or os.path.getsize(wav) < info['offset'] + info['data']):
+            return ['the reference IAMF decoder wrote a sound file that does not match what it reported']
+        try:
+            if plan['scene']:
+                return scene_reference_problems(ffmpeg, source, wav, plan, samples)
+            if not plan['coding']['lossless']:
+                return compressed_reference_problems(ffmpeg, source, wav, plan, samples)
+            channels = decoder_channels(plan)
+            want = channel_hashes(ffmpeg, source, plan['track'], [f'pan=mono|c0={origin}' for _, origin in channels])
+            found = channel_hashes(ffmpeg, wav, 0, [f'pan=mono|c0=c{k}' for k in range(len(channels))])
+        except RuntimeError as error:
+            return [f'the reference decoder\'s sound could not be compared: {error}']
+        return [f'{name} came back from the reference decoder different from the original'
+                for (name, _), first, second in zip(channels, want, found) if first != second]
 
 
 # The finished file's path beside the normal output: <name>_IAMF.mp4 in the same folder. Input: the source path. Output: str.

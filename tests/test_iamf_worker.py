@@ -156,6 +156,53 @@ class IamfWorkerTests(unittest.TestCase):
                 self.assertIn('Nothing was saved', text)
                 self.assertFalse(target.exists())
 
+    # Scenario: the capability word `iamf-check` appears only when a reference decoder with the expected self-report is there.
+    # The real decoder is used when MEEDYA_IAMFDEC names one; a stand-in with an AAC word in its report must not count.
+    def test_check_capability_word(self):
+        stand_in = self.folder / 'iamfdec_aac'
+        stand_in.write_text("#!/bin/sh\necho 'codec capability: iamf.005.005.ipcm;iamf.005.005.Opus;iamf.005.005.fLaC;"
+                            "iamf.005.005.mp4a.40.2'\n")
+        stand_in.chmod(0o755)
+        for decoder, expected in ((str(stand_in), False), (str(self.folder / 'missing'), False)):
+            with self.subTest(decoder=decoder), mock.patch.dict(os.environ, {iamf_create.REFERENCE_ENVIRONMENT: decoder}), \
+                    mock.patch.object(iamf_create, 'bundled_decoder', return_value=str(self.folder / 'none')):
+                report = worker.queue_inspection(worker.probe(self.flac), str(self.flac))
+                self.assertEqual('iamf-check' in report['capabilities'], expected)
+                self.assertEqual(report['iamfPlan']['checker'], 'own read-back')
+
+    # Scenario: with the real decoder named by MEEDYA_IAMFDEC the word is there and the plan names the reference decoder.
+    @unittest.skipUnless(iamf_create.checked_decoder(), 'MEEDYA_IAMFDEC does not name a usable reference IAMF decoder')
+    def test_check_capability_word_with_the_real_decoder(self):
+        report = worker.queue_inspection(worker.probe(self.flac), str(self.flac))
+        self.assertIn('iamf-check', report['capabilities'])
+        self.assertEqual(report['iamfPlan']['checker'], 'reference decoder')
+
+    # Scenario: a decoder that exits 0 with no samples makes the whole job fail and keep nothing, even though FFmpeg's own
+    # read-back passed. The stand-in prints the expected self-report so it is accepted as the checker.
+    def test_decoder_that_plays_nothing_fails_the_job(self):
+        stand_in = self.folder / 'iamfdec_zero'
+        stand_in.write_text("#!/bin/sh\necho 'codec capability: iamf.005.005.ipcm;iamf.005.005.Opus;iamf.005.005.fLaC'\n"
+                            "echo '===================== Get 0 samples' >&2\nexit 0\n")
+        stand_in.chmod(0o755)
+        target = self.folder / 'zero_IAMF.mp4'
+        with mock.patch.dict(os.environ, {iamf_create.REFERENCE_ENVIRONMENT: str(stand_in)}):
+            code, text = self.run_job({'source': str(self.flac), 'destination': str(target), 'iamf': {}})
+        self.assertEqual(code, 1)
+        self.assertIn('IAMF copy not saved: the reference IAMF decoder could not play the file', text)
+        self.assertFalse(target.exists())
+        self.assertEqual([p.name for p in self.folder.iterdir() if p.name.startswith('.')], [])
+
+    # Scenario: with the real decoder, an exact job and a loss-agreed Opus job are checked by it and say so.
+    @unittest.skipUnless(iamf_create.checked_decoder(), 'MEEDYA_IAMFDEC does not name a usable reference IAMF decoder')
+    def test_jobs_checked_with_the_real_decoder(self):
+        for source, options, name in ((self.flac, {}, 'real_exact'), (self.ac3, {'agreed': True}, 'real_opus')):
+            with self.subTest(name=name):
+                target = self.folder / f'{name}_IAMF.mp4'
+                code, text = self.run_job({'source': str(source), 'destination': str(target), 'iamf': options})
+                self.assertIsNone(code, text)
+                self.assertIn('reference IAMF decoder', text)
+                self.assertTrue(target.exists())
+
 
 if __name__ == '__main__':
     unittest.main()
