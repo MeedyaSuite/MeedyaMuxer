@@ -169,8 +169,14 @@ def clean(value, cap=TEXT_CAP, keep_lines=False):
     text = value if isinstance(value, str) else str(value)
     # Collect the output pieces in a list and join once at the end, which is faster than repeated string joins.
     out = []
-    # Look at no more than twice the cap: escapes make text longer, and a multi-megabyte input need not be scanned fully.
-    for char in text[:cap * 2]:
+    # Characters of the input used so far and length of the output so far: the walk stops once the output reaches the cap, so
+    # a multi-megabyte input is not scanned fully and the count of unseen characters is exact however long the input is (#379).
+    used = shown = fully = 0
+    for char in text:
+        # Enough output: the rest is only counted.
+        if shown >= cap:
+            break
+        used += 1
         # ord() gives the Unicode code point, so the range tests below can be plain integer comparisons.
         code = ord(char)
         # In keep-lines mode a newline or tab is real layout in a tool output, so it is kept as it is.
@@ -192,10 +198,17 @@ def clean(value, cap=TEXT_CAP, keep_lines=False):
         else:
             # Append it to the output list.
             out.append(char)
+        # Grow the output length; `fully` is how many input characters are shown whole within the cap.
+        shown += len(out[-1])
+        if shown <= cap:
+            fully = used
     # Join the pieces back into one string.
-    text = ''.join(out)
-    # Short enough: return as is. Otherwise cut at the cap and say how many characters were dropped (:, adds thousands separators).
-    return text if len(text) <= cap else text[:cap] + f'… ({len(text) - cap:,} more characters)'
+    joined = ''.join(out)
+    # Short enough and nothing left unread: return as is. Otherwise cut at the cap and say how many of the INPUT characters
+    # were not shown (:, adds thousands separators); this stays right however much longer than the cap the input is (#379).
+    if used >= len(text) and len(joined) <= cap:
+        return joined
+    return joined[:cap] + f'… ({len(text) - fully:,} more characters)'
 
 
 # Read a real number from a number or numeric text. Input: any value and an optional minimum. Output: a float, or None

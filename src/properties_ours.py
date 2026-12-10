@@ -723,6 +723,9 @@ def sampled_second_views(path, movie, worker, stream):
 # The seconds the second-eye check may take: local files, and a network or cloud file (D-298: 300 s in all, the sampler's own budget,
 # which now includes the first-seconds read because that is read first, #484 item 1).
 SECOND_EYE_LIMIT_LOCAL, SECOND_EYE_LIMIT_REMOTE = 60, 300
+# What the status line says while the second-eye check runs (#484 item 7): plain words, and the longest wait for a remote file.
+SECOND_EYE_STATUS_LOCAL = 'Checking for the second eye (up to 1 minute)…'
+SECOND_EYE_STATUS_REMOTE = 'Checking for the second eye (up to 5 minutes for a cloud or network file)…'
 # The notice when the second-eye check on a network or cloud file runs out of time.
 SECOND_EYE_NOTICE = 'The second-eye check did not finish: the file took too long to read from the network or cloud drive.'
 
@@ -960,7 +963,9 @@ def make_checks(worker, run_tool, path, movie, mediainfo=None):
         # Name, function, limit and the options properties_read understands.
         checks.append(('second eye', lambda: second_eye_facts(path, movie, worker),
                        SECOND_EYE_LIMIT_REMOTE if remote else SECOND_EYE_LIMIT_LOCAL,
-                       {'own_clock': True, 'notice': SECOND_EYE_NOTICE if remote else None}))
+                       {'own_clock': True, 'notice': SECOND_EYE_NOTICE if remote else None,
+                        # The status line while it runs (#484 item 7).
+                        'status': SECOND_EYE_STATUS_REMOTE if remote else SECOND_EYE_STATUS_LOCAL}))
     # Matroska files get the mkvmerge check.
     if suffix in MKV_SUFFIXES:
         # Find mkvmerge; it may not be installed.

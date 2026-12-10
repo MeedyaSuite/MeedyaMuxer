@@ -2170,7 +2170,38 @@ def stereo_inspection(movie, path=None):
         reasons[choice] = {name: stereo_choice_reason(movie, path, f'.{name.lower()}', choice, whole and name in ('MP4', 'MOV')) or ''
                            for name in ('MKV', 'MP4', 'MOV', 'WEBM')}
     # The inspection entry; 'kind' and 'layout' say what the file holds.
-    return dict(state, choiceErrors=reasons)
+    return dict(state, choiceErrors=reasons, nameWord=three_d_name_word(movie, state))
+
+
+# The 3D word an output name may carry, for the Settings option (#451, D-280 C), or '' when no word is sure. Input: the probed
+# source and the state from stereo_state. Output: 'HSBS' or 'FSBS' (side by side, half or full width), 'HTAB' or 'FTAB' (top and
+# bottom), 'MVC' (a separate picture for each eye), else ''. Kodi and Infuse read these words. Half or full is told from the
+# shape of the whole picture: a side-by-side picture at least 3 times as wide as it is tall is full width, one up to 2.2 times is
+# half width; top and bottom is full height up to a shape of 1.0, half height from 1.4. In between nothing is claimed. A layout
+# with the right eye first has no word, because Kodi and Infuse read these words as left eye first.
+NAME_WORD_SHAPES = {'side': (2.2, 3.0), 'top': (1.0, 1.4)}
+
+
+def three_d_name_word(movie, state):
+    # Two pictures, one for each eye.
+    if state.get('kind') == 'two-view':
+        return 'MVC'
+    # Only a packed picture with the left eye first has the other words.
+    if state.get('kind') != 'frame-packed' or state.get('layout') not in ('left_right', 'top_bottom'):
+        return ''
+    # The first moving picture track gives the shape.
+    stream = next((s for s in movie.get('streams', []) if is_motion_video(s)), None)
+    try:
+        # Width divided by height.
+        shape = int(stream['width']) / int(stream['height'])
+    except (TypeError, KeyError, ValueError, ZeroDivisionError):
+        # No usable size: no word.
+        return ''
+    if state['layout'] == 'left_right':
+        # Up to 2.2 is half width, 3 or more is full width.
+        return 'HSBS' if shape <= NAME_WORD_SHAPES['side'][0] else 'FSBS' if shape >= NAME_WORD_SHAPES['side'][1] else ''
+    # Up to 1.0 is full height, 1.4 or more is half height.
+    return 'FTAB' if shape <= NAME_WORD_SHAPES['top'][0] else 'HTAB' if shape >= NAME_WORD_SHAPES['top'][1] else ''
 
 
 # Explain which native stereoscopic signals cannot survive the chosen container.
@@ -32256,9 +32287,16 @@ def dispatch():
         RUN_TOKEN = str(settings.get('runToken') or '') or None
         # Optional 'file N of M' for the question text; the app need not send it.
         position = settings.get('jobPosition')
+        # The app sends the pair as JSON text such as '[3, 7]'; a real list is accepted too.
+        if isinstance(position, str):
+            try:
+                position = json.loads(position)
+            except ValueError:
+                position = None
         # Keep the 'file N of M' pair only when it is a list of exactly two items, otherwise None; used in question
         # text.
-        JOB_POSITION = tuple(position) if isinstance(position, list) and len(position) == 2 else None
+        JOB_POSITION = tuple(position) if isinstance(position, list) and len(position) == 2 and all(
+            isinstance(n, int) and not isinstance(n, bool) for n in position) else None
         # The app sends these as JSON text, like the metadata edits.
         def structured(value):
             try:

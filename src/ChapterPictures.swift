@@ -178,6 +178,20 @@ enum RemoteSecondViewSetting {
     static var environment: [String: String] { [environmentKey: isOn ? "1" : "0"] }
 }
 
+/// The plain status line shown in the Queue while a file is read, so a long second-eye check does not look frozen
+/// (#486 item 5, D-298). Kept apart from the view so a check file can test it.
+enum SecondEyeNotice {
+    /// Input: the file name, its place in the list and the list's size. Output: one sentence. Only an MKV can need the
+    /// second-eye check, so only an MKV gets the note about the wait.
+    static func queueStatus(name: String, number: Int, of total: Int) -> String {
+        // Which file this is.
+        let place = total > 1 ? "Reading \(name) (\(number) of \(total))" : "Reading \(name)"
+        // Anything but an MKV is quick.
+        guard name.lowercased().hasSuffix(".mkv") else { return place + "…" }
+        return place + ". Checking for the second eye can take up to 5 minutes for a cloud or network file…"
+    }
+}
+
 /// "Clean up music notes and punctuation read from picture subtitles" (Settings, Remuxing; D-300 step 3). On unless switched
 /// off. Every worker launch that can make OCR drafts passes it as MEEDYA_OCR_CLEANUP ("0" = off; the worker treats a missing value as on).
 enum OcrCleanupSetting {

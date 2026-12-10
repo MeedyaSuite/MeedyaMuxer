@@ -763,6 +763,9 @@ def _read(path, plan, publish, say, limits, started, status, tool_limit, overall
         deadline = started + overall
         # Wait for each in turn.
         for name, limit, future, options in futures:
+            # A long check may name itself in the status line, so the view does not look frozen while it runs.
+            if options.get('status'):
+                say(options['status'])
             # A check that reads a network or cloud file has its own clock: it may run to its own limit even when that is longer
             # than the overall time, and no other check is made to wait for it (D-298).
             end = max(deadline, started + limit) if options.get('own_clock') else deadline

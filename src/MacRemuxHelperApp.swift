@@ -335,6 +335,8 @@ private struct RemuxSettings: View {
     @AppStorage(Self.webOptimisedKey) private var webOptimised = true
     // Check-cloud-and-network-files default on (D-298): a one-eye file must not pass as 3D.
     @AppStorage(Self.remoteSecondViewsKey) private var checkRemoteSecondViews = true
+    // Add-a-3D-word-to-names default off (#451, D-280 C): names are never changed unless this is switched on.
+    @AppStorage(ThreeDNameWordSetting.key) private var addThreeDNameWord = false
     // Clean-up-picture-subtitle-text default on (D-300 step 3): the draft stays a draft, every change is listed.
     @AppStorage(OcrCleanupSetting.key) private var ocrCleanup = true
     // Trash-the-source default off so originals are never removed without opt-in.
@@ -387,6 +389,14 @@ private struct RemuxSettings: View {
                         detail: "A 3D MKV file is read in a few short places to see whether its second eye is really there. On a cloud "
                         + "drive or a network disk, reading may download the whole file and can take minutes. Switch this off to "
                         + "leave such files unchecked; the Properties row then says the check was switched off in Settings.")
+            // 3D word in output names (#451, D-280 C).
+            Toggle("Add a 3D word to the names of 3D files", isOn: $addThreeDNameWord)
+            SettingNote(summary: "For example Film.3D.HSBS.mkv, which Kodi and Infuse read to show the file as 3D. Off unless you switch it on.",
+                        detail: "When a 3D file is saved under a name the app makes, the word is added after the file's own name: HSBS or "
+                        + "FSBS for side by side (half or full width), HTAB or FTAB for top and bottom, and MVC for a file with a separate "
+                        + "picture for each eye. It is left out when the 3D layout is not clear, when the right eye comes first, when you "
+                        + "set the Stereoscopic choice yourself, when the name already says 3D, and when you type the name yourself. "
+                        + "Nothing in the file changes; only the name.")
             // Picture-subtitle cleanup switch (D-300 step 3).
             Toggle("Clean up music notes and punctuation read from picture subtitles", isOn: $ocrCleanup)
             // Plain caption: what changes, and what is always kept.
@@ -3582,13 +3592,18 @@ final class Workflow: ObservableObject {
             // Picture settings (cover size) travel to the worker as environment variables.
             let pictureEnvironment = PictureSettings.environment
             // Run the whole loop on a background thread; returns the found facts and the failures together.
+            let model = self
             let (results, failures) = await Task.detached {
                 // Successful results by source file.
                 var found: [URL: QueueInspection] = [:]
                 // Failed files with the text to show.
                 var failures: [(URL, String)] = []
                 // One worker process per file, one after another, so the load stays low.
-                for url in files {
+                for (number, url) in files.enumerated() {
+                    // Say which file is being read, so a long read does not look frozen. An MKV may get the second-eye check,
+                    // which can take up to 5 minutes for a cloud or network file (#486 item 5, D-298).
+                    let note = SecondEyeNotice.queueStatus(name: url.lastPathComponent, number: number + 1, of: files.count)
+                    await MainActor.run { if !model.running { model.status = note } }
                     // The worker is a Python script run by the system Python 3.
                     let worker = Process()
                     // Output channel: both stdout and stderr go here.
@@ -5151,7 +5166,11 @@ final class Workflow: ObservableObject {
             pattern: workflow.pattern(in: UserDefaults.standard),
             source: source.deletingPathExtension().lastPathComponent, extension: ext, folder: folder.path,
             // derived sidecar kinds, FAT rules and taken names.
-            derived: derived, fat: fat, taken: taken)
+            derived: derived, fat: fat,
+            // The 3D word, only when the Settings option is on and the file is 3D (#451); empty otherwise.
+            tag: ThreeDNameWordSetting.word(info: info.stereo?.value, choice: chosen.stereoscopic,
+                                            fileName: source.lastPathComponent, on: ThreeDNameWordSetting.isOn && !chosen.isAudio),
+            taken: taken)
         // Optional.map: when the person typed a name, plan with that name; otherwise fall through to the standard plan via ??.
         let plan = typed.map {
             // Checks the typed name for illegal characters and collisions.
@@ -6579,12 +6598,17 @@ final class Workflow: ObservableObject {
             var stopped = false
             // The job to run next; starts as the single job (or nil for a queue run).
             var next = first
+            // How many jobs of this run have started, for the job's place in the queue.
+            var startedCount = 0
             // Continue while a single job remains or, in a queue run, jobs are waiting.
             while next != nil || (includesWaiting && !pendingJobs.isEmpty) {
                 // Take the single job first, then remove from the front of the waiting list.
                 let job = next ?? pendingJobs.removeFirst()
                 // Clear it so a single run does not repeat.
                 next = nil
+                // This job's place in the queue: the ones started so far plus the ones still waiting (queue runs only).
+                startedCount += 1
+                let place: (number: Int, of: Int)? = includesWaiting ? (startedCount, startedCount + pendingJobs.count) : nil
                 // Record the job now running.
                 activeJob = job
                 // Start time for elapsed and remaining estimates.
@@ -6608,7 +6632,7 @@ final class Workflow: ObservableObject {
                     self.estimator?.step(StepReport(step: $0.phase, kind: nil, inner: nil, bytes: nil, left: nil, later: nil),
                                          now: ProcessInfo.processInfo.systemUptime)
                 // Collect the unagreed-details list sent by the worker.
-                }, unagreed: { unagreedItems = $0 }) { fraction in
+                }, unagreed: { unagreedItems = $0 }, jobPosition: place) { fraction in
                     // Ignore progress values that are not finite numbers, or when progress tracking is gone.
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     // Move forward only, capped at 1, so the bar never goes backwards.
@@ -6731,6 +6755,7 @@ final class Workflow: ObservableObject {
                      metadata: ((MetadataDocument) -> Void)? = nil, metadataEdits: String? = nil,
                      joinCheck: ((JoinCheck) -> Void)? = nil,
                      unagreed: (([LossItem]) -> Void)? = nil,
+                     jobPosition: (number: Int, of: Int)? = nil,
                      update: (Double) -> Void) async -> Bool {
         // Process is Foundation's way to launch a child program.
         let worker = Process()
@@ -6829,6 +6854,11 @@ final class Workflow: ObservableObject {
             workerSettings["metadataEdits"] = metadataEdits
             // The run token the worker must echo back on its special lines.
             workerSettings["runToken"] = runToken
+            // Where this job sits in the queue ("file 3 of 7"), as JSON text like [3, 7]; the worker names it in catalogue
+            // questions (#433). Left out for a single job, which has no place in a queue.
+            if let place = jobPosition, place.number >= 1, place.of >= place.number {
+                workerSettings["jobPosition"] = "[\(place.number), \(place.of)]"
+            }
             // Not secret, so sent with every job: how lookups run, and what to do when unsure (no show is remembered between files, D-230).
             // A JSON text of the catalogue choices; skipAll applies the answer already given this run.
             workerSettings["catalogs"] = jsonString(CatalogChoices.workerPayload(in: UserDefaults.standard,

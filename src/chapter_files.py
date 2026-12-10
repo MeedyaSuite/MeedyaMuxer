@@ -142,6 +142,10 @@ class bounded:
         _bounds.values = self.before
 
 
+# The most error text (stderr) a bounded run may print before it is stopped, in bytes: 4 MB (#379).
+ERROR_TEXT_CAP = 4 * 1024 * 1024
+
+
 # Run a program and return its standard output as bytes. Inputs: the argument list (each item is turned into text, so
 # Path objects are fine) and an optional time limit in seconds and output cap in bytes; with neither given, the values of
 # the enclosing `bounded` block are used, and with no block there is no limit. Raises ValueError with a short plain
@@ -169,6 +173,11 @@ def _run(arguments, limit=None, cap=None):
         # poll() returns None while the process is still running, and its exit code once it has finished.
         while process.poll() is None:
             # Stop when the deadline has passed, or when the stdout file has grown past the cap (os.fstat on its descriptor reports its current size).
+            # A bounded run also caps the error text, so a program that chatters on stderr cannot fill the disk during the limit (#379).
+            if cap and os.fstat(err.fileno()).st_size > ERROR_TEXT_CAP:
+                process.kill()
+                process.wait()
+                raise ValueError(f'{name} printed more than {ERROR_TEXT_CAP // (1024 * 1024)} MB of error text, so it was stopped.')
             if (deadline is not None and time.monotonic() > deadline) or (cap and os.fstat(out.fileno()).st_size > cap):
                 # Kill the program that ran too long or printed too much.
                 process.kill()
