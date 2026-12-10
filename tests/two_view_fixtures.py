@@ -80,7 +80,12 @@ def make_two_view(helper, path, pictures=24, audio=True, meta=True):
     # The command line: program, output, picture count, then the flags that leave a track out.
     command = [str(helper), str(path), str(pictures)] + ([] if audio else ['--no-audio']) + ([] if meta else ['--no-meta'])
     # Run it and keep its messages.
-    result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    for attempt in range(3):
+        result = subprocess.run(command, capture_output=True, text=True, timeout=240)
+        # Exit code 4 means Apple's writer stopped taking data, which a busy Mac does now and then (seen in full-suite
+        # runs only); it says nothing about the app, so the file is simply made again.
+        if result.returncode != 4:
+            break
     # Exit code 2 is the generator's way of saying the encoder is not available here.
     if result.returncode == 2:
         # Skip with the generator's own words.

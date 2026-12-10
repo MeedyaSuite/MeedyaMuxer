@@ -35,14 +35,14 @@ struct MVHEVCFixture {
         return pixels
     }
 
-    /// Waits until a writer input can take more data, for at most about ten seconds; a stuck writer ends the program with code 4 so a test never hangs.
+    /// Waits until a writer input can take more data, for at most about a minute (a busy Mac can hold Apple's writer for more than ten seconds); a stuck writer ends the program with code 4 so a test never hangs.
     static func ready(_ input: AVAssetWriterInput) {
         // How many milliseconds have been spent waiting.
         var waited = 0
         // Poll once a millisecond until the input is ready or the time is up.
-        while !input.isReadyForMoreMediaData && waited < 10000 { usleep(1000); waited += 1 }
+        while !input.isReadyForMoreMediaData && waited < 60000 { usleep(1000); waited += 1 }
         // A stuck writer cannot finish the file.
-        if waited >= 10000 { print("the writer stopped taking data"); exit(4) }
+        if waited >= 60000 { print("the writer stopped taking data"); exit(4) }
     }
 
     /// One block of silent 16-bit mono sound as a sample buffer, starting at the given sample number.
@@ -189,7 +189,7 @@ struct MVHEVCFixture {
         writer.startSession(atSourceTime: .zero)
         // Position in the silence, counted in samples.
         var written = 0
-        /// Writes silent sound up to the given sample number, in blocks of 1024, waiting (at most about ten seconds) for room.
+        /// Writes silent sound up to the given sample number, in blocks of 1024, waiting (at most about a minute (a busy Mac can hold Apple's writer for more than ten seconds)) for room.
         func feed(_ upTo: Int) {
             // Only when a sound track exists.
             guard let input = audio, let format = pcm else { return }
