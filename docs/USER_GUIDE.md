@@ -823,6 +823,8 @@ The Mac is kept awake while a job runs (see **Keeping the Mac awake** under Join
 
 The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
+The Run Log holds every job of a run, one after the other. Each job starts with a banner such as "Job 1 of 3: Holiday.mkv  (Remux)  started 09:05:07", with three blank lines between jobs, and ends with a line such as "Job 1 of 3 finished: Done  (took 02:14)" that also names the job's own log file. An IAMF copy counts as a job of its own. Only the newest part of a very long Run Log is kept in the window; the log files have everything. Each job's own log file starts with the version line, then the job's name and its place in the queue.
+
 ## Keyboard shortcuts
 
 - **Command-O**: open or add files

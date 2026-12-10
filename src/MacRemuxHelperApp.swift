@@ -2207,6 +2207,8 @@ private struct QueuedRemux: Identifiable {
     /// The name the job was queued with, and the one typed for it, if any.
     var outputName = ""
     var typedName: String? = nil
+    /// What kind of work the job is, named in the Run Log banner ("Remux", "IAMF copy"; Join and Metadata use their own words).
+    var kind = "Remux"
     // File name shown in the queue.
     var name: String { source.lastPathComponent }
 }
@@ -2786,6 +2788,8 @@ final class Workflow: ObservableObject {
 
     /// Appends text to the Run Log; the didSet on `transcript` then enforces the size limit.
     fileprivate func appendToTranscript(_ text: String) { transcript.append(text) }
+    /// The worker's own log file for the job now running, read from its "Run log: <path>" line; nil until it says.
+    fileprivate var workerLogPath: String? = nil
     // Whether the Run Log scrolls to follow new lines.
     @Published var followLog = true
     // Files in the Remux list.
@@ -5694,7 +5698,8 @@ final class Workflow: ObservableObject {
         reservedDestinations.insert(key)
         // The queue entry. It never trashes or replaces anything, and there is no list entry to restore if it is stopped.
         return QueuedRemux(source: main.source, folder: main.folder, destinationKey: key, trashesSourceAfterExport: false,
-                           settingsSummary: IAMFNotice.rowLine(plan), arguments: ["--job", json], outputName: filename)
+                           settingsSummary: IAMFNotice.rowLine(plan), arguments: ["--job", json], outputName: filename,
+                           kind: "IAMF copy")
     }
 
     /// Queue every staged source that passed inspection and compatibility checks.
@@ -6878,6 +6883,14 @@ final class Workflow: ObservableObject {
                 let place: (number: Int, of: Int)? = includesWaiting ? (startedCount, startedCount + pendingJobs.count) : nil
                 // Record the job now running.
                 activeJob = job
+                // The Run Log is NOT cleared here: a banner of blank lines and rules separates this job from the one before (D-313).
+                let jobNumber = startedCount
+                let jobTotal = includesWaiting ? startedCount + pendingJobs.count : alone.count
+                workerLogPath = nil
+                let jobClock = Date()
+                appendToTranscript(JobBanner.start(number: jobNumber, of: jobTotal, name: job.name, kind: job.kind, at: jobClock))
+                // How the job ended, for the closing line.
+                var outcome = JobBanner.Outcome.failed
                 // Start time for elapsed and remaining estimates.
                 jobStartedAt = .now
                 // Fraction of this job done so far.
@@ -6915,10 +6928,12 @@ final class Workflow: ObservableObject {
                     if !lastOutputFolders.contains(job.folder) { lastOutputFolders.append(job.folder) }
                     // Record the finished job with the name it was saved as.
                     finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + job.outputName))
+                    outcome = .done
                 // The user stopped it.
                 } else if lastRunStopped {
                     // Mark the whole run as stopped.
                     stopped = true
+                    outcome = .stopped
                     // Record it as stopped, with a note that nothing was saved.
                     finishedJobs.append(FinishedJob(name: job.name, state: .stopped,
                                                     note: "Stopped. Nothing was saved. The job is waiting again."))
@@ -6929,6 +6944,7 @@ final class Workflow: ObservableObject {
                     // Not a failure of the app or the file: the person is asked, and the queue goes on to the next job.
                     // Count it separately from failures.
                     reviews += 1
+                    outcome = .stoppedForReview
                     // Keep the job and the items so the user can review them from the Stopped-for-review list.
                     stoppedReviews.append(StoppedReview(job: job, items: unagreedItems))
                     // Show it in the finished list as stopped.
@@ -6941,6 +6957,9 @@ final class Workflow: ObservableObject {
                     // Add a Failed entry pointing to the Run Log.
                     finishedJobs.append(FinishedJob(name: job.name, state: .failed, note: "Failed. See the Run Log."))
                 }
+                // The closing line of this job's banner.
+                appendToTranscript(JobBanner.finish(number: jobNumber, of: jobTotal, outcome: outcome,
+                                                    seconds: Date().timeIntervalSince(jobClock), logPath: workerLogPath))
                 // No job is running now.
                 activeJob = nil
                 // Clear the job timer.
@@ -7138,6 +7157,7 @@ final class Workflow: ObservableObject {
             workerSettings["runToken"] = runToken
             // Where this job sits in the queue ("file 3 of 7"), as JSON text like [3, 7]; the worker names it in catalogue
             // questions (#433). Left out for a single job, which has no place in a queue.
+            workerSettings["jobName"] = name
             if let place = jobPosition, place.number >= 1, place.of >= place.number {
                 workerSettings["jobPosition"] = "[\(place.number), \(place.of)]"
             }
@@ -7361,6 +7381,8 @@ final class Workflow: ObservableObject {
                     workerOutput.append(line + "\n")
                     // Keep the tail within 60,000 bytes by trimming to the last 32,000 characters.
                     if workerOutput.utf8.count > 60_000 { workerOutput = String(workerOutput.suffix(32_000)) }
+                    // Remember the worker's own log file, so the job's closing banner can name it.
+                    if line.hasPrefix("Run log: ") { workerLogPath = String(line.dropFirst("Run log: ".count)) }
                     // Show in the Run Log.
                     appendToTranscript(line + "\n")
                     // A metadata warning in the output.

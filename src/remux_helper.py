@@ -234,6 +234,11 @@ def start_run_log():
     # Every Run Log (a remux, a join, a join check, a metadata save) starts with the version and build line, so a pasted log
     # shows which MeedyaMuxer made it. app_version_line reads the app's own text from the environment or its Info.plist.
     LOG.info('%s', app_version_line())
+    # Match the app's Run Log banner: which job this file is, and its place in the queue when the app said so.
+    if JOB_NAME:
+        LOG.info('Job: %s', JOB_NAME)
+    if JOB_POSITION:
+        LOG.info('Queue position %d of %d', JOB_POSITION[0], JOB_POSITION[1])
     # Return the log's path (so it can be shown to the person) and the handler (so close_run_log can detach it).
     return Path(name), handler
 
@@ -305,6 +310,8 @@ RUN_TOKEN = None
 
 # (number, total) of the job this worker is running, when the app says so; None means not known (#433).
 JOB_POSITION = None
+# The name of the job this worker is running, when the app says so; written under the version line of the job's own log.
+JOB_NAME = ''
 
 
 # Text that came from a file (a channel name, a tag, a file name) must not be able to pose as one of the worker's
@@ -32682,7 +32689,7 @@ def take_answer_channel():
 
 def dispatch():
     # These module-level names are rebound below, so global is needed.
-    global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN, JOB_POSITION
+    global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN, JOB_POSITION, JOB_NAME
     # Settings sent by the app (none unless --settings-input is given).
     settings = {}
     # The app may pass settings as JSON on standard input.
@@ -32717,6 +32724,8 @@ def dispatch():
                 position = json.loads(position)
             except ValueError:
                 position = None
+        # The job's name, for its own log file.
+        JOB_NAME = str(settings.get('jobName') or '')[:300]
         # Keep the 'file N of M' pair only when it is a list of exactly two items, otherwise None; used in question
         # text.
         JOB_POSITION = tuple(position) if isinstance(position, list) and len(position) == 2 and all(
