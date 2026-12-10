@@ -328,3 +328,5 @@ machine-detectable:
 | [D-320](320-save-leaves-old-tag-names-as-they-are-in-build-81-and-the-renaming-is-a-tracker-issue.md) | 2026-12-10 | Save leaves old tag names as they are in build 81; the renaming is a tracker issue | in force |
 | [D-321](321-how-the-metadata-editor-writes-sound-marks-and-meedyameta-fields.md) | 2026-12-10 | How the Metadata editor writes sound marks and MeedyaMeta fields | in force |
 | [D-322](322-the-owner-approved-merging-building-notarising-and-publishing-build-81.md) | 2026-12-10 | The owner approved merging, building, notarising and publishing build 81 | in force |
+| [D-323](323-oversized-audio-tracks-can-optionally-be-re-encoded-to-a-chosen-format-and-bitrate-and-keeping-the-source-stays-the-default.md) | 2026-12-10 | Oversized audio tracks can optionally be re-encoded to a chosen format and bitrate, and keeping the source stays the default | in force |
+| [D-324](324-more-than-one-separate-copy-of-meedyamuxer-can-be-open-and-running-at-a-time.md) | 2026-12-10 | More than one separate copy of MeedyaMuxer can be open and running at a time | in force |
