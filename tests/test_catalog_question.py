@@ -32,7 +32,7 @@ class QuestionRules(unittest.TestCase):
     # A failure means a message rule no longer holds, or the build broke.
     def test_messages_answers_and_state(self):
         # build_and_run compiles the listed Swift files plus the check program and fails the test on a non-zero exit.
-        harness.build_and_run(self, ['CatalogQuestion.swift', 'CatalogChoices.swift', 'SettingsStore.swift'],
+        harness.build_and_run(self, ['CatalogQuestion.swift', 'CatalogChoices.swift', 'SettingsStore.swift', 'ResizableSheet.swift'],
                               'catalog_question_check.swift')
 
 

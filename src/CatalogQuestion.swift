@@ -459,6 +459,7 @@ struct CatalogQuestionSheet: View {
             }
         }
         .padding(20).frame(minWidth: 560, idealWidth: 620)
+        .resizableSheet(minWidth: 560, minHeight: 360, idealWidth: 620, idealHeight: 520, autosaveName: "catalogQuestion") // resizable with a remembered size, as the other sheets are
         // A question cannot be dismissed by clicking away; only an answer or Stop ends it.
         .interactiveDismissDisabled()
         // With nothing to choose, the person's next move is typing.
