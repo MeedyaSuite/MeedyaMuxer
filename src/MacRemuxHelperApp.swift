@@ -8486,14 +8486,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                // A launch that gives way to an open copy does none of the launch work (D-325).
                 if ThisCopy.steppingAside { return ThisCopy.handOver() }
-                // Only a copy that is alone offers to move the app or looks for leftovers: another copy's running job
-                // owns files that would look left over (D-326).
-                let alone = !ThisCopy.otherOpen
-                if alone || ThisCopy.number == 1 { InstallAlerts.atLaunch() }
+                if !ThisCopy.otherOpen || ThisCopy.number == 1 { InstallAlerts.atLaunch() }
                 // Look for temporary files an earlier run may have left behind.
-                if alone { Workflow.shared.findLeftovers() }
+                // Another copy's running job owns files that would look left over (D-326).
+                if !ThisCopy.otherOpen { Workflow.shared.findLeftovers() }
                 // Start listening for a shutdown or logout.
                 Workflow.shared.watchForPowerOff()
                 // Start the folder watcher that feeds the queue.
