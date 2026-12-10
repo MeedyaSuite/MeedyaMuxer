@@ -20909,15 +20909,18 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
 # "MeedyaMuxer (version unknown)" when neither source is available. Reads one small file at most; no other side effects.
 def app_version_line():
     version, build = os.getenv('MEEDYA_APP_VERSION', '').strip(), os.getenv('MEEDYA_APP_BUILD', '').strip()
-    if not version:
+    # Some launch paths (the chapter editor) pass only "v0.29.0" with no build, so the build is always looked up in the
+    # app's Info.plist when the environment did not give it, and the version too when the environment gave none.
+    if not version or ('build' not in version and not build):
         try:
             with open(Path(__file__).resolve().parent.parent / 'Info.plist', 'rb') as handle:
                 info = plistlib.load(handle)
             short = str(info.get('CFBundleShortVersionString', '')).strip()
-            version = f'v{short}' if short else ''
+            if not version and short:
+                version = f'v{short}'
             build = build or str(info.get('CFBundleVersion', '')).strip()
         except (OSError, ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError):
-            version = ''
+            pass
     # The app's own version text may already carry the build ("v0.24.1 · build 73 ...").
     if version and build and 'build' not in version:
         version = f'{version} · build {build}'
