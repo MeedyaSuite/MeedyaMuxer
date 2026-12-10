@@ -5080,6 +5080,21 @@ def refuse_apac(movie):
                            'without making it unplayable, so nothing was changed.')
 
 
+# refuse_dts_uhd(movie): stop before changing a file that holds DTS:X Profile 2 / DTS-UHD sound (D-310).
+# FFmpeg cannot copy DTS-UHD into MKV or MP4 (it fails with "codec none"), and a copy to MOV finishes without error but drops the
+# track's udts settings box, so the new file would hold sound no player can open. movie is an ffprobe result. Raises RuntimeError naming
+# the track numbers (1-based) when any is DTS-UHD; otherwise returns None. Nothing is changed when it raises.
+def refuse_dts_uhd(movie):
+    # Imported here so this module keeps loading when only the older checks are in use.
+    import dts_variant
+    # 1-based track numbers of every DTS-UHD stream (tag dtsx or dtsy).
+    tracks = [str(stream['index'] + 1) for stream in movie.get('streams', []) if dts_variant.is_dts_uhd(stream)]
+    # Any hit stops the job.
+    if tracks:
+        raise RuntimeError(f'Track {", ".join(tracks)} is DTS:X Profile 2 (DTS-UHD) sound. FFmpeg cannot copy it into MKV or MP4, '
+                           'and a MOV copy loses the settings box players need, so nothing was changed.')
+
+
 # _matroska_edit_losses(...): compare a tagged MKV copy with its source and name what the copy lost, excluding what the job changed on purpose.
 # source and target are the two MKV paths; movie is the ffprobe result of the source; track_names, track_properties map a stream
 # index to a new name or property updates; replaced is a set of (level, tag name) the job rewrote; retitled says the segment title
@@ -5168,6 +5183,8 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
     before = probe(source)
     # Stop early for spatial audio that a rewrite would break.
     refuse_apac(before)
+    # Same for DTS:X Profile 2 (DTS-UHD), which no copy can carry safely (D-310).
+    refuse_dts_uhd(before)
     # The format decides which writer is used: MKV by the file name's extension, everything else is MP4/MOV.
     matroska = source.suffix.lower() == '.mkv'
     # MKV tagging needs the MKVToolNix programs: https://mkvtoolnix.download/doc/mkvpropedit.html

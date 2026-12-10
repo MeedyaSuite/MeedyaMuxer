@@ -7,11 +7,13 @@
 # https://www.loc.gov/preservation/digital/formats/fdd/fdd000079.shtml, with box names registered at
 # https://mp4ra.org/registered-types/boxes. Boxes are size-prefixed: a 4-byte big-endian size then a 4-byte type, and a size
 # of 1 means a 64-bit size follows. No link is listed for the dec3 (ETSI TS 102 366 Annex F) or SA3D (Spatial Audio box) layouts.
-"""Two boxes inside the sound description of an MP4 or MOV track matter to Apple devices and are not carried by a copy:
+"""Three boxes inside the sound description of an MP4 or MOV track matter to Apple devices and are not carried by a copy:
 
 - `dec3` ends, for Dolby Atmos in E-AC-3 (JOC), in two extra bytes: a flag and a complexity index. Devices use them to
   call the track Dolby Atmos. FFmpeg writes `dec3` again from the stream it copies and does not keep the source's
   extra bytes (measured on a generated file whose `dec3` was extended by hand).
+- `udts` is the settings box of DTS:X Profile 2 (DTS-UHD) sound. A copy to MOV by FFmpeg drops it without any error (measured
+  on a hand-made file), which leaves sound no player can open (D-310).
 - `SA3D` marks the sound as ambisonic (its order, channel order and normalisation). FFmpeg does not read it as an
   ambisonic layout and a copy to MP4 or MOV does not write it (measured on a generated file with a hand-made `SA3D`).
 
@@ -106,6 +108,21 @@ def dec3_details(payload):
     return False, None
 
 
+# Reads the RepresentationType of a ddts box (the DTS settings box of an MP4 or MOV; ETSI TS 102 114 Annex E, Table E-4). Input: payload,
+# the box contents. Output: the 3-bit value (3 = processed for headphone playback, 2 = Lt/Rt matrix-encoded, 0 = for mixing), or None when
+# the box is too short or its ChannelLayout is not 0 (the value is valid only then). Layout: sampling frequency 32, max bit rate 32, average bit
+# rate 32, PCM depth 8 (13 bytes), then frame duration 2, stream construction 5, core LFE 1, core layout 6, core size 14, stereo downmix 1,
+# representation 3, channel layout 16. Not checked against a real file (issue #342).
+def ddts_representation(payload):
+    """The RepresentationType of a ddts box payload, or None when not stated or unreadable."""
+    # 13 bytes, 3 bytes of core fields and the 16-bit channel layout: 19 bytes.
+    if len(payload) < 19:
+        # Too short to hold the field.
+        return None
+    # The representation type is the last 3 bits of the byte at offset 16; the channel layout is the next two bytes.
+    return payload[16] & 7 if payload[17:19] == b'\x00\x00' else None
+
+
 # Limit on the movie index we are willing to load: 256 MB.
 MOST_MOOV = 256 * 1024 * 1024   # a movie index larger than this is not read (it would need that much memory)
 
@@ -192,7 +209,7 @@ def audio_entries(path):
         # Find the sample description box (stsd) of this track.
         stsd = find(data, [b'mdia', b'minf', b'stbl', b'stsd'], body(data, track[0]), track[0] + track[1])
         # Default entry: nothing known yet.
-        entry = {'codec': None, 'dec3': None, 'sa3d': None, 'readable': False}
+        entry = {'codec': None, 'dec3': None, 'sa3d': None, 'udts': None, 'ddts_representation': None, 'readable': False}
         # Only if the track has a sample description.
         if stsd:
             # The first sample entry starts 16 bytes into stsd (header 8, version and flags 4, entry count 4).
@@ -232,6 +249,14 @@ def audio_entries(path):
                             elif name == b'SA3D':
                                 # Keep its raw payload as bytes.
                                 entry['sa3d'] = bytes(data[body(data, at):at + length])
+                            # The DTS-UHD settings box (DTS:X Profile 2); FFmpeg drops it in a copy (D-310).
+                            # The classic DTS settings box (ddts): its RepresentationType says headphone (3) or Lt/Rt (2) (D-311).
+                            elif name == b'ddts':
+                                # Keep the value only when the box says so.
+                                entry['ddts_representation'] = ddts_representation(data[body(data, at):at + length])
+                            elif name == b'udts':
+                                # Keep its raw payload as bytes.
+                                entry['udts'] = bytes(data[body(data, at):at + length])
         # Add this track to the list.
         found.append(entry)
     # Hand back the list.
@@ -262,5 +287,10 @@ def problems(before, after):
             # Sentence for the Run Log.
             lines.append(f'Sound track {number} is labelled Dolby Atmos in its MP4 or MOV description (the dec3 box), '
                          'and the new file would not carry that label')
+        # The source had a DTS-UHD settings box and the copy's differs or lacks it (.get: older callers build entries without the key).
+        if old.get('udts') is not None and new.get('udts') != old['udts']:
+            # Sentence for the Run Log.
+            lines.append(f'Sound track {number} is DTS:X Profile 2 (DTS-UHD), and the new file would not carry its settings box '
+                         '(the udts box), so players could not open it')
     # Hand the sentences back.
     return lines

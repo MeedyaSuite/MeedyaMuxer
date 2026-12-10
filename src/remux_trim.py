@@ -12,6 +12,8 @@ from fractions import Fraction
 
 # chapters: the chapter document model (editions, chapters, resolve_times) and NS, nanoseconds per second.
 import chapters
+# is_dts_uhd names DTS:X Profile 2 / DTS-UHD streams, which have no FFmpeg codec name (D-310).
+from dts_variant import is_dts_uhd
 
 # The output file types a trim can produce in this version.
 TRIMMED_OUTPUTS = ('.mkv', '.mp4', '.mov')
@@ -56,8 +58,12 @@ def audio_refusals(movie):
         name = str(stream.get('codec_name') or 'unknown')
         # Streams count from 0 in the probe; people count from 1.
         number = stream['index'] + 1
+        # DTS:X Profile 2 (DTS-UHD) has no FFmpeg codec name, so it is named by its tag instead of "unknown" (D-310).
+        if is_dts_uhd(stream):
+            # Sentence naming the track and the reason.
+            lines.append(f'Sound track {number} is DTS:X Profile 2 (DTS-UHD), which FFmpeg cannot copy safely, so it cannot be cut.')
         # A codec with its own stated reason.
-        if name in REFUSED_AUDIO:
+        elif name in REFUSED_AUDIO:
             # Sentence naming the track and the reason.
             lines.append(f'Sound track {number} ({name}): {REFUSED_AUDIO[name]}, so it cannot be cut safely yet.')
         # Anything not on the allow list and not PCM is refused, because an unchecked cut could break it silently.

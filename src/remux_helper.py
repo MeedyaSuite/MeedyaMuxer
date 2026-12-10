@@ -150,6 +150,8 @@ import mp4_audio_boxes
 # audio_flags: reads the matrix and surround flags that Dolby and DTS sound carries inside its own frames (D-155,
 # D-156).
 import audio_flags
+# The central DTS table (D-310, D-311): kinds, headphone mixes and their Run Log wording.
+import dts_variant
 # remux_trim: the rules of an optional trim in the Remux workflow (D-154 to D-157).
 import remux_trim
 # lossless: re-compresses the few pictures before a keyframe without loss, and proves it.
@@ -2603,6 +2605,8 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
 def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=True, stereoscopic='auto'):
     # APAC (Apple spatial audio) is refused because FFmpeg and MKVToolNix lose its decoder settings.
     library.refuse_apac(movie)
+    # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+    library.refuse_dts_uhd(movie)
     # Closed captions in CEA-608 or CEA-708 form ('c608', 'c708') cannot be put in Matroska this way.
     if extension == '.mkv' and any(stream.get('codec_tag_string') in {'c608', 'c708'}
                                   for stream in movie['streams']):
@@ -6173,6 +6177,8 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     before = probe(source)
     # Refuse Apple APAC audio, which this copy cannot read (see library.refuse_apac).
     library.refuse_apac(before)
+    # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+    library.refuse_dts_uhd(before)
     # True when the whole file is copied, not just one programme.
     whole_file = only is None
     # Only one programme was asked for.
@@ -6801,6 +6807,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     before = probe(source)
     # Refuse Apple APAC audio which this route cannot read.
     library.refuse_apac(before)
+    # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+    library.refuse_dts_uhd(before)
     # Edit-list information for pictures.
     pictures = picture_edits(source)
     # Tracks hidden by edit lists.
@@ -7437,6 +7445,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # Remove the track from the reviewed subtitles.
                     reviewed_subtitles = {index: draft for index, draft in reviewed_subtitles.items()
                                           if index != source_index}
+        # A DTS headphone mix that is converted keeps its sound but not the marking (D-311); the original stays.
+        for line in headphone_conversion_notes(source, planned, tool):
+            report(line)
         # Tell the user what is next.
         report('Copying tracks and encoding selected audio companions…')
         # Whether any AAC encoding is needed.
@@ -19391,6 +19402,8 @@ def plain_inspection(movie, path):
         try:
             # Reject APAC (Apple spatial) audio first.
             library.refuse_apac(movie)
+            # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+            library.refuse_dts_uhd(movie)
             # Record what a plain copy leaves out.
             left_out[container] = plain_copy.plan(movie, extension)[2]
             # An empty dict means no blocker for either 'keep' or 'omit'.
@@ -19599,6 +19612,8 @@ def queue_inspection(movie, path=None):
             refuse_two_views(path, '.webm')
         # refuse_apac raises RuntimeError when any track is APAC (Apple spatial audio), which this app cannot rewrite safely.
         library.refuse_apac(movie)
+        # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+        library.refuse_dts_uhd(movie)
         # Record what a WebM copy leaves out.
         left_out['WEBM'] = plain_copy.plan(movie, '.webm')[2]
         # An empty dict means WebM has no blocker.
@@ -20148,7 +20163,7 @@ def alac_source_priority(track):
 # Group similar tracks so automatic companions are not duplicated.
 # Gives a track its companion group (language, roles, and whether it needs a separate decision), so automatic companions are not duplicated.
 # Input: track, languages. Output: tuple (language code, roles tuple, track index or None). No side effects.
-def companion_source_group(track, languages=None):
+def companion_source_group(track, languages=None, headphone_flagged=False):
     # The roles (commentary, description...).
     _, roles = audio_language_and_role(track)
     # The language code of the track, or '' when unknown.
@@ -20161,15 +20176,36 @@ def companion_source_group(track, languages=None):
     title = ' '.join(tags.get(key, '') for key in ('title', 'handler_name', 'name'))
     # Labels of special mixes found in the title, by regular expression (case-insensitive).
     mix = tuple(label for label, pattern in (
-        ('binaural', r'\b(?:binaural|headphone mix)\b'),
+        ('binaural', r'\b(?:binaural|headphone mix|headphone[\s:]*x)\b'),
         ('isolated score', r'\b(?:isolated score|music only)\b'),
         ('alternate mix', r'\b(?:alternate mix|original mix|theatrical mix|near.field|home theater mix)\b'),
     ) if re.search(pattern, title, re.I))
+    # A DTS track whose stream is flagged as a headphone mix is a binaural mix even when its title is plain (D-311); the caller reads the flag.
+    mix = mix + ('binaural',) if headphone_flagged and 'binaural' not in mix else mix
     # Unknown languages and explicitly distinct mixes need their own source decisions.
     # Separate when the language is unknown or a special mix was found.
     separate = track['index'] if language in {'', 'und'} or mix else None
     # Return the three values.
     return language, roles, separate
+
+
+# Run Log lines for DTS headphone mixes that are about to be converted (an AAC, ALAC or FLAC copy). Inputs: source (the file), planned (the
+# list of (stream, codec, ...) the job will write), tool (finds a program path). Output: a list of sentences, empty when no planned conversion
+# starts from a flagged headphone mix. The flag is read from the first packets only. A failure to read adds nothing. D-311.
+def headphone_conversion_notes(source, planned, tool):
+    """Plain sentences for converted copies of DTS headphone mixes: the sound is kept, the marking is not."""
+    lines = []
+    for stream, codec, *_ in planned:
+        # Only a conversion of a classic DTS track can lose the marking.
+        if not codec or stream.get('codec_name') != 'dts':
+            continue
+        try:
+            if audio_flags.headphone_representation(tool('ffmpeg'), source, stream['index'], ffprobe=tool('ffprobe')) == 3:
+                lines.append(dts_variant.conversion_loss_line(stream['index'] + 1))
+        except (OSError, subprocess.CalledProcessError, ValueError, RuntimeError):
+            # Advisory only: no note when the flag cannot be read.
+            continue
+    return lines
 
 
 # Decide whether a track chosen for an AAC companion may be replaced by it automatically (#434, D-276; setting off by default).
@@ -20587,6 +20623,10 @@ def check_trimmed_audio(job, original, movie, staged, staged_movie, final, repor
                        if ordinal < len(before_boxes) and by_final[new['index']] < len(after_boxes)]
             # Add the differences the box check finds.
             problems += mp4_audio_boxes.problems([a for a, _ in matched], [b for _, b in matched])
+            # A ddts headphone or Lt/Rt marking that the container no longer carries is told in the Run Log; the sound and packet flag are unchanged (D-311).
+            for old_box, new_box in matched:
+                if old_box.get('ddts_representation') in (2, 3) and new_box.get('ddts_representation') != old_box['ddts_representation']:
+                    report(dts_variant.ddts_loss_line(old_box['ddts_representation']))
     # Any problem stops the job.
     if problems:
         # Refuse with all problems named; the message tells the user nothing was saved and suggests MKV.
@@ -28533,6 +28573,8 @@ def read_join_inputs(sources, trimming=False):
         tracks = movie['streams']
         # Refuse a clip the library check does not allow.
         library.refuse_apac(movie)
+        # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+        library.refuse_dts_uhd(movie)
         # The picture edits (edit lists) of the clip.
         pictures = picture_edits(source)
         # Edits that hide part of the media; players skip it, so the joined file would show it again.

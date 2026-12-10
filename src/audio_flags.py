@@ -195,11 +195,85 @@ def eac3_flags(frame):
         return UNREADABLE
 
 
+# Reads the representation type of the first asset of a DTS-HD extension substream (ETSI TS 102 114 V1.6.1, clause 7.5.3.2, Tables 7-5 and 7-6).
+# Input: data, bytes that start at the extension substream's sync word 0x64582025. Output: the 3-bit nuRepresentationType (0 for mixing,
+# 2 Lt/Rt matrix-encoded, 3 Lh/Rh "processed for headphone playback"), the text 'speakers' when the stream says its channels map one to
+# one onto speakers, or None when the header does not state it or cannot be read. None means "not stated", NEVER "no".
+# NOT checked against a real DTS-HD file (none exists on the build machine, issue #342): the bit path was cross-checked against FFmpeg's
+# dca_exss.c and MediaInfo's File_Dts.cpp only. Any short read or odd value gives None. "Lh Rh" in a speaker mask means height speakers.
+def exss_representation(data):
+    """The representation type of the first asset of an extension substream, 'speakers', or None (not stated or unreadable)."""
+    # Short reads raise ValueError; handled at the bottom.
+    try:
+        # Wrap the bytes for bit-level reading.
+        bits = Bits(data)
+        # Sync (32), user bits (8), extension substream index (2); then the header-size type: 0 means 8 + 16 bit sizes, 1 means 12 + 20.
+        bits.take(32 + 8)
+        index = bits.take(2)
+        blown = bits.take(1)
+        # Header size and frame size; only the width of the later per-asset size matters.
+        bits.take(12 if blown else 8)
+        bits.take(20 if blown else 16)
+        # Static fields present? Without them the asset descriptor does not state the representation.
+        if not bits.take(1):
+            return None
+        # Reference clock (2) and frame duration (3), then an optional 36-bit time stamp.
+        bits.take(2 + 3)
+        if bits.take(1):
+            bits.take(36)
+        # Presentations (3 bits + 1) and assets (3 bits + 1).
+        presentations, assets = bits.take(3) + 1, bits.take(3) + 1
+        # Which extension substreams each presentation uses: index + 1 bits each; then 8 bits for each substream in use.
+        masks = [bits.take(index + 1) for _ in range(presentations)]
+        for mask in masks:
+            for position in range(index + 1):
+                if mask >> position & 1:
+                    bits.take(8)
+        # Mix metadata: adjustment level (2), width of the output masks ((n + 1) * 4 bits), number of configurations (n + 1), a mask each.
+        if bits.take(1):
+            bits.take(2)
+            width = (bits.take(2) + 1) * 4
+            for _ in range(bits.take(2) + 1):
+                bits.take(width)
+        # Size of every asset (20 or 16 bits).
+        for _ in range(assets):
+            bits.take(20 if blown else 16)
+        # First asset descriptor: size (9), index (3), type flag (1) with 4 bits, language flag (1) with 24 bits, info text flag (1) with a
+        # 10-bit length then that many bytes.
+        bits.take(9 + 3)
+        if bits.take(1):
+            bits.take(4)
+        if bits.take(1):
+            bits.take(24)
+        if bits.take(1):
+            bits.take(8 * (bits.take(10) + 1))
+        # Bit resolution (5), maximum sample rate (4), total channels (8), then the one-to-one-with-speakers flag.
+        bits.take(5 + 4 + 8)
+        if bits.take(1):
+            return 'speakers'
+        # Not one to one: the 3-bit representation type follows. Values 1 and 4 to 7 are reserved and treated as not stated.
+        value = bits.take(3)
+        return value if value in (0, 2, 3) else None
+    # A header shorter than its fields.
+    except ValueError:
+        # Not stated, not "no".
+        return None
+
+
 # Reads the DTS core header flags of one frame. Input: frame bytes from the 0x7FFE8001 sync word, including any appended
 # extension substream. Output: dict with amode (channel arrangement code), extension (name of the core extension, or None)
 # and substream (True when a DTS-HD extension substream follows the core); UNREADABLE when the frame is too short.
 def dts_flags(frame):
     """Flags of one DTS frame (core, then any extension substream), or UNREADABLE."""
+    # A lossless-only stream (dtsl) has no core: the frame starts with the extension substream, which is read for its representation only.
+    if frame.startswith(DTS_HD_SYNC):
+        # Core fields are not available; the substream is there by definition.
+        found = {'amode': None, 'extension': None, 'substream': True}
+        # Only a stated value is added, so streams that state nothing keep the same flag set as before.
+        stated = exss_representation(frame)
+        if stated is not None:
+            found['representation'] = stated
+        return found
     # Short reads raise ValueError, handled below.
     try:
         # Wrap the frame for bit-level reading.
@@ -213,9 +287,15 @@ def dts_flags(frame):
         # EXT_AUDIO_ID (3 bits) and EXT_AUDIO (1 bit: whether the extension is present).
         extension_id, extension = bits.take(3), bits.take(1)
         # Name the extension only when the present flag is set; unknown ids are shown as 'kind N'.
-        return {'amode': amode, 'extension': DTS_EXTENSIONS.get(extension_id, f'kind {extension_id}') if extension else None,
-                # The DTS-HD substream sync word, searched for after the first 4 bytes so the core's own sync is not matched; > 0 means found.
-                'substream': frame.find(DTS_HD_SYNC, 4) > 0}
+        found = {'amode': amode, 'extension': DTS_EXTENSIONS.get(extension_id, f'kind {extension_id}') if extension else None,
+                 # The DTS-HD substream sync word, searched for after the first 4 bytes so the core's own sync is not matched; > 0 means found.
+                 'substream': frame.find(DTS_HD_SYNC, 4) > 0}
+        # The representation type of the substream's first asset (headphone mix, Lt/Rt): added only when the stream states it.
+        if found['substream']:
+            stated = exss_representation(frame[frame.find(DTS_HD_SYNC, 4):])
+            if stated is not None:
+                found['representation'] = stated
+        return found
     # The DTS frame could not be searched (ValueError).
     except ValueError:
         # Nothing could be read.
@@ -225,7 +305,7 @@ def dts_flags(frame):
 # Frame reader for each codec name (as FFmpeg names the raw format).
 READERS = {'ac3': ac3_flags, 'eac3': eac3_flags, 'dts': dts_flags}
 # Sync word each codec's frames must start with; E-AC-3 shares AC-3's.
-SYNC = {'ac3': AC3_SYNC, 'eac3': AC3_SYNC, 'dts': DTS_CORE_SYNC}
+SYNC = {'ac3': AC3_SYNC, 'eac3': AC3_SYNC, 'dts': (DTS_CORE_SYNC, DTS_HD_SYNC)}   # DTS: a core frame, or a lossless-only extension substream
 
 
 # Gathers the distinct flag sets across the sound packets of one stream. Inputs: ffmpeg and ffprobe program paths, path the
@@ -233,7 +313,7 @@ SYNC = {'ac3': AC3_SYNC, 'eac3': AC3_SYNC, 'dts': DTS_CORE_SYNC}
 # Output: dict {tuple of sorted flag items (or UNREADABLE): packet count}, or None for a codec not handled here.
 # Side effects: runs two subprocesses and holds the whole stream in memory. Raises CalledProcessError if either fails.
 # Assumes the raw output keeps the packet boundaries that ffprobe reports, so the frames are cut by size.
-def stream_flags(ffmpeg, path, index, codec, limit=None, ffprobe='ffprobe'):
+def stream_flags(ffmpeg, path, index, codec, limit=None, ffprobe='ffprobe', seconds=None):
     """The distinct flag sets of the sound packets of one audio stream, as {tuple-of-items: count}, or None when the
     codec has no flags here. The packets are copied out as they are and cut apart at the sizes FFprobe states; nothing
     is decoded. A packet that does not begin with the codec's sync word counts as UNREADABLE."""
@@ -242,11 +322,12 @@ def stream_flags(ffmpeg, path, index, codec, limit=None, ffprobe='ffprobe'):
         # Report "not applicable" rather than an empty result.
         return None
     # Ask ffprobe for the size of every packet in the stream, one per line (csv=p=0 drops the field names). split() gives a list of bytes.
-    sizes = subprocess.run([ffprobe, '-v', 'error', '-select_streams', str(index), '-show_entries', 'packet=size',
-                            '-of', 'csv=p=0', str(path)], check=True, capture_output=True).stdout.split()
+    # seconds (optional) limits the packet list to the first seconds, so a quick look does not list a whole film.
+    sizes = subprocess.run([ffprobe, '-v', 'error', '-select_streams', str(index), *(('-read_intervals', f'%+{seconds}') if seconds else ()),
+                            '-show_entries', 'packet=size', '-of', 'csv=p=0', str(path)], check=True, capture_output=True).stdout.split()
     # Copy the stream out unchanged (-c copy) as a raw ac3, eac3 or dts file on stdout (-f codec -), without reading stdin.
     data = subprocess.run([ffmpeg, '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{index}', '-c', 'copy',
-                           '-f', codec, '-'], check=True, capture_output=True).stdout
+                           *(('-t', str(seconds)) if seconds else ()), '-f', codec, '-'], check=True, capture_output=True).stdout
     # found: result dict; at: byte offset of the next packet in data.
     found, at = {}, 0
     # Sizes may carry a trailing comma, which strip(b',') removes; [:limit] keeps only the first packets (all when None).
@@ -289,6 +370,11 @@ def describe(key):
     if flags.get('extension'):
         # Add it.
         parts.append('DTS extension ' + flags['extension'])
+    # What the DTS-HD substream says the sound is for (ETSI TS 102 114 Table 7-11): 3 is a headphone mix, 2 is matrix-encoded Lt/Rt.
+    if flags.get('representation') == 3:
+        parts.append('DTS headphone mix (processed for headphone playback)')
+    elif flags.get('representation') == 2:
+        parts.append('DTS Lt/Rt matrix-encoded')
     # DTS-HD extension substream flag.
     if flags.get('substream'):
         # Add the plain words.
@@ -335,3 +421,17 @@ def compare(before, after):
         problems.append('the result holds no readable sound packets')
     # Hand back the problems.
     return problems
+
+
+# Reads the DTS-HD representation type of a stream from its first packets only (for the Properties tab, which must stay quick).
+# Inputs: ffmpeg program path, path, index (stream index), ffprobe path, packets (how many to read). Output: 3, 2, 0 or 'speakers' when every
+# readable packet agrees, otherwise None (not stated, mixed or unreadable). Side effects: runs ffprobe and ffmpeg, limited to 5 seconds.
+def headphone_representation(ffmpeg, path, index, ffprobe='ffprobe', packets=20):
+    """The representation type the first packets of a DTS stream state, or None."""
+    found = stream_flags(ffmpeg, path, index, 'dts', limit=packets, ffprobe=ffprobe, seconds=5)
+    # Nothing readable.
+    if not found:
+        return None
+    # The stated value of each flag set; any packet that states none makes the answer "not stated".
+    values = {dict(key).get('representation') if key != UNREADABLE else None for key in found}
+    return values.pop() if len(values) == 1 else None
