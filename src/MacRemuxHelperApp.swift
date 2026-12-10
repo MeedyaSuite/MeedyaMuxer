@@ -6350,6 +6350,41 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// "Add to Queue" on the Joining tab (D-313, D-315). It asks exactly what "Join Clips" asks, keeps the answers in a
+    /// queued job with its name reserved, and clears the tab for the next join. A cancel queues nothing.
+    func addJoinToQueue() {
+        // Joins are added before the queue runs (D-315); the check would otherwise run beside the working job.
+        guard !running else { return }
+        // Said before any question: a waiting job would take one of these clips away.
+        if let file = QueueJobRules.clash(new: QueueFiles(inputs: joinSources), existing: queuedFiles) {
+            status = QueueJobRules.clashMessage(file)
+            return
+        }
+        checkJoin { _, job in self.keepJoinForQueue(job) }
+    }
+
+    /// Takes a checked join into the waiting list and lets go of the tab.
+    private func keepJoinForQueue(_ job: QueuedRemux) {
+        // The check is over: nothing is running.
+        joinReservation = nil
+        joiningName = nil
+        clearStop()
+        joining = false
+        running = false
+        // Looked at again: a job may have been added while the questions were open.
+        if let file = QueueJobRules.clash(new: job.files, existing: queuedFiles) {
+            status = QueueJobRules.clashMessage(file)
+            return
+        }
+        reservedDestinations.insert(job.destinationKey)
+        pendingJobs.append(job)
+        // Clips, sections, Auro-3D ticks and the typed name go; format, folder, unit and lookup are settings and stay.
+        clearJoinClips()
+        joinInformation = []
+        progressValue = 0
+        status = "\(job.outputName) was added to the queue."
+    }
+
     /// The one way into a join: every check, the `--join-check` dry run and every join question. Nothing else may ask
     /// them or start a join, so no way of starting one can skip a protection. `proceed` is called only when everything
     /// passed, with a job holding the frozen options; the output name is still reserved and the busy flags are still set,
@@ -10431,8 +10466,15 @@ struct MacRemuxHelperApp: App {
                     .help("Tag the joined file from the catalogs chosen in Settings, under Catalogs. Tags go into the joined file only.")
                 // Flexible empty space that pushes later items to the far edge.
                 Spacer()
-                // Stop button while a join is running.
-                if workflow.joining { stopButton }
+                // Stop button while a join is running; otherwise the join can wait in the queue (D-313).
+                if workflow.joining {
+                    stopButton
+                } else {
+                    Button("Add to Queue", action: workflow.addJoinToQueue)
+                        .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty
+                                  || workflow.joinOrderProblem != nil || !workflow.joinNameUsable)
+                        .help("Ask the same questions as Join Clips, then keep the join in the Queue tab to run later")
+                }
                 // Starts the join; primaryWorkflowButton gives it the prominent look.
                 primaryWorkflowButton(Button("Join Clips", action: workflow.joinClips))
                     // Disabled while anything runs or inspects, with no clips, with a clip-order problem, or when the output name is not usable.
@@ -10467,6 +10509,11 @@ struct MacRemuxHelperApp: App {
             }
             // Folder choice locked during a join.
             .disabled(workflow.joining)
+            // Why "Add to Queue" is greyed while something else runs.
+            if workflow.running && !workflow.joining {
+                Text("A join can be added to the queue only while nothing is running.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             // While joining, show a job progress view.
             if workflow.joining {
                 // Title, fraction done, and estimator for remaining time.

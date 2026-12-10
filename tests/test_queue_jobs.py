@@ -96,6 +96,26 @@ class JoinInTheQueue(unittest.TestCase):
         self.assertIn('"acceptedLossItems"', notice)
 
 
+class AddJoinToQueue(unittest.TestCase):
+    # Scenario: "Add to Queue" asks the same questions, refuses a clash both before and after them, reserves the name
+    # and clears the tab. Cancel never reaches the code that queues.
+    def test_add_to_queue_uses_the_shared_check_and_reserves_the_name(self):
+        add = function('func addJoinToQueue()')
+        self.assertIn('guard !running else { return }', add)
+        self.assertIn('checkJoin { _, job in self.keepJoinForQueue(job) }', add)
+        self.assertIn('QueueJobRules.clash(', add)
+        keep = function('private func keepJoinForQueue(')
+        self.assertLess(keep.index('QueueJobRules.clash('), keep.index('pendingJobs.append(job)'))
+        self.assertIn('reservedDestinations.insert(job.destinationKey)', keep)
+        self.assertIn('clearJoinClips()', keep)
+        # The planned name keeps clear of queued names, so a second join is offered the next free one.
+        self.assertIn('reserved: reservedDestinations', function('fileprivate func plannedJoin('))
+        # A cancelled question ends in stopJoin, never in proceed.
+        shared = function('private func checkJoin(')
+        self.assertEqual(shared.count('proceed(script,'), 1)
+        self.assertIn('Button("Add to Queue", action: workflow.addJoinToQueue)', APP)
+
+
 @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg is needed')
 class BatchJoin(unittest.TestCase):
     # Scenario: a queued join is `--batch --join`. It must make the same file contents as `--join`.
