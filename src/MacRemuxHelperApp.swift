@@ -2199,6 +2199,8 @@ private struct MetadataSetup {
     let fields: [String: String]
     let tracks: [String: String]
     let trackProperties: [String: [String: String]]
+    let custom: [String: String]
+    let marks: [String: String]
     // The JSON the worker is given; it holds the revision of the file that was read, so a changed file is refused.
     let edits: String
 }
@@ -2324,6 +2326,39 @@ private struct MetadataDocument: Decodable, Identifiable {
         let editable: Bool
         // The track's editable properties.
         let options: [TrackOption]
+        // The "Made for headphones / fold-down" picker of a two-channel audio track (D-317), or nil.
+        let mark: Mark?
+    }
+
+    /// The sound mark of one audio track, and what it may be changed to.
+    struct Mark: Decodable {
+        let value: String
+        let choices: [Choice]
+        let editable: Bool
+        let note: String
+    }
+
+    /// One MeedyaMeta custom field (D-317). kind says which control edits it; "readonly" is only shown.
+    struct CustomField: Decodable, Identifiable {
+        let id: String
+        let label: String
+        let kind: String
+        let value: String
+        let editable: Bool
+        let help: String
+        let note: String
+        let choices: [Choice]?
+    }
+
+    /// A collapsible group of custom fields.
+    struct CustomSection: Decodable, Identifiable {
+        let id: String
+        let title: String
+        let fields: [CustomField]
+    }
+
+    struct Custom: Decodable {
+        let sections: [CustomSection]
     }
 
     // Identifiable: the file revision identifies the document, so a new revision is a new document.
@@ -2342,6 +2377,8 @@ private struct MetadataDocument: Decodable, Identifiable {
     let fields: [Field]
     // The file's tracks.
     let tracks: [Track]
+    // The MeedyaMeta custom fields; nil for a file that is only shown.
+    let meedyaMeta: Custom?
 }
 
 /// Sends only the changed metadata and the confirmed publication choice to the worker.
@@ -2358,6 +2395,13 @@ private struct MetadataEdits: Encodable {
     let destination: String?
     // True only when the person confirmed replacing the original.
     let replaceOriginal: Bool
+    // Changed MeedyaMeta fields and sound marks (D-317), or nil when none changed.
+    let meedyaMeta: CustomEdits?
+
+    struct CustomEdits: Encodable {
+        let file: [String: String]
+        let tracks: [String: String]
+    }
 }
 
 /// Decodes stage-specific FFmpeg metrics without mixing them with the transcript.
@@ -4026,6 +4070,8 @@ final class Workflow: ObservableObject {
         draft.fields = setup.fields
         draft.tracks = setup.tracks
         draft.trackProperties = setup.trackProperties
+        draft.custom = setup.custom
+        draft.marks = setup.marks
         draft.editing = true
         metadataDraft = draft
         metadataDocument = setup.document
@@ -4714,7 +4760,8 @@ final class Workflow: ObservableObject {
     /// The replace confirmation or the folder choice, and the request the worker reads. "Save" and "Add to Queue" both
     /// come here, so they cannot ask differently. Nil on Cancel.
     private func askMetadataSave(_ document: MetadataDocument, source: URL, fields: [String: String], tracks: [String: String],
-                                 trackProperties: [String: [String: String]], replaceOriginal: Bool)
+                                 trackProperties: [String: [String: String]], custom: [String: String],
+                                 marks: [String: String], replaceOriginal: Bool)
         -> (destination: String?, edits: String)? {
         // Folder for the package, or nil when replacing the original.
         let destination: String?
@@ -4762,7 +4809,9 @@ final class Workflow: ObservableObject {
         // The changes as one value: the document revision protects against editing stale tags.
         let edits = MetadataEdits(revision: document.revision, fields: fields, tracks: tracks,
                                   // per-track properties, destination and mode.
-                                  trackProperties: trackProperties, destination: destination, replaceOriginal: replaceOriginal)
+                                  trackProperties: trackProperties, destination: destination, replaceOriginal: replaceOriginal,
+                                  meedyaMeta: custom.isEmpty && marks.isEmpty ? nil
+                                      : MetadataEdits.CustomEdits(file: custom, tracks: marks))
         // Encode as JSON for the worker.
         guard let data = try? JSONEncoder().encode(edits) else {
             // Say so.
@@ -4775,7 +4824,8 @@ final class Workflow: ObservableObject {
     /// Keeps a metadata save in the queue (D-313, D-315). It saves exactly as the buttons beside it do: a new copy, or the
     /// original replaced only after the same confirmation, asked now.
     fileprivate func queueMetadataSave(_ document: MetadataDocument, fields: [String: String], tracks: [String: String],
-                                       trackProperties: [String: [String: String]], replaceOriginal: Bool) {
+                                       trackProperties: [String: [String: String]], custom: [String: String],
+                                       marks: [String: String], replaceOriginal: Bool) {
         // Metadata jobs are added before the queue runs (D-315).
         guard !running, !inspecting, !joining, let source = metadataSource else { return }
         if replaceOriginal && !document.replaceAllowed { return }
@@ -4786,7 +4836,8 @@ final class Workflow: ObservableObject {
             return
         }
         guard let request = askMetadataSave(document, source: source, fields: fields, tracks: tracks,
-                                            trackProperties: trackProperties, replaceOriginal: replaceOriginal),
+                                            trackProperties: trackProperties, custom: custom, marks: marks,
+                                            replaceOriginal: replaceOriginal),
               !running else { return }
         // The new copy is a folder named after the file, the name the worker uses.
         let folder = request.destination.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? source.deletingLastPathComponent()
@@ -4803,13 +4854,16 @@ final class Workflow: ObservableObject {
             return
         }
         reservedDestinations.insert(key)
+        let changed = MetadataMarks.summary(fieldCount: custom.count, marks: marks)
         pendingJobs.append(QueuedRemux(source: source, folder: folder, destinationKey: key, trashesSourceAfterExport: false,
-                                       settingsSummary: replaceOriginal ? "Metadata · replaces the original (old file to Trash)"
-                                                                        : "Metadata · tagged copy and sidecars",
+                                       settingsSummary: (replaceOriginal ? "Metadata · replaces the original (old file to Trash)"
+                                                                         : "Metadata · tagged copy and sidecars")
+                                           + (changed.isEmpty ? "" : " · " + changed),
                                        arguments: ["--metadata-edit", source.path], replacesOriginal: replaceOriginal,
                                        outputName: name, jobKind: .metadataSave,
                                        metadataSetup: MetadataSetup(document: document, fields: fields, tracks: tracks,
-                                                                    trackProperties: trackProperties, edits: request.edits)))
+                                                                    trackProperties: trackProperties, custom: custom,
+                                                                    marks: marks, edits: request.edits)))
         // The changes are now with the job.
         metadataDraft.resetEdits()
         metadataStatus = "\(source.lastPathComponent): the changes were added to the queue."
@@ -4819,7 +4873,8 @@ final class Workflow: ObservableObject {
     /// Confirm same-path replacement or choose a package destination before invoking the verified editor.
     /// Two modes. replaceOriginal true: after a confirmation, the verified edits are written at the current path and the original goes to the Trash. Otherwise: a new library package folder is written where the person picks and the original is untouched. The worker is run with --metadata-edit and the edits as JSON.
     fileprivate func saveMetadata(_ document: MetadataDocument, fields: [String: String], tracks: [String: String],
-                                  trackProperties: [String: [String: String]], replaceOriginal: Bool) {
+                                  trackProperties: [String: [String: String]], custom: [String: String],
+                                  marks: [String: String], replaceOriginal: Bool) {
         // Only when idle with a file and the worker.
         guard !running, !inspecting, !joining, let script = engine, let source = metadataSource else { return }
         // Never replace a file a waiting job still needs.
@@ -4829,7 +4884,8 @@ final class Workflow: ObservableObject {
             return
         }
         guard let request = askMetadataSave(document, source: source, fields: fields, tracks: tracks,
-                                            trackProperties: trackProperties, replaceOriginal: replaceOriginal) else { return }
+                                            trackProperties: trackProperties, custom: custom, marks: marks,
+                                            replaceOriginal: replaceOriginal) else { return }
         // Lock the interface.
         running = true
         // New log.
@@ -8315,6 +8371,9 @@ private final class MetadataDraft: ObservableObject {
     @Published var tracks: [String: String] = [:]
     // Other per-track changes, keyed by track id then property name.
     @Published var trackProperties: [String: [String: String]] = [:]
+    // Edited MeedyaMeta fields by field id, and edited sound marks by track id (D-317).
+    @Published var custom: [String: String] = [:]
+    @Published var marks: [String: String] = [:]
     // Track shown in the editor; "file" means the file-level fields.
     @Published var selectedTrack: String? = "file"
 
@@ -8327,12 +8386,16 @@ private final class MetadataDraft: ObservableObject {
         tracks = [:]
         // Clear the per-track property edits.
         trackProperties = [:]
+        custom = [:]
+        marks = [:]
         // Leave edit mode.
         editing = false
     }
 
     /// True when anything has been changed, so the save button can be enabled.
-    var hasEdits: Bool { !fields.isEmpty || !tracks.isEmpty || !trackProperties.isEmpty }
+    var hasEdits: Bool {
+        !fields.isEmpty || !tracks.isEmpty || !trackProperties.isEmpty || !custom.isEmpty || !marks.isEmpty
+    }
 }
 
 /// Holds the choices of the language picker: code is the language tag (for example "fr-CA"), name the localised label.
@@ -8632,6 +8695,97 @@ private struct MetadataEditor: View {
         }
     }
 
+    /// The "Made for headphones / fold-down" picker of one audio track (D-317, D-318). Changing it also changes the track
+    /// name in the draft (a word is added or taken away), so what is seen is what is saved.
+    @ViewBuilder
+    private func markField(_ track: MetadataDocument.Track, _ mark: MetadataDocument.Mark) -> some View {
+        let current = draft.marks[track.id] ?? mark.value
+        LabeledContent("Made for headphones / fold-down") {
+            VStack(alignment: .leading, spacing: 2) {
+                if draft.editing && mark.editable {
+                    Picker("Made for headphones / fold-down", selection: Binding(get: { current }, set: { new in
+                        let title = MetadataMarks.title(draft.tracks[track.id] ?? track.title, original: track.title,
+                                                        originalMark: mark.value, from: current, to: new)
+                        draft.tracks[track.id] = title == track.title ? nil : title
+                        draft.marks[track.id] = new == mark.value ? nil : new
+                    })) {
+                        ForEach(mark.choices) { choice in Text(choice.label).tag(choice.id) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+                } else {
+                    Text(mark.choices.first { $0.id == current }?.label ?? current)
+                }
+                if current != mark.value {
+                    Text("Marked by you.").font(.caption).foregroundStyle(.secondary)
+                } else if current != "none" {
+                    Text("From the file.").font(.caption).foregroundStyle(.secondary)
+                }
+                if !mark.note.isEmpty {
+                    Text(mark.note).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    /// One MeedyaMeta custom field (D-317): the control its kind asks for while editing, plain text otherwise.
+    @ViewBuilder
+    private func customRow(_ field: MetadataDocument.CustomField) -> some View {
+        let text = value(field.id, field.value, $draft.custom)
+        let choices = field.choices ?? []
+        LabeledContent(field.label) {
+            VStack(alignment: .leading, spacing: 2) {
+                if draft.editing && field.editable {
+                    switch field.kind {
+                    case "flag", "choice":
+                        Picker(field.label, selection: text) {
+                            ForEach(choices) { choice in Text(choice.label).tag(choice.id) }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: .infinity)
+                    case "multi":
+                        ForEach(choices) { choice in
+                            Toggle(choice.label, isOn: Binding(
+                                get: { MetadataMarks.parts(text.wrappedValue).contains(choice.id) },
+                                set: { on in
+                                    let changed = MetadataMarks.toggled(text.wrappedValue, choice.id, on: on,
+                                                                        order: choices.map(\.id))
+                                    // The same ticks as the file's are no change, however the file spells them.
+                                    text.wrappedValue = Set(MetadataMarks.parts(changed))
+                                        == Set(MetadataMarks.parts(field.value)) ? field.value : changed
+                                }))
+                        }
+                    case "choiceText":
+                        HStack {
+                            TextField(field.label, text: text).labelsHidden()
+                            Menu("Suggestions") {
+                                ForEach(choices) { choice in Button(choice.label) { text.wrappedValue = choice.id } }
+                            }
+                            .fixedSize()
+                        }
+                    case "longtext":
+                        TextEditor(text: text).frame(minHeight: 48).accessibilityLabel(field.label)
+                    case "language":
+                        LanguageTagField(language: text)
+                    default:
+                        TextField(field.label, text: text,
+                                  prompt: field.kind == "time" ? Text("0:00:00.000") : nil).labelsHidden()
+                    }
+                } else {
+                    let shown = field.choices?.first { $0.id == field.value }?.label ?? field.value
+                    Text(shown.isEmpty ? "—" : shown)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                if !field.note.isEmpty {
+                    Text(field.note).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .help(field.help)
+    }
+
     /// The sheet body: wraps the content in a scroll view that only scrolls when the window is shorter than 460 points.
     var body: some View {
         // ScrollsWhenCramped is this app's own wrapper that scrolls only when needed.
@@ -8703,6 +8857,7 @@ private struct MetadataEditor: View {
                             }
                             // One control per property this track allows to be edited.
                             ForEach(track.options) { trackField(track, $0) }
+                            if let mark = track.mark { markField(track, mark) }
                         // No track selected: show the file-level fields.
                         } else {
                             // Heading is Episode or Movie, depending on what the lookup found.
@@ -8750,6 +8905,15 @@ private struct MetadataEditor: View {
                                             // Allow copying.
                                             .textSelection(.enabled)
                                     }
+                                }
+                            }
+                            // The MeedyaMeta custom fields, in groups that open and close (D-317).
+                            ForEach(document.meedyaMeta?.sections ?? []) { section in
+                                DisclosureGroup(section.title) {
+                                    VStack(alignment: .leading, spacing: 12) {
+                                        ForEach(section.fields) { customRow($0) }
+                                    }
+                                    .padding(.top, 8)
                                 }
                             }
                             // If the information came from TheTVDB, show the credit to TheTVDB.
@@ -8814,7 +8978,8 @@ private struct MetadataEditor: View {
                     Button("Export Library Package…") {
                         // Send the snapshot and the draft's edits to the workflow; replaceOriginal false means a separate output.
                         workflow.saveMetadata(document, fields: draft.fields, tracks: draft.tracks,
-                                              trackProperties: draft.trackProperties, replaceOriginal: false)
+                                              trackProperties: draft.trackProperties,
+                                              custom: draft.custom, marks: draft.marks, replaceOriginal: false)
                     }
                     // Nothing to export until something changed.
                     .disabled(!draft.hasEdits)
@@ -8822,11 +8987,13 @@ private struct MetadataEditor: View {
                     Menu("Add to Queue") {
                         Button("Export Library Package…") {
                             workflow.queueMetadataSave(document, fields: draft.fields, tracks: draft.tracks,
-                                                       trackProperties: draft.trackProperties, replaceOriginal: false)
+                                                       trackProperties: draft.trackProperties,
+                                              custom: draft.custom, marks: draft.marks, replaceOriginal: false)
                         }
                         Button("Replace Original…") {
                             workflow.queueMetadataSave(document, fields: draft.fields, tracks: draft.tracks,
-                                                       trackProperties: draft.trackProperties, replaceOriginal: true)
+                                                       trackProperties: draft.trackProperties,
+                                              custom: draft.custom, marks: draft.marks, replaceOriginal: true)
                         }
                         .disabled(!document.replaceAllowed)
                     }
@@ -8838,7 +9005,8 @@ private struct MetadataEditor: View {
                     Button("Save Changes…") {
                         // Same edits, but replaceOriginal true: the old version goes to the Trash.
                         workflow.saveMetadata(document, fields: draft.fields, tracks: draft.tracks,
-                                              trackProperties: draft.trackProperties, replaceOriginal: true)
+                                              trackProperties: draft.trackProperties,
+                                              custom: draft.custom, marks: draft.marks, replaceOriginal: true)
                     }
                     // Return key presses this button.
                     .keyboardShortcut(.defaultAction)
