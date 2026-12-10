@@ -1,0 +1,13 @@
+Where every part of the bundled IAMF decoder (iamfdec) comes from. tools/build-iamfdec.zsh builds it from exactly these.
+
+libiamf v2.0.1, commit 63cafdd9b2d7bdba08cfeec2f008718198d7362e
+  https://github.com/AOMediaCodec/libiamf   (shallow clone of the tag; the code folder only)
+oar (the renderer), commit a7a5cc890ee088e71ff6dc13628e6e7fe74a1481, the submodule that libiamf v2.0.1 pins
+  https://github.com/AOMediaCodec/oar
+  One file, convex_hull.c, is replaced at build time by convex_hull_mw.c from this folder (see NOTICE.txt).
+Opus 1.6.1
+  https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+  sha256 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+FLAC 1.5.0
+  https://downloads.xiph.org/releases/flac/flac-1.5.0.tar.xz
+  sha256 f2c1c76592a82ffff8413ba3c4a1299b6c7ab06c734dee03fd88630485c2b920

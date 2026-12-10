@@ -1,0 +1,45 @@
+IAMF reference decoder (iamfdec), included in MeedyaMuxer
+==========================================================
+
+MeedyaMuxer carries one program, iamfdec, built from the Alliance for Open Media's IAMF reference decoder
+(libiamf, version 2.0.1, with its renderer oar). The app uses it only to play back each Eclipsa Audio (IAMF) file it
+makes, as a check that a real IAMF decoder reads it. It is run as a separate program; the app does not link it.
+It sits in the app at Contents/MacOS/iamfdec. The exact versions and commits are in VERSION and SOURCES beside this
+notice (also in the app at Contents/Resources/IAMF Decoder Notices).
+
+How it is built
+---------------
+Built for Apple silicon by tools/build-iamfdec.zsh, without AAC (no AAC code is compiled in) and without the
+headphone (binaural) renderer. It decodes uncompressed sound, Opus and FLAC. It loads only macOS system libraries.
+
+Licences (the texts are in this folder)
+---------------------------------------
+- libiamf and oar: BSD 3-Clause Clear licence, Copyright (c) Alliance for Open Media (LICENSE-libiamf.txt,
+  LICENSE-oar.txt). The Alliance for Open Media Patent License 1.0 (PATENTS-AOM-libiamf.txt, PATENTS-AOM-oar.txt)
+  gives a royalty-free patent licence and must be passed on with the program; it ends for anyone who starts a patent
+  claim over the covered technology (see its text).
+- Speex resampler (resample.c, speex_resampler.h): BSD 3-Clause, Jean-Marc Valin and contributors
+  (LICENSE-speex-resampler.txt).
+- WAV writer (dep_wavwriter.c): Apache License 2.0, Copyright (C) 2009 Martin Storsjo
+  (LICENSE-wavwriter-Apache-2.0.txt).
+- dmemory.h (a few memory macros in the test tool): MIT, Metaparadigm Pte. Ltd. and Hewlett-Packard Development Company
+  (LICENSE-dmemory-MIT.txt).
+- Opus 1.6.1: BSD 3-Clause, Xiph.Org, Skype, Broadcom and others, with royalty-free patent licences named in its
+  notice (COPYING-opus.txt). Some companies run a patent pool for Opus; this decoder is bundled only to check files.
+- FLAC 1.5.0 (libFLAC): BSD 3-Clause, Xiph.Org Foundation (COPYING-flac.txt).
+
+One file replaced
+-----------------
+One routine in oar, convex_hull.c (it works out the outline of a set of points, used when placing sound objects between
+speakers), was found to be copied from a public tutorial website without a licence. It is not used. At build time
+tools/build-iamfdec.zsh replaces it with convex_hull_mw.c (this folder), written by MWBM Partners from the textbook
+method (Andrew's monotone chain) by someone who had not read the copied file. Everything else is as published.
+The routine is only used to place sound objects between speakers, which the files MeedyaMuxer makes (channel-based
+and ambisonic sound) are not expected to need. The replacement is covered by tests/test_convex_hull_mw.py.
+
+Source code
+-----------
+Nothing in this program is under a licence that requires an offer of source code. The sources are public at the
+addresses in SOURCES.
+
+This is not an official Alliance for Open Media product, and the Alliance has not reviewed it.
