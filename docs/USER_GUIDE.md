@@ -266,6 +266,8 @@ Every new file shows its name before the job starts, and you can change it.
 
 The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
 
+**Join Clips** joins now. **Add to Queue** asks the same questions and runs the same checks, then keeps the join in the Queue tab with its answers and its output name, and clears the clips, sections, Auro-3D ticks and typed name ready for the next one. The output format, folder, **Time** or **Frame** and the catalog lookup stay as you set them. Cancelling any question adds nothing and leaves the tab as it was. A second join that starts with the same file is offered the next free name. The free space shown when you add a join is a forecast; the app checks it again when the join runs. A join run with **Join Clips** also appears under **Finished Jobs**.
+
 ### Details a join cannot keep
 
 When the joined file would not keep some detail of the clips, the app lists them before the join starts, in the same list as Remuxing (see **Details a format cannot keep** under Remuxing): chapters, a recording place, a language region, sound that runs longer than the first track and so on. The wording says "The joined MP4 would not keep 2 details. Your clips are not changed." The buttons are **Continue Without Them** and **Cancel**. The dialog says that another format keeps all of them only when the app has checked those clips for that format, it really loses nothing, and that format would accept the clips at all (MKV is not named for clips that change picture shape, and MP4 and MOV are not named for clips with picture subtitles such as PGS); for example two phone clips with different places and devices lose details in MP4, MOV and MKV alike, so no such line is shown. When it is shown, the way to use that format is to cancel, choose it and join again. A detail that can never be agreed to leaves only **Cancel**. Only the details shown are agreed to; anything else found after the join stops it and saves nothing. Joining always asks, whatever the setting for cosmetic details says. Where **Exact starts** apply, see **Starting a section on any frame** below.
@@ -446,13 +448,27 @@ The preview shows HDR video without converting its colours, so it can look dull.
 
 ## Queue
 
-**Run Queue** works through the waiting jobs one at a time. Each job keeps the settings it had when you queued it, so later changes do not affect it. Remove a waiting job with the minus button.
+**Run Queue** works through the waiting jobs one at a time, in the order of the list. The list holds remuxes (and their IAMF copies), joins and saved metadata changes together. Each job keeps the settings it had when you queued it, so later changes do not affect it.
+
+Beside each waiting job:
+
+- **Edit** (the pencil) takes it back to the tab it was set up on: a remux to the Remux list, a join to the Joining tab, metadata changes to the Metadata tab. Its name is let go, and adding it again asks every question again. If that tab already holds clips or unsaved changes, the app asks before replacing them. An IAMF copy has no Edit of its own; edit the file's remux job.
+- **Move up** and **Move down** change the order. A move that would put a job that moves a file to the Trash, or replaces it, before a job that still needs that file is greyed out.
+- **Remove** (the minus button) takes the job out of the list. Your files are not changed.
+
+These are greyed out while the queue is running.
+
+A job is not accepted when it would move to the Trash or replace a file that a waiting job needs, or needs a file that a waiting job will move or replace. The app says which file. Remove the other job, or run the queue first.
+
+Joins and metadata changes can be added only while nothing is running. Remuxes can also be added while the queue runs.
+
+The queue is not saved when the app closes. If jobs are waiting when you quit, the app asks first. A shut down, restart or log out is not held up by this question.
 
 **Current Job** shows the stage, progress, time taken and speed.
 
 **Queue Progress** shows how far the whole run has got, with which job is running out of how many (for example **3 of 7 · file name**). It is the same bar as in Remuxing. Finished jobs count in full and the running job counts by its own progress; when the size of every input file is known, bigger files count for more, otherwise every job counts the same. The time left for the whole queue stays under the current job.
 
-Every job is marked **Waiting**, **Running**, **Done**, **Failed** or **Stopped**. Jobs that have finished stay in **Finished Jobs** with their result, and remain there after the run ends, until you press **Clear Finished**. A job you stop goes back to waiting and also appears there as Stopped.
+Every job is marked **Waiting**, **Running**, **Done**, **Failed** or **Stopped**. Jobs that have finished stay in **Finished Jobs** with their result, and remain there after the run ends, until you press **Clear Finished**. A job you stop goes back to waiting, at the front of the queue, the queue stops, and the job also appears there as Stopped. A job that fails does not stop the queue. A queued join or metadata save is checked again when its turn comes, so a file that has changed since it was added makes the job fail without changing anything.
 
 ### Progress and time left
 
@@ -521,6 +537,8 @@ Click **Chapters…** to edit the file's chapters (see **Chapter editor**). Clic
 - **Look Up & Tag…** searches online catalogs and saves a tagged copy.
 
 In MP4, M4V and MOV, a new title replaces the earlier one in each place the file records it, so players do not show both. A title the file also holds in another language is kept.
+
+After changing tags you can save them straight away, or choose **Add to Queue** and then **Export Library Package…** (a tagged copy) or **Replace Original…**. The folder, or the confirmation that the original goes to the Trash, is asked when you add the job. The job fails, changing nothing, if the file has changed by the time it runs. A queued export shows no message of its own when it finishes; see **Finished Jobs**. **Look Up & Tag…** asks questions as it goes, so it always runs straight away.
 
 ### Automatic catalog lookup
 
