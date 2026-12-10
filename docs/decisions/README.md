@@ -330,3 +330,4 @@ machine-detectable:
 | [D-322](322-the-owner-approved-merging-building-notarising-and-publishing-build-81.md) | 2026-12-10 | The owner approved merging, building, notarising and publishing build 81 | in force |
 | [D-323](323-oversized-audio-tracks-can-optionally-be-re-encoded-to-a-chosen-format-and-bitrate-and-keeping-the-source-stays-the-default.md) | 2026-12-10 | Oversized audio tracks can optionally be re-encoded to a chosen format and bitrate, and keeping the source stays the default | in force |
 | [D-324](324-more-than-one-separate-copy-of-meedyamuxer-can-be-open-and-running-at-a-time.md) | 2026-12-10 | More than one separate copy of MeedyaMuxer can be open and running at a time | in force |
+| [D-325](325-allowing-separate-copies-of-meedyamuxer-is-a-setting-that-is-off-by-default.md) | 2026-12-10 | Allowing separate copies of MeedyaMuxer is a setting that is off by default | in force |
