@@ -92,5 +92,132 @@ class ViewTests(unittest.TestCase):
             worker.verify_inband_setup(self.clip, other, 0)
 
 
+def add_chapters(source, path, seconds):
+    """A copy of a clip with two named chapters."""
+    listing = path.with_suffix('.ffmeta')
+    half = seconds * 500
+    listing.write_text(';FFMETADATA1\n' + ''.join(
+        f'[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={start + half}\ntitle={path.stem} {number}\n'
+        for number, start in ((1, 0), (2, half))))
+    media.run(FFMPEG, '-v', 'error', '-nostdin', '-i', source, '-f', 'ffmetadata', '-i', listing, '-map', '0',
+              '-map_chapters', '1', '-c', 'copy', path)
+    return path
+
+
+class JoinCase(unittest.TestCase):
+    """Real joins of two generated HEVC clips, each with two chapters."""
+
+    SOUND = True
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name).resolve()
+        cls.clips = [add_chapters(make_hevc(cls.folder / f'plain{n}.mkv', n, sound=cls.SOUND),
+                                  cls.folder / f'clip{n}.mkv', 4) for n in range(2)]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    def join(self, name, patches=(), **extra):
+        """Run one join. Returns (the output path, what it printed, whether it succeeded)."""
+        out = self.folder / name
+        job = {'sources': [str(path) for path in self.clips], 'destination': str(out), **extra}
+        printed, worked = io.StringIO(), True
+        with contextlib.ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                try:
+                    worker.run_join_job(job)
+                except SystemExit:
+                    worked = False
+        return out, printed.getvalue(), worked
+
+
+def ffmpeg_route():
+    """Make MKVToolNix's append fail, so that the join takes FFmpeg's."""
+    real = worker.append_join_clips
+
+    def append(sources, output, mkvmerge, movies, *rest, **named):
+        if mkvmerge:
+            raise RuntimeError('MKVToolNix is made to fail by this test.')
+        return real(sources, output, mkvmerge, movies, *rest, **named)
+
+    return patch.object(worker, 'append_join_clips', append)
+
+
+def damaged_append(drop, route=None):
+    """After each real append, rewrite the joined file without one video packet (drop=None rewrites it whole)."""
+    real = worker.append_join_clips
+
+    def append(sources, output, mkvmerge, movies, *rest, **named):
+        if route == 'ffmpeg' and mkvmerge:
+            raise RuntimeError('MKVToolNix is made to fail by this test.')
+        real(sources, output, mkvmerge, movies, *rest, **named)
+        rewritten = output.with_name('rewritten.mkv')
+        chain = () if drop is None else ('-bsf:v', f'noise=drop=eq(n\\,{drop})')
+        media.run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-copyts', '-i', output, '-map', '0', '-c', 'copy', *chain,
+                  '-avoid_negative_ts', 'disabled', rewritten)
+        rewritten.replace(output)
+
+    return patch.object(worker, 'append_join_clips', append)
+
+
+def chapters_of(path):
+    movie = worker.join_probe(path)
+    return [(item['tags']['title'], round(float(item['start_time']), 2)) for item in movie['chapters']]
+
+
+READY = HEVC_READY and bool(shutil.which('mkvmerge')) and bool(shutil.which('mkvpropedit'))
+EXPECTED = [('clip0 1', 0.0), ('clip0 2', 2.0), ('clip1 1', 4.0), ('clip1 2', 6.0)]
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class ChapterWritingTests(JoinCase):
+    """Item 2: on FFmpeg's route the MKV chapters are written in place, without FFmpeg rewriting the file for them."""
+
+    def test_chapters_are_written_once_and_the_file_is_not_rewritten(self):
+        with patch.object(worker, 'restore_join_chapters', side_effect=AssertionError('rewritten')):
+            out, printed, worked = self.join('chapters.mkv', [ffmpeg_route()])
+        self.assertTrue(worked, printed)
+        found = chapters_of(out)
+        self.assertEqual([title for title, _ in found], [title for title, _ in EXPECTED])
+        for (_, start), (_, wanted) in zip(found, EXPECTED):
+            self.assertAlmostEqual(start, wanted, delta=0.1)
+
+    def test_wrong_expected_times_are_corrected_and_checked_again(self):
+        def guess(parts, output, movies):
+            return ({n: 0 for n in range(len(movies))}, {n: (n, n + 4) for n in range(len(movies))})
+
+        out, printed, worked = self.join('corrected.mkv',
+                                         [ffmpeg_route(), patch.object(worker, 'predicted_join_timeline', guess)])
+        self.assertTrue(worked, printed)
+        self.assertIn('chapter times are corrected', printed)
+        self.assertAlmostEqual(chapters_of(out)[2][1], 4.0, delta=0.1)
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class DroppedPacketTests(JoinCase):
+    """The final check still refuses a joined file that lost one packet in the middle, on both routes."""
+
+    def refused(self, name, route):
+        out, printed, worked = self.join(name, [damaged_append(137, route)])
+        self.assertFalse(worked, printed)
+        self.assertFalse(out.exists(), printed)
+        self.assertRegex(printed, 'Joining (lost source packets|changed)')
+
+    def test_mkvtoolnix_route_then_ffmpeg_route(self):
+        self.refused('lost-mkvmerge.mkv', None)
+
+    def test_ffmpeg_route(self):
+        self.refused('lost-ffmpeg.mkv', 'ffmpeg')
+
+    def test_the_same_rewrite_without_the_drop_passes(self):
+        out, printed, worked = self.join('whole.mkv', [damaged_append(None, 'ffmpeg')])
+        self.assertTrue(worked, printed)
+
+
 if __name__ == '__main__':
     unittest.main()

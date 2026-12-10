@@ -28562,9 +28562,67 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
     # Chapters still not right and no rewrite left.
     if not matches:
         # Refuse with ChapterMismatch (not retried with FFmpeg).
-        raise ChapterMismatch('Joining changed or lost source chapter metadata or chapter times.')
+        mismatch = ChapterMismatch('Joining changed or lost source chapter metadata or chapter times.')
+        # The packet check had passed, so where each clip landed is known; a caller that writes chapters can use it.
+        mismatch.timeline = shifts, bounds
+        raise mismatch
     # After a pass that found the chapters right, return the plan so the caller can compare it with other checks.
     return expected
+
+
+# The time of the first video packet of a file; only the file's start is read.
+def first_video_time(path):
+    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', 'V:0', '-read_intervals', '%+#1',
+               '-show_entries', 'packet=pts_time', '-of', 'compact=p=0', str(path))
+    return Fraction(packet_fields(text.splitlines()[0])['pts_time']) if text.strip() else Fraction(0)
+
+
+# Where FFmpeg's append is expected to put each clip: one after another by their durations, all moved by as much as the
+# first one was (its first video packet in the joined file against the same packet in its part). Only a first guess for
+# the chapter times; the check reads the joined file and refuses any guess that is wrong.
+def predicted_join_timeline(parts, output, movies):
+    moved = first_video_time(output) - first_video_time(parts[0])
+    shifts, bounds, at = {}, {}, Fraction(0)
+    for number, movie in enumerate(movies):
+        duration = Fraction(movie['format'].get('duration') or 0)
+        shifts[number] = at + moved
+        bounds[number] = at + moved, at + moved + duration
+        at += duration
+    return shifts, bounds
+
+
+# Write the joined file's chapters once, in place, with MKVToolNix (#519): the clips' own names, languages, identifiers
+# and flags at the times of the joined timeline. Only the file's header is changed. Returns False when there are no
+# chapters to write. written, when given, holds the times to use for each planned chapter; else the plan's own are used.
+def write_joined_chapters(output, movies, timeline, sources, source_ids, tools, scratch, written=None):
+    plan = join_chapter_plan(movies, *timeline)
+    if not plan:
+        return False
+    if written is None:
+        written = [{key: Fraction(chapter[key]) + shift for key in ('start_time', 'end_time')}
+                   for chapter, shift in plan]
+    write_matroska_chapters(output, joined_chapter_document(plan, written, sources, source_ids, movies, tools[0]),
+                            tools, scratch)
+    return True
+
+
+# Check a join that FFmpeg appended and give it its chapters with as few full reads as can be (#519): the chapters are
+# written first at the expected times and checked with the packets; only when those times turn out wrong are they
+# written again from where the check found each clip, and the whole check is run again.
+# parts are what was appended and is compared with; originals are the clips, whose own chapter details are written.
+def verify_ffmpeg_join_with_chapters(parts, output, movies, baseline, scratch, originals, source_ids, tools, facts,
+                                     lined_up):
+    progress('Keeping each source’s chapter names, languages, identifiers and flags…')
+    write_joined_chapters(output, movies, predicted_join_timeline(parts, output, movies), originals, source_ids, tools,
+                          scratch)
+    try:
+        return verify_join_output(parts, output, movies, baseline, scratch, facts=facts, lined_up=lined_up)
+    except ChapterMismatch as mismatch:
+        progress('The chapter times are corrected to where each clip landed, and the file is checked again…')
+        if facts is not None:
+            facts.clear()
+        write_joined_chapters(output, movies, mismatch.timeline, originals, source_ids, tools, scratch)
+        return verify_join_output(parts, output, movies, baseline, scratch, facts=facts, lined_up=lined_up)
 
 
 # The joined file's chapters are not the clips' chapters (a kind of ValueError that a join does not retry with FFmpeg).
@@ -30848,6 +30906,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     passthrough = False
     # True when the copy-unchanged run was left out because it could not pass (#468); the Opus refusal below reads it.
     copy_run_skipped = False
+    # True once the joined file holds the final chapters, written in place with MKVToolNix (#519).
+    chapters_written = False
     # Level 2 (4.4): with a re-compressed start, any failure from here on makes the whole join again without it.
     with falling_back(methods), explained_by_leading(leaving, methods):
         # MKVToolNix is tried first, but only when it is installed and no clip needs its tracks reordered (only
@@ -31039,14 +31099,24 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             append_join_clips(staged, output, None, movies, recorded)
             # Show that the check has begun.
             job_progress.step('check', 'Checking the joined file', 'read', 2 * file_bytes(output))
-            # Verify the output; chapters are restored from the sources unless a clip has a layered chapter structure.
-            verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
-                                          restore_chapters=0 if layered else 2, check_chapters=not layered,
-                                          facts=facts, lined_up=lined_up)
+            # An MKV with a plain chapter list has its chapters written in place by MKVToolNix, where it is installed,
+            # rather than by FFmpeg rewriting the whole file (twice) first (#519).
+            tools = matroska_chapter_tools() if extension == '.mkv' and not layered \
+                and any(movie.get('chapters') for movie in movies) else None
+            if tools:
+                verified = verify_ffmpeg_join_with_chapters(staged, output, movies, baseline, attempt_folder,
+                                                            sources, source_ids, tools, facts, lined_up)
+                chapters_written = True
+            else:
+                # Verify the output; chapters are restored from the sources unless a clip has a layered chapter
+                # structure.
+                verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
+                                              restore_chapters=0 if layered else 2, check_chapters=not layered,
+                                              facts=facts, lined_up=lined_up)
     # Return everything the later stages need, in one dict.
     return {'output': output, 'verified': verified, 'staged': staged, 'movies': movies, 'templates': templates,
             'baseline': baseline, 'source_ids': source_ids, 'facts': facts, 'lined_up': lined_up,
-            'sound_led': sound_led}
+            'sound_led': sound_led, 'chapters_written': chapters_written}
 
 
 # Give the video of a joined MP4 or MOV one sample description for each section whose picture shape differs from the
@@ -31566,8 +31636,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Check the output again after the chapters were written, without the chapter comparison.
                     verify_join_output(staged, output, movies, baseline, folder, check_chapters=False,
                                        lined_up=lined_up)
-                # For MKV with a plain chapter list, rewrite the chapters to keep each source's languages and identifiers.
-                if extension == '.mkv' and chapters:
+                # For MKV with a plain chapter list, rewrite the chapters to keep each source's languages and
+                # identifiers, unless build_join has already written them and checked the file with them.
+                if extension == '.mkv' and chapters and not made['chapters_written']:
                     # MKVToolNix present: use it to write the chapters back with their languages, identifiers and flags.
                     if tools := matroska_chapter_tools():
                         # Send a progress line (shown in the app and written to the run log).
