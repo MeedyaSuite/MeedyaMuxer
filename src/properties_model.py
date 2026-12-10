@@ -23,6 +23,11 @@ import math
 # re: regular expressions, used to normalise names, parse timestamps and read pixel-format names.
 # https://docs.python.org/3/library/re.html
 import re
+
+# The central table of DTS kinds (D-310): DTS-UHD / DTS:X Profile 2, IMAX Enhanced and the classic family.
+import dts_variant
+# The one table of two-channel sound kinds (D-316, D-318).
+import stereo_kind
 # Fraction keeps frame rates exact (24000/1001 stays a ratio, never a rounded float).
 # https://docs.python.org/3/library/fractions.html
 from fractions import Fraction
@@ -121,7 +126,7 @@ PRETTY_CODEC = {
     'dvd_subtitle': 'VobSub pictures', 'dvb_subtitle': 'DVB pictures', 'eia_608': 'CEA-608', 'png': 'PNG',
     'mjpeg': 'JPEG', 'bmp': 'BMP', 'gif': 'GIF', 'webp': 'WebP', 'bin_data': 'Binary data'}
 # The same idea for the normalised keys that codec_key() makes (used for subtitle names where the two tools differ).
-PRETTY_KEY = {'srt': 'SubRip text', 'ass': 'ASS text', 'movtext': 'Timed text (3GPP)', 'pgs': 'PGS pictures',
+PRETTY_KEY = {'dtsuhd': 'DTS-UHD', 'srt': 'SubRip text', 'ass': 'ASS text', 'movtext': 'Timed text (3GPP)', 'pgs': 'PGS pictures',
               'vobsub': 'VobSub pictures', 'webvtt': 'WebVTT'}
 # Spelling differences between MediaInfo and FFprobe codec names, after codec_key() has stripped punctuation and
 # lowercased: maps one tool's key onto the other's key so the two compare as equal.
@@ -169,8 +174,14 @@ def clean(value, cap=TEXT_CAP, keep_lines=False):
     text = value if isinstance(value, str) else str(value)
     # Collect the output pieces in a list and join once at the end, which is faster than repeated string joins.
     out = []
-    # Look at no more than twice the cap: escapes make text longer, and a multi-megabyte input need not be scanned fully.
-    for char in text[:cap * 2]:
+    # Characters of the input used so far and length of the output so far: the walk stops once the output reaches the cap, so
+    # a multi-megabyte input is not scanned fully and the count of unseen characters is exact however long the input is (#379).
+    used = shown = fully = 0
+    for char in text:
+        # Enough output: the rest is only counted.
+        if shown >= cap:
+            break
+        used += 1
         # ord() gives the Unicode code point, so the range tests below can be plain integer comparisons.
         code = ord(char)
         # In keep-lines mode a newline or tab is real layout in a tool output, so it is kept as it is.
@@ -192,10 +203,17 @@ def clean(value, cap=TEXT_CAP, keep_lines=False):
         else:
             # Append it to the output list.
             out.append(char)
+        # Grow the output length; `fully` is how many input characters are shown whole within the cap.
+        shown += len(out[-1])
+        if shown <= cap:
+            fully = used
     # Join the pieces back into one string.
-    text = ''.join(out)
-    # Short enough: return as is. Otherwise cut at the cap and say how many characters were dropped (:, adds thousands separators).
-    return text if len(text) <= cap else text[:cap] + f'… ({len(text) - cap:,} more characters)'
+    joined = ''.join(out)
+    # Short enough and nothing left unread: return as is. Otherwise cut at the cap and say how many of the INPUT characters
+    # were not shown (:, adds thousands separators); this stays right however much longer than the cap the input is (#379).
+    if used >= len(text) and len(joined) <= cap:
+        return joined
+    return joined[:cap] + f'… ({len(text) - fully:,} more characters)'
 
 
 # Read a real number from a number or numeric text. Input: any value and an optional minimum. Output: a float, or None
@@ -563,7 +581,8 @@ KINDS = {
     'language': Kind(language_key, lambda r: (language_text(r), None)),
     # Codec: compared by codec_key(); two keys longer than 2 characters also agree when one starts with the other (for example 'dts' and 'dtshd').
     'codec': Kind(codec_key, lambda r: (clean(codec_text(r)), None),
-                  lambda a, b: a == b or (len(a) > 2 and len(b) > 2 and (a.startswith(b) or b.startswith(a)))),
+                  lambda a, b: a == b or (len(a) > 2 and len(b) > 2 and (a.startswith(b) or b.startswith(a))
+                                          and 'dtsuhd' not in (a, b))),   # 'dts' and 'dtsuhd' are different families (D-310)
     # Colour word: compared by colour_key(), shown with its friendly name when known.
     'colour': Kind(colour_key, lambda r: (PRETTY_COLOUR.get(colour_key(r), clean(r)), None)),
     # HDR: compared by hdr_key() and hdr_close().
@@ -830,8 +849,15 @@ def mi_spatial(track):
     if 'JOC' in features or 'Atmos' in features:
         # Dolby Atmos is present.
         found.append('Dolby Atmos')
-    # DTS:X is carried in the DTS-HD extension MediaInfo labels 'XLL X'.
-    if 'XLL X' in features or 'DTS:X' in features:
+    # DTS-UHD (DTS:X Profile 2 or 3) is a different family from DTS:X inside DTS-HD, and Profile 2 is channel based, never called object audio (D-310).
+    if str(track.get('Format', '')).upper() == 'DTS-UHD':
+        # The profile number from MediaInfo, when it gives one.
+        number = str(track.get('Format_Profile') or '').strip()
+        # Profile 2 is DTS:X Profile 2; Profile 3 and higher are named DTS-UHD.
+        found.append('DTS:X Profile 2' if number == '2' else f'DTS-UHD Profile {number}' if number.isdigit() else 'DTS-UHD')
+    # DTS:X is carried in the DTS-HD extension MediaInfo labels 'XLL X'; MediaInfo's profile tokens (X, IMAX) say it too.
+    elif 'XLL X' in features or 'DTS:X' in features or any(
+            t.strip() in ('X', 'IMAX') for t in str(track.get('Format_Profile', '')).split('/')):
         # DTS:X is present.
         found.append('DTS:X')
     # Format names starting 'MPEG-H' are MPEG-H 3D Audio.
@@ -1075,11 +1101,24 @@ VIDEO_FACTS = [
     ('video.track_id', 'Track ID', 'Identity', E, 'count', 'tool', (ff_track_id, 'id'), 'ID'),
     ('video.uid', 'Unique ID', 'Identity', E, 'text', 'tool', None, 'UniqueID'),
 ]
+# MediaInfo's audio profile, with DTS-UHD's bare "2" or "3" written as "Profile 2" so it is not read as a bare number. Input: a track dict.
+def mi_audio_profile(track):
+    # The profile text MediaInfo gave.
+    text = track.get('Format_Profile')
+    # Only a DTS-UHD track with a number alone is reworded.
+    if str(track.get('Format', '')).upper() == 'DTS-UHD' and re.fullmatch(r'\d+', str(text or '').strip()):
+        return f'Profile {str(text).strip()}'
+    # Everything else is as MediaInfo wrote it.
+    return text
+
+
 # Audio stream facts: Overview, Spatial and immersive, Coding, Dolby settings, Identity.
 AUDIO_FACTS = [
     # Audio format: same shape as the video format row.
     ('audio.format', 'Format', 'Overview', K, 'codec', 'codec', (lambda s: s.get('codec_name') and (s['codec_name'],), 'codec_name'),
      (mi_format, 'Format', 'Format_Commercial', 'Format_Commercial_IfAny')),
+    # Which kind of DTS this is (D-310). Worked out by dts_variant from both tools and our own box reading, so only 'ours' supplies it.
+    ('audio.dts_kind', 'DTS kind', 'Overview', K, 'text', 'only', None, None),
     # Channel count; FFprobe's number must be positive.
     ('audio.channels', 'Channels', 'Overview', K, 'count', 'tool', (lambda s: whole(s.get('channels'), 1), 'channels'), 'Channels'),
     # Channel layout words; FFprobe and MediaInfo use different names, so both are shown (kind 'joined').
@@ -1111,7 +1150,20 @@ AUDIO_FACTS = [
     ('audio.bit_depth', 'Bit depth', 'Coding', S, 'depth', 'bit_depth', (ff_audio_depth, 'bits_per_raw_sample',
                                                                          'bits_per_sample'), 'BitDepth'),
     # Audio profile (for example 'LC' for AAC, 'MA' for DTS-HD).
-    ('audio.profile', 'Profile', 'Coding', S, 'text', 'codec', 'profile', 'Format_Profile'),
+    ('audio.profile', 'Profile', 'Coding', S, 'text', 'codec', 'profile', (mi_audio_profile, 'Format_Profile', 'Format')),
+    # DTS-UHD settings read from the udts box (D-310): IMAX Enhanced (only when a tool reports it), decoder profile, what the sound is made of, speaker mask, presentations.
+    # Headphone mix (D-311): from the stream flag, the ddts box or the track's own name; Headphone:X 2.0 cannot be read from a file.
+    # Two-channel sound by kind, each saying how it is known (D-316); headphone-processed and binaural sit together (D-318).
+    ('audio.stereo_kind', 'Stereo kind', 'Coding', S, 'text', 'only', None, None),
+    ('audio.headphones', 'Made for headphones', 'Coding', S, 'text', 'only', None, None),
+    ('audio.dts_headphone', 'Headphone mix', 'Coding', S, 'text', 'only', None, None),
+    ('audio.dts_headphone_x2', 'DTS Headphone:X 2.0', 'Coding', S, 'text', 'only', None, None),
+    ('audio.dts_lt_rt', 'DTS matrix encoding', 'Coding', S, 'text', 'only', None, None),
+    ('audio.dts_imax', 'IMAX Enhanced', 'Coding', S, 'text', 'only', None, None),
+    ('audio.dts_decoder_profile', 'DTS-UHD decoder profile', 'Coding', S, 'text', 'only', None, None),
+    ('audio.dts_representation', 'DTS-UHD sound made of', 'Coding', S, 'text', 'only', None, None),
+    ('audio.dts_channel_mask', 'DTS-UHD speaker mask', 'Coding', S, 'text', 'only', None, None),
+    ('audio.dts_presentations', 'DTS-UHD presentations', 'Coding', S, 'text', 'only', None, None),
     # Samples per frame of the codec; MediaInfo only.
     ('audio.samples_per_frame', 'Samples per frame', 'Coding', S, 'count', 'tool', None, 'SamplesPerFrame'),
     # Codec ID as the container names it.
@@ -1938,6 +1990,27 @@ def video_badges(facts):
     return found
 
 
+# The "Stereo kind" and "Made for headphones" rows of one audio stream (D-316, D-318). Inputs: the stream's FFprobe and
+# MediaInfo entries, our facts for it (with the flags read) and the whole FFprobe answer (for the file name, its tags and the
+# number of sound tracks). Output: {fact id: text}, empty for a track that is not two channels and states nothing.
+def stereo_facts_of(ff, mi, ours_facts, ffprobe):
+    container = (ffprobe or {}).get('format') or {}
+    sound = sum(isinstance(item, dict) and item.get('codec_type') == 'audio' for item in (ffprobe or {}).get('streams', []))
+    name = str(container.get('filename') or '').rsplit('/', 1)[-1]
+    flags = dict(ours_facts.get('_stereo_flags') or {})
+    representation = ours_facts.get('_dts_representation', flags.get('representation'))
+    dts = dts_variant.classify(ff, mi, ours_facts.get('_dts_udts'), representation, ours_facts.get('_dts_ddts'))
+    findings = stereo_kind.classify(ff, flags, container.get('tags'), name, sound or 1, dts)
+    made = [item for item in findings if item[0] in stereo_kind.MADE_FOR_HEADPHONES]
+    other = [item for item in findings if item not in made]
+    facts = {}
+    if made:
+        facts['audio.headphones'] = stereo_kind.describe(made)
+    if other or not made and ff.get('channels') == 2:
+        facts['audio.stereo_kind'] = stereo_kind.describe(other)
+    return facts
+
+
 # The badges for an audio stream: spatial formats (Atmos, DTS:X, Apple APAC, IAMF, MPEG-H, Ambisonics), Auro-3D and Lossless. Input: the stream's facts. Output: a list of badges.
 def audio_badges(facts):
     # Dict comprehension: fact id to fact, for quick lookups below.
@@ -1949,16 +2022,42 @@ def audio_badges(facts):
     # Without that fact no spatial badge is possible.
     if spatial:
         # Tuples of (word to look for, badge text, why): Atmos, DTS:X, Apple APAC, IAMF, MPEG-H and Ambisonic.
+        # DTS:X Profile 2 (DTS-UHD) is channel based, so it gets its own badge and is hidden from the classic DTS:X test below.
+        lowered = spatial['value'].lower()
         for token, name, why in (('atmos', 'Atmos', 'Dolby Atmos object audio is present.'),
+                                 ('dts:x profile 2', 'DTS:X P2', 'DTS:X Profile 2 (DTS-UHD): channel-based DTS:X for streaming, up to 5.1.4 speakers.'),
+                                 ('dts-uhd', 'DTS-UHD', 'DTS-UHD sound (Profile 3 or higher, or a profile this app could not read).'),
                                  ('dts:x', 'DTS:X', 'DTS:X object audio is present.'),
                                  ('apac', 'Spatial audio', 'Apple Positional Audio Codec: spatial audio.'),
                                  ('iamf', 'Spatial audio', 'Immersive Audio Model and Formats: spatial audio.'),
                                  ('mpeg-h', 'Spatial audio', 'MPEG-H 3D Audio.'),
                                  ('ambisonic', 'Spatial audio', 'Ambisonic sound field.')):
             # Add a badge when the word is in the text and no badge with that name exists yet.
-            if token in spatial['value'].lower() and not any(b['text'] == name for b in found):
+            if token in (lowered.replace('dts:x profile 2', '') if token == 'dts:x' else lowered) \
+                    and not any(b['text'] == name for b in found):
                 # Add the badge, credited to the spatial fact's sources.
                 found.append(badge(name, 'spatial', why, spatial['sources']))
+    # Headphones: only when the stream or its settings box says so (D-311); a name in the title alone gives no badge.
+    headphone = by_id.get('audio.dts_headphone')
+    if headphone and headphone['value'].startswith('Yes'):
+        found.append(badge('Headphones', 'spatial', 'The DTS sound says it was processed for headphone playback.', headphone['sources']))
+    # Dolby Headphone and tagged sound made for headphones (D-316, D-318); a name alone gives no badge.
+    made = by_id.get('audio.headphones')
+    if made:
+        stated = any(f'{name}: the sound says so' in made['value'] for name in ('Dolby Headphone',))
+        tagged = f'(tagged {stereo_kind.TAG_HEADPHONE})' in made['value']
+        if (stated or tagged) and not any(b['text'] == 'Headphones' for b in found):
+            why = ('The sound says it is Dolby Headphone: processed for headphones.' if stated else
+                   f'Processed for headphones, from the {stereo_kind.TAG_HEADPHONE} tag on the file.')
+            found.append(badge('Headphones', 'spatial', why, made['sources']))
+        if 'Binaural (tagged by MeedyaDL)' in made['value']:
+            found.append(badge('Binaural', 'spatial', 'Binaural (tagged by MeedyaDL). This comes from a tag on the file, '
+                               'not from the sound itself.', made['sources']))
+    # IMAX Enhanced, only when a tool reported it (D-310); never shown as absent.
+    imax = by_id.get('audio.dts_imax')
+    # The fact exists only when a tool said so.
+    if imax:
+        found.append(badge('IMAX Enhanced', 'spatial', 'A tool reports this DTS sound as IMAX Enhanced.', imax['sources']))
     # The Auro-3D fact from our own check.
     auro = by_id.get('audio.auro')
     # Our check writes 'Found ...' when it sees Auro-3D.
@@ -2223,6 +2322,14 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
     def section_from(kind, section_id, title_hint, number_, ff, mi, ours_facts, target):
         # nonlocal lets the helper change the two counters of the outer function.
         nonlocal mismatches, budget
+        # Audio: add the DTS rows worked out from both tools and the udts box our own reader found (D-310).
+        if kind == 'audio':
+            # A copy, so the caller's dict is never changed; property_facts() is empty for a stream that is not DTS.
+            ours_facts = {**(ours_facts or {}), **dts_variant.property_facts(
+                ff, mi, (ours_facts or {}).get('_dts_udts'), (ours_facts or {}).get('_dts_representation'),
+                (ours_facts or {}).get('_dts_ddts'))}
+            if ff:
+                ours_facts.update(stereo_facts_of(ff, mi, ours_facts, ffprobe))
         # Every source's raw values for this section kind.
         values, read_ff, read_mi = collect(kind, ff, mi, ours_facts, problems)
         # The merged facts, in catalogue order.

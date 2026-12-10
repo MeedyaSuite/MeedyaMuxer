@@ -29,6 +29,9 @@ import struct
 
 # Shared model module: row limit and the clock (time) formatter used for chapter rows.
 import properties_model
+# The central DTS table (D-310) and the MP4/MOV box reader.
+import dts_variant
+import mp4_audio_boxes
 
 # File suffixes that mean Matroska (and WebM, a Matroska subset).
 MKV_SUFFIXES = {'.mkv', '.mka', '.mk3d', '.webm'}
@@ -96,6 +99,10 @@ def audio_facts(worker, movie):
             if re.search(r'dolby atmos', profile, re.I):
                 # Atmos: set the label.
                 label = 'Dolby Atmos'
+            # DTS:X Profile 2 / DTS-UHD has no FFmpeg codec name or profile, only the dtsx or dtsy tag (D-310); it is never called object audio.
+            elif dts_variant.is_dts_uhd(stream):
+                # dtsx is Profile 2; dtsy is Profile 3 or higher.
+                label = 'DTS:X Profile 2' if tag == 'dtsx' else 'DTS-UHD'
             # DTS:X shows in the DTS profile; allow spaces around the colon.
             elif re.search(r'dts\s*:\s*x', profile, re.I):
                 # DTS:X: set the label.
@@ -131,6 +138,34 @@ def audio_facts(worker, movie):
         if facts:
             # Store this stream's facts under its FFprobe index as text.
             found[str(stream['index'])] = facts
+    # DTS-UHD settings box: read it from the file itself (MP4 or MOV only; other containers have no such box). Streams are paired with the
+    # file's sound tracks in order. Any failure just means no box facts.
+    try:
+        # The audio streams in order, and which of them are DTS-UHD.
+        sound = [stream for stream in streams_of(movie) if kinds(stream) == 'audio']
+        # Only worth opening the file when some track is DTS-UHD.
+        if any(dts_variant.is_dts_uhd(stream) for stream in sound):
+            # The file name FFprobe reports, and its extension.
+            name = str(((movie or {}).get('format') or {}).get('filename') or '')
+            # Only MP4-family files hold a udts box.
+            if name.lower().endswith(('.mp4', '.m4v', '.m4a', '.mov')):
+                # One entry per sound track, in file order, or None when unreadable.
+                entries = mp4_audio_boxes.audio_entries(name) or []
+                # Pair the two lists by position.
+                for stream, entry in zip(sound, entries):
+                    # Parse the box when this track is DTS-UHD and has one.
+                    parsed = dts_variant.parse_udts(entry.get('udts')) if dts_variant.is_dts_uhd(stream) else None
+                    # Keep it under a private key that the model reads (not a shown fact id).
+                    if parsed:
+                        found.setdefault(str(stream['index']), {})['_dts_udts'] = parsed
+                # The ddts box of a classic DTS track: its RepresentationType says headphone (3) or Lt/Rt (2) (D-311).
+                for stream, entry in zip(sound, entries):
+                    if entry.get('ddts_representation') is not None and stream.get('codec_name') == 'dts':
+                        found.setdefault(str(stream['index']), {})['_dts_ddts'] = entry['ddts_representation']
+    # Broad catch on purpose: an advisory check must never stop the whole tab.
+    except Exception:  # noqa: BLE001
+        # No box facts; everything else still shows.
+        pass
     # The shape build_model expects.
     return {'streams': found}
 
@@ -723,6 +758,9 @@ def sampled_second_views(path, movie, worker, stream):
 # The seconds the second-eye check may take: local files, and a network or cloud file (D-298: 300 s in all, the sampler's own budget,
 # which now includes the first-seconds read because that is read first, #484 item 1).
 SECOND_EYE_LIMIT_LOCAL, SECOND_EYE_LIMIT_REMOTE = 60, 300
+# What the status line says while the second-eye check runs (#484 item 7): plain words, and the longest wait for a remote file.
+SECOND_EYE_STATUS_LOCAL = 'Checking for the second eye (up to 1 minute)…'
+SECOND_EYE_STATUS_REMOTE = 'Checking for the second eye (up to 5 minutes for a cloud or network file)…'
 # The notice when the second-eye check on a network or cloud file runs out of time.
 SECOND_EYE_NOTICE = 'The second-eye check did not finish: the file took too long to read from the network or cloud drive.'
 
@@ -928,6 +966,49 @@ def chapter_facts(worker, path):
     return {'chapters': chapter_lists(document, info)}
 
 
+# The headphone flag of classic DTS tracks, read from the first packets of each (D-311). Output: {'streams': {index text: {'_dts_representation': value}}}.
+# Only a stated value is kept; a stream that states nothing adds nothing, which the Properties tab shows as "Not stated". Runs ffprobe and ffmpeg.
+def dts_headphone_facts(worker, movie):
+    """The representation type the DTS-HD packets of each classic DTS track state (3 = headphone mix, 2 = Lt/Rt)."""
+    found = {}
+    # The file the streams belong to.
+    name = str(((movie or {}).get('format') or {}).get('filename') or '')
+    for stream in streams_of(movie):
+        # Classic DTS only; DTS-UHD has its own box and no FFmpeg codec name.
+        if kinds(stream) != 'audio' or stream.get('codec_name') != 'dts':
+            continue
+        # One stream failing must not hide the others.
+        try:
+            import audio_flags
+            value = audio_flags.headphone_representation(worker.tool('ffmpeg'), name, stream['index'], ffprobe=worker.tool('ffprobe'))
+        except Exception:  # noqa: BLE001 - an advisory check
+            continue
+        if value is not None:
+            found[str(stream['index'])] = {'_dts_representation': value}
+    return {'streams': found}
+
+
+# The flags the first packets of each two-channel Dolby or DTS track state (D-316). Output: {'streams': {index text:
+# {'_stereo_flags': {...}}}}. A stream that states nothing adds nothing. Runs ffprobe and ffmpeg.
+def stereo_flag_facts(worker, movie):
+    """Dolby Surround, Dolby Headphone and DTS stereo flags of the two-channel tracks."""
+    found = {}
+    name = str(((movie or {}).get('format') or {}).get('filename') or '')
+    for stream in streams_of(movie):
+        if kinds(stream) != 'audio' or stream.get('channels') != 2 or stream.get('codec_name') not in ('ac3', 'eac3', 'dts'):
+            continue
+        # One stream failing must not hide the others.
+        try:
+            import stereo_kind
+            flags = stereo_kind.read_flags(worker.tool('ffmpeg'), name, stream['index'], stream['codec_name'],
+                                           ffprobe=worker.tool('ffprobe'))
+        except Exception:  # noqa: BLE001 - an advisory check
+            continue
+        if flags:
+            found[str(stream['index'])] = {'_stereo_flags': flags}
+    return {'streams': found}
+
+
 # Chooses which checks apply to this file.
 def make_checks(worker, run_tool, path, movie, mediainfo=None):
     """[(name, function, limit seconds)] for this file.
@@ -939,6 +1020,8 @@ def make_checks(worker, run_tool, path, movie, mediainfo=None):
     # Checks that suit any file: audio kind and recording details, each limited to 5 seconds. The lambdas delay
     # the work until properties_read runs them.
     checks = [('audio kind', lambda: audio_facts(worker, movie), 5),
+              ('DTS headphone flag', lambda: dts_headphone_facts(worker, movie), 15),
+              ('stereo kind', lambda: stereo_flag_facts(worker, movie), 15),
               ('recording details', lambda: recording_facts(movie), 5)]
     # True if there is at least one real video stream (not cover art).
     video = any(kinds(s) == 'video' and not (s.get('disposition') or {}).get('attached_pic') for s in streams_of(movie))
@@ -960,7 +1043,9 @@ def make_checks(worker, run_tool, path, movie, mediainfo=None):
         # Name, function, limit and the options properties_read understands.
         checks.append(('second eye', lambda: second_eye_facts(path, movie, worker),
                        SECOND_EYE_LIMIT_REMOTE if remote else SECOND_EYE_LIMIT_LOCAL,
-                       {'own_clock': True, 'notice': SECOND_EYE_NOTICE if remote else None}))
+                       {'own_clock': True, 'notice': SECOND_EYE_NOTICE if remote else None,
+                        # The status line while it runs (#484 item 7).
+                        'status': SECOND_EYE_STATUS_REMOTE if remote else SECOND_EYE_STATUS_LOCAL}))
     # Matroska files get the mkvmerge check.
     if suffix in MKV_SUFFIXES:
         # Find mkvmerge; it may not be installed.

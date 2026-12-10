@@ -152,6 +152,8 @@ struct BoundedLog {
         var cut = String(decoding: text.utf8.suffix(kept), as: UTF8.self)
         // Drop everything up to and including the first newline, so no half line is shown. (If the cut happened to fall exactly at a line start, that whole first line is dropped as well.)
         if let newline = cut.firstIndex(of: "\n") { cut = String(cut[cut.index(after: newline)...]) }
+        // A job banner (rule, title, rule) must not start half cut, so a cut that begins inside one drops the rest of it.
+        cut = JobBanner.withoutPartialBanner(cut)
         // Prefix the note so the person knows the log is not complete.
         return "(Earlier lines are in the Run Log file.)\n" + cut
     }
@@ -163,5 +165,57 @@ struct BoundedLog {
         text.append(more)
         // utf8.count is the size in bytes, which is the unit of the limits.
         if text.utf8.count > Self.limit { text = Self.shortened(text) }
+    }
+}
+
+/// The text that separates one job from the next in the Run Log (D-313). Pure text, so a remux, an IAMF copy, a join and a
+/// metadata save in the queue all use the same banner, and it can be tested without a window.
+struct JobBanner {
+    /// How a job ended.
+    enum Outcome: String {
+        case done = "Done", failed = "Failed", stopped = "Stopped", stoppedForReview = "Stopped for review"
+    }
+    /// The line above and below the title.
+    static let rule = String(repeating: "=", count: 72)
+    /// The words every job title starts with; `withoutPartialBanner` looks for them.
+    static let titleStart = "Job "
+
+    /// The clock time as HH:MM:SS in the Mac's own time zone.
+    static func clock(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
+        return String(format: "%02d:%02d:%02d", parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+    }
+
+    /// A length of time as mm:ss, or h:mm:ss from one hour. Negative or odd values read as zero.
+    static func duration(_ seconds: TimeInterval) -> String {
+        let whole = seconds.isFinite ? max(0, Int(seconds.rounded())) : 0
+        if whole >= 3600 { return String(format: "%d:%02d:%02d", whole / 3600, (whole % 3600) / 60, whole % 60) }
+        return String(format: "%02d:%02d", whole / 60, whole % 60)
+    }
+
+    /// The opening banner. Every job after the first is preceded by three blank lines.
+    static func start(number: Int, of total: Int, name: String, kind: String, at date: Date) -> String {
+        (number > 1 ? "\n\n\n" : "") + rule + "\n"
+            + "\(titleStart)\(number) of \(total): \(name)  (\(kind))  started \(clock(date))\n" + rule + "\n"
+    }
+
+    /// The closing line, with the length of the job and the worker's own log file when it is known.
+    static func finish(number: Int, of total: Int, outcome: Outcome, seconds: TimeInterval, logPath: String?) -> String {
+        "Job \(number) of \(total) finished: \(outcome.rawValue)  (took \(duration(seconds)))"
+            + (logPath.map { "  Worker log: \($0)" } ?? "") + "\n"
+    }
+
+    /// Text that starts at a line start; if it starts inside an opening banner, drops what is left of that banner.
+    static func withoutPartialBanner(_ text: String) -> String {
+        var lines = text.split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
+        guard lines.count >= 2 else { return text }
+        if lines[0].hasPrefix(titleStart), lines[1] == rule, !lines[0].contains(" finished: ") {
+            // The opening rule was cut off: drop the title and the closing rule.
+            lines.removeFirst(2)
+        } else if lines[0] == rule, !lines[1].hasPrefix(titleStart) {
+            // Only the closing rule is left: drop it.
+            lines.removeFirst()
+        } else { return text }
+        return lines.joined(separator: "\n")
     }
 }

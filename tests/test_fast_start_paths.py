@@ -408,7 +408,7 @@ class FastStartPathTests(unittest.TestCase):
         # 'kept' means the file stays as it was, with a message.
         self.assertEqual(web_optimised.optimise(fragmented, said.append, setting=True), 'kept')
         # A message was given, starting with the standard words.
-        self.assertTrue(said[0].startswith('Not web-optimised:'), said)
+        self.assertTrue(said[-1].startswith('Not web-optimised:'), said)
 
     # Scenario: a file that is already fast start with the reserve. Failure means it is rewritten (modified time changes).
     def test_an_already_web_optimised_file_is_not_rewritten(self):

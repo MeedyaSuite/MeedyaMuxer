@@ -376,3 +376,96 @@ def burst_places(samples, rate, start=0.0):
         at = stop
     # Return all bursts.
     return found
+
+
+# Builds the settings box (udts) of a DTS-UHD sample entry from numbers. Inputs: profile_code (the stored value, profile minus 2), mask (32-bit
+# channel mask), representation (0 to 7). One presentation, 1024-sample frames, 48 kHz, no ID tag. Output: the whole box as bytes.
+# Layout follows ETSI TS 103 491 Annex B.2.2.3 as the app's own reader (src/dts_variant.py) reads it.
+def udts_box(profile_code=0, mask=0x1, representation=0):
+    # Bits are collected as text and cut into bytes at the end.
+    bits = ''
+
+    # Appends a number as a fixed-width bit string.
+    def put(value, width):
+        nonlocal bits
+        bits += format(value, f'0{width}b')
+    put(profile_code, 6)
+    put(1, 2)
+    put(0, 3)
+    put(0, 5)
+    put(mask, 32)
+    put(1, 1)
+    put(0, 2)
+    put(representation, 3)
+    put(0, 3)
+    put(0, 1)
+    # IDTagPresent for the one presentation, then pad to whole bytes.
+    put(0, 1)
+    bits += '0' * (-len(bits) % 8)
+    body = int(bits, 2).to_bytes(len(bits) // 8, 'big')
+    return (len(body) + 8).to_bytes(4, 'big') + b'udts' + body
+
+
+# Makes a SYNTHETIC DTS-UHD MP4: an AAC clip whose sound sample entry is rewritten to dtsx or dtsy with a udts box. The sound bytes are NOT
+# real DTS-UHD; only the container-level signalling is, so tests built on it prove nothing about real files (issue #342).
+# Inputs: path (output .mp4 or .mov), fourcc ('dtsx' = Profile 2, 'dtsy' = Profile 3 or higher), profile_code, mask, representation.
+# Needs ffmpeg; returns path. Side effect: writes the file.
+def dts_uhd_mp4(path, fourcc='dtsx', profile_code=0, mask=0x1, representation=0):
+    # struct reads and writes the box sizes; os removes the helper clip.
+    import os
+    import struct
+    # A plain AAC clip to rewrite, made next to the output.
+    plain = str(path) + '.plain.mp4'
+    make_clip(plain, seconds=1)
+    with open(plain, 'rb') as handle:
+        data = bytearray(handle.read())
+    # Boxes that only hold other boxes, walked to reach the sample description (stsd).
+    containers = {b'moov', b'trak', b'mdia', b'minf', b'stbl'}
+
+    # Walks boxes between start and end; returns (offsets of the containing boxes, offset of the sound track's stsd) or None.
+    def walk(start, end, trail):
+        at = start
+        while at + 8 <= end:
+            size, kind = struct.unpack('>I4s', data[at:at + 8])
+            if kind in containers:
+                found = walk(at + 8, at + size, trail + [at])
+                if found:
+                    return found
+            # Only the sound track: its first entry is mp4a (the video entry is avc1 and is skipped).
+            if kind == b'stsd' and data[at + 20:at + 24] == b'mp4a':
+                return trail + [at], at
+            at += size
+        return None
+    # The top-level moov box.
+    at, moov = 0, None
+    while at < len(data):
+        size, kind = struct.unpack('>I4s', data[at:at + 8])
+        if kind == b'moov':
+            moov = (at, size)
+        at += size
+    trail, stsd = walk(moov[0] + 8, moov[0] + moov[1], [moov[0]])
+    entry = stsd + 16
+    old_size = struct.unpack('>I', data[entry:entry + 4])[0]
+    # The fixed 28 bytes of the sound entry are kept; the esds box is replaced by the udts box.
+    body = bytes(data[entry + 8:entry + 36]) + udts_box(profile_code, mask, representation)
+    new = struct.pack('>I', 8 + len(body)) + fourcc.encode() + body
+    delta = len(new) - old_size
+    data[entry:entry + old_size] = new
+    # Every box that contains the entry grows or shrinks by the same amount.
+    for place in trail:
+        size = struct.unpack('>I', data[place:place + 4])[0]
+        data[place:place + 4] = struct.pack('>I', size + delta)
+    # When the media data comes after the movie index, its chunk offsets move too.
+    if moov[0] < data.find(b'mdat'):
+        at = data.find(b'stco')
+        while at > 0:
+            count = struct.unpack('>I', data[at + 8:at + 12])[0]
+            for number in range(count):
+                place = at + 12 + 4 * number
+                data[place:place + 4] = struct.pack('>I', struct.unpack('>I', data[place:place + 4])[0] + delta)
+            at = data.find(b'stco', at + 4)
+    with open(path, 'wb') as handle:
+        handle.write(data)
+    # The helper clip is not kept.
+    os.remove(plain)
+    return path

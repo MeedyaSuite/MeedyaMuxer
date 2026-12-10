@@ -2424,6 +2424,23 @@ def already_web_optimised(path, reserve):
     return _web_optimised(boxes, reserve)
 
 
+# Where the movie index is: 'front' (before the media data), 'end' (after it) or None when the file has no single index and
+# media data. Used to say in the Run Log why a rewrite happens.
+def index_place(path):
+    # Open the file.
+    with open(path, 'rb') as file:
+        # Read its top-level boxes.
+        boxes = _top_boxes(file)
+    # Names of the boxes.
+    kinds = [item[0] for item in boxes]
+    # One index and some media data are needed.
+    if kinds.count(b'moov') != 1 or b'mdat' not in kinds:
+        # Cannot say.
+        return None
+    # Front when the index comes before the first media data box.
+    return 'front' if kinds.index(b'moov') < kinds.index(b'mdat') else 'end'
+
+
 # Size of the 'free' box directly after the movie index, 0 when there is none.
 def reserve_after_index(path):
     """The bytes of a free box right behind the movie index, 0 when there is none (or the index is not first)."""
@@ -2630,11 +2647,12 @@ def _refuse_other_offsets(file, boxes, movie_body):
 # plain_damage re-raises low-level parsing errors from this function as ValueError saying the movie index is damaged.
 # Write 'target' as 'source' with the movie index in front of the media data, followed by a free box of at least
 # 'reserve' bytes (D-116, #225). The media bytes are copied unchanged and every chunk offset moves with them. Inputs:
-# source and target paths, the reserve in bytes, and an optional callback that receives progress from 0 to 1.
+# source and target paths, the reserve in bytes, an optional callback that receives progress from 0 to 1, and an optional
+# about_to_write() called once after every refusal check, just before the rewrite starts (B81-b).
 # Output: True when written, False when source already is fast start with that reserve. Side effects: creates target
 # (mode 'xb', never overwrites) and removes it again if anything fails, including a Stop (BaseException).
 @plain_damage('movie index of the file')
-def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None):
+def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None, about_to_write=None):
     """Write target as source with the movie index in front of the media data, followed by a free box of at least
     reserve bytes. Returns False, writing nothing, when source already is fast start with that much reserve.
 
@@ -2686,6 +2704,10 @@ def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None)
         if _web_optimised(boxes, reserve):
             # Tell the caller nothing was written.
             return False
+        # Every refusal is behind us and a rewrite really follows: let the caller say why.
+        if about_to_write:
+            # The caller's note.
+            about_to_write()
         # The 'free' box right behind the index, if any.
         following = boxes[index_at + 1] if index_at + 1 < len(boxes) and boxes[index_at + 1][0] == b'free' else None
         # What stays in front of the media data, what is left out (the index, its own reserve and any other empty

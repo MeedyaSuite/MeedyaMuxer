@@ -277,14 +277,16 @@ enum OutputNamer {
     /// A default name made from a pattern. A source name too long for it is shortened, and a taken name is numbered.
     /// - Parameter pattern: the saved pattern containing {name}; `source`: the source file's name without extension; `ext`: the output's extension; `folder`: the output folder; `derived`: extra files saved beside it; `fat`: a FAT or exFAT drive; `taken`: the is-it-used test.
     /// - Returns: a plan with the name, any errors or warnings, and a note when the name was shortened or numbered.
+    /// `tag` is kept at the end of the source's part, for example ".3D.HSBS" (#451): when the name is too long it is the source's own name that is shortened, never the tag.
     static func defaultPlan(pattern: String, source: String, extension ext: String, folder: String,
-                            derived: [String] = [], fat: Bool = false, taken: (String) -> Bool) -> OutputNamePlan {
+                            derived: [String] = [], fat: Bool = false, tag: String = "",
+                            taken: (String) -> Bool) -> OutputNamePlan {
         // The source name that is put into {name}; shortened below if the result would be too long.
         var part = source
         // A message for the person when the default had to be changed.
         var note: String?
         /// Local helper: the pattern with {name} replaced by `part`.
-        func stem(_ part: String) -> String { pattern.replacingOccurrences(of: "{name}", with: part) }
+        func stem(_ part: String) -> String { pattern.replacingOccurrences(of: "{name}", with: part + tag) }
         // Room for " 9999" is kept, so that a numbered name still fits.
         /// Local helper: does the name, with room for a number suffix, break a length rule? Only errors that mention "bytes" count (the length messages), not other problems.
         func tooLong(_ part: String) -> Bool {

@@ -800,7 +800,7 @@ class ReviewFixTests(Base):
         self.assertEqual((outcome.held is not None, applied, record), (True, [], {}))
         # 'ask' mode: the ask callback records the options and answers skip ('append(...) or {...}' returns the dict).
         outcome = rules.resolve('episode', self.WANTED, providers, 'ask',
-                                lambda options, why, tried: asked.append(options) or {'action': 'skip'}, notes.append, record)
+                                lambda options, why, tried, levels: asked.append(options) or {'action': 'skip'}, notes.append, record)
         # One question was asked.
         self.assertEqual(len(asked), 1)
         self.assertEqual(len(asked[0]), 3)       # the sure one and the two close ones are all shown

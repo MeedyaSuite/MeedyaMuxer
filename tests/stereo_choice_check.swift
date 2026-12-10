@@ -128,6 +128,16 @@ struct StereoChoiceCheck {
         // Six values.
         expect(StereoChoice.all.count, 6, "six values")
         // Result line.
+        // The 3D word for output names (#451): off by default, and only for an unchanged 3D marking.
+        let wordInfo = StereoInfo(kind: "frame-packed", layout: "left_right", leftFirst: true, choiceErrors: [:], nameWord: "HSBS")
+        expect(ThreeDNameWordSetting.word(info: wordInfo, choice: nil, fileName: "Film.mkv", on: false), "", "word is off by default")
+        expect(ThreeDNameWordSetting.word(info: wordInfo, choice: nil, fileName: "Film.mkv", on: true), ".3D.HSBS", "word added when on")
+        expect(ThreeDNameWordSetting.word(info: wordInfo, choice: "auto", fileName: "Film.mkv", on: true), ".3D.HSBS", "auto keeps the word")
+        expect(ThreeDNameWordSetting.word(info: wordInfo, choice: "off", fileName: "Film.mkv", on: true), "", "a Stereoscopic choice drops the word")
+        expect(ThreeDNameWordSetting.word(info: wordInfo, choice: nil, fileName: "Film.3D.HSBS.mkv", on: true), "", "name already says 3D")
+        expect(ThreeDNameWordSetting.word(info: nil, choice: nil, fileName: "Film.mkv", on: true), "", "no facts, no word")
+        expect(ThreeDNameWordSetting.word(info: StereoInfo(kind: "none", layout: nil, leftFirst: nil, choiceErrors: [:]),
+                                          choice: nil, fileName: "Film.mkv", on: true), "", "a flat file gets no word")
         print(failures == 0 ? "PASSED" : "FAILED")
         // Non-zero exit on any failure.
         exit(failures == 0 ? 0 : 1)

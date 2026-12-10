@@ -348,6 +348,117 @@ done
 "$mkv_target/mkvmerge" --version
 # Ship the licence and notice.
 cp "$mkv_notes/COPYING" "$mkv_notes/NOTICE.txt" "$bundle/Contents/Resources/MKVToolNix Notices/"
+# The IAMF reference decoder (libiamf, built without AAC), a separate program the app runs to check each Eclipsa Audio file it makes (D-309, D-312).
+# Its licence and patent notices, version and sources live in third_party/libiamf; the program itself is built by tools/build-iamfdec.zsh and never committed.
+iamf_notes="$sources/../third_party/libiamf"
+# Folder given by MEEDYA_IAMFDEC_BUILD (the output of tools/build-iamfdec.zsh), or empty.
+iamf_stage=${MEEDYA_IAMFDEC_BUILD:-}
+# Use the explicit folder when given.
+if [[ -n "$iamf_stage" ]]; then
+    # Program in that folder.
+    iamf_binary="$iamf_stage/iamfdec"
+    # Its build record, written by the build script next to it.
+    iamf_record="$iamf_stage/BUILDINFO"
+# Otherwise reuse the copy inside the previous local build (the MediaInfo pattern; nothing is downloaded).
+else
+    # Program inside the earlier app.
+    iamf_binary="$default_destination/Contents/MacOS/iamfdec"
+    # The record that build kept beside it.
+    iamf_record="$default_destination/Contents/Resources/iamfdec-BUILDINFO"
+fi
+# The program must exist.
+if [[ ! -x "$iamf_binary" ]]; then
+    # Explain the refusal.
+    print -u2 "Build the IAMF decoder with tools/build-iamfdec.zsh and set MEEDYA_IAMFDEC_BUILD. See README.md."
+    # Abort.
+    exit 1
+fi
+# The build record must be there, and must say this program was built with our own convex_hull_mw.c (D-312) and is this very file.
+if [[ ! -f "$iamf_record" ]]; then
+    # Explain the refusal.
+    print -u2 "The IAMF decoder has no BUILDINFO record beside it; rebuild it with tools/build-iamfdec.zsh. See README.md."
+    # Abort.
+    exit 1
+fi
+# The SHA-256 of our replacement routine as it is in this source tree, and of the program being shipped.
+iamf_hull_sha=$(/usr/bin/shasum -a 256 "$iamf_notes/convex_hull_mw.c" | /usr/bin/awk '{print $1}')
+iamf_binary_sha=$(/usr/bin/shasum -a 256 "$iamf_binary" | /usr/bin/awk '{print $1}')
+# The routine's hash must be recorded in BUILDINFO. The program's own hash is checked when it comes straight from the build
+# folder; the copy inside an earlier app was signed afterwards, so its bytes legitimately differ from the record.
+if ! /usr/bin/grep -q "^convex_hull_mw.c sha256: $iamf_hull_sha\$" "$iamf_record" \
+    || { [[ -n "$iamf_stage" ]] && ! /usr/bin/grep -q "^iamfdec sha256: $iamf_binary_sha\$" "$iamf_record"; }; then
+    # Explain the refusal.
+    print -u2 "The IAMF decoder does not match its BUILDINFO or was not built with this source tree's convex_hull_mw.c; rebuild it with tools/build-iamfdec.zsh."
+    # Abort.
+    exit 1
+fi
+# Destination inside the app.
+iamf_target="$bundle/Contents/MacOS/iamfdec"
+# Copy the real file (-L follows links).
+cp -L "$iamf_binary" "$iamf_target"
+# Keep the build record in the app, so the next build that reuses this copy can check it too.
+cp "$iamf_record" "$bundle/Contents/Resources/iamfdec-BUILDINFO"
+# Fail unless it supports this CPU.
+/usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$iamf_target"
+# Library lines come after the file name; fail if any is outside /usr/lib or /System/Library, because only macOS-supplied libraries can be relied on.
+if ! /usr/bin/otool -L "$iamf_target" | /usr/bin/awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// { exit 1 }'; then
+    # Explain the refusal.
+    print -u2 "iamfdec depends on libraries outside macOS and cannot be bundled as-is."
+    # Abort.
+    exit 1
+fi
+# The program's minimum macOS version (from its LC_BUILD_VERSION command); it must be 13.0 or lower, like the app, or it will not start on older Macs.
+iamf_minos=$(/usr/bin/otool -l "$iamf_target" | /usr/bin/awk '/LC_BUILD_VERSION/ { f = 1 } f && $1 == "minos" { print $2; exit }')
+# sort -V orders version numbers; the highest of the two must be 13.0.
+if [[ -z "$iamf_minos" || "$(printf '%s\n13.0\n' "$iamf_minos" | /usr/bin/sort -V | /usr/bin/tail -1)" != "13.0" ]]; then
+    # Explain the refusal.
+    print -u2 "iamfdec must support macOS 13.0 or older; it says '${iamf_minos:-unknown}'. Rebuild it with tools/build-iamfdec.zsh."
+    # Abort.
+    exit 1
+fi
+# The symbol list of the program, to prove it has no AAC code but does have Opus and FLAC decoding.
+iamf_symbols=$(/usr/bin/nm -a "$iamf_target")
+# AAC code must be absent (D-309: AAC IAMF output is not offered while the check cannot decode it).
+if /usr/bin/grep -Eq 'aacDecoder_|iamf_aac|aac_multistream' <<< "$iamf_symbols"; then
+    # Explain the refusal.
+    print -u2 "iamfdec contains AAC code; it must be built without it (tools/build-iamfdec.zsh)."
+    # Abort.
+    exit 1
+fi
+# Opus and FLAC decoding must be present, or the checker would only understand uncompressed sound.
+if ! /usr/bin/grep -q 'opus_multistream' <<< "$iamf_symbols" || ! /usr/bin/grep -q 'FLAC__stream_decoder_new' <<< "$iamf_symbols"; then
+    # Explain the refusal.
+    print -u2 "iamfdec lacks Opus or FLAC decoding; rebuild it with tools/build-iamfdec.zsh."
+    # Abort.
+    exit 1
+fi
+# Sign the copy, replacing any signature it had (--force), so it carries the hardened runtime (and the timestamp in release builds).
+"${sign[@]}" --force "$iamf_target"
+# Smoke test of the signed program on a tiny committed IAMF file, run in a scratch folder because it writes a WAV file into its working folder.
+iamf_scratch=$(/usr/bin/mktemp -d)
+# Its report must list Opus and fLaC and must not list mp4a (AAC).
+iamf_report=$(cd "$iamf_scratch" && "$iamf_target" -i1 -o1 "$iamf_notes/smoke.mp4" 2>&1 || true)
+# Remove the scratch folder (a path just made by mktemp).
+rm -rf "$iamf_scratch"
+# Check the codec line.
+if ! /usr/bin/grep -q 'codec capability:' <<< "$iamf_report" || ! /usr/bin/grep 'codec capability:' <<< "$iamf_report" | /usr/bin/grep -q 'Opus' ||
+   ! /usr/bin/grep 'codec capability:' <<< "$iamf_report" | /usr/bin/grep -q 'fLaC' || /usr/bin/grep -q 'mp4a' <<< "$iamf_report"; then
+    # Explain the refusal.
+    print -u2 "iamfdec's codec report must show Opus and fLaC and no mp4a."
+    # Abort.
+    exit 1
+fi
+# Ship the notices and licences.
+mkdir -p "$bundle/Contents/Resources/IAMF Decoder Notices"
+# Everything in the notices folder except the test file and the replacement routine's source.
+for iamf_file in "$iamf_notes"/*(.N); do
+    # Skip the smoke file and the C source; they are build inputs, not notices.
+    [[ "${iamf_file:t}" == (smoke.mp4|convex_hull_mw.c) ]] && continue
+    # Copy one notice.
+    cp "$iamf_file" "$bundle/Contents/Resources/IAMF Decoder Notices/"
+done
+# The line that goes into the release notes: the version and the hash of the signed program.
+iamf_line="IAMF reference decoder: libiamf $(<"$iamf_notes/VERSION") (no AAC), sha256 $(/usr/bin/shasum -a 256 "$iamf_target" | /usr/bin/awk '{ print $1 }')"
 # Keep the FDK-enabled binary and its licences in the local build only.
 # Local builds only. fdk_build is the folder given by MEEDYA_FDK_BUILD, or empty.
 if [[ "$release_build" == false ]]; then
@@ -395,7 +506,7 @@ if [[ "$release_build" == false ]]; then
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
 # Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.
-cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,flac_streaminfo.py,mp4_audio_boxes.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 # Create the notices folder.
@@ -435,8 +546,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>80</string>
-    <key>CFBundleShortVersionString</key><string>0.29.0</string>
+    <key>CFBundleVersion</key><string>81</string>
+    <key>CFBundleShortVersionString</key><string>0.30.0</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>CFBundleDocumentTypes</key>
     <array>
@@ -459,7 +570,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/TrimUnitSwitch.swift" "$sources/StereoChoice.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/QueueProgress.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/CatalogQuestion.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/TrimUnitSwitch.swift" "$sources/StereoChoice.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/QueueProgress.swift" "$sources/QueueJobs.swift" "$sources/MetadataMarks.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 # Compile TrashOriginal, the separate helper that moves a file to the Trash.
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
@@ -541,10 +652,12 @@ if [[ "$release_build" == true ]]; then
         print 'MeedyaMuxer: NOT NOTARISED (signed ad hoc)' > "$notary_record"
         # The Qt Core version goes into this record too.
         print -r -- "$qt_line" >> "$notary_record"
+        # So does the IAMF decoder line.
+        print -r -- "$iamf_line" >> "$notary_record"
     # A Developer ID signature exists.
     else
         # Submit to Apple, wait, staple the ticket, and write the result to the record file. --note adds the Qt Core line whatever the outcome.
-        "$repo/tools/notarize_release.zsh" --bundle "$bundle" --record "$notary_record" --note "$qt_line"
+        "$repo/tools/notarize_release.zsh" --bundle "$bundle" --record "$notary_record" --note "$qt_line" --note "$iamf_line"
     fi
 fi
 # Use the signed-bundle publication helper after verification succeeds.

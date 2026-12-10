@@ -48,14 +48,34 @@ def make(folder, name):
 def found(record, kind='episode'):
     # The fake has the same arguments as the real lookup so it can replace it.
     def lookup(record_, source, hint, destination, batch):
+        lookup.seen.append(batch)
         # Fill the record with the found details.
         record_.update(show='Example Show', season=1, episode=2, title='Pilot', type='episode')
         # Add a catalog id (an invented TMDB number).
         record_.setdefault('ids', {})['tmdb'] = '5100'
         # Report that the lookup changed the record.
         return 'applied'
+    lookup.seen = []
     # Hand back the fake function.
     return lookup
+
+
+# A queued join is run with --batch, so it never stops at the "which catalogs" question (D-216), as a queued remux.
+class QueuedJoinLookupTests(unittest.TestCase):
+    def test_dispatch_hands_batch_to_the_join(self):
+        for arguments, batch in ((['--batch', '--join', '{}'], True), (['--join', '{}'], False)):
+            with patch.object(sys, 'argv', ['remux_helper.py', *arguments]), \
+                    patch.object(worker.job_control, 'enable'), patch.object(worker, 'run_join_job') as join:
+                worker.dispatch()
+            join.assert_called_once_with({}, batch=batch)
+
+    def test_the_provider_question_is_not_shown_for_a_queued_join(self):
+        with patch.dict(worker.catalog_settings, mode='ask'), \
+                patch.object(worker, 'lookup_library_metadata') as ask, \
+                patch.object(worker, 'lookup_automatic') as automatic:
+            worker.lookup_for_job({'type': 'episode'}, Path('a.mkv'), None, None, True)
+        ask.assert_not_called()
+        automatic.assert_called_once()
 
 
 # Tests for tagging a joined file from a catalog lookup (D-218). They protect that tags go into the joined file only, the media is untouched,
@@ -109,7 +129,10 @@ class JoinLookupTests(unittest.TestCase):
         with patch.object(worker, 'lookup_for_job', side_effect=lookup):
             # Tag the joined file; it returns the path of the tagged file, or the same path when nothing was written.
             result = worker.tag_joined_file(joined, clip, self.folder / 'out' / ('Joined' + extension), self.scratch,
-                                            extension)
+                                            extension, batch=True)
+        # The join's batch flag reaches the lookup.
+        if hasattr(lookup, 'seen'):
+            self.assertEqual(lookup.seen, [True])
         # Return all three for the test to examine.
         return joined, result, before
 

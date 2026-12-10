@@ -21,6 +21,26 @@ struct StereoInfo: Decodable, Equatable {
     let leftFirst: Bool? // nil when the file does not say which eye is first
     /// For each choice, for each output format (MKV, MP4, MOV, WEBM): empty when allowed, else the exact reason it is refused.
     let choiceErrors: [String: [String: String]] // choice, then format, then the reason (empty means allowed)
+    /// The word Kodi and Infuse read in a file name (HSBS, FSBS, HTAB, FTAB or MVC), or empty when none is sure (#451). A worker without it sends nothing.
+    var nameWord: String? = nil // used only when the Settings option is on
+}
+
+/// "Add a 3D word to output names" (Settings, Remuxing; #451, D-280 C). Off unless switched on.
+enum ThreeDNameWordSetting {
+    // The UserDefaults key.
+    static let key = "addThreeDNameWord"
+    // Whether the word is added; a missing setting counts as off.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
+    /// The word to put in the name, or "" for none. Input: the file's 3D facts, the person's Stereoscopic choice for the file
+    /// (nil or "auto" keeps what the file says; any other choice changes the 3D marking, so no word is claimed) and whether the
+    /// option is on. A name that already says it is left alone.
+    static func word(info: StereoInfo?, choice: String?, fileName: String, on: Bool) -> String {
+        guard on, choice == nil || choice == "auto", let word = info?.nameWord, !word.isEmpty else { return "" }
+        // The name already holds the word (or a plain 3D marker the other programs read): do not repeat it.
+        let upper = fileName.uppercased()
+        if upper.contains(word) || upper.contains("3D") { return "" }
+        return ".3D." + word
+    }
 }
 
 /// The rules for the menu, grouped in one type.

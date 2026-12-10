@@ -140,6 +140,12 @@ struct OutputNameCheck {
         expect(OutputNamer.nextFree("x", extension: "mkv", taken: everything) == nil, "nothing free")
         // With nothing free, the automatic plan is an error, not a usable name.
         expect(!OutputNamer.defaultPlan(pattern: "{name}", source: "x", extension: "mkv", folder: folder.path, taken: everything).canUse, "default is an error")
+        // A 3D word is kept whole when the source's name is shortened (#451): only the source's own name is cut.
+        let tagged = OutputNamer.defaultPlan(pattern: "{name}_remux", source: String(repeating: "a", count: 300), extension: "mkv",
+                                             folder: folder.path, tag: ".3D.HSBS", taken: { _ in false })
+        expect(tagged.name.hasSuffix(".3D.HSBS_remux.mkv") && tagged.canUse, "3D word survives a shortened name")
+        expect(OutputNamer.defaultPlan(pattern: "{name}_remux", source: "Film", extension: "mkv", folder: folder.path,
+                                       tag: ".3D.MVC", taken: { _ in false }).name == "Film.3D.MVC_remux.mkv", "3D word placed after the name")
         // Same for a typed name.
         let exhausted = OutputNamer.typedPlan("x", extension: "mkv", folder: folder.path, taken: everything)
         // An unusable typed plan must also have no suggestion to offer.

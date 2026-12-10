@@ -36,6 +36,13 @@ A section has `id`, `kind` (`file`, `video`, `audio`, `subtitle`, `picture`, `da
 - `differs`: present only when sources stated different values. It holds `values` (a list of `source` and `value`
   for every source), `rule` (the plain sentence saying why `chosen` is preferred) and `note`.
 
+DTS facts (audio sections): `audio.dts_kind` (which kind of DTS, from the table in `src/dts_variant.py`), `audio.dts_headphone`
+(`Yes: ...`, `Named in the track title only.`, `No (...)` or `Not stated.`), `audio.dts_headphone_x2` (only with a headphone sign),
+`audio.dts_lt_rt`, `audio.dts_imax` (present only when a tool reports IMAX Enhanced; its absence never means "not IMAX"), and from the
+DTS-UHD `udts` box `audio.dts_decoder_profile`, `audio.dts_representation`, `audio.dts_channel_mask` and `audio.dts_presentations`.
+These are all written by MeedyaMuxer's own reading, so their `sources` is `ours`. Badges: `DTS:X P2`, `DTS-UHD`, `DTS:X`, `IMAX Enhanced`
+and `Headphones` (text only). DTS:X Profile 2 is never described as object audio.
+
 Nothing any source states is dropped: a fact only one source gives lists that source, and a disagreement keeps every
 value in `differs`.
 

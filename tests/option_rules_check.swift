@@ -425,6 +425,48 @@ struct OptionRulesCheck {
         // Now it is switched off in what is sent.
         expect(!OptionRules.effective(ticked, facts: sameMP4).musicLookup, "and switched off for a video format")
 
+        // --- Eclipsa Audio (IAMF) copy (D-309) ---------------------------------------------------------------------------
+        // A file FFmpeg can write IAMF for, with an exact plan.
+        let iamfExact = facts(#"{"capabilities":["audio","iamf-create","iamf-check","iamf-opus"],"iamfPlan":{"available":true,"track":1,"kind":"exact","statement":"S","layout":"5.1","coding":"24-bit uncompressed audio","estimatedBytes":1000,"refusals":[],"checker":"own read-back"}}"#)
+        expect(judge(.iamf, iamfExact) == .applies, "IAMF copy applies when the plan is available")
+        expect(!(try! JSONDecoder().decode(IAMFPlan.self, from: Data(#"{"available":true,"kind":"exact"}"#.utf8))).needsAgreement, "an exact copy needs no agreement")
+        expect((try! JSONDecoder().decode(IAMFPlan.self, from: Data(#"{"available":true,"kind":"small loss"}"#.utf8))).needsAgreement, "a small-loss copy needs agreement")
+        expect((try! JSONDecoder().decode(IAMFPlan.self, from: Data(#"{"available":true,"kind":"approximate"}"#.utf8))).needsAgreement, "an approximate copy needs agreement")
+        expect((try! JSONDecoder().decode(IAMFPlan.self, from: Data(#"{"available":true}"#.utf8))).needsAgreement, "an unknown kind is treated as a loss")
+        expect(!(try! JSONDecoder().decode(IAMFPlan.self, from: Data(#"{"available":false,"kind":"small loss"}"#.utf8))).needsAgreement, "no copy means nothing to agree to")
+        // A tick on the stored choice is sent only when the copy applies.
+        var wantsIAMF = OptionChoice()
+        wantsIAMF.iamf = true
+        expect(OptionRules.effective(wantsIAMF, facts: iamfExact).iamf, "a ticked IAMF copy is sent when it applies")
+        // The worker's refusal is the reason shown, and the tick is not sent.
+        let iamfRefused = facts(#"{"capabilities":["audio","iamf-create","iamf-check"],"iamfPlan":{"available":false,"refusals":["track 1 cannot be converted: it is stereo, so an IAMF copy would add nothing."]}}"#)
+        expect(judge(.iamf, iamfRefused) == .doesNotApply("track 1 cannot be converted: it is stereo, so an IAMF copy would add nothing."), "the worker's reason is shown")
+        expect(!OptionRules.effective(wantsIAMF, facts: iamfRefused).iamf, "a refused IAMF copy is not sent")
+        // FFmpeg without the IAMF writer: the capability word is missing.
+        let iamfNoWriter = facts(#"{"capabilities":["audio"],"iamfPlan":{"available":true,"kind":"exact"}}"#)
+        expect(judge(.iamf, iamfNoWriter) == .doesNotApply(OptionRules.iamfNeedsFFmpeg), "no IAMF writer, no IAMF copy")
+        // The reference decoder is missing: the tick box is not offered, in plain words.
+        let iamfNoChecker = facts(#"{"capabilities":["audio","iamf-create"],"iamfPlan":{"available":true,"kind":"exact"}}"#)
+        expect(judge(.iamf, iamfNoChecker) == .doesNotApply(OptionRules.iamfNeedsChecker), "no checker, no IAMF copy")
+        expect(OptionRules.iamfNeedsChecker.contains("The IAMF checker is missing"), "the reason says so plainly")
+        // No audio.
+        expect(judge(.iamf, facts(#"{"capabilities":["video","iamf-create"]}"#)) == .doesNotApply(OptionRules.noAudio), "no sound, no IAMF copy")
+        // An older worker that sent no plan at all: not offered, never guessed.
+        expect(judge(.iamf, facts(#"{"capabilities":["audio","iamf-create","iamf-check"]}"#)) == .doesNotApply(OptionRules.iamfNoTrack), "no plan, no IAMF copy")
+        // A trimmed file: the copy would be of the whole file, so it is not offered.
+        var iamfTrimmed = iamfExact
+        iamfTrimmed.trimmed = true
+        expect(judge(.iamf, iamfTrimmed) == .doesNotApply(OptionRules.iamfNotTrimmed), "a trimmed file gets no IAMF copy")
+        // The output name and the notice words.
+        expect(IAMFCopy.stem(forOutput: "Film.mkv") == "Film_IAMF", "the copy is named <name>_IAMF")
+        expect(IAMFCopy.stem(forOutput: "Film. Part 2.mp4") == "Film. Part 2_IAMF", "only the extension is replaced")
+        expect(IAMFCopy.kindWords("approximate") == "speaker mix only" && IAMFCopy.kindWords(nil) == "small loss", "kind words")
+        let loss = try! JSONDecoder().decode(IAMFPlan.self, from: Data(#"{"available":true,"kind":"small loss","layout":"5.1","statement":"Converted to IAMF using Opus compression."}"#.utf8))
+        let text = IAMFNotice.message([(name: "Film.mkv", plan: loss)])
+        expect(text.contains("Film.mkv") && text.contains("5.1") && text.contains("Opus compression") && text.contains("has not been played on a real IAMF device"),
+               "the notice names the file, the loss and that no real device was tried")
+        expect(IAMFNotice.message([(name: "A", plan: loss), (name: "B", plan: loss)]).contains("None has been played"), "several files use the plural")
+
         // --- Channels, picture shape, format -----------------------------------------------------------------------------
         // Two programmes (broadcast channels) means the channel choice applies.
         expect(judge(.channels, facts(#"{"programmes":[{"number":1},{"number":2}]}"#)) == .applies, "two channels")

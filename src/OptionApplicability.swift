@@ -106,6 +106,106 @@ struct AACPlan: Decodable, Equatable {
     }
 }
 
+/// The worker's `iamfPlan` (D-309): what an Eclipsa Audio (IAMF) copy of this file would be, or why none can be made.
+/// Every field is optional so an older or newer worker never stops the panel from drawing.
+struct IAMFPlan: Decodable, Equatable {
+    /// True when some sound track of the file can be made into an IAMF copy.
+    var available = false // false is also the answer for a worker that sent nothing readable
+    /// The track the copy would be made from, counted from 0 as the worker counts.
+    var track: Int? = nil
+    /// "exact", "small loss" or "approximate": how the copy differs from the original sound.
+    var kind: String? = nil
+    /// The worker's plain-words statement of what the copy is (shown before anything runs).
+    var statement: String? = nil
+    /// The speaker layout the copy holds, for example "5.1" or "7.1.4".
+    var layout: String? = nil
+    /// How the sound is stored, for example "24-bit uncompressed audio" or "Opus compression".
+    var coding: String? = nil
+    /// A rough size of the new file in bytes.
+    var estimatedBytes: Int? = nil
+    /// One plain sentence per track that cannot be converted, saying why.
+    var refusals: [String] = []
+    /// "reference decoder" or "own read-back": how the new file will be checked.
+    var checker: String? = nil
+
+    /// True when the copy is not an exact one, so the person must agree to it first (D-082 pattern).
+    var needsAgreement: Bool { available && (kind ?? "small loss") != "exact" } // an unknown kind is treated as a loss, never as exact
+
+    private enum CodingKeys: String, CodingKey { case available, track, kind, statement, layout, coding, estimatedBytes, refusals, checker }
+
+    init() {}
+
+    /// Reads each field on its own; a field of an unexpected shape is read as absent.
+    init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: CodingKeys.self)
+        available = (try? keys.decode(Bool.self, forKey: .available)) ?? false
+        track = try? keys.decode(Int.self, forKey: .track)
+        kind = try? keys.decode(String.self, forKey: .kind)
+        statement = try? keys.decode(String.self, forKey: .statement)
+        layout = try? keys.decode(String.self, forKey: .layout)
+        coding = try? keys.decode(String.self, forKey: .coding)
+        estimatedBytes = try? keys.decode(Int.self, forKey: .estimatedBytes)
+        refusals = (try? keys.decode([String].self, forKey: .refusals)) ?? []
+        checker = try? keys.decode(String.self, forKey: .checker)
+    }
+}
+
+/// The names and words of the IAMF copy that the app and the checks share (D-309).
+enum IAMFCopy {
+    /// The worker's capability word: FFmpeg can write IAMF files.
+    static let capability = "iamf-create"
+    /// The worker's capability word: the reference IAMF decoder is present and passed its own report, so a copy can be checked.
+    static let checkerCapability = "iamf-check"
+    /// The ending of the new file's name, before ".mp4".
+    static let nameSuffix = "_IAMF"
+    /// The extension of the new file: it is always an MP4.
+    static let fileExtension = "mp4"
+
+    /// The name (without extension) of the IAMF copy that goes with an output called `outputName`: "Film.mkv" gives "Film_IAMF".
+    static func stem(forOutput outputName: String) -> String {
+        let base = (outputName as NSString).deletingPathExtension // the name without its extension
+        return (base.isEmpty ? outputName : base) + nameSuffix
+    }
+
+    /// The short words for a kind in a row summary or a notice.
+    static func kindWords(_ kind: String?) -> String {
+        switch kind {
+        case "exact": return "exact"
+        case "approximate": return "speaker mix only"
+        default: return "small loss" // anything else, including a missing word, is shown as a loss
+        }
+    }
+}
+
+/// The words of the notice shown before an IAMF copy that is not an exact one is queued. Pure functions: the checks in
+/// tests/loss_notice_check.swift call them with made-up plans. The loss is stated first and the copy is made only after the
+/// person has agreed (D-082 pattern).
+enum IAMFNotice {
+    /// The window's title.
+    static let title = "Make the Eclipsa Audio (IAMF) copy?"
+
+    /// One block per file: its name, what kind of copy it is and the worker's own statement.
+    /// Input: file names with their plans (only plans that need agreement). Output: the whole message.
+    static func message(_ files: [(name: String, plan: IAMFPlan)]) -> String {
+        var lines: [String] = [] // one block per file
+        for file in files {
+            let kind = IAMFCopy.kindWords(file.plan.kind) // "small loss" or "speaker mix only"
+            let layout = file.plan.layout.map { " (\($0) sound)" } ?? "" // for example " (5.1 sound)"
+            lines.append("\"\(file.name)\"\(layout), \(kind): " + (file.plan.statement ?? "This copy is not an exact one."))
+        }
+        let several = files.count > 1 // "copy" or "copies", for the closing sentence
+        lines.append(several
+            ? "Each IAMF copy is a separate file beside the normal output, and the originals are not changed. None has been played on a real IAMF device."
+            : "The IAMF copy is a separate file beside the normal output, and the original is not changed. It has not been played on a real IAMF device.")
+        return lines.joined(separator: "\n\n")
+    }
+
+    /// The line a queued IAMF job shows in the queue list.
+    static func rowLine(_ plan: IAMFPlan) -> String {
+        "Eclipsa Audio (IAMF) copy · " + IAMFCopy.kindWords(plan.kind)
+    }
+}
+
 /// What one video track says about the Dolby Vision and HDR10+ changes it can take (the app's `VideoHDRInspection`).
 struct HDRFacts: Decodable, Equatable {
     /// The worker's validated operation names (for example "dv-from-hdr10plus", "strip-dv").
@@ -124,6 +224,8 @@ struct OptionFacts: Decodable {
     var ceaPlans: CEAPlans? // optional: its absence is how the rules tell an older worker from a newer one (hasNewWorkerFields)
     /// AAC plan. Nil from an older worker or when no AAC encoder was found.
     var aacPlan: AACPlan? // optional: nil makes the AAC rules answer .unknown rather than guess
+    /// What an Eclipsa Audio (IAMF) copy would be (D-309). Nil from an older worker.
+    var iamfPlan: IAMFPlan? // optional: nil means the option is not offered
     /// What each lossless track gets, per output format. Nil from an older worker.
     var companionPlans: [String: CompanionContainerPlans]? // keyed by output format ("MP4", "MKV"); nil for an older worker
     /// Formats macOS writes as a complete copy for this file.
@@ -141,7 +243,7 @@ struct OptionFacts: Decodable {
 
     /// The names in a worker inspection that this struct reads.
     private enum CodingKeys: String, CodingKey {
-        case capabilities, container, ceaPlans, aacPlan, companionPlans, appleCopy, plainFormats, videoHdr, programmes // only the keys listed here are read from the worker's JSON; others are ignored
+        case capabilities, container, ceaPlans, aacPlan, iamfPlan, companionPlans, appleCopy, plainFormats, videoHdr, programmes // only the keys listed here are read from the worker's JSON; others are ignored
     }
 
     /// An empty fact sheet: everything unknown, no capabilities.
@@ -150,7 +252,8 @@ struct OptionFacts: Decodable {
     /// Builds facts from values the caller already holds (the app's adapter in WP4, and the fixed checks).
     init(capabilities: Set<String>, container: String = "", ceaPlans: CEAPlans? = nil, aacPlan: AACPlan? = nil,
          companionPlans: [String: CompanionContainerPlans]? = nil, appleCopy: [String] = [], plainFormats: [String] = [],
-         videoHdr: [HDRFacts] = [], programmeCount: Int = 0, trimmed: Bool = false) {
+         videoHdr: [HDRFacts] = [], programmeCount: Int = 0, trimmed: Bool = false, iamfPlan: IAMFPlan? = nil) {
+        self.iamfPlan = iamfPlan // IAMF copy plan
         self.capabilities = capabilities // the worker's capability words
         self.container = container // the source container
         self.ceaPlans = ceaPlans // separate caption plans
@@ -171,6 +274,7 @@ struct OptionFacts: Decodable {
         container = (try? keys.decode(String.self, forKey: .container)) ?? "" // source container
         ceaPlans = try? keys.decode(CEAPlans.self, forKey: .ceaPlans) // caption plans, nil if missing or odd
         aacPlan = try? keys.decode(AACPlan.self, forKey: .aacPlan) // AAC plan, nil if missing or odd
+        iamfPlan = try? keys.decode(IAMFPlan.self, forKey: .iamfPlan) // IAMF plan, nil if missing or odd
         companionPlans = try? keys.decode([String: CompanionContainerPlans].self, forKey: .companionPlans) // lossless plans
         appleCopy = (try? keys.decode([String].self, forKey: .appleCopy)) ?? [] // complete-copy formats
         plainFormats = (try? keys.decode([String].self, forKey: .plainFormats)) ?? [] // plain-copy formats
@@ -223,6 +327,8 @@ struct OptionChoice: Equatable {
     var addALAC = false // default off
     /// Add FLAC Companions.
     var addFLAC = false // default off
+    /// Also make an Eclipsa Audio (IAMF) copy (D-309): a separate file, never on unless the person ticks it.
+    var iamf = false // default off
     /// What to do when ALAC cannot hold the speakers (the effective setting: this file's own, or the global one).
     var speakerFallback = "flac-and-alac-wide" // raw setting value from the app's settings; "flac-and-alac-wide" is the default fallback
     /// Replace Same-Format Sources.
@@ -275,6 +381,7 @@ enum Applicability: Equatable {
 enum RemuxOption: Equatable {
     case format, renameVideo, renameAudio, renameSubtitles, keepSubtitles, cea608, cea708, hdr(String) // the first row of options; hdr carries an operation name as its associated value
     case aac, audioChanges, alac, flac, replaceSources, trashSource, package, lookup, catalogArtwork, musicLookup, trickplay // second group of rows (see the plan for the row numbers)
+    case iamf // the Eclipsa Audio (IAMF) copy (D-309)
     case channels, pictureShape, speakerFallback // third group: channels, picture shape and the speaker fallback setting
 }
 
@@ -340,6 +447,14 @@ enum OptionRules {
     static let noAACWithoutChange = "The only AAC copies needed would change rate, precision or speaker labels. Turn on Allow AAC Parameter Changes to make them." // AAC reason text; points at the setting that would unlock the copy
     /// AAC changes: nothing would change.
     static let noAACChange = "No AAC copy for this file needs a change of rate, precision or speaker labels." // AAC reason text
+    /// IAMF: this FFmpeg cannot write IAMF files.
+    static let iamfNeedsFFmpeg = "This needs an FFmpeg that can write IAMF files (FFmpeg 9.0 or newer)." // IAMF reason text
+    /// IAMF: the reference decoder that checks every copy is missing or did not pass its own report.
+    static let iamfNeedsChecker = "The IAMF checker is missing, so no IAMF copy can be made safely."
+    /// IAMF: a trimmed file.
+    static let iamfNotTrimmed = "The IAMF copy is made from the whole file, so it is not offered for a trimmed file." // IAMF reason text
+    /// IAMF: no track can be converted and the worker gave no reason.
+    static let iamfNoTrack = "No sound track in this file can be made into an IAMF copy." // IAMF reason text
     /// ALAC: nothing to add.
     static let noALACNeeded = "No lossless track here needs an ALAC copy." // lossless reason text
     /// FLAC: nothing to add.
@@ -367,7 +482,7 @@ enum OptionRules {
     /// Music lookup: OGG tagging is not built yet.
     static let musicLookupNoOGG = "Tagging OGG files is not built yet (#395), so they are not looked up." // #395 is the issue for OGG tagging
     static let musicLookupAudioOnly = "Music lookup is for audio exports (M4A, MP3, FLAC). Videos are not searched in MusicBrainz here." // NOTE: this constant has no doc comment of its own; it is the reason used when the output is a video format
-    /// The audio output formats a music lookup applies to (the same four as `MediaTypes.audioOutputs` in the app).
+    /// The audio output formats a music lookup applies to (the same three as `MediaTypes.audioOutputs` in the app).
     static let musicFormats: Set<String> = ["M4A", "MP3", "FLAC"] // Set literal: M4A, MP3 and FLAC; OGG is excluded earlier by musicLookupNoOGG
     /// Trickplay: package off or trimmed.
     static let trickplayNeedsPackage = "Turn on Save Tagged Media and Sidecars to make previews." // Trickplay reason text
@@ -463,6 +578,14 @@ enum OptionRules {
             // Previews are made only as part of the package (the worker builds them with the tags and sidecars).
             if facts.trimmed || !choice.package { return .doesNotApply(trickplayNeedsPackage) }
             return .applies // all conditions passed
+        case .iamf: // Eclipsa Audio (IAMF) copy
+            if !caps.contains("audio") { return .doesNotApply(noAudio) } // no sound
+            if !caps.contains(IAMFCopy.capability) { return .doesNotApply(iamfNeedsFFmpeg) } // FFmpeg cannot write it
+            if !caps.contains(IAMFCopy.checkerCapability) { return .doesNotApply(iamfNeedsChecker) } // no real-decoder check, no copy (D-309)
+            if facts.trimmed { return .doesNotApply(iamfNotTrimmed) } // the copy is made from the whole file
+            guard let plan = facts.iamfPlan else { return .doesNotApply(iamfNoTrack) } // no plan, no copy: never guessed
+            // The first refusal is the most useful reason: it names the track and says why in plain words.
+            return plan.available ? .applies : .doesNotApply(plan.refusals.first ?? iamfNoTrack)
         case .channels: // Channels
             return facts.programmeCount > 1 ? .applies : .doesNotApply(oneChannel) // only recordings with several
         case .pictureShape: // Picture shape
@@ -640,6 +763,7 @@ enum OptionRules {
         gate(.audioChanges, \.audioChanges) // needs AAC and a change to make
         gate(.alac, \.addALAC) // needs a lossless track that gets a copy
         gate(.flac, \.addFLAC) // as ALAC
+        gate(.iamf, \.iamf) // needs FFmpeg's IAMF writer, a track that can be converted and a whole (untrimmed) file
         gate(.replaceSources, \.overwrite) // same format, no trim
         gate(.trashSource, \.trashSource) // a new file, no trim
         gate(.package, \.package) // no trim

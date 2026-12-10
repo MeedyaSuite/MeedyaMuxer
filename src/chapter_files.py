@@ -142,6 +142,10 @@ class bounded:
         _bounds.values = self.before
 
 
+# The most error text (stderr) a bounded run may print before it is stopped, in bytes: 4 MB (#379).
+ERROR_TEXT_CAP = 4 * 1024 * 1024
+
+
 # Run a program and return its standard output as bytes. Inputs: the argument list (each item is turned into text, so
 # Path objects are fine) and an optional time limit in seconds and output cap in bytes; with neither given, the values of
 # the enclosing `bounded` block are used, and with no block there is no limit. Raises ValueError with a short plain
@@ -169,6 +173,11 @@ def _run(arguments, limit=None, cap=None):
         # poll() returns None while the process is still running, and its exit code once it has finished.
         while process.poll() is None:
             # Stop when the deadline has passed, or when the stdout file has grown past the cap (os.fstat on its descriptor reports its current size).
+            # A bounded run also caps the error text, so a program that chatters on stderr cannot fill the disk during the limit (#379).
+            if cap and os.fstat(err.fileno()).st_size > ERROR_TEXT_CAP:
+                process.kill()
+                process.wait()
+                raise ValueError(f'{name} printed more than {ERROR_TEXT_CAP // (1024 * 1024)} MB of error text, so it was stopped.')
             if (deadline is not None and time.monotonic() > deadline) or (cap and os.fstat(out.fileno()).st_size > cap):
                 # Kill the program that ran too long or printed too much.
                 process.kill()
@@ -248,6 +257,8 @@ NS_PER_SECOND = Fraction(chapters.NS)
 SNAP_MAX_PICTURES = 1_500_000
 # Picture lists already read in this worker, keyed by (path, size, modified time in ns), so a second Generate on the same unchanged file does not read every packet again (#476 a). At most two files are kept.
 _PICTURE_CACHE = {}
+# Held while the cache is read or changed, so two threads cannot drop or add entries at the same moment (#486 item 3).
+_PICTURE_LOCK = threading.Lock()
 
 
 # The picture times (nanoseconds) of a file, from the cache when the file is unchanged, else read with ffprobe and remembered. Raises what frame_times raises; failures are never cached.
@@ -256,16 +267,19 @@ def cached_picture_grid(source, tools, index, max_pictures):
     stat = os.stat(source)
     key = (str(source), stat.st_size, stat.st_mtime_ns)
     # Already read.
-    if key in _PICTURE_CACHE:
+    with _PICTURE_LOCK:
+        cached = _PICTURE_CACHE.get(key)
+    if cached is not None:
         # Reuse (a copy, so a caller cannot change the cached list).
-        return list(_PICTURE_CACHE[key])
+        return list(cached)
     # Read and convert to whole nanoseconds.
     grid = [chapters.seconds_to_ns(time) for time in frame_times(str(source), tools, index, max_pictures)]
     # Keep only two files: drop the oldest first.
-    while len(_PICTURE_CACHE) >= 2:
-        _PICTURE_CACHE.pop(next(iter(_PICTURE_CACHE)))
-    # Remember it.
-    _PICTURE_CACHE[key] = grid
+    with _PICTURE_LOCK:
+        while len(_PICTURE_CACHE) >= 2:
+            _PICTURE_CACHE.pop(next(iter(_PICTURE_CACHE)))
+        # Remember it.
+        _PICTURE_CACHE[key] = grid
     # Return a copy.
     return list(grid)
 

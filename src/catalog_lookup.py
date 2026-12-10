@@ -264,7 +264,8 @@ def rank_candidates(kind, wanted, candidates):
       the episode title equals when the file gave one; the show's first-air year equals when the file gave one; and
       exactly ONE distinct catalog id passes all of that (two shows called 'Ghosts' make both only possible).
     Episode, possible: season and episode equal and the show name matches after loosening ('The', '(year)', '(US)'
-      ignored, or one name holds the other as whole words); or several entries are sure.
+      ignored, or one name holds the other as whole words); or several entries are sure; or the entry is in season 0 (specials)
+      with the same episode number and a loosely matching show name (D-304).
     Film, sure: the title equals, the year is known and equals the entry's, and exactly one distinct id. A film with
       no known year is never sure.
     Film, possible: an equal title with a year one off or none known, or a loosened title with the same year."""
@@ -294,6 +295,13 @@ def rank_candidates(kind, wanted, candidates):
                 level = SURE
             # Right numbers and a loosely matching show name: possible.
             elif numbers and name_matches(wanted.get('show'), names, loose=True):
+                # Possible.
+                level = POSSIBLE
+            # Season 0 holds specials (and sometimes a pilot): the same episode number there, with a matching show name, is only
+            # ever possible, never sure, so the person picks it (D-304).
+            elif (candidate.get('season') == 0 and wanted.get('season') != 0
+                  and candidate.get('episode') == wanted.get('episode')
+                  and name_matches(wanted.get('show'), names, loose=True)):
                 # Possible.
                 level = POSSIBLE
             # Anything else is not a match.
@@ -782,13 +790,31 @@ def _apply(provider, record, candidate, note):
         return False
 
 
+# looks_like_id(text): True when typed text is a web link or a bare number, which the catalogs read as an id lookup (the same
+# rules as library.tvdb_link_episode_id and library.search_apple: a link starts https:// and a number is all ASCII digits).
+# A link pasted twice in a row still counts. Pure function.
+def looks_like_id(text):
+    # Spaces at the ends do not count.
+    text = (text or '').strip()
+    # A web link, or a number made only of the digits 0 to 9.
+    return text.startswith('https://') or (text.isascii() and text.isdecimal())
+
+
+# plain_name_default(tried): the text to pre-fill the 'Search for which name?' box with: the first searched name that is a
+# plain name, never an earlier typed link or number (#491). Returns '' when there is none. Pure function.
+def plain_name_default(tried):
+    # The first entry that is a non-empty text and not an id or link.
+    return next((name for name in tried if isinstance(name, str) and name.strip() and not looks_like_id(name)), '')
+
+
 # The control flow of a catalog lookup (D-214, D-215, D-230). Steps: (1) search every provider and decide each one's answer with decide(); (2) if some catalog is unsure between different shows, do not apply a sure episode match from another silently; (3) apply the sure matches, the primary first in rank and applied last so its values win; (4) otherwise, according to `uncertain`, hold, skip, or ask the person up to `searches` times, who may pick, type a new name or id, skip, or skip all. Returns an Outcome. Never raises for catalog errors.
 def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
     """Look the wanted episode or film up in every provider, apply the sure matches, and deal with doubt.
 
     uncertain: 'ask' (pause and call `ask`), 'hold' (record a reason and carry on) or 'skip'.
-    ask(options, why, tried) -> {'action': 'pick', 'candidate': c} | {'action': 'name' | 'id', 'text': t}
+    ask(options, why, tried, levels) -> {'action': 'pick', 'candidate': c} | {'action': 'name' | 'id', 'text': t}
                                | {'action': 'skip'} | {'action': 'skip_all'}; None counts as skip.
+    levels is parallel to options and display-only: 'sure', 'possible' or None (not ranked), never used to choose.
     note(text): one line for the Run Log.
     Every file is decided on its own (D-230): nothing is remembered from one file for another.
     Wrong data in a file is worse than a question, so nothing is applied unless it is sure or the person chose it."""
@@ -895,12 +921,14 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
         outcome.skipped = reason
         # Skipped by the setting.
         return outcome
+    # How well each first-round option fits the wanted name, for the question's badge only (display, never used to choose).
+    levels = [level if level in (SURE, POSSIBLE) else None for _, level in rank_candidates(kind, wanted, options)]
     # Names already searched, shown to the person by `ask`.
     tried = [wanted.get('show') if kind == 'episode' else wanted.get('title')]
     # The person may search again up to `searches` times.
     for _ in range(searches):
         # Pause and ask: the answer is a dictionary with an 'action'.
-        reply = ask(options, reason, tried)
+        reply = ask(options, reason, tried, levels)
         # No reply counts as skip.
         action = (reply or {}).get('action', 'skip')
         # The person chose one of the candidates.
@@ -937,8 +965,14 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
             return outcome
         # The name or id the person typed, without spaces.
         text = (reply.get('text') or '').strip()
+        # A web link or a bare number typed into the NAME box is an id lookup, not a name search (#491).
+        if action == 'name' and looks_like_id(text):
+            # Same rules as the id box: the catalog's own id search.
+            action = 'id'
         # Start the new list of options.
         options = []
+        # A typed id or link has no ranking, so no badge is shown for its results.
+        levels = None
         # Search every catalog again with the new text.
         for provider in providers:
             # Again a network call that may fail.
@@ -971,6 +1005,8 @@ def resolve(kind, wanted, providers, uncertain, ask, note, record, searches=3):
             winners = [c for c, level in ranked if level == SURE]
             # If none is sure, offer every one that is not ruled out.
             options = winners or [c for c, level in ranked if level != NO]
+            # The badge of each kept option, in the same order (a sure result when only sure ones were kept).
+            levels = [SURE] * len(options) if winners else [level for _, level in ranked if level != NO]
         # Log the search.
         note(f"Searched again with '{text}': {len(options)} entries.")
         # Wording for the next question or the final note.

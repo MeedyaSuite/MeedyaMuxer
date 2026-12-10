@@ -52,6 +52,8 @@ import logging
 import math
 # os gives environment variables, file-permission checks and low-level file descriptors.
 import os
+# xml.parsers.expat names the error a damaged Info.plist can raise.
+import xml.parsers.expat
 # plistlib reads the app's Info.plist for the version line at the top of a job's log.
 import plistlib
 # re is the regular-expression module, used to pick values out of tool output.
@@ -148,6 +150,14 @@ import mp4_audio_boxes
 # audio_flags: reads the matrix and surround flags that Dolby and DTS sound carries inside its own frames (D-155,
 # D-156).
 import audio_flags
+# The central DTS table (D-310, D-311): kinds, headphone mixes and their Run Log wording.
+import dts_variant
+# stereo_kind: the one table of two-channel sound kinds (stereo, binaural, matrixed, made for headphones; D-316, D-318).
+import stereo_kind as sound_kinds
+# meedyameta_fields: the MeedyaMeta custom fields the Metadata editor shows and changes (D-317).
+import meedyameta_fields
+# IAMF (Eclipsa Audio) copies: layout tables, source rules, command and checks (D-309).
+import iamf_create
 # remux_trim: the rules of an optional trim in the Remux workflow (D-154 to D-157).
 import remux_trim
 # lossless: re-compresses the few pictures before a keyframe without loss, and proves it.
@@ -225,10 +235,14 @@ def start_run_log():
     LOG.addHandler(handler)
     # Send a crash traceback (a fatal error inside the interpreter) to the same file as the rest of the log.
     faulthandler.enable(file=handler.stream)
-    # The app can pass its own version in the environment; the walrus operator := tests and names it in one step.
-    if version := os.getenv('MEEDYA_APP_VERSION'):
-        # Record the app version at the top of the log so a bug report shows which build ran.
-        LOG.info('App version: %s', version)
+    # Every Run Log (a remux, a join, a join check, a metadata save) starts with the version and build line, so a pasted log
+    # shows which MeedyaMuxer made it. app_version_line reads the app's own text from the environment or its Info.plist.
+    LOG.info('%s', app_version_line())
+    # Match the app's Run Log banner: which job this file is, and its place in the queue when the app said so.
+    if JOB_NAME:
+        LOG.info('Job: %s', JOB_NAME)
+    if JOB_POSITION:
+        LOG.info('Queue position %d of %d', JOB_POSITION[0], JOB_POSITION[1])
     # Return the log's path (so it can be shown to the person) and the handler (so close_run_log can detach it).
     return Path(name), handler
 
@@ -300,6 +314,8 @@ RUN_TOKEN = None
 
 # (number, total) of the job this worker is running, when the app says so; None means not known (#433).
 JOB_POSITION = None
+# The name of the job this worker is running, when the app says so; written under the version line of the job's own log.
+JOB_NAME = ''
 
 
 # Text that came from a file (a channel name, a tag, a file name) must not be able to pose as one of the worker's
@@ -1869,7 +1885,7 @@ def stereo_layout_reason(movie, extension, writes_layout=False, choice='auto'):
         if len([view for view in str(stream.get('view_ids_available', '')).split(',') if view.strip()]) > 1:
             # The sentence about the file, the limit and the way out.
             return ('This 3D video has two views, one for each eye, stored together in the MKV. This app cannot copy both views '
-                    'from an MKV into MP4 or MOV, so the new file would show one eye only. Keep it as MKV. Nothing was saved.')
+                    'from an MKV into MP4 or MOV, so the new file would lose the second view and no longer be 3D. Keep it as MKV. Nothing was saved.')
         # A layout MP4 cannot state: right eye first, or one with no MP4 box at all.
         if mode in STEREO_LAYOUT_WORDS:
             # Name it in words; the right-eye-first ones would be written with the eyes swapped.
@@ -2171,7 +2187,38 @@ def stereo_inspection(movie, path=None):
         reasons[choice] = {name: stereo_choice_reason(movie, path, f'.{name.lower()}', choice, whole and name in ('MP4', 'MOV')) or ''
                            for name in ('MKV', 'MP4', 'MOV', 'WEBM')}
     # The inspection entry; 'kind' and 'layout' say what the file holds.
-    return dict(state, choiceErrors=reasons)
+    return dict(state, choiceErrors=reasons, nameWord=three_d_name_word(movie, state))
+
+
+# The 3D word an output name may carry, for the Settings option (#451, D-280 C), or '' when no word is sure. Input: the probed
+# source and the state from stereo_state. Output: 'HSBS' or 'FSBS' (side by side, half or full width), 'HTAB' or 'FTAB' (top and
+# bottom), 'MVC' (a separate picture for each eye), else ''. Kodi and Infuse read these words. Half or full is told from the
+# shape of the whole picture: a side-by-side picture at least 3 times as wide as it is tall is full width, one up to 2.2 times is
+# half width; top and bottom is full height up to a shape of 1.0, half height from 1.4. In between nothing is claimed. A layout
+# with the right eye first has no word, because Kodi and Infuse read these words as left eye first.
+NAME_WORD_SHAPES = {'side': (2.2, 3.0), 'top': (1.0, 1.4)}
+
+
+def three_d_name_word(movie, state):
+    # Two pictures, one for each eye.
+    if state.get('kind') == 'two-view':
+        return 'MVC'
+    # Only a packed picture with the left eye first has the other words.
+    if state.get('kind') != 'frame-packed' or state.get('layout') not in ('left_right', 'top_bottom'):
+        return ''
+    # The first moving picture track gives the shape.
+    stream = next((s for s in movie.get('streams', []) if is_motion_video(s)), None)
+    try:
+        # Width divided by height.
+        shape = int(stream['width']) / int(stream['height'])
+    except (TypeError, KeyError, ValueError, ZeroDivisionError):
+        # No usable size: no word.
+        return ''
+    if state['layout'] == 'left_right':
+        # Up to 2.2 is half width, 3 or more is full width.
+        return 'HSBS' if shape <= NAME_WORD_SHAPES['side'][0] else 'FSBS' if shape >= NAME_WORD_SHAPES['side'][1] else ''
+    # Up to 1.0 is full height, 1.4 or more is half height.
+    return 'FTAB' if shape <= NAME_WORD_SHAPES['top'][0] else 'HTAB' if shape >= NAME_WORD_SHAPES['top'][1] else ''
 
 
 # Explain which native stereoscopic signals cannot survive the chosen container.
@@ -2571,6 +2618,8 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
 def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=True, stereoscopic='auto'):
     # APAC (Apple spatial audio) is refused because FFmpeg and MKVToolNix lose its decoder settings.
     library.refuse_apac(movie)
+    # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+    library.refuse_dts_uhd(movie)
     # Closed captions in CEA-608 or CEA-708 form ('c608', 'c708') cannot be put in Matroska this way.
     if extension == '.mkv' and any(stream.get('codec_tag_string') in {'c608', 'c708'}
                                   for stream in movie['streams']):
@@ -3964,6 +4013,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
         # Compare the two files, and ask the user to agree to anything lost (agree_to_losses raises if they do not).
         agree_to_losses([*apple_copy_losses(source, before, partial, probe(partial)), *user_lost], report,
                         'Choose another output, or agree to leave these out.')
+        tag_headphone_processed(before, [t for t in before['streams'] if t.get('codec_type') == 'audio'], partial, report)
         # Rewrite the layout so playback can start before the whole file is read (the moov atom at the front).
         optimise_layout(partial, report)
         # Only report progress when the caller gave a progress function.
@@ -6141,6 +6191,8 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     before = probe(source)
     # Refuse Apple APAC audio, which this copy cannot read (see library.refuse_apac).
     library.refuse_apac(before)
+    # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+    library.refuse_dts_uhd(before)
     # True when the whole file is copied, not just one programme.
     whole_file = only is None
     # Only one programme was asked for.
@@ -6349,6 +6401,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         # Carry over recording details and report any role that is lost.
         keep_recording_details(source, partial, report,
                                plain_copy.lost_roles(working, probe(partial), extension))
+        tag_headphone_processed(before, [t for t in tracks if t.get('codec_type') == 'audio'], partial, report)
         # Rewrite the layout so playback can start before the whole file is read.
         optimise_layout(partial, report)
         # Only report progress when asked.
@@ -6521,6 +6574,8 @@ def export_audio(source, destination, report, update_progress=None, lookup=False
             f'{role.replace("_", " ")} flag on audio track {number}'
             for number, (old, new) in enumerate(zip(kept, written_roles), 1)
             for role in sorted(plain_copy.roles(old) - plain_copy.roles(new) - {'default'})])
+        # Headphone-processed sound is marked on the copy (D-318).
+        tag_headphone_processed(before, kept, partial, report)
         # Rewrite the layout so playback can start early.
         optimise_layout(partial, report)
         # Only report progress when asked.
@@ -6724,7 +6779,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
-          edited_chapters=None, replace_stereo_hints=False, stereoscopic=None):
+          edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -6769,6 +6824,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     before = probe(source)
     # Refuse Apple APAC audio which this route cannot read.
     library.refuse_apac(before)
+    # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+    library.refuse_dts_uhd(before)
     # Edit-list information for pictures.
     pictures = picture_edits(source)
     # Tracks hidden by edit lists.
@@ -7405,6 +7462,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # Remove the track from the reviewed subtitles.
                     reviewed_subtitles = {index: draft for index, draft in reviewed_subtitles.items()
                                           if index != source_index}
+        # A DTS headphone mix that is converted keeps its sound but not the marking (D-311); the original stays.
+        for line in headphone_conversion_notes(source, planned, tool, before):
+            report(line)
         # Tell the user what is next.
         report('Copying tracks and encoding selected audio companions…')
         # Whether any AAC encoding is needed.
@@ -7870,6 +7930,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                                                              title_languages.get(stream['index']))):
                     # A companion track gets the plain name made for its codec and layout instead.
                     title = plain
+                # A two-channel copy carries the kind of sound in its name (D-316).
+                if target['channels'] == 2 and not target.get('matrix'):
+                    title = sound_kinds.title_with_kinds(title, stereo_findings(before, encoded_from))
                 # Predicted tags start as a copy of the source's.
                 tags = predicted['tags'] = source_tags.copy()
                 # Store the final title in the predicted tags.
@@ -7970,6 +8033,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     label = language_display_name(title_languages.get(stream['index']) or language)
                     # Title it by language and codec title.
                     renamed = f'{title_case_track_label(label)} · {title}'
+            # An automatic name of a converted two-channel copy keeps the kind of sound too (D-316).
+            if (renamed and codec and stream['codec_type'] == 'audio' and targets[index]['channels'] == 2
+                    and not targets[index].get('matrix')):
+                renamed = sound_kinds.title_with_kinds(renamed, stereo_findings(
+                    before, source_streams.get(alac_replacements.get(stream['index']), stream)))
             # A new title exists.
             if renamed:
                 # Predicted tags are the user's tags.
@@ -9167,11 +9235,22 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if matroska_copy:
             # Verify the details.
             verify_matroska_details(source, partial, matroska_plan, left_out, report, renamed)
+        # Headphone-processed sound is marked on the copy (D-318). Before the index moves, which an MP4 tag needs.
+        tag_headphone_processed(before, [track for track, _, _ in planned if track['codec_type'] == 'audio'], partial, report)
         # Last of all the edits to the file: the index goes to the front, with a reserve (D-116).
         # The checks are over; the bar stands at 95 percent.
         checks.done()
-        # Optimise the layout with progress from 95 to 99 percent.
-        optimise_layout(partial, report, (lambda value: update_progress(0.95 + 0.04 * value)) if update_progress else None)
+        # When a library package follows (B81-b), the package's own last step moves the index to the front and checks every
+        # sample (D-116), so the file is written once and not twice. Only when nothing later edits this file in place: edited
+        # chapters and carried chapter pictures use the reserve that this step leaves behind the index.
+        if (package_follows and extension in QUICKTIME_EXTENSIONS and edited_chapters is None
+                and source.suffix.lower() not in CHAPTER_PICTURE_SOURCES and web_optimised.enabled()):
+            # Say why the index stays where it is for now.
+            report('The index is not moved to the front here: the library package that follows moves it once, '
+                   'last, and checks every sample, so the whole file is written once and not twice.')
+        else:
+            # Optimise the layout with progress from 95 to 99 percent.
+            optimise_layout(partial, report, (lambda value: update_progress(0.95 + 0.04 * value)) if update_progress else None)
         # Bitmap and text subtitle sidecars are written to a folder beside the output.
         if pgs_tracks or text_sidecars:
             # The folder, inside staging, where the sidecar files are built.
@@ -11118,6 +11197,12 @@ def scan_stereo_bitstream(source, stream, split_hints=False):
                     if len(header) + len(body) != frame_size:
                         # Return 'unknown': a frame size below the DTS minimum means the header was misread.
                         return 'unknown'
+                    # A two-channel Dolby Digital frame can say "Dolby Headphone" or "Surround EX" in the alternate syntax,
+                    # past the header read above. Such a track is never plain (D-316).
+                    if codec == 'ac3' and mode != 'unknown':
+                        flags = audio_flags.ac3_flags(header + body)
+                        if flags != audio_flags.UNREADABLE and 2 in (flags['dheadphonmod'], flags['dsurexmod']):
+                            mode = 'matrix'
                     # E-AC-3 fields are inside the frame, so decode them from the whole frame.
                     if codec == 'eac3':
                         # Look for matrix and metadata flags.
@@ -12395,14 +12480,14 @@ def plan_mp4_fallbacks(source, before, planned, streams, confirm, languages=None
         # An AAC fallback with no guess can use a companion that has the same source group, if the person is asked.
         if codec == 'aac' and index not in suggestions and confirm:
             # The group that identifies the source of the companion.
-            group = companion_source_group(planned[index][0], languages)
+            group = companion_source_group(planned[index][0], languages, before)
             # Layouts that only differ in naming the rear channels 'side' count as the same.
             equivalent_layouts = {'5.0(side)': '5.0', '5.1(side)': '5.1'}
             # This track's layout.
             layout = track.get('channel_layout')
             # AAC companions from the same group and channel count whose layout is equivalent.
             compatible = [other for other, target in audio.items() if planned[other][1] == 'aac'
-                          and companion_source_group(planned[other][0], languages) == group and group[2] is None
+                          and companion_source_group(planned[other][0], languages, before) == group and group[2] is None
                           and layout and target.get('channels') == track.get('channels')
                           and equivalent_layouts.get(layout, layout) == equivalent_layouts.get(
                               target.get('channel_layout'), target.get('channel_layout'))]
@@ -15742,6 +15827,149 @@ def catalog_skip_all_set(raw):
         catalog_skip_all = True
 
 
+# The private, unbuffered reader of the app's answers (D-305). None unless the app's settings said answers come by this
+# channel; then it holds a copy of the worker's standard input, while descriptor 0 itself points at /dev/null.
+ANSWER_STREAM = None
+
+# The number of the next catalog question this process asks, and the number of the last one asked (None when none).
+catalog_question_next = 1
+catalog_question_last = None
+
+# The most characters of typed text (a name, an ID or a link) taken from an answer.
+ANSWER_TEXT_LIMIT = 500
+
+# The most options a question shows, as in the dialog.
+QUESTION_OPTION_LIMIT = 15
+
+
+# Builds the JSON object for one catalog question shown in the app window (D-305). Pure.
+# Inputs: question_id (whole number); file_name; kind ('episode', 'movie' or a music kind); options, candidate dictionaries;
+# why; tried, names searched; job (path, position, wanted) as in job_lines; levels, parallel to options, 'sure',
+# 'possible' or None (None for the whole value means no badges). Returns a dictionary that json.dumps can write.
+def catalog_question_payload(question_id, file_name, kind, options, why, tried, job=None, levels=None):
+    # Job facts, empty when not known.
+    job = job or {}
+    # What was read from the file.
+    wanted = job.get('wanted') or {}
+    # The position pair as a list, or None when not known.
+    position = list(job['position']) if job.get('position') else None
+    # The kind in the app's words.
+    shown_kind = 'episode' if kind == 'episode' else 'music' if kind in catalog_lookup.MUSIC_KINDS else 'film'
+    # At most 15 options, each with a one-line label, the catalog's name and the match level.
+    rows = []
+    # Walk the options that are shown.
+    for index, option in enumerate(options[:QUESTION_OPTION_LIMIT]):
+        # The level, kept only when it is one of the two the app knows.
+        level = levels[index] if levels and index < len(levels) else None
+        # One row; the label has runs of spaces squashed, as in the dialog.
+        rows.append({'label': ' '.join(catalog_lookup.label(kind, option).split()),
+                     'catalog': catalog_lookup.PROVIDER_LABELS.get(option.get('provider'), option.get('provider') or ''),
+                     'level': level if level in (catalog_lookup.SURE, catalog_lookup.POSSIBLE) else None})
+    # The finished question.
+    return {
+        'id': question_id, 'file': file_name, 'path': job.get('path') or '', 'position': position,
+        'read': {key: wanted.get(key) for key in ('show', 'title', 'year', 'season', 'episode')},
+        'why': why, 'tried': [name for name in tried if name], 'kind': shown_kind, 'options': rows,
+        # TheTVDB's rule: its credit is shown whenever one of its entries is offered.
+        'tvdb_credit': any(option.get('provider') == 'tvdb' for option in options[:QUESTION_OPTION_LIMIT]),
+        # A plain name to pre-fill the search box; never a link or number (#491).
+        'name_default': catalog_lookup.plain_name_default(tried)}
+
+
+# Reads one answer line from the app (D-305). Pure. Inputs: line, the text read ('' means the input ended); question_id;
+# row_count, how many options were shown. Returns None when the line is for another question (keep waiting), otherwise a
+# dictionary: {'action': 'pick', 'index': i} (0-based into the options sent), {'action': 'name' | 'id', 'text': t},
+# {'action': 'skip'} or {'action': 'skip_all'}. A bad answer comes back as skip with a 'problem' sentence for the Run Log.
+def parse_catalog_answer(line, question_id, row_count):
+    # The input ended: nobody can answer any more.
+    if not line:
+        # Skip, saying why.
+        return {'action': 'skip', 'problem': 'the app closed the answer channel'}
+    # The line must be a JSON object.
+    try:
+        # Parse it.
+        reply = json.loads(line)
+    # Not JSON.
+    except ValueError:
+        # Skip, saying why.
+        return {'action': 'skip', 'problem': 'the answer was not understood'}
+    # Anything but an object is not an answer.
+    if not isinstance(reply, dict):
+        # Skip, saying why.
+        return {'action': 'skip', 'problem': 'the answer was not understood'}
+    # An answer to an earlier question (or none) is ignored; a boolean is not a number here.
+    if type(reply.get('id')) is not int or reply['id'] != question_id:
+        # Keep waiting.
+        return None
+    # What the person chose.
+    action = reply.get('action')
+    # A chosen entry.
+    if action == 'pick':
+        # The row must exist.
+        index = reply.get('index')
+        # Whole number within the rows shown.
+        if type(index) is int and 0 <= index < row_count:
+            # The caller finds the candidate.
+            return {'action': 'pick', 'index': index}
+        # Skip, saying why.
+        return {'action': 'skip', 'problem': 'the chosen row does not exist'}
+    # Skip this file, or every unsure file.
+    if action in ('skip', 'skip_all'):
+        # Nothing more is needed.
+        return {'action': action}
+    # A typed name or a typed ID or link.
+    if action in ('name', 'id'):
+        # The text, trimmed and capped.
+        text = reply.get('text')
+        # Only text counts.
+        text = text.strip()[:ANSWER_TEXT_LIMIT].strip() if isinstance(text, str) else ''
+        # Empty text means skip.
+        if not text:
+            # Skip, saying why.
+            return {'action': 'skip', 'problem': 'the typed text was empty'}
+        # The typed text.
+        return {'action': action, 'text': text}
+    # An action nobody knows.
+    return {'action': 'skip', 'problem': 'the answer was not understood'}
+
+
+# Asks the question in the app window and waits for the answer (D-305). Inputs as ask_uncertain. Returns the same shape.
+# No timeout: it waits until an answer line arrives, the input ends (skip) or the job is stopped (Cancelled).
+def ask_in_app(file_name, kind, options, why, tried, job=None, levels=None):
+    # These module-level numbers are changed below.
+    global catalog_question_next, catalog_question_last
+    # This question's number.
+    question_id = catalog_question_next
+    # The next question gets the next number.
+    catalog_question_next += 1
+    # Remember it so the end line can name it.
+    catalog_question_last = question_id
+    # Tell the app, in a line with this run's token (D-216).
+    app_message('MEEDYA_CATALOG_QUESTION', catalog_question_payload(question_id, file_name, kind, options, why, tried, job, levels))
+    # The number of rows shown.
+    rows = min(len(options), QUESTION_OPTION_LIMIT)
+    # Read lines until one is for this question.
+    while True:
+        # Blocks here; a stop request raises Cancelled (job_control).
+        line = ANSWER_STREAM.readline().decode('utf-8', 'replace')
+        # Read the line.
+        answer = parse_catalog_answer(line, question_id, rows)
+        # Another question's answer: keep waiting.
+        if answer is None:
+            # Next line.
+            continue
+        # A problem is noted once, in the Run Log.
+        if answer.get('problem'):
+            # Say what happened.
+            catalog_note(f'{file_name}: skipped, because {answer["problem"]}.')
+        # A chosen row becomes the candidate.
+        if answer['action'] == 'pick':
+            # The same shape the dialog gives.
+            return {'action': 'pick', 'candidate': options[answer['index']]}
+        # Everything else is already in the right shape.
+        return {key: value for key, value in answer.items() if key != 'problem'}
+
+
 # Pause and ask which entry a file is, naming the file and showing the close matches (D-215). Cancel skips this file.
 # The three extra choices shown under the match list: search another name, enter an id or link, skip all uncertain files.
 NAME_ROW, ID_ROW, ALL_ROW = 'Search another name…', 'Enter a catalog ID or link…', 'Skip all uncertain files in this run'
@@ -15783,7 +16011,11 @@ def job_lines(job):
 # 'movie'); options, candidate dictionaries; why, the reason the lookup is unsure; tried, the names searched.
 # Returns a dictionary with 'action' set to pick (and the candidate), skip_all, name or id (and the typed text), or skip.
 # Side effect: a dialog.
-def ask_uncertain(file_name, kind, options, why, tried, job=None):
+def ask_uncertain(file_name, kind, options, why, tried, job=None, levels=None):
+    # When the app handed over its answer channel (D-305), the question is a sheet in the app window, not a dialog.
+    if ANSWER_STREAM is not None:
+        # Ask in the app and return its answer in the same shape as the dialog gives.
+        return ask_in_app(file_name, kind, options, why, tried, job, levels)
     # Number each of the first 15 options, using the catalog label with spaces squashed to single spaces.
     rows = [f'{index + 1}. {" ".join(catalog_lookup.label(kind, option).split())}'
             for index, option in enumerate(options[:15])]
@@ -15816,8 +16048,9 @@ def ask_uncertain(file_name, kind, options, why, tried, job=None):
         # Ask for the text, with a prompt that fits the choice.
         text = catalog_search_phrase('Search for which name?' if selected == NAME_ROW
                                      else 'Enter a catalog ID or a link to the entry.',
-                                     # Offer the first searched name as the default for a name search.
-                                     tried[0] if selected == NAME_ROW and tried else '')
+                                     # Offer the first searched name as the default for a name search, but only a plain name:
+                                     # never an earlier typed link or number (#491).
+                                     catalog_lookup.plain_name_default(tried) if selected == NAME_ROW else '')
         # Return the text under 'name' or 'id'; an empty answer means skip (conditional expression).
         return {'action': 'name' if selected == NAME_ROW else 'id', 'text': text} if text else {'action': 'skip'}
     # Anything else (cancel) means skip this file.
@@ -15909,7 +16142,16 @@ def episode_providers(show, season, number):
         for row in _nearest(name, [r for r in rows if _loose(name)([r['name'], *(r.get('aliases') or [])])],
                             lambda r: [r['name'], *(r.get('aliases') or [])]):
             # ...fetch the requested episode(s) and build a candidate for each.
-            for entry in library.tvdb_episodes(token, row['tvdb_id'], season, number):
+            # Season 0 is where catalogs keep specials and sometimes a pilot, so when the numbered season has no such episode the
+            # same number in season 0 is looked up too (D-304). The ranking only ever calls such a match "possible".
+            entries = library.tvdb_episodes(token, row['tvdb_id'], season, number)
+            if not entries and season != 0:
+                # A failure of this extra call must not make the whole search count as failed: it is only a 'nothing found'.
+                try:
+                    entries = library.tvdb_episodes(token, row['tvdb_id'], 0, number)
+                except (OSError, ValueError, KeyError):
+                    entries = []
+            for entry in entries:
                 # Candidate dictionary: provider, id, names (including aliases that are text), year, season, episode, title, series and the raw data kept for applying.
                 found.append({'provider': 'tvdb', 'id': str(entry['id']),
                               'names': [row['name'], *[a for a in (row.get('aliases') or []) if isinstance(a, str)]],
@@ -15952,10 +16194,16 @@ def episode_providers(show, season, number):
             try:
                 # Fetch the episode.
                 entry = library.tmdb_episode(token, row['id'], season, number)
-            # Skip a series that fails or lacks the episode.
+            # Skip a series that fails or lacks the episode, unless season 0 (specials) holds the same number (D-304).
             except (OSError, ValueError, KeyError):
-                # Go to the next series.
-                continue
+                # Season 0 is tried once; the ranking only calls it possible.
+                try:
+                    if season == 0:
+                        continue
+                    entry = library.tmdb_episode(token, row['id'], 0, number)
+                except (OSError, ValueError, KeyError):
+                    # Go to the next series.
+                    continue
             # Build the candidate dictionary.
             found.append({'provider': 'tmdb', 'id': str(entry['id']), 'names': [row.get('name'), row.get('original_name')],
                           'year': _year(row.get('first_air_date')), 'season': entry.get('season_number', season),
@@ -16413,7 +16661,7 @@ def ticked_providers(kind, providers):
 # 'skipped' or 'none'. Side effects: network, dialogs, app messages, run log lines.
 def lookup_automatic(record, source, episode_hint=None, destination=None, extras=None, found=None, concert=False):
     # Allows this function to set the module-level skip-all flag.
-    global catalog_skip_all
+    global catalog_skip_all, catalog_question_last
     # Episode or movie (a music record is a track or an album, below).
     music = record['type'] == 'music'
     # The lookup kind: 'episode' or 'movie'.
@@ -16489,13 +16737,22 @@ def lookup_automatic(record, source, episode_hint=None, destination=None, extras
         catalog_note(f'{source.name}: not asking which entry it is, because the app did not start this run; skipped.')
     # What the question needs to name the job: the full path, the position when known, and what was read from the file.
     job = {'path': str(destination or source), 'position': JOB_POSITION, 'wanted': wanted}
-    # Run the lookup: sure matches are applied, the rest asked, held or skipped as the settings say.
-    outcome = catalog_lookup.resolve(
-        kind, wanted, providers, uncertain,
-        # Callback that asks the owner when unsure.
-        lambda options, why, tried: ask_uncertain(source.name, kind, options, why, tried, job),
-        # Notes and the record to update.
-        catalog_note, record)
+    # No question has been asked for this file yet.
+    catalog_question_last = None
+    # Run the lookup: sure matches are applied, the rest asked, held or skipped as the settings say. The end line is sent in a
+    # finally block, so the app's sheet is closed even if the lookup raises after a typed answer (Opus review of build 81).
+    try:
+        outcome = catalog_lookup.resolve(
+            kind, wanted, providers, uncertain,
+            # Callback that asks the owner when unsure.
+            lambda options, why, tried, levels: ask_uncertain(source.name, kind, options, why, tried, job, levels),
+            # Notes and the record to update.
+            catalog_note, record)
+    finally:
+        # A question was shown in the app: tell it to close the sheet whatever the answer was (D-305).
+        if catalog_question_last is not None:
+            # The end line names the last question.
+            app_message('MEEDYA_CATALOG_QUESTION_END', {'id': catalog_question_last})
     # The owner chose skip all.
     if outcome.skip_all:
         # Remember it.
@@ -19178,6 +19435,8 @@ def plain_inspection(movie, path):
         try:
             # Reject APAC (Apple spatial) audio first.
             library.refuse_apac(movie)
+            # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+            library.refuse_dts_uhd(movie)
             # Record what a plain copy leaves out.
             left_out[container] = plain_copy.plan(movie, extension)[2]
             # An empty dict means no blocker for either 'keep' or 'omit'.
@@ -19189,8 +19448,9 @@ def plain_inspection(movie, path):
             # Store the message for both blockers.
             errors[container] = dict.fromkeys(('keep', 'omit'), str(error))
     # Build the result: the kinds of track present, errors, empty ALAC groups, loss predictions, a note and the track list.
-    return {'capabilities': sorted({stream['codec_type'] for stream in movie['streams']}),
-            'formatErrors': errors, 'alacSourceGroups': [], 'container': '', 'leftOut': left_out, 'appleCopy': [],
+    extra_capabilities, iamf = iamf_report(movie, path)
+    return {'capabilities': sorted({stream['codec_type'] for stream in movie['streams']} | extra_capabilities),
+            'iamfPlan': iamf, 'formatErrors': errors, 'alacSourceGroups': [], 'container': '', 'leftOut': left_out, 'appleCopy': [],
             'plainFormats': copies, **loss_fields(path, errors), 'copyNote': 'This kind of file is copied as it is. For track options, save it '
             'as MKV first and then remux that file.',
             'tracks': [f'{stream["index"] + 1}. {stream["codec_type"]} · {stream.get("codec_name", "unknown")}'
@@ -19315,6 +19575,159 @@ def queue_aac_plan(movie, languages, layouts):
 
 
 # Report supported options and blockers before the user adds a file to the queue.
+# The IAMF settings the app sends with every worker start (D-309): how the sound is stored, which compressed codec, and
+# whether Dolby Atmos and DTS:X may be copied as a labelled speaker-mix-only file. Safe defaults; dispatch() fills them in.
+iamf_settings = {'coding': os.environ.get('MEEDYA_IAMF_CODING') if os.environ.get('MEEDYA_IAMF_CODING') in ('follow', 'lossless', 'lossy') else 'follow',
+                 'lossy': 'opus', 'approximate': os.environ.get('MEEDYA_IAMF_APPROXIMATE') == '1'}
+# The app sets the two environment variables above for the inspection (which gets no settings pipe) and the settings
+# pipe for jobs; both carry the same two Settings choices.
+
+
+# Whether this FFmpeg can write IAMF at all, and with Opus. Output: (can write IAMF, has libopus). Starts FFmpeg to list its
+# muxers and encoders; a missing FFmpeg means neither.
+def iamf_tool_support():
+    try:
+        muxers = run(tool('ffmpeg'), '-hide_banner', '-v', 'error', '-muxers')
+        encoders = run(tool('ffmpeg'), '-hide_banner', '-v', 'error', '-encoders')
+    except (RuntimeError, OSError):
+        return False, False
+    return bool(re.search(r'^\s*\S*E\S*\s+iamf\b', muxers, re.M)), 'libopus' in encoders
+
+
+# How many seconds from the start are read when looking for a matrix or extension flag, so inspection never reads a whole film.
+IAMF_FLAG_SECONDS = 5
+
+
+# The candidate tracks for an IAMF copy, each with the facts only the worker can give. Inputs: probe, file path (or None),
+# the settings dict and an optional track number. Output: list of (stream, facts). Reads the file to look for matrix flags.
+def iamf_candidates(movie, path, options, only_track=None):
+    iamf_tracks = iamf_track_indices(movie)
+    candidates = []
+    for stream in iamf_create.audio_streams(movie):
+        if only_track is not None and stream['index'] != only_track:
+            continue
+        facts = {'lossless': is_lossless_source(stream), 'ambisonic': is_ambisonic(stream),
+                 'in_iamf': stream['index'] in iamf_tracks,
+                 'auro': (None if not holds_auro(stream) else ('unchecked' if auro_protection(stream) == 'unchecked' else 'holds')),
+                 'setting': options['coding'], 'lossy_codec': options['lossy'], 'aac_ok': False,
+                 'approximate': bool(options['approximate']), 'matrix': None}
+        # A matrix or extension flag is looked for only in Dolby and DTS sound, and only when the file is known.
+        if path is not None and stream.get('codec_name') in audio_flags.READERS:
+            try:
+                found = audio_flags.stream_flags(tool('ffmpeg'), path, stream['index'], stream['codec_name'], limit=200,
+                                                 ffprobe=tool('ffprobe'), seconds=IAMF_FLAG_SECONDS)
+            except (subprocess.CalledProcessError, OSError, RuntimeError):
+                found = None
+            words = sorted({audio_flags.describe(key) for key in (found or {})} - {'no matrix or extension flag'})
+            facts['matrix'] = ', '.join(words) or None
+        candidates.append((stream, facts))
+    return candidates
+
+
+# What an IAMF copy of this file would be: the track chosen, what it costs the sound and every refusal. Inputs: the probe,
+# the file path (or None) and optional settings (defaults: iamf_settings). Output: a dict for the app (the `iamfPlan`):
+# available, track, kind, statement, label, layout, coding, estimatedBytes, refusals, checker. Writes nothing.
+def iamf_plan(movie, path=None, options=None):
+    options = dict(iamf_settings, **(options or {}))
+    result = iamf_create.choose_track(iamf_candidates(movie, path, options))
+    chosen = result['chosen']
+    plan = {'available': result['available'], 'refusals': result['refusals'],
+            'checker': 'reference decoder' if iamf_create.checked_decoder() else 'own read-back'}
+    if chosen:
+        seconds = float(movie.get('format', {}).get('duration') or 0)
+        plan.update(track=chosen['track'], kind=chosen['kind'], statement=chosen['statement'], label=chosen['label'],
+                    layout=chosen['layout'], coding=chosen['coding']['label'],
+                    estimatedBytes=iamf_create.estimated_bytes(chosen, seconds))
+    return plan
+
+
+# The IAMF part of an inspection. Output: (capability words to add, the iamfPlan or None). Starts FFmpeg to list its muxers.
+def iamf_report(movie, path):
+    can_iamf, has_opus = iamf_tool_support()
+    words = set()
+    if can_iamf:
+        words.add('iamf-create')
+        if has_opus:
+            words.add('iamf-opus')
+        # The bundled reference decoder is present and its own report says it has no AAC (D-312): files are checked with it.
+        if iamf_create.checked_decoder():
+            words.add('iamf-check')
+    audio = any(stream['codec_type'] == 'audio' for stream in movie['streams'])
+    return words, (iamf_plan(movie, path) if can_iamf and audio else None)
+
+
+# Makes the IAMF copy (D-309): chooses the track, measures loudness, writes into a working folder, checks the result by
+# reading it back (and with the reference decoder when one is present), and only then puts the file in place. The original
+# is never touched, an existing file is never replaced, and any failure leaves nothing behind.
+# Inputs: the job (its 'iamf' value may hold coding, lossy, approximate, track and agreed), the source, the destination,
+# the source's probe, and `statistics` for the app. Output: none. Raises RuntimeError with a plain reason.
+def run_iamf_job(job, source, destination, movie, statistics):
+    options = job.get('iamf') if isinstance(job.get('iamf'), dict) else {}
+    # The IAMF file is always an MP4 and always a new name.
+    if destination.suffix.lower() != iamf_create.OUTPUT_EXTENSION:
+        raise RuntimeError('An IAMF copy is saved as an MP4 file. Nothing was saved.')
+    if os.path.lexists(destination):
+        raise RuntimeError('That output already exists. Choose a new name. Nothing was saved.')
+    can_write, has_opus = iamf_tool_support()
+    if not can_write:
+        raise RuntimeError('This FFmpeg cannot write IAMF files. Install FFmpeg 9.0 or newer. Nothing was saved.')
+    # The reference decoder is the check D-309 requires; without a working one nothing is made (a copy is never saved unchecked).
+    decoder = iamf_create.checked_decoder()
+    if decoder is None:
+        raise RuntimeError('The IAMF checker is missing, so the IAMF copy was not made. Nothing was saved.')
+    used = dict(iamf_settings, **{key: options[key] for key in ('coding', 'lossy', 'approximate') if key in options})
+    # Auro-3D (D-012, D-069): the candidate tracks are examined, so a track that holds it or could not be checked is refused.
+    wanted = [stream for stream in iamf_create.audio_streams(movie)
+              if options.get('track') is None or stream['index'] == options.get('track')]
+    detect_auro('IAMF', source, movie, wanted)
+    choice = iamf_create.choose_track(iamf_candidates(movie, source, used, options.get('track')))
+    for line in choice['refusals']:
+        progress('IAMF: ' + line)
+    if not choice['available']:
+        raise RuntimeError('No sound track in this file can be made into an IAMF copy. ' +
+                           (choice['refusals'][0] if choice['refusals'] else 'It has no sound.') + ' Nothing was saved.')
+    plan = choice['chosen']
+    coding = plan['coding']
+    if not coding['lossless'] and not has_opus:
+        raise RuntimeError('This FFmpeg has no Opus encoder, which compressed IAMF sound needs. Nothing was saved.')
+    writer = first_line(tool('ffmpeg'), '-version').replace('ffmpeg version ', '').split(' Copyright')[0]
+    progress(f"IAMF: making an IAMF copy of track {plan['track'] + 1} ({plan['sourceLayout']}, {plan['layout']}, "
+             f"{plan['sourceBits'] or '?'}-bit, {plan['sourceRate']} Hz): {len(plan['substreams'])} sound streams of "
+             f"{coding['label']} ({plan['kind']}). Writer: FFmpeg {writer}.")
+    progress('IAMF: ' + plan['statement'])
+    if plan['renamed']:
+        progress("IAMF: the rear pair of this 5.1 track is stored as IAMF's surround pair (the usual 5.1 equivalence).")
+    # A loss is stated first and must have been agreed (D-082 pattern); an exact copy is only stated.
+    if plan['kind'] != 'exact' and options.get('agreed') is not True:
+        raise RuntimeError(f"This IAMF copy is {plan['kind']} and was not agreed to, so it was not made. Nothing was saved.")
+    seconds = float(movie.get('format', {}).get('duration') or 0)
+    needed = int(iamf_create.estimated_bytes(plan, seconds) * 1.2) + 50_000_000
+    if shutil.disk_usage(destination.parent).free < needed:
+        raise RuntimeError(f'Not enough free space beside the destination: about {needed // 1_000_000 + 1} MB is needed. '
+                           'Nothing was saved.')
+    with job_control.staging('.meedya-audio-', destination.parent) as folder:
+        partial = Path(folder, destination.name)
+        statistics('Measuring the loudness')
+        loudness = iamf_create.measure_loudness(tool('ffmpeg'), source, plan)
+        stereo = loudness['stereo']
+        progress(f"IAMF: loudness measured on FFmpeg's own mix: stereo {stereo['integrated']} LUFS, "
+                 f"true peak {stereo['true_peak']} dBTP.")
+        statistics('Writing the IAMF file')
+        run(*iamf_create.build_command(tool('ffmpeg'), source, plan, partial, loudness))
+        statistics('Checking the IAMF file')
+        verdict = iamf_create.verify_file(tool('ffmpeg'), tool('ffprobe'), source, partial, plan, decoder)
+        if not verdict['ok']:
+            raise RuntimeError(f"IAMF copy not saved: {verdict['problems'][0]}. Nothing was kept.")
+        progress('IAMF: checked: ' + '; '.join(verdict['lines']) + f". Checker used: {verdict['method']}. Not checked: "
+                 'playback on a real IAMF device.')
+        # Once the new file exists a stop is too late.
+        job_control.watch(destination)
+        # Never replaces a file that appeared meanwhile; falls back for drives that cannot make hard links (exFAT, shares).
+        library.publish_file(partial, destination)
+    progress(f'IAMF: saved {destination.name}. The original is unchanged.')
+    print('MEEDYA_PROGRESS=1.000', flush=True)
+
+
 # Builds the report of what a file can do (capabilities, blockers, losses, HDR, companions) before the user adds it to the queue.
 # Input: movie (ffprobe dict), path (optional file). Output: one dict of facts for the app. Side effects: runs ffprobe, reads the file and may scan it for HDR and captions.
 def queue_inspection(movie, path=None):
@@ -19386,6 +19799,8 @@ def queue_inspection(movie, path=None):
             refuse_two_views(path, '.webm')
         # refuse_apac raises RuntimeError when any track is APAC (Apple spatial audio), which this app cannot rewrite safely.
         library.refuse_apac(movie)
+        # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+        library.refuse_dts_uhd(movie)
         # Record what a WebM copy leaves out.
         left_out['WEBM'] = plain_copy.plan(movie, '.webm')[2]
         # An empty dict means WebM has no blocker.
@@ -19463,7 +19878,10 @@ def queue_inspection(movie, path=None):
     # The plan, from the run's own function.
     aac_plan = queue_aac_plan(movie, source_title_languages(path, movie) if path is not None else {}, layouts)
     # Return everything the app needs in one dict.
-    return {'capabilities': sorted(capabilities), 'formatErrors': errors, 'alacSourceGroups': groups,
+    # IAMF copy (D-309): what FFmpeg can write, and what a copy of this file would be.
+    extra_capabilities, iamf = iamf_report(movie, path)
+    capabilities.update(extra_capabilities)
+    return {'capabilities': sorted(capabilities), 'iamfPlan': iamf, 'formatErrors': errors, 'alacSourceGroups': groups,
             'companionPlans': plans, 'ceaPlans': cea_plans, 'aacPlan': aac_plan,
             'leftOut': left_out,
             # Replacing the original is offered only for the video containers it can really replace.
@@ -19672,10 +20090,10 @@ def plan_track_companions(track, movie, wanted, extension, speaker_fallback, lay
             # Record why the Auro-3D track cannot be copied to this codec.
             return skipped.append((codec, blocker))
         # The language/role group of this track.
-        group = companion_source_group(track, languages)
+        group = companion_match_key(track, languages, movie)
         # Audio tracks that might already be an equivalent (for ALAC only those in the same group).
         equivalents = [existing for existing in streams if existing['codec_type'] == 'audio'
-                       and (codec != 'alac' or companion_source_group(existing, languages) == group)]
+                       and (codec != 'alac' or companion_match_key(existing, languages, movie) == group)]
         # A relabelled copy is looked for under its new speaker names.
         # Check against the layout the copy will have, if it differs.
         probe_track = dict(track, channel_layout=target['layout']) if target['layout'] != layout else track
@@ -19810,7 +20228,7 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     # Gives the grouping key: a track on its own when its group is "separate", else (language, roles). Input: track. Output: tuple.
     def group_key(track):
         # Language, roles, and a flag that is set when the track needs its own decision.
-        language, roles, separate = companion_source_group(track, languages)
+        language, roles, separate = companion_source_group(track, languages, movie)
         # Tracks needing their own group (unknown language or special mix) get their own key; others group by language and roles.
         return ('track', track['index']) if separate is not None else (language, roles)
 
@@ -19880,9 +20298,10 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
             # The language for this track, if known.
             language = (languages or {}).get(index)
             # Record what is added: codec, layout, title, encoder and the most space it can take.
-            adds.append({'codec': codec, 'layout': target['layout'],
-                         'title': (companion_title(track, codec, target, language)
-                                   or auto_track_title(track, predicted, codec, language)),
+            name = companion_title(track, codec, target, language) or auto_track_title(track, predicted, codec, language)
+            if target['channels'] == 2:
+                name = sound_kinds.title_with_kinds(name, stereo_findings(movie, track))
+            adds.append({'codec': codec, 'layout': target['layout'], 'title': name,
                          'encoder': companion_encoder(codec, target), 'upToBytes': companion_upper_bytes(
                              track, target, movie)})
             # Remember the target for the run.
@@ -19933,30 +20352,174 @@ def alac_source_priority(track):
 
 
 # Group similar tracks so automatic companions are not duplicated.
+# The flags the first packets of a Dolby or DTS track state. The time of change is part of the key, so a changed file is
+# read again.
+@lru_cache(maxsize=256)
+def _cached_stereo_flags(path, stamp, index, codec):
+    return sound_kinds.read_flags(tool('ffmpeg'), path, index, codec, ffprobe=tool('ffprobe'))
+
+
+# What says which kind of two-channel sound a track is (D-316, D-318). Inputs: movie (a probe result; its file name and
+# file tags are used when present) and track (one of its streams). Output: the list of (kind, source) of sound_kinds.classify.
+# Side effects: may run ffmpeg and ffprobe briefly; a flag that cannot be read adds nothing.
+def stereo_findings(movie, track):
+    container = (movie or {}).get('format') or {}
+    path = str(container.get('filename') or '')
+    codec = track.get('codec_name')
+    flags, ddts = {}, None
+    if path and codec in ('ac3', 'eac3', 'dts') and (track.get('channels') == 2 or codec == 'dts'):
+        try:
+            flags = _cached_stereo_flags(path, os.stat(path).st_mtime_ns, track['index'], codec)
+            # The MP4 or MOV settings box of a DTS track (D-311), used only when the packets state nothing.
+            if codec == 'dts' and path.lower().endswith(('.mp4', '.m4v', '.m4a', '.mov')):
+                sound = [item['index'] for item in movie['streams'] if item.get('codec_type') == 'audio']
+                entries = mp4_audio_boxes.audio_entries(path) or []
+                ddts = dict(zip(sound, entries)).get(track['index'], {}).get('ddts_representation')
+        except (OSError, subprocess.CalledProcessError, ValueError, RuntimeError, KeyError):
+            LOG.info('The sound flags of stream %s could not be read.', track.get('index'), exc_info=True)
+    dts = dts_variant.classify(track, representation=flags.get('representation'), ddts=ddts) if codec == 'dts' else None
+    sound_streams = sum(item.get('codec_type') == 'audio' for item in (movie or {}).get('streams', ())) or 1
+    return sound_kinds.classify(track, flags, container.get('tags'), Path(path).name, sound_streams, dts)
+
+
+# The special mixes a track's own title names (isolated score, alternate mix and so on) and the kind of two-channel sound
+# when it is not ordinary stereo, however that is known (D-316). Output: tuple of labels, empty for an ordinary track.
+def companion_mix(track, movie=None):
+    # Title, handler name and name joined into one text to search.
+    tags = user_tags(track)
+    title = ' '.join(tags.get(key, '') for key in ('title', 'handler_name', 'name'))
+    # Labels of special mixes found in the title, by regular expression (case-insensitive).
+    mix = tuple(label for label, pattern in (
+        ('binaural', r'\b(?:binaural|headphone mix|headphone[\s:]*x)\b'),
+        ('isolated score', r'\b(?:isolated score|music only)\b'),
+        ('alternate mix', r'\b(?:alternate mix|original mix|theatrical mix|near.field|home theater mix)\b'),
+    ) if re.search(pattern, title, re.I))
+    return mix + tuple(label for label in sound_kinds.mix_labels(stereo_findings(movie, track)) if label not in mix)
+
+
 # Gives a track its companion group (language, roles, and whether it needs a separate decision), so automatic companions are not duplicated.
-# Input: track, languages. Output: tuple (language code, roles tuple, track index or None). No side effects.
-def companion_source_group(track, languages=None):
+# Input: track, languages, movie (the probe result the track is from, for the sound's flags and the file's tags; may be None).
+# Output: tuple (language code, roles tuple, track index or None). Side effects: see stereo_findings.
+def companion_source_group(track, languages=None, movie=None):
     # The roles (commentary, description...).
     _, roles = audio_language_and_role(track)
     # The language code of the track, or '' when unknown.
     language = subtitle_language_code(track, languages or {})
     # Normalised role names, sorted into a tuple ("visual_impaired" becomes "descriptions").
     roles = tuple(sorted({'descriptions' if role == 'visual_impaired' else role for role in roles}))
-    # Tags shown to the user (title, handler name and so on).
-    tags = user_tags(track)
-    # Title, handler name and name joined into one text to search.
-    title = ' '.join(tags.get(key, '') for key in ('title', 'handler_name', 'name'))
-    # Labels of special mixes found in the title, by regular expression (case-insensitive).
-    mix = tuple(label for label, pattern in (
-        ('binaural', r'\b(?:binaural|headphone mix)\b'),
-        ('isolated score', r'\b(?:isolated score|music only)\b'),
-        ('alternate mix', r'\b(?:alternate mix|original mix|theatrical mix|near.field|home theater mix)\b'),
-    ) if re.search(pattern, title, re.I))
+    # Special mixes and kinds of two-channel sound.
+    mix = companion_mix(track, movie)
     # Unknown languages and explicitly distinct mixes need their own source decisions.
     # Separate when the language is unknown or a special mix was found.
     separate = track['index'] if language in {'', 'und'} or mix else None
     # Return the three values.
     return language, roles, separate
+
+
+# The key under which an existing companion counts as equivalent to a source: language, roles and the special mix. Unlike
+# the group, two tracks of the same special mix match, so a second run adds no copy of a copy that is already there. A
+# track of unknown language and a special mix of unknown language match nothing.
+def companion_match_key(track, languages=None, movie=None):
+    language, roles, separate = companion_source_group(track, languages, movie)
+    mix = companion_mix(track, movie)
+    if language in {'', 'und'}:
+        return language, roles, track['index'] if separate is not None else None
+    return language, roles, tuple(sorted(mix))
+
+
+# Containers whose file tags this app can change after writing.
+MATROSKA_TAGGED = ('.mkv', '.mka', '.webm')
+MP4_TAGGED = ('.mp4', '.m4v', '.m4a', '.mov')
+
+
+# Change the sound tags of a written Matroska file: leave out `drop`, switch on `add`. Only the global tags are rewritten.
+def _write_matroska_sound_tags(path, drop, add):
+    with tempfile.TemporaryDirectory(prefix='meedya-tags-') as folder:
+        found = Path(folder) / 'found.xml'
+        run(tool('mkvextract'), str(path), 'tags', str(found))
+        text = found.read_text(encoding='utf-8-sig') if found.is_file() else ''
+        new = sound_kinds.matroska_global_tags(text, drop, add)
+        written = Path(folder) / 'new.xml'
+        written.write_text(new, encoding='utf-8')
+        run(tool('mkvpropedit'), str(path), '--tags', f'global:{written if new else ""}')
+
+
+# Write MeedyaMuxer's isHeadphoneProcessed tag to a written copy (D-318). Inputs: movie (the source's probe), kept (the
+# source stream of every sound track of the output), output (the written file, before its index is moved to the front).
+# The tag belongs to the whole file, so it is written only when every sound track in it is headphone-processed. Never
+# writes isBinaural. A tag that cannot be written is reported, not fatal: the sound and the track names are unchanged.
+def tag_headphone_processed(movie, kept, output, report):
+    held = [sound_kinds.headphone_processed(stereo_findings(movie, stream)) for stream in kept]
+    if not any(held):
+        return
+    suffix = Path(output).suffix.lower()
+    if not all(held) or suffix not in MATROSKA_TAGGED + MP4_TAGGED:
+        report('The headphone-processed tag is not written: it describes the whole file, and '
+               + ('not every sound track here is headphone-processed.' if not all(held) else
+                  f'{suffix} files are not tagged by this app.'))
+        return
+    try:
+        if sound_kinds.has_tag((probe(output).get('format') or {}).get('tags'), sound_kinds.TAG_HEADPHONE):
+            return
+        if suffix in MATROSKA_TAGGED:
+            _write_matroska_sound_tags(output, (), (sound_kinds.TAG_HEADPHONE,))
+        else:
+            library.write_mp4_tags(output, [(b'----', library.freeform(
+                sound_kinds.TAG_HEADPHONE, sound_kinds.TAG_VALUE, sound_kinds.HEADPHONE_DOMAIN))])
+        report(f'Marked the new file as headphone-processed ({sound_kinds.TAG_HEADPHONE}).')
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, struct.error) as error:
+        report(f'The headphone-processed tag could not be written: {error}')
+
+
+# A join keeps a sound tag only when every part has it (D-316). The joined file takes the first clip's tags, so any that
+# not every clip has is taken out again. Inputs: movies (the clips' probes, in order), output (the joined file), report.
+# Raises when a tag that must go cannot be removed, so a file is never published claiming what only one part had.
+def settle_joined_sound_tags(movies, output, report):
+    tag_sets = [(movie.get('format') or {}).get('tags') for movie in movies]
+    drop = [name for name in sound_kinds.unshared_tags(tag_sets) if name != sound_kinds.TAG_HEADPHONE]
+    # A part is headphone-processed when every sound track in it is, whether its sound or its tag says so.
+    parts = []
+    for movie in movies:
+        sound = [stream for stream in movie['streams'] if stream.get('codec_type') == 'audio']
+        parts.append(bool(sound) and all(sound_kinds.headphone_processed(stereo_findings(movie, s)) for s in sound))
+    if any(parts) and not all(parts):
+        drop.append(sound_kinds.TAG_HEADPHONE)
+    suffix = Path(output).suffix.lower()
+    if drop:
+        report(f'The clips differ, so these sound tags are not in the joined file: {", ".join(drop)}.')
+        held = (probe(output).get('format') or {}).get('tags')
+        if any(sound_kinds.has_tag(held, name) for name in drop):
+            if suffix in MATROSKA_TAGGED:
+                _write_matroska_sound_tags(output, drop, ())
+            else:
+                library.remove_mp4_freeform(output, drop)
+    if movies and all(parts):
+        sound = [s for s in movies[0]['streams'] if s.get('codec_type') == 'audio']
+        tag_headphone_processed(movies[0], sound, output, report)
+
+
+# Run Log lines for DTS headphone mixes that are about to be converted (an AAC, ALAC or FLAC copy). Inputs: source (the file), planned (the
+# list of (stream, codec, ...) the job will write), tool (finds a program path). Output: a list of sentences, empty when no planned conversion
+# starts from a flagged headphone mix. The flag is read from the first packets only. A failure to read adds nothing. D-311.
+def headphone_conversion_notes(source, planned, tool, movie=None):
+    """Plain sentences for converted copies of DTS headphone mixes: the sound is kept, the marking is not."""
+    lines = []
+    # Dolby and matrix markings held inside the sound (D-316); the DTS headphone sentence follows below.
+    for stream, codec, *_ in planned:
+        if codec and movie and (line := sound_kinds.loss_line(stream['index'] + 1, stereo_findings(movie, stream))):
+            if line not in lines:
+                lines.append(line)
+    for stream, codec, *_ in planned:
+        # Only a conversion of a classic DTS track can lose the marking.
+        if not codec or stream.get('codec_name') != 'dts':
+            continue
+        try:
+            if audio_flags.headphone_representation(tool('ffmpeg'), source, stream['index'], ffprobe=tool('ffprobe')) == 3:
+                lines.append(dts_variant.conversion_loss_line(stream['index'] + 1))
+        except (OSError, subprocess.CalledProcessError, ValueError, RuntimeError):
+            # Advisory only: no note when the flag cannot be read.
+            continue
+    return lines
 
 
 # Decide whether a track chosen for an AAC companion may be replaced by it automatically (#434, D-276; setting off by default).
@@ -20034,7 +20597,7 @@ def queued_aac_companions(movie, layouts, allow_changes, report, languages=None)
             # Skip this stream after the report.
             continue
         # Add to the group.
-        groups.setdefault(companion_source_group(stream, languages), []).append((stream, target))
+        groups.setdefault(companion_source_group(stream, languages, movie), []).append((stream, target))
     # Chosen AAC sources: stream index to target.
     selected = {}
     # Go through each language-and-role group.
@@ -20045,8 +20608,9 @@ def queued_aac_companions(movie, layouts, allow_changes, report, languages=None)
             pair[0].get('channel_layout') == pair[1]['layout'], -pair[0]['index'],
         ))
         # Existing AAC tracks in the same group with the same channels and layout.
+        wanted_key = companion_match_key(stream, languages, movie)
         matches = [str(existing['index'] + 1) for existing in streams if existing['codec_type'] == 'audio'
-                   and existing['codec_name'] == 'aac' and companion_source_group(existing, languages) == group
+                   and existing['codec_name'] == 'aac' and companion_match_key(existing, languages, movie) == wanted_key
                    and existing.get('channels') == target['channels']
                    and existing.get('channel_layout') == target['layout']]
         # Track number for messages.
@@ -20082,7 +20646,7 @@ def alac_source_groups(movie, candidates, languages=None):
             # Move to the next stream.
             continue
         # Companion group of the track.
-        language, roles, separate = companion_source_group(track, languages)
+        language, roles, separate = companion_source_group(track, languages, movie)
         # Tracks needing their own decision are not grouped.
         if separate is not None:
             # Move to the next stream: this track gets its own copy and no choice.
@@ -20374,6 +20938,10 @@ def check_trimmed_audio(job, original, movie, staged, staged_movie, final, repor
                        if ordinal < len(before_boxes) and by_final[new['index']] < len(after_boxes)]
             # Add the differences the box check finds.
             problems += mp4_audio_boxes.problems([a for a, _ in matched], [b for _, b in matched])
+            # A ddts headphone or Lt/Rt marking that the container no longer carries is told in the Run Log; the sound and packet flag are unchanged (D-311).
+            for old_box, new_box in matched:
+                if old_box.get('ddts_representation') in (2, 3) and new_box.get('ddts_representation') != old_box['ddts_representation']:
+                    report(dts_variant.ddts_loss_line(old_box['ddts_representation']))
     # Any problem stops the job.
     if problems:
         # Refuse with all problems named; the message tells the user nothing was saved and suggests MKV.
@@ -20497,15 +21065,18 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
 # "MeedyaMuxer (version unknown)" when neither source is available. Reads one small file at most; no other side effects.
 def app_version_line():
     version, build = os.getenv('MEEDYA_APP_VERSION', '').strip(), os.getenv('MEEDYA_APP_BUILD', '').strip()
-    if not version:
+    # Some launch paths (the chapter editor) pass only "v0.29.0" with no build, so the build is always looked up in the
+    # app's Info.plist when the environment did not give it, and the version too when the environment gave none.
+    if not version or ('build' not in version and not build):
         try:
             with open(Path(__file__).resolve().parent.parent / 'Info.plist', 'rb') as handle:
                 info = plistlib.load(handle)
             short = str(info.get('CFBundleShortVersionString', '')).strip()
-            version = f'v{short}' if short else ''
+            if not version and short:
+                version = f'v{short}'
             build = build or str(info.get('CFBundleVersion', '')).strip()
-        except (OSError, ValueError, plistlib.InvalidFileException):
-            version = ''
+        except (OSError, ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError):
+            pass
     # The app's own version text may already carry the build ("v0.24.1 · build 73 ...").
     if version and build and 'build' not in version:
         version = f'{version} · build {build}'
@@ -20520,8 +21091,9 @@ def run_native_job(job, batch=False):
     log_path, handler = start_run_log()
     # Tell the user where it is.
     progress(f'Run log: {log_path}')
-    # Say which MeedyaMuxer version and build made this log, so a pasted log shows it without the file.
-    progress(app_version_line())
+    # Show the version and build line on screen too. start_run_log already wrote it to the Run Log, so it is printed here and
+    # not logged a second time.
+    print(app_version_line(), flush=True)
     # Say which FFmpeg is used.
     report_ffmpeg_choice()
     # Emit structured statistics separately from the text transcript.
@@ -20570,6 +21142,18 @@ def run_native_job(job, batch=False):
         statistics(stage_name)
         # Probe the source.
         movie = probe(source)
+        # FFmpeg copies IAMF sound into MKV, MOV and WebM with a success status but loses the IAMF structure (#336), so
+        # those outputs are refused before anything is written.
+        if iamf_groups(movie) and extension in iamf_create.OUTPUTS_THAT_LOSE_IAMF:
+            raise RuntimeError(f'This file holds IAMF (Eclipsa Audio) sound, and a {extension[1:].upper()} file cannot keep it: '
+                               'FFmpeg would copy the sound but lose the IAMF structure without saying so. Choose MP4. '
+                               'Nothing was saved.')
+        # An IAMF copy is its own job and never takes the remux paths below (the .mp4 branches would copy the tracks).
+        if job.get('iamf') not in (None, False):
+            stage_name = 'Making the IAMF copy'
+            statistics(stage_name)
+            run_iamf_job(job, source, destination, movie, statistics)
+            return
         # The file the person chose and its probe. The Queue decides the Stereoscopic choice from this original, so the job
         # does too, even when a cut or a temporary MKV later replaces source and movie (#475 d).
         stereo_source, stereo_movie = source, movie
@@ -21122,7 +21706,9 @@ def run_native_job(job, batch=False):
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
-                            replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice)
+                            replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice,
+                            # With a package the working copy goes to the package and is never published itself (B81-b).
+                            package_follows=bool(package and quicktime))
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
@@ -28317,6 +28903,8 @@ def read_join_inputs(sources, trimming=False):
         tracks = movie['streams']
         # Refuse a clip the library check does not allow.
         library.refuse_apac(movie)
+        # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+        library.refuse_dts_uhd(movie)
         # The picture edits (edit lists) of the clip.
         pictures = picture_edits(source)
         # Edits that hide part of the media; players skip it, so the joined file would show it again.
@@ -30585,7 +31173,7 @@ def hidden_join_notice(count):
 # clip's file name and then the joined file's own tags. No sidecar files, NFO or artwork are made for a join. The tags
 # go in through the same writer the Metadata tab uses, which checks that the picture and sound packets are unchanged.
 # Nothing here can fail the join: on any problem the checked, untagged file is the one that is published.
-def tag_joined_file(output, first_clip, destination, scratch, extension):
+def tag_joined_file(output, first_clip, destination, scratch, extension, batch=False):
     try:
         # Matroska tools are only needed (and only looked up) for an MKV output.
         matroska = matroska_package_tools() if extension == '.mkv' else None
@@ -30599,9 +31187,10 @@ def tag_joined_file(output, first_clip, destination, scratch, extension):
         # A snapshot of the record before the lookup (sorted keys, default=str for non-JSON values) so changes can be
         # detected.
         before = json.dumps(record, sort_keys=True, default=str)
-        # Look the record up in the catalogs, using the Settings choices; the final False is the batch flag: this is a
-        # single job, so the provider question can still be shown in 'ask' mode.
-        lookup_for_job(record, first_clip, hint, destination, False)
+        # Look the record up in the catalogs, using the Settings choices. As for a queued remux, a queued join (batch)
+        # never shows the provider question (D-216); an unsure match follows the "When a lookup is not sure" setting
+        # (D-215).
+        lookup_for_job(record, first_clip, hint, destination, batch)
         # Remove any catalog artwork: a join makes no artwork files.
         record.pop('catalog_artwork', None)
         # If the record is the same as before, the lookup found nothing to add.
@@ -30638,7 +31227,7 @@ def tag_joined_file(output, first_clip, destination, scratch, extension):
 # Inputs: job (dict with 'sources', 'destination' and the optional choices read below), nested (True when this join is a step inside another job), staged (True when the file is only an intermediate step).
 # Returns what a caller that goes on to use the file needs (see the docstring). Errors: ValueError with a plain message for anything the user can fix.
 # Side effects: writes a run log (unless nested), staging folders beside the destination, the output file, and changes the shared detail_approval state.
-def run_join_job(job, nested=False, staged=False):
+def run_join_job(job, nested=False, staged=False, batch=False):
     """Join the clips named in the job. Returns what a caller that goes on to use the file needs (D-154): the real
     start and end of each cut section on its source's own timeline, the start methods used, and the notes made.
 
@@ -31154,6 +31743,8 @@ def run_join_job(job, nested=False, staged=False):
                 require_room(scratch, file_bytes(output), 'arranging the file for web use')
                 # Tell the progress meter.
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
+            # A sound tag is kept only when every clip has it, and headphone-processed clips are marked (D-316, D-318).
+            settle_joined_sound_tags(original_movies, output, progress)
             # A file that is only a step in a larger job is not made fast start (see the docstring).
             if not staged:
                 # Make the file start-playable (index at the front for MP4 and MOV).
@@ -31166,7 +31757,7 @@ def run_join_job(job, nested=False, staged=False):
                 # Record the step name, so a failure message can say where the join stopped.
                 at('Looking up catalog metadata')
                 # Look up catalog tags and write them; the result is the file to publish.
-                output = tag_joined_file(output, originals[0], destination, scratch, extension)
+                output = tag_joined_file(output, originals[0], destination, scratch, extension, batch)
             # A request to stop waits while the file is put under its name.
             with job_control.unstoppable():
                 # Publish the file at the destination; this can no longer be stopped.
@@ -31613,6 +32204,10 @@ def prepare_track_property_edits(document, requested, state):
             output = library.mp4_track_properties(path)
             # Build the expected result by applying the edits to a copy of the headers read before the edit.
             expected = deepcopy(native)
+            # The sound markers are checked by their own reader, so leave them out of this comparison.
+            for item in (*expected.values(), *output.values()):
+                item['tags'] = {tag for tag in item['tags']
+                                if not tag.startswith(library.TRACK_METADATA_TAG_PREFIX)}
             # Apply each requested track edit to the expected copy, keyed by stream index.
             for key, edits in changes.items():
                 # The expected record for that track.
@@ -31674,7 +32269,7 @@ def prepare_track_property_edits(document, requested, state):
 
 
 # Describe editable fields and visible tracks, including protected technical tracks.
-def metadata_editor_document(source, movie, record):
+def metadata_editor_document(source, movie, record, custom=None):
     # Start with the common field labels.
     labels = dict(METADATA_FIELDS)
     # Episodes have extra fields (show, season, episode, network).
@@ -31755,6 +32350,16 @@ def metadata_editor_document(source, movie, record):
                                 f'{stream.get("codec_name", "unknown")} · {tags.get("language", "und")}'})
     # The document: file identity (to detect later change), record type, fields and tracks.
     document = {'revision': list(file_revision(source)), 'kind': record['type'], 'fields': fields, 'tracks': tracks}
+    # The MeedyaMeta custom fields (D-317): file sections and, on each audio track, the sound-mark picker.
+    if custom is not None:
+        document['meedyaMeta'] = {'sections': meedyameta_fields.sections(custom['file'], record, custom['matroska'])}
+        audio = [stream for stream in movie['streams'] if stream['codec_type'] == 'audio']
+        by_id = {track['id']: track for track in tracks}
+        for stream in audio:
+            findings = stereo_findings(movie, stream) if stream.get('channels') == 2 else []
+            mark = meedyameta_fields.track_mark(custom, stream, len(audio), findings)
+            if mark and by_id[str(stream['index'])]['editable']:
+                by_id[str(stream['index'])]['mark'] = mark
     # A television recording can only be shown.
     if source.suffix.lower() in plain_copy.TELEVISION:
         # Tell the app why, with the standard text.
@@ -31772,8 +32377,59 @@ TELEVISION_READ_ONLY = ('A television recording (a transport stream) is shown as
                         'in place. Save it as MKV, MP4 or MOV from Remuxing, then open that file here.')
 
 
+# Check the MeedyaMeta edits of one save and turn them into the writer's plan, or None when there are none. Changes the
+# record's catalogue IDs so the sidecars and the stored record agree with the file. custom: meedyameta_fields.read().
+def prepare_meedyameta_edits(source, record, document, changes, state, matroska_tools, custom):
+    requested = changes.get('meedyaMeta')
+    if not requested:
+        return None
+    if custom is None or 'meedyaMeta' not in document:
+        raise ValueError('Only the fields shown in the editor may be changed.')
+    rows = [row for section in document['meedyaMeta']['sections'] for row in section['fields']]
+    fields, marks = meedyameta_fields.check(rows, document['tracks'], requested,
+                                            lambda value: editor_language(value)[0])
+    if not fields and not marks:
+        return None
+    movie = probe(source)
+    meedyameta_fields.check_together(custom['file'], fields, movie['format'].get('duration'))
+    audio = sum(stream['codec_type'] == 'audio' for stream in movie['streams'])
+    edit = meedyameta_fields.plan(custom, fields, marks, audio)
+    if custom['matroska']:
+        keys, native = state[0], state[1]
+        edit['uids'] = {index: native[keys[str(index)]]['properties']['uid'] for index in edit['tracks']}
+    for key, provider in (('IMDbId', 'imdb'), ('TMDbId', 'tmdb')):
+        if key in fields:
+            ids = record.setdefault('ids', {})
+            if fields[key]:
+                ids[provider] = fields[key]
+            else:
+                ids.pop(provider, None)
+    for line in meedyameta_fields.summary(rows, document['tracks'], fields, marks):
+        progress(f'Tag change: {line}.')
+
+    def verify(path, written):
+        meedyameta_fields.verify(read_meedyameta(path, written, matroska_tools, plain_only=True), fields, marks, audio)
+
+    edit['verify'] = verify
+    return edit
+
+
+# The MeedyaMeta fields a file holds now. matroska_tools: (mkvpropedit, mkvextract, ...) for an MKV, else None.
+def read_meedyameta(path, movie, matroska_tools, *, plain_only=False):
+    if not matroska_tools:
+        return meedyameta_fields.read(path, movie)
+    native = library.mkv_track_properties(path, tool('mkvmerge'))
+    media = [stream for stream in movie['streams'] if stream['codec_type'] != 'attachment'
+             and not stream.get('disposition', {}).get('attached_pic')]
+    uids = {stream['index']: item['properties']['uid'] for stream, item in zip(media, native)}
+    return meedyameta_fields.read(path, movie, uids=uids,
+                                  matroska_tags=library.matroska_tags(path, matroska_tools[1]),
+                                  plain_only=plain_only)
+
+
 # Verify descriptive and track edits before packaging or replacing the source.
-def save_metadata_editor(source, record, document, changes, log_path, matroska_tools, state=None):
+def save_metadata_editor(source, record, document, changes, log_path, matroska_tools, state=None, batch=False,
+                         custom=None):
     # The file must still be the one that was shown: its identity must equal the one in the document.
     if changes.get('revision') != document['revision']:
         # Stop: another program changed the file during editing.
@@ -31860,8 +32516,10 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
     requested = changes.get('trackProperties', {})
     # Validate them and get a checker, only when there are any.
     track_properties, verify_properties = prepare_track_property_edits(document, requested, state) if requested else ({}, None)
+    # The MeedyaMeta fields and sound marks (D-317), checked against what was shown.
+    extras = prepare_meedyameta_edits(source, record, document, changes, state, matroska_tools, custom)
     # Saving must change something.
-    if not edited_fields and not track_names and not track_properties:
+    if not edited_fields and not track_names and not track_properties and not extras:
         # Refuse a save that would change nothing.
         raise ValueError('Change a metadata field or track property before saving.')
 
@@ -31896,7 +32554,7 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
         return library.package(source, output, record, probe, artwork, faststart=faststart,
                                matroska_tools=matroska_tools, track_names=track_names, edited_fields=edited_fields,
                                track_properties=track_properties, verify_track_properties=verify_properties,
-                               media_only=replace_original)
+                               media_only=replace_original, custom=extras)
 
     # Remove leftover working files in the folder that will be written into.
     leftovers.tidy(source.parent if replace_original else Path(changes['destination']), progress)
@@ -31945,13 +32603,16 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
             raise
     # Say where the package was saved, so the run log and the app show it.
     progress(f'Saved tagged copy and sidecars: {output}')
+    # A queued save never stops the queue at a dialog (D-313); the line above already names the folder.
+    if batch:
+        return
     # Show the completion dialog: the quality label and picture size on one line, then the path.
     confirm_completion('Library package saved', f'{res["quality"]} · {res["width"]} × {res["height"]}\n{output}',
                        output, log_path)
 
 
 # Route inspect, local edit or catalog lookup requests and keep diagnostics scoped to the job.
-def run_metadata_job(path, mode="--metadata", edits=None):
+def run_metadata_job(path, mode="--metadata", edits=None, batch=False):
     # Start the run log; the handler is closed in the finally block.
     log_path, handler = start_run_log()
     try:
@@ -31992,8 +32653,10 @@ def run_metadata_job(path, mode="--metadata", edits=None):
             if record['type'] == 'episode':
                 # Fill in show, season and episode taken from the file name.
                 apply_filename_episode(record, library.episode_from_filename(source))
+            # The MeedyaMeta fields the file holds, for the editor's own sections; a television recording is shown only.
+            custom = None if source.suffix.lower() in plain_copy.TELEVISION else read_meedyameta(source, movie, matroska)
             # Build the editor description the app shows.
-            document = metadata_editor_document(source, movie, record)
+            document = metadata_editor_document(source, movie, record, custom)
             # Replacement is offered only when allowed and the file is not read-only.
             document['replaceAllowed'] = replace_allowed and 'readOnlyReason' not in document
             # A television recording has no editable tracks, so there is nothing to read the state of.
@@ -32005,7 +32668,8 @@ def run_metadata_job(path, mode="--metadata", edits=None):
                 print('MEEDYA_METADATA=' + json.dumps(document), flush=True)
             else:
                 # Save the edits (the app has already shown the document).
-                save_metadata_editor(source, record, document, edits, log_path, matroska, state)
+                save_metadata_editor(source, record, document, edits, log_path, matroska, state, batch=batch,
+                                     custom=custom)
     # Any error is caught here so it is reported once, in the log and to the app.
     except Exception as error:
         # Write the error and traceback to the run log and tell the app which step failed.
@@ -32212,18 +32876,64 @@ STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--join-check'], ['--auro-detect']
 
 
 # Read worker settings from standard input and route the requested operation.
+# Reads the settings line from descriptor 0 one byte at a time, so nothing after the line is taken into a buffer (D-305).
+# Returns the line as text (without its line break); input that ends first gives what was read.
+def read_settings_line():
+    # The bytes of the line.
+    data = bytearray()
+    # One byte at a time, up to the line break or the end of input.
+    while True:
+        # Read one byte; empty means the input ended.
+        byte = os.read(0, 1)
+        # End of input, or the line break.
+        if not byte or byte == b'\n':
+            # Stop.
+            break
+        # Keep it.
+        data += byte
+    # The line as text.
+    return data.decode('utf-8')
+
+
+# Moves the app's answer pipe to a private reader and points descriptor 0 at /dev/null (D-305). Side effect: sets
+# ANSWER_STREAM and replaces descriptor 0.
+def take_answer_channel():
+    # global lets this function set the module-level reader.
+    global ANSWER_STREAM
+    # A private copy of the pipe; os.dup makes it non-inheritable, so no tool can inherit it.
+    copy = os.dup(0)
+    # Unbuffered, so a line is never held back or read ahead.
+    ANSWER_STREAM = os.fdopen(copy, 'rb', buffering=0)
+    # Descriptor 0 now reads nothing, as a tool always saw when the app closed the input.
+    null = os.open('/dev/null', os.O_RDONLY)
+    # Point descriptor 0 at it.
+    os.dup2(null, 0)
+    # The extra descriptor is no longer needed.
+    os.close(null)
+
+
 def dispatch():
     # These module-level names are rebound below, so global is needed.
-    global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN, JOB_POSITION
+    global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN, JOB_POSITION, JOB_NAME
     # Settings sent by the app (none unless --settings-input is given).
     settings = {}
     # The app may pass settings as JSON on standard input.
     if sys.argv[1:2] == ['--settings-input']:
         # Remove that flag so the rest of the arguments are plain.
         del sys.argv[1]
-        # Parse the whole of standard input as one JSON object.
-        settings = json.load(sys.stdin)
+        # Parse the first line of standard input as one JSON object; the rest stays unread for the app's answers (D-305).
+        settings = json.loads(read_settings_line())
+        # The app asks for its answers to come on the same pipe (D-305).
+        if settings.get('answers') == 'app':
+            # Keep a private copy of the pipe for answers, and give every tool the worker starts an empty input as before.
+            take_answer_channel()
         # TheTVDB key and PIN (the catalogue login values), stripped of spaces.
+        # IAMF copy settings (D-309); anything not understood keeps the safe default.
+        # Only keys the app sent change the values; the rest keep what the environment gave (or the safe default).
+        if settings.get('iamfCoding') in ('follow', 'lossless', 'lossy'):
+            iamf_settings['coding'] = settings['iamfCoding']
+        if 'iamfApproximate' in settings:
+            iamf_settings['approximate'] = settings['iamfApproximate'] in (True, 'true', '1', 1)
         tvdb_credentials = (settings['key'].strip(), settings['pin'].strip())
         # TMDB credential, empty if none.
         tmdb_credential = settings.get('tmdb', '').strip()
@@ -32233,9 +32943,18 @@ def dispatch():
         RUN_TOKEN = str(settings.get('runToken') or '') or None
         # Optional 'file N of M' for the question text; the app need not send it.
         position = settings.get('jobPosition')
+        # The app sends the pair as JSON text such as '[3, 7]'; a real list is accepted too.
+        if isinstance(position, str):
+            try:
+                position = json.loads(position)
+            except ValueError:
+                position = None
+        # The job's name, for its own log file.
+        JOB_NAME = str(settings.get('jobName') or '')[:300]
         # Keep the 'file N of M' pair only when it is a list of exactly two items, otherwise None; used in question
         # text.
-        JOB_POSITION = tuple(position) if isinstance(position, list) and len(position) == 2 else None
+        JOB_POSITION = tuple(position) if isinstance(position, list) and len(position) == 2 and all(
+            isinstance(n, int) and not isinstance(n, bool) for n in position) else None
         # The app sends these as JSON text, like the metadata edits.
         def structured(value):
             try:
@@ -32313,7 +33032,7 @@ def dispatch():
         # Edit commands carry a JSON document in the settings.
         edits = json.loads(settings['metadataEdits']) if sys.argv[1] == '--metadata-edit' else None
         # Run the metadata job with the mode, and the edits for --metadata-edit.
-        run_metadata_job(sys.argv[2], sys.argv[1], edits)
+        run_metadata_job(sys.argv[2], sys.argv[1], edits, batch=batch)
     # Chapter commands (the CHAPTER_COMMANDS list).
     elif len(sys.argv) == 3 and sys.argv[1] in CHAPTER_COMMANDS:
         try:
@@ -32332,7 +33051,7 @@ def dispatch():
     # --join: join clips described by the JSON argument (run_join_job).
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
         # Run the join; its result is not needed here.
-        run_join_job(json.loads(sys.argv[2]))
+        run_join_job(json.loads(sys.argv[2]), batch=batch)
     # --join-check: report whether the clips could be joined, without writing media.
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
         # Run the check.
