@@ -127,6 +127,8 @@ import flac_removal
 import inventory
 # job_progress: one percentage that never goes back, plus the current step in words.
 import job_progress
+# packet_memory keeps what a join has already hashed of an unchanged source part (#519).
+import packet_memory
 # check_steps: names each long checking step, moves the bar through it and logs its start and end (#405).
 import check_steps
 # leftovers: finds and clears working folders left behind by a job that could not clean up.
@@ -1251,6 +1253,9 @@ def picture_bytes(source, index):
 
 # Hash encoded packets by stream to check copied media without decoding it.
 def packet_hashes(path):
+    # A join's own check has just read and hashed every packet of this same unchanged file: use that (#519).
+    if (known := packet_memory.digests(path)) is not None:
+        return known
     # FFprobe lists every packet with its stream number and a SHA-256 hash of its data; 'compact=p=0' prints one
     # 'key=value|key=value' line per packet without section names.
     command = [tool('ffprobe'), '-v', 'error', '-show_packets',
@@ -22849,7 +22854,7 @@ def time_drop_expression(table, kept):
 # include the data hash of each packet (slow on large files). Output: dict of track number to a list of packet
 # dicts (pts, duration, key, hash, skip, padding, size, ts). Side effects: runs ffprobe. Raises whatever
 # scan_join_packets or probe raise.
-def read_clip_packets(path, hashed=True):
+def read_clip_packets(path, hashed=True, kept=False):
     # Result dict, filled by the helper below.
     packets = {}
 
@@ -22873,7 +22878,7 @@ def read_clip_packets(path, hashed=True):
             'ts': int(packet['pts']) if str(packet.get('pts', '')).lstrip('-').isdigit() else None})
 
     # Run the scan; 'record' receives each packet.
-    scan_join_packets(path, record, hashed)
+    (scan_source_packets if kept else scan_join_packets)(path, record, hashed)
     # Give pictures without a duration the usual spacing, for the video tracks only.
     fill_missing_durations(packets, [track['index'] for track in probe(path)['streams'] if is_motion_video(track)])
     # Return the table.
@@ -23651,7 +23656,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         # written_and_checked: reads the staged file and compares its packets with the chosen source packets; returns the table.
         def written_and_checked():
             # Read the section's packets.
-            table = read_clip_packets(output)
+            table = read_clip_packets(output, kept=True)
             # Compare each kept packet list; Opus tracks get a 1 ms allowance for MKVToolNix rounding.
             verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()
                                    if index not in converted}, output, positions, table,
@@ -25816,6 +25821,33 @@ def scan_join_packets(path, consume, hashed=True, window=None):
                 raise command_failure(command[0], status, errors.read())
 
 
+# The packets of a file on the SOURCE side of a comparison (a clip, or a part made from one). When this join has already
+# read this same unchanged file in full and hashed it, those packets are handed back instead of reading it again (#519).
+# Never used for the joined file being checked, which is always read from the disk.
+def scan_source_packets(path, consume, hashed=True):
+    records = packet_memory.replay(path)
+    if records is not None:
+        for index, fields in records:
+            consume(index, fields)
+        return
+    if not hashed:
+        scan_join_packets(path, consume, False)
+        return
+    recording = packet_memory.Recording(path)
+
+    def take(index, fields):
+        recording.add(index, fields)
+        consume(index, fields)
+
+    try:
+        scan_join_packets(path, take)
+    except BaseException:
+        # A read that did not finish is not remembered.
+        recording.drop()
+        raise
+    recording.keep()
+
+
 # Check the order and timing of all copied packets at clip boundaries. Priming and end padding must stay
 # as they were, with one exception that Matroska forces: it holds a start skip only once for each track,
 # so the first sound packet of a later section may arrive without its skip. primed, when given, receives
@@ -25929,8 +25961,8 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
                                                 int(packet.get('discard_padding', 0)), first,
                                                 totals[segment, slot]]) + '\n')
 
-            # Scan the source clip and record its packets.
-            scan_join_packets(source, record)
+            # Scan the source clip and record its packets, or take them from this join's earlier read of the same file.
+            scan_source_packets(source, record)
             # A video or audio track with no packets cannot be part of a join.
             if any(track['codec_type'] in {'video', 'audio'} and i not in started for i, track in enumerate(streams)):
                 # Refuse and say which clip.
@@ -25947,8 +25979,13 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
         # Stream number in the joined file to slot number.
         indices = {track['index']: i for i, track in enumerate(probe(output)['streams'])}
 
+        # The joined file's per-stream digests, in the form the tag writer's check uses, from this one read of it.
+        written_digests, written_before = {}, packet_memory.revision(output)
+
         # Compare each joined packet with the next recorded source packet for that track.
         def compare(index, packet):
+            written_digests.setdefault(index, hashlib.sha256()).update(
+                bytes.fromhex(packet['data_hash'].split(':', 1)[1]))
             # The slot of the output packet.
             slot = indices[index]
             # The next recorded source packet for this slot.
@@ -26024,6 +26061,8 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
 
         # Scan the joined file and compare each packet with the recorded one.
         scan_join_packets(output, compare)
+        packet_memory.remember_digests(output, written_before,
+                                       {index: digest.hexdigest() for index, digest in written_digests.items()})
         # Any record left unread means source packets are missing from the joined file.
         if any(record_file.readline() for record_file in records):
             # Refuse.
@@ -26818,7 +26857,7 @@ def verify_inband_setup(before, after, video_index, codec='hevc'):
     # The copy is Matroska, which keeps times to the millisecond.
     tolerance = Fraction(1, 1000)
     # Read the per-packet facts (time, size, flags, hash) of every track in both files, keyed by track index.
-    old, new = read_clip_packets(before), read_clip_packets(after)
+    old, new = read_clip_packets(before, kept=True), read_clip_packets(after, kept=True)
     # Position of the video among the tracks in the sorted order, or None when the source does not hold that index.
     video = sorted(old).index(video_index) if video_index in old else None
     # A missing video or a different number of tracks means the copy changed the track layout.
@@ -27073,12 +27112,12 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
                 # Prove that only setup data was added.
                 verify_inband_setup(part, output, video['index'], codec)
                 # Packet lists of the copy for the audio-skip check below.
-                after = read_clip_packets(output)
+                after = read_clip_packets(output, kept=True)
             else:
                 # Read the packets of the source part for comparison.
-                before = read_clip_packets(part)
+                before = read_clip_packets(part, kept=True)
                 # Read the packets of the copy.
-                after = read_clip_packets(output)
+                after = read_clip_packets(output, kept=True)
                 # Compare everything but the converted text tracks packet by packet; the text is checked separately.
                 verify_staged_packets({i: p for i, p in before.items() if i not in texts}, output, positions, after)
                 # Check each converted text track.
@@ -31349,6 +31388,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
     stage_name = 'Checking join inputs'
     # ExitStack collects clean-up actions (such as staged television clips) so they all run when the job ends, even after an error.
     television = ExitStack()
+    # What this join remembers of the parts it has read; set once the staging folder exists.
+    remembered = []
 
     # The part of the job now running, which a failure report names.
     def at(name):
@@ -31512,6 +31553,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
         with job_control.staging('.meedya-join-', destination.parent) as folder:
             # The staging folder as a Path, so the / operator can build file names inside it.
             scratch = Path(folder)
+            # From here a source part that is read and hashed once is not read again while it is unchanged (#519).
+            remembered.append(packet_memory.begin(scratch))
             # The audio the user asked to convert everything to, or None.
             reference = job.get('convertAudioTo')
             # Track pairing layout chosen by the user, or None.
@@ -31896,6 +31939,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             job_progress.end()
             # And the checks that reported to it.
             check_steps.end()
+        # Forget the packets of this join's parts.
+        if remembered:
+            packet_memory.end(remembered[0])
         # Switch the shape mode off.
         set_shape_join(False)
         # Run the clean-up actions (such as removing staged television clips).

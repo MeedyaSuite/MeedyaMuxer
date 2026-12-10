@@ -452,8 +452,8 @@ def measure_join_offsets(host, parts, output, movies):
         # Packet times of this part by slot.
         held = {}
         # Scan this part's packets the same way.
-        host.scan_join_packets(part, lambda index, packet: held.setdefault(places[index], []).append(
-            Fraction(packet['pts_time'])))
+        host.scan_source_packets(part, lambda index, packet: held.setdefault(places[index], []).append(
+            Fraction(packet['pts_time'])), hashed=False)
         # slot to the typical shift of that track.
         moved = {}
         # Each slot of this part.
