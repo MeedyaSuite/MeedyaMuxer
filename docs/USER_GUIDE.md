@@ -173,11 +173,9 @@ Some sound tracks use more data than they need, for example Dolby Digital stereo
 
 **Formats and bit rates** (only rates below the track's own are offered):
 
-| Format | Mono | Stereo | 3.0 to 5.1 |
-|---|---|---|---|
-| Dolby Digital | 64 to 192 (96) | 96 to 448 (192) | 320 to 640 (448) |
-| Dolby Digital Plus | 64 to 192 (96) | 96 to 640 (192) | 320 to 1024 (640) |
-| AAC | 64 to 128 (96) | 128 to 320 (192) | 256 to 640 (384) |
+- **Dolby Digital:** mono 64 to 192 (96); stereo 96 to 448 (192); 3.0 to 5.1 320 to 640 (448).
+- **Dolby Digital Plus:** mono 64 to 192 (96); stereo 96 to 640 (192); 3.0 to 5.1 320 to 1024 (640).
+- **AAC:** mono 64 to 128 (96); stereo 128 to 320 (192); 3.0 to 5.1 256 to 640 (384).
 
 The number in brackets is the one first picked. All are in kb/s. Dolby Digital and Dolby Digital Plus are constant rate. AAC uses Apple's encoder with the chosen rate as a target, so a simple sound may come out smaller (a build that uses Fraunhofer FDK uses a constant rate).
 
