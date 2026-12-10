@@ -2710,6 +2710,15 @@ final class Workflow: ObservableObject {
     @Published private(set) fileprivate var heldLookups: [HeldLookup] = []
     /// The person chose to skip every uncertain file in the run in progress.
     private var catalogSkipAll = false
+    /// The open "which catalog entry is this file?" question and where it stands (D-305). It lives here, not in the
+    /// window, so closing and reopening the window shows it again.
+    @Published private(set) fileprivate var catalogAsk = CatalogQuestionState()
+    /// The write end of the running worker's input, kept open for answers; nil when no run asked for them.
+    private var catalogAnswerHandle: FileHandle?
+    /// The status line as it was before a question opened, put back when it closes.
+    private var statusBeforeQuestion: String?
+    /// The status line's words while a question is open.
+    private static let questionStatus = "A lookup question is waiting for you"
     /// Files whose cosmetic details the setting agreed to, for the jobs about to be made.
     private var agreedBySetting: Set<URL> = []
     // Latest FFmpeg figures for the running job.
@@ -4581,6 +4590,8 @@ final class Workflow: ObservableObject {
 
     /// Ends the running worker process. The worker removes its unfinished output when it receives the termination signal. Also used when quitting.
     private func stopRunningJob() {
+        // A waiting lookup question is dropped with a skip first, so the worker never waits for an answer that cannot come (D-305).
+        dropCatalogQuestion()
         // Lets the run loop treat the ending as a stop, not a failure.
         stopRequested = true
         // Disables the Stop control.
@@ -4589,6 +4600,87 @@ final class Workflow: ObservableObject {
         status = "Stopping…"
         // Send a terminate signal only if a process is really running.
         if let worker = stoppableWorker, worker.isRunning { worker.terminate() }
+    }
+
+    // MARK: The unsure-lookup question (D-305)
+
+    /// True when the question may be shown now: one is open and no other sheet or question holds the window.
+    var catalogSheetVisible: Bool {
+        // A question is open, the other sheets of the main window are closed and no countdown or leftover question holds the gate.
+        catalogAsk.question != nil && chapterTarget == nil && editor == nil && trimmingRemux == nil && trimming == nil
+            && CompletionAlerts.gate.active == nil
+    }
+
+    /// Writes one answer line to the running worker. A worker that has already ended is ignored: the write fails quietly
+    /// because the descriptor has SIGPIPE switched off.
+    private func sendCatalogLine(_ line: String) { try? catalogAnswerHandle?.write(contentsOf: Data(line.utf8)) }
+
+    /// Keeps the status line and the attention signals in step with a question opening or closing.
+    private func catalogQuestionChanged(wasOpen: Bool, arrival: CatalogQuestionState.Arrival? = nil) {
+        // Open now?
+        let isOpen = catalogAsk.question != nil
+        // Just opened: remember the status and show the waiting words.
+        if isOpen && !wasOpen { statusBeforeQuestion = status; status = Self.questionStatus }
+        // Just closed: put the status back unless something else has already changed it.
+        else if !isOpen && wasOpen {
+            if status == Self.questionStatus, let before = statusBeforeQuestion { status = before }
+            statusBeforeQuestion = nil
+        }
+        // A fresh question, with the app behind another one: ask for attention, never take the front.
+        if arrival == .opened, let question = catalogAsk.question { askForAttention(file: question.file) }
+    }
+
+    /// Bounces the Dock icon until the person comes back and posts one notification, but only when the app is not in front.
+    /// Never activates the app or raises its window.
+    private func askForAttention(file: String) {
+        // The person is already looking at the app.
+        guard !NSApplication.shared.isActive else { return }
+        // A critical request bounces until the app is used.
+        NSApplication.shared.requestUserAttention(.criticalRequest)
+        // No notification without a bundle identifier.
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        // The one notification.
+        let content = UNMutableNotificationContent()
+        // Words.
+        content.title = "A lookup needs your answer: \(file)"
+        // A calm sound.
+        content.sound = .default
+        // Deliver at once.
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
+    /// The person answered the open question from the sheet.
+    func answerCatalogQuestion(_ answer: CatalogAnswer) {
+        // Was one open, and what is the line?
+        let wasOpen = catalogAsk.question != nil
+        // A stale or impossible answer gives nil and changes nothing.
+        guard let line = catalogAsk.answer(answer) else { return }
+        // Tell the worker.
+        sendCatalogLine(line)
+        // Update the status line.
+        catalogQuestionChanged(wasOpen: wasOpen)
+    }
+
+    /// Drops the open question without an answer. The worker is sent a skip first so it never waits for nothing.
+    private func dropCatalogQuestion() {
+        // Was one open?
+        let wasOpen = catalogAsk.question != nil
+        // The skip line, when a question was waiting.
+        if let skip = catalogAsk.dropWithoutAnswer() { sendCatalogLine(skip) }
+        // Update the status line.
+        catalogQuestionChanged(wasOpen: wasOpen)
+    }
+
+    /// Ends the answer channel when a run ends, by any route: skips what is waiting, forgets the question and closes the input.
+    private func endCatalogChannel(token: String) {
+        // Only this run's channel (a later run has its own token).
+        guard catalogAsk.token == token else { return }
+        // Skip anything waiting, then forget the run.
+        dropCatalogQuestion()
+        // Forget the token and numbers.
+        catalogAsk.finish()
+        // No more answers can be sent.
+        catalogAnswerHandle = nil
     }
 
     /// How many trim sections (Remuxing and Joining together) hold typed text. A section with both ends blank is "no trim" and does not count.
@@ -6850,6 +6942,10 @@ final class Workflow: ObservableObject {
                 // Folder containing the IMDb datasets, if one is set.
                 workerSettings["imdbDirectory"] = UserDefaults.standard.string(forKey: "imdbDatasetDirectory") ?? ""
             }
+            // The lookup may ask which entry a file is, so the answers come back on this same pipe (D-305).
+            let asksInApp = CatalogNeed.applies(to: arguments)
+            // The worker keeps its input open for answers only when told so.
+            if asksInApp { workerSettings["answers"] = "app" }
             // Metadata edits, sent as one JSON text (nil is allowed and means none).
             workerSettings["metadataEdits"] = metadataEdits
             // The run token the worker must echo back on its special lines.
@@ -6900,12 +6996,30 @@ final class Workflow: ObservableObject {
             // The app writes settings only. Closing its read end lets worker exit produce a broken pipe if needed.
             // Close the app's copy of the settings pipe's read end.
             try? settingsPipe.fileHandleForReading.close()
-            // Inner scope so the defer closes the write end right after writing.
-            do {
-                // Close the settings pipe's write end: the worker reads until it sees the end of input.
-                defer { try? settingsPipe.fileHandleForWriting.close() }
-                // Send all the settings bytes.
-                try settingsPipe.fileHandleForWriting.write(contentsOf: settings)
+            // The write end of the worker's input.
+            let input = settingsPipe.fileHandleForWriting
+            // A write to a worker that has died must fail with an error, not end the app with a broken-pipe signal.
+            _ = fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1)
+            // Closed once only, by whichever comes first: right after the settings, or the end of this run.
+            var inputClosed = false
+            // The input is closed on every way out of run(), and the question and its answer channel are forgotten.
+            defer {
+                // Skip anything waiting and forget this run's question.
+                endCatalogChannel(token: runToken)
+                // Close the worker's input if it is still open.
+                if !inputClosed { try? input.close() }
+            }
+            // The first line of input is the settings, ending in a newline so the worker can tell where it stops.
+            try input.write(contentsOf: settings + Data("\n".utf8))
+            // The worker reads until it sees the end of input, unless answers are to follow on the same pipe.
+            if asksInApp {
+                // Keep the input open for the answers (D-305) and note whose channel it is.
+                catalogAnswerHandle = input
+                catalogAsk.begin(token: runToken)
+            } else {
+                // No answers: close at once, as before.
+                inputClosed = true
+                try? input.close()
             }
             // Stage name for the reading part.
             stage = "Reading worker output"
@@ -6978,6 +7092,27 @@ final class Workflow: ObservableObject {
                     } else {
                         // Tell the user.
                         appendToTranscript("A detail was not on the agreed list, but the worker's list could not be read.\n")
+                    }
+                // A question from the lookup (D-305). With a wrong token it is text from a file, so it is ignored (and said so).
+                } else if line.hasPrefix("MEEDYA_CATALOG_QUESTION=") || line.hasPrefix("MEEDYA_CATALOG_QUESTION_END=") {
+                    // Was one open?
+                    let wasOpen = catalogAsk.question != nil
+                    // A new question for this run.
+                    if let question = CatalogQuestion.parse(line: line, token: runToken), catalogAnswerHandle != nil {
+                        // Show it, unless it is an old one.
+                        let arrival = catalogAsk.receive(question)
+                        // Status line and attention.
+                        catalogQuestionChanged(wasOpen: wasOpen, arrival: arrival)
+                    // The end of a file's lookup.
+                    } else if let finished = CatalogQuestion.parseEnd(line: line, token: runToken) {
+                        // Close the sheet.
+                        catalogAsk.end(id: finished)
+                        // Status line.
+                        catalogQuestionChanged(wasOpen: wasOpen)
+                    // Neither: not the worker's.
+                    } else {
+                        // Say so.
+                        appendToTranscript("A line that looked like a catalog message was ignored.\n")
                     }
                 // Catalogue lines: remember choice, hold a file for review, or skip all.
                 } else if line.hasPrefix("MEEDYA_REMEMBER_CATALOGS=") || line.hasPrefix("MEEDYA_CATALOG_REVIEW=")
@@ -10678,6 +10813,19 @@ struct MacRemuxHelperApp: App {
             .frame(minWidth: 580, minHeight: 600, alignment: .topLeading)
             // Accepts dropped files (file URLs); dropTargeted tracks the hover and dropFiles handles the drop.
             .onDrop(of: [.fileURL], isTargeted: $workflow.dropTargeted, perform: workflow.dropFiles)
+            // The unsure-lookup question (D-305). Shown only while no other sheet or question holds the window; the question
+            // itself lives in the workflow, so closing and reopening the window shows it again.
+            .sheet(item: Binding<CatalogSheetItem?>(get: { workflow.catalogSheetVisible ? CatalogSheetItem() : nil },
+                                                    set: { _ in })) { _ in
+                // The open question, if it ended meanwhile the sheet is empty for the moment it takes to close.
+                if let question = workflow.catalogAsk.question {
+                    CatalogQuestionSheet(question: question, phase: workflow.catalogAsk.phase,
+                                         foundFromLink: workflow.catalogAsk.foundFromLink, canStop: workflow.canStop,
+                                         answer: { workflow.answerCatalogQuestion($0) }, stop: { workflow.stopJob() })
+                        // A new question starts with its own selection and text.
+                        .id(question.id)
+                }
+            }
             // Chapter editor sheet shown when chapterTarget is set.
             .sheet(item: $workflow.chapterTarget) { target in
                 // Editor; its closure receives the finished edit.
