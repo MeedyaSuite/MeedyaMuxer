@@ -110,6 +110,8 @@ private struct AudioSettings: View {
     @AppStorage(SpeakerFallback.key) private var speakerFallback = SpeakerFallback.standard
     // Stereo Dolby Digital replacement: off until switched on (#434, D-276).
     @AppStorage(Self.replaceStereoDolbyKey) private var replaceStereoDolby = false
+    // The hint about sound tracks that may be larger than needed: on until switched off (#512).
+    @AppStorage(AudioReencode.suggestKey) private var suggestsReencode = true
 
     /// Off unless the user switched it on. Read when a job is made, and sent to the worker in the job (#434).
     static var replacesStereoDolby: Bool {
@@ -185,6 +187,12 @@ private struct AudioSettings: View {
                         + "and compression). Surround, lossless, Atmos and other spatial tracks, and any track the app cannot "
                         + "check, are always kept beside the AAC copy. AAC is lossy. The original file is never changed, and the "
                         + "Run Log names each track replaced and why. Off by default.")
+            // The optional re-encode's hint (#512). It never changes anything by itself.
+            Toggle("Suggest sound tracks that may be larger than needed", isOn: $suggestsReencode)
+            SettingNote(summary: "Only a hint in a file's options; sound is kept as it is unless you choose to re-encode it.",
+                        detail: "For example, Dolby Digital stereo at 640 kb/s, where 192 to 256 kb/s is usual. Each file's "
+                        + "options let you keep a Dolby Digital, Dolby Digital Plus or plain DTS track (the default) or re-encode it to a "
+                        + "smaller one, and list what would not be kept before the job is queued.")
             // How the sound of an Eclipsa Audio (IAMF) copy is stored. There is no AAC choice (D-312).
             Picker("IAMF sound coding", selection: Binding(
                 // Read: only a choice that is still offered is shown.
@@ -904,6 +912,10 @@ private struct RemuxJob: Encodable {
     let replace_stereo_dolby: Bool
     /// Stores one operation record per eligible video stream.
     let hdr_streams: [HDRStreamJob]
+    /// Sound tracks the person chose to re-encode (#512). Empty keeps every track.
+    let audio_reencode: [AudioReencodeJob]
+    /// The Settings hint, so the Run Log can name a large track that was kept.
+    let suggest_audio_reencode: Bool
     /// What the list showed about the file's tracks when the job was made, which the job must not treat as less
     /// protected than shown: tracks detected as Auro-3D, tracks not checked, and a file that could not be examined.
     let auro_detected: [Int]
@@ -1116,6 +1128,8 @@ private struct QueueOptions {
     var hdr = HDRChoices()
     // Per-video-stream HDR choices keyed by stream index; take precedence over `hdr`.
     var hdrByStream: [Int: HDRChoices] = [:]
+    /// Chosen sound re-encodes by stream index (#512). Set per file only; a track not listed is kept.
+    var reencodeByStream: [Int: ReencodeChoice] = [:]
     /// The channels of a recording that holds several, by number. Nil saves them all. Set per file only.
     var programmes: Set<Int>? = nil
     /// What an MKV declares for this file when it changes picture shape: "longest", "first" or "choose:N". Nil
@@ -1170,6 +1184,7 @@ private struct QueueOptions {
         if !sent.catalogArtwork { copy.catalogArtwork = false } // needs the lookup
         if !sent.musicLookup { copy.musicLookup = false } // not an audio output
         if !sent.trickplay { copy.trickplay = false } // no moving video, or no package
+        if reencodesSound(for: info) { copy.overwrite = false; copy.trashSourceAfterExport = false } // a new file only
         // Return the adjusted copy used for the job and the row summary.
         return copy
     }
@@ -1270,6 +1285,18 @@ private struct QueueOptions {
         let tracks = info.videoHdr.count > 1 ? " on \(skipped.count) video track(s)" : ""
         // Final one-line note.
         return "Add Dolby Vision skipped\(tracks). \(detail)"
+    }
+
+    /// The re-encodes that apply to this output: none for audio outputs and whole copies.
+    func reencodes(for info: QueueInspection) -> (tracks: [ReencodeTrack], choices: [Int: ReencodeChoice]) {
+        guard AudioReencode.formats.contains(format), !info.copiesWhole(format) else { return ([], [:]) }
+        return (info.audioReencode?.value ?? [], reencodeByStream)
+    }
+
+    /// Whether any sound track will be re-encoded. Then the original is never replaced or moved (as for a trim, D-156).
+    func reencodesSound(for info: QueueInspection) -> Bool {
+        let chosen = reencodes(for: info)
+        return !AudioReencode.jobs(chosen.tracks, chosen.choices).isEmpty
     }
 
     /// Return the selected companion codecs supported by this container and source.
@@ -1649,6 +1676,8 @@ private struct QueueInspection: Decodable {
     let alacSourceGroups: [ALACSourceGroup]?
     // Per-video HDR inspection.
     let videoHdr: [VideoHDRInspection]
+    /// Sound tracks that can be re-encoded (#512). Absent from an older worker.
+    let audioReencode: Lenient<[ReencodeTrack]>?
     /// What each audio output would not carry over.
     let leftOut: [String: [String]]?
     /// Formats that macOS writes as a complete copy, for files with Apple spatial audio.
@@ -3543,6 +3572,9 @@ final class Workflow: ObservableObject {
         }
         // AAC fallback is shown only when chosen and the file has audio.
         if selected.aac && info.capabilities.contains("audio") { choices.append("AAC if needed") }
+        // Chosen sound re-encodes, one phrase each.
+        let reencodes = selected.reencodes(for: info)
+        choices.append(contentsOf: AudioReencode.rowPhrases(reencodes.tracks, reencodes.choices))
         // The separate IAMF copy, when ticked and possible (D-309). `selected` already has it switched off when it cannot be made.
         if selected.iamf, let plan = info.facts?.iamfPlan, plan.available { choices.append("IAMF copy: " + IAMFCopy.kindWords(plan.kind)) }
         // Lossless companion outputs (extra tracks made alongside) get one summary phrase when there are any.
@@ -3566,6 +3598,8 @@ final class Workflow: ObservableObject {
         if trimRange(source) != nil {
             // Say so.
             choices.append("Trimmed: new file only")
+        } else if selected.reencodesSound(for: info) {
+            choices.append("New file only; original kept")
         // Overwrite is only meaningful when the output format equals the source container; the old file goes to the Trash, never deleted.
         } else if selected.overwrite && info.container == selected.format {
             // Say the original is replaced via Trash.
@@ -5662,7 +5696,7 @@ final class Workflow: ObservableObject {
         let selected = overrides[source] ?? options
         // An audio file or a complete copy never replaces or trashes its original.
         // These never touch the original.
-        if selected.isAudio || info.copiesWhole(selected.format) { return false }
+        if selected.isAudio || info.copiesWhole(selected.format) || selected.reencodesSound(for: info) { return false }
         // Only when Overwrite is on and the output has the source's own container.
         return selected.overwrite && info.container == selected.format
     }
@@ -5675,7 +5709,7 @@ final class Workflow: ObservableObject {
         // Effective options.
         let selected = overrides[source] ?? options
         // Never.
-        if selected.isAudio || info.copiesWhole(selected.format) { return false }
+        if selected.isAudio || info.copiesWhole(selected.format) || selected.reencodesSound(for: info) { return false }
         // Replace, or the separate trash-source option.
         return replacesOriginal(source) || selected.trashSourceAfterExport
     }
@@ -5892,6 +5926,7 @@ final class Workflow: ObservableObject {
         let trimmed = !plain && trimRange(source) != nil
         // Replacing the original in the same folder: not for trims, only when overwriting and the container matches.
         let replaces = !plain && !trimmed && chosen.overwrite && info.container == chosen.format
+            && !chosen.reencodesSound(for: info)
         // Folder the source is in.
         let sourceFolder = source.deletingLastPathComponent()
         // Replacing and the "same folder" setting use the source's folder; otherwise the chosen output folder, falling back to the source's folder.
@@ -6069,6 +6104,11 @@ final class Workflow: ObservableObject {
                 selected.trashSourceAfterExport = false
                 selected.package = false
             }
+            // A re-encoded file is a new file, and the original is never moved.
+            if selected.reencodesSound(for: info) {
+                selected.overwrite = false
+                selected.trashSourceAfterExport = false
+            }
             // The planned name must exist and be usable.
             guard let output = names[source], output.plan.canUse else {
                 // Reasons from the plan, or a general one.
@@ -6148,7 +6188,11 @@ final class Workflow: ObservableObject {
                                // Whether a stereo Dolby track is replaced (Settings).
                                replace_stereo_dolby: AudioSettings.replacesStereoDolby,
                                // HDR conversions chosen, then the Auro-3D facts: tracks detected, tracks not examined, and whether the whole file was unexamined.
-                               hdr_streams: hdr, auro_detected: auroDetected(source).sorted(),
+                               hdr_streams: hdr,
+                               audio_reencode: AudioReencode.jobs(selected.reencodes(for: info).tracks,
+                                                                  selected.reencodes(for: info).choices),
+                               suggest_audio_reencode: AudioReencode.suggests,
+                               auro_detected: auroDetected(source).sorted(),
                                auro_unchecked: auroNotChecked(source).sorted(),
                                auro_unexamined: auroUnchecked.contains(source),
                                // Channels to save (nil = all), the picture shape to state, whether to keep the data sidecar, and any edited chapters.
@@ -9626,6 +9670,11 @@ private struct QueueFileEditor: View {
                                 Text(OptionRules.hdrWithCEA).font(.caption).foregroundStyle(.secondary)
                             }
                         }
+                    }
+                    // Keep (default) or re-encode, for Dolby tracks that can be (#512).
+                    if !options.reencodes(for: inspection).tracks.isEmpty {
+                        AudioReencodeSection(tracks: options.reencodes(for: inspection).tracks,
+                                             choices: $options.reencodeByStream, suggests: AudioReencode.suggests)
                     }
                     // For an audio output, list the tracks the chosen audio format cannot hold, if any.
                     if options.isAudio, let left = inspection.leftOut?[options.format], !left.isEmpty {
