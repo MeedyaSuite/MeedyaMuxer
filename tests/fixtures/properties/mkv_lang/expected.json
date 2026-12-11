@@ -375,6 +375,16 @@
   {
    "badges": [
     {
+     "explain": "The picture is stored as HEVC (H.265).",
+     "id": "hevc",
+     "kind": "format",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "HEVC"
+    },
+    {
      "explain": "HDR10 static high dynamic range metadata.",
      "id": "hdr10",
      "kind": "hdr",
@@ -383,6 +393,16 @@
       "ffprobe"
      ],
      "text": "HDR10"
+    },
+    {
+     "explain": "An HD size picture (about 1280 x 720).",
+     "id": "720p",
+     "kind": "size",
+     "sources": [
+      "ffprobe",
+      "mediainfo"
+     ],
+     "text": "720p"
     },
     {
      "explain": "Each colour is stored with more than 8 bits.",
@@ -992,7 +1012,28 @@
    "trackId": 1
   },
   {
-   "badges": [],
+   "badges": [
+    {
+     "explain": "The sound is stored as Dolby Digital Plus (E-AC-3).",
+     "id": "dolby-digital-plus",
+     "kind": "format",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "Dolby Digital Plus"
+    },
+    {
+     "explain": "Five speakers and a low-frequency channel.",
+     "id": "5-1",
+     "kind": "speakers",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "5.1"
+    }
+   ],
    "groups": [
     {
      "facts": [
@@ -1496,7 +1537,28 @@
    "trackId": 2
   },
   {
-   "badges": [],
+   "badges": [
+    {
+     "explain": "The sound is stored as AAC.",
+     "id": "aac",
+     "kind": "format",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "AAC"
+    },
+    {
+     "explain": "One sound channel.",
+     "id": "mono",
+     "kind": "speakers",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "Mono"
+    }
+   ],
    "groups": [
     {
      "facts": [
@@ -1906,6 +1968,26 @@
   {
    "badges": [
     {
+     "explain": "The sound is stored as FLAC.",
+     "id": "flac",
+     "kind": "format",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "FLAC"
+    },
+    {
+     "explain": "One sound channel.",
+     "id": "mono",
+     "kind": "speakers",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "Mono"
+    },
+    {
      "explain": "The audio is stored without losing detail.",
      "id": "lossless",
      "kind": "quality",
@@ -2302,7 +2384,38 @@
    "trackId": 4
   },
   {
-   "badges": [],
+   "badges": [
+    {
+     "explain": "The file has a subtitle track.",
+     "id": "subtitles",
+     "kind": "subtitle",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "Subtitles"
+    },
+    {
+     "explain": "A subtitle track is flagged for deaf and hard-of-hearing viewers.",
+     "id": "sdh",
+     "kind": "subtitle",
+     "sources": [
+      "ffprobe",
+      "mediainfo"
+     ],
+     "text": "SDH"
+    },
+    {
+     "explain": "A subtitle track is flagged as forced (shown even with subtitles off).",
+     "id": "forced",
+     "kind": "subtitle",
+     "sources": [
+      "ffprobe",
+      "mediainfo"
+     ],
+     "text": "Forced"
+    }
+   ],
    "groups": [
     {
      "facts": [
@@ -2534,7 +2647,18 @@
    "trackId": 5
   },
   {
-   "badges": [],
+   "badges": [
+    {
+     "explain": "The file has a subtitle track.",
+     "id": "subtitles",
+     "kind": "subtitle",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "Subtitles"
+    }
+   ],
    "groups": [
     {
      "facts": [
@@ -3310,6 +3434,16 @@
  "summary": {
   "badges": [
    {
+    "explain": "The picture is stored as HEVC (H.265).",
+    "id": "hevc",
+    "kind": "format",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "HEVC"
+   },
+   {
     "explain": "HDR10 static high dynamic range metadata.",
     "id": "hdr10",
     "kind": "hdr",
@@ -3318,6 +3452,16 @@
      "ffprobe"
     ],
     "text": "HDR10"
+   },
+   {
+    "explain": "An HD size picture (about 1280 x 720).",
+    "id": "720p",
+    "kind": "size",
+    "sources": [
+     "ffprobe",
+     "mediainfo"
+    ],
+    "text": "720p"
    },
    {
     "explain": "Each colour is stored with more than 8 bits.",
@@ -3330,6 +3474,56 @@
     "text": "10-bit"
    },
    {
+    "explain": "The sound is stored as Dolby Digital Plus (E-AC-3).",
+    "id": "dolby-digital-plus",
+    "kind": "format",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "Dolby Digital Plus"
+   },
+   {
+    "explain": "Five speakers and a low-frequency channel.",
+    "id": "5-1",
+    "kind": "speakers",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "5.1"
+   },
+   {
+    "explain": "The sound is stored as AAC.",
+    "id": "aac",
+    "kind": "format",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "AAC"
+   },
+   {
+    "explain": "One sound channel.",
+    "id": "mono",
+    "kind": "speakers",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "Mono"
+   },
+   {
+    "explain": "The sound is stored as FLAC.",
+    "id": "flac",
+    "kind": "format",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "FLAC"
+   },
+   {
     "explain": "The audio is stored without losing detail.",
     "id": "lossless",
     "kind": "quality",
@@ -3338,6 +3532,36 @@
      "ffprobe"
     ],
     "text": "Lossless"
+   },
+   {
+    "explain": "The file has a subtitle track.",
+    "id": "subtitles",
+    "kind": "subtitle",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "Subtitles"
+   },
+   {
+    "explain": "A subtitle track is flagged for deaf and hard-of-hearing viewers.",
+    "id": "sdh",
+    "kind": "subtitle",
+    "sources": [
+     "ffprobe",
+     "mediainfo"
+    ],
+    "text": "SDH"
+   },
+   {
+    "explain": "A subtitle track is flagged as forced (shown even with subtitles off).",
+    "id": "forced",
+    "kind": "subtitle",
+    "sources": [
+     "ffprobe",
+     "mediainfo"
+    ],
+    "text": "Forced"
    }
   ],
   "line": "Matroska, 0:00:06, 1.85 MB - HEVC 1280x720 23.976 fps - 1 video, 3 audio, 2 subtitle, 1 picture - 2 chapters"

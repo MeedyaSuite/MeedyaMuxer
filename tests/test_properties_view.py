@@ -167,6 +167,18 @@ class WrappedText(unittest.TestCase):
         # The retired ReportView must not remain in the app.
         self.assertNotIn('ReportView', app)
 
+    # Scenario: the badges switch (D-335). A failure means Settings and the Properties tab no longer share it, badges are no
+    # longer on by default, or one of the two badge rows ignores it.
+    def test_the_badges_switch_is_wired_and_on_by_default(self):
+        app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        view = (SRC / 'PropertiesView.swift').read_text(encoding='utf-8')
+        self.assertIn('Toggle("Show format badges on the Properties tab", isOn: $showBadges)', app)
+        self.assertEqual(app.count('@AppStorage(PropertiesSettings.badgesKey) private var showBadges = true'), 2)
+        self.assertIn('showBadges: showBadges)', app)
+        self.assertIn('showBadges ? model.summary.badges : []', view)
+        self.assertIn('showBadges ? section.badges : []', view)
+        self.assertIn('store.object(forKey: badgesKey) as? Bool ?? true', view)
+
     # Scenario: pin that the grouped view has no clipping controls. A failure means a value could again be hidden behind
     # a "Show all" button or a two-line limit (D-197).
     def test_values_in_the_grouped_view_are_never_clipped(self):

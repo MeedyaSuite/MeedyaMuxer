@@ -241,6 +241,8 @@ private struct GeneralSettings: View {
     @AppStorage(CompletionChoice.alsoIfFailedKey) private var alsoIfFailed = false
     // How long lines are shown in the Properties text views (wrap or scroll sideways).
     @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
+    // The Settings switch for the badges on the Properties tab; on unless switched off.
+    @AppStorage(PropertiesSettings.badgesKey) private var showBadges = true
     // Shared model holding whether macOS let the app control System Events; redraws the page when it changes.
     @ObservedObject private var automation = AutomationModel.shared
 
@@ -315,6 +317,10 @@ private struct GeneralSettings: View {
                 SettingNote(summary: "\(openCopies) copies are open now. They stay open until you quit them; new copies "
                             + "will not open.")
             }
+            // Badges on the Properties tab: on unless switched off (D-335).
+            Toggle("Show format badges on the Properties tab", isOn: $showBadges)
+                .help("The small labels such as HDR10, 5.1 or SDH after the summary line and beside section headings. On by default.")
+            SettingNote(summary: "On by default. Off hides every badge on that tab; copied and saved reports stay the same.")
             // Choose wrap or scroll-sideways for the MediaInfo, FFprobe and Measurements views.
             Picker("Long lines in the Properties text views", selection: $longLines) {
                 // One entry per mode; the raw string is both the label and the stored value.
@@ -10008,6 +10014,8 @@ struct MacRemuxHelperApp: App {
     // @AppStorage reads and writes UserDefaults and refreshes the view when the value changes.
     // See https://developer.apple.com/documentation/swiftui/appstorage
     @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
+    // The Settings switch for the badges on the Properties tab; on unless switched off.
+    @AppStorage(PropertiesSettings.badgesKey) private var showBadges = true
     // Tracks whether macOS lets the app control System Events (needed for Sleep, Restart, Shut down).
     @ObservedObject private var automation = AutomationModel.shared
     // Connects the AppKit AppDelegate (quit handling, open-file events) to this SwiftUI app.
@@ -11557,7 +11565,8 @@ struct MacRemuxHelperApp: App {
                                    // More display choices.
                                    show: workflow.propertiesShow, showSources: workflow.propertiesShowSources,
                                    // Shows progress text while measuring.
-                                   sidebarShown: workflow.propertiesSidebarShown, progress: workflow.analysing ? workflow.analysisStatus : "")
+                                   sidebarShown: workflow.propertiesSidebarShown, progress: workflow.analysing ? workflow.analysisStatus : "",
+                                   showBadges: showBadges)
                         // Contains the sub-elements for VoiceOver.
                         .accessibilityElement(children: .contain)
                         // Label.
