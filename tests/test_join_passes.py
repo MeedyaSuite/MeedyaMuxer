@@ -295,6 +295,31 @@ class DirectConcatTests(JoinCase):
 
 
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class EarlyTrackCheckTests(JoinCase):
+    """Item 7: a re-compressed section with the wrong tracks is refused before its long verification."""
+
+    def test_wrong_tracks_are_refused_before_the_verification(self):
+        real = worker.exact_sections.assemble_section
+        verified = []
+
+        def assemble(*args):
+            made = real(*args)
+            silent = made['output'].with_name('silent.mkv')
+            media.run(FFMPEG, '-v', 'error', '-nostdin', '-i', made['output'], '-map', '0:v', '-c', 'copy', silent)
+            silent.replace(made['output'])
+            return made
+
+        out, printed, worked = self.join(
+            'early.mkv', [patch.object(worker.exact_sections, 'assemble_section', assemble),
+                          patch.object(worker.exact_sections, 'verify_section',
+                                       lambda *a: verified.append(1) or self.fail('verified'))],
+            trims=[{'unit': 'frames', 'start': '30', 'end': ''}, {'unit': 'frames', 'start': '30', 'end': ''}],
+            exactStarts={'mkv': 'automatic', 'mp4': 'automatic'})
+        self.assertIn('different track parameters', printed)
+        self.assertEqual(verified, [])
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
 class DroppedPacketTests(JoinCase):
     """The final check still refuses a joined file that lost one packet in the middle, on both routes."""
 

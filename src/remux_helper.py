@@ -23533,6 +23533,11 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             raise ValueError('MKVToolNix is not installed')
         # Build the section from parts (re-compressed pictures plus copied packets); 'made' describes the result.
         made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder, chapters)
+        # A section with other track parameters is refused further down in any case. Say so now, from its header, and
+        # not after the long comparison of its pictures and packets (#519).
+        if [join_track_signature(t) for t in join_probe(made['output'])['streams']] != [
+                join_track_signature(t) for t in tracks]:
+            raise ValueError(f'{source.name}: the chosen section has different track parameters.')
     # Every other method is cut with one ffmpeg stream copy, prepared below.
     else:
         # mapping: ffmpeg -map arguments; text_options: per-track subtitle options.
