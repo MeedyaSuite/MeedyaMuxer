@@ -340,3 +340,4 @@ machine-detectable:
 | [D-332](332-old-unpublished-builds-are-published-where-allowed-and-the-local-copies-removed.md) | 2026-12-11 | Old builds are published where allowed, and published local copies removed | in force |
 | [D-333](333-every-build-also-makes-a-private-meedyamuxer-plus-copy-that-is-never-published.md) | 2026-12-11 | Every build also makes a private MeedyaMuxer Plus copy that is never published | in force |
 | [D-334](334-the-faster-properties-measurement-goes-into-build-82.md) | 2026-12-11 | The faster Properties measurement goes into build 82 | in force |
+| [D-335](335-properties-badges-also-name-the-sound-picture-and-subtitle-formats-after-the-summary-line.md) | 2026-12-11 | Properties badges also name the sound, picture and subtitle formats, after the summary line | in force |
