@@ -228,6 +228,10 @@ class Reporter:
                     # The first sample is taken as is; later ones are averaged with the old (a simple moving blend).
                     self.rate = seen if self.rate is None else (self.rate + seen) / 2
             # Nested f-string quotes: the inner double quotes pick the word, the outer single quotes enclose the whole string.
+            # How much a long check read and how fast, so that a slow drive can be told from a slow step (#519).
+            if ok and not quiet and step['size'] and seconds >= 2:
+                self.report(f'{step["label"]}: {step["size"] / 1e9:.1f} GB at about '
+                            f'{step["size"] / seconds / 1e6:.0f} MB/s.')
             self.report(f'{"Finished" if ok else "Stopped"}: {step["label"]} ({seconds:.1f} s)')
             # Restore the outer step only if this step is still the current one.
             if self.active is step:

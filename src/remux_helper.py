@@ -27044,6 +27044,10 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
         # H.264 clips of different picture shapes keep each one's own setup data in the packets for the append, as
         # HEVC always does, or MKVToolNix would write one clip's setup data over another's (D-101).
         # H.264 shape-join mode is on only for clips of different picture shapes (D-101); otherwise H.264 is left alone.
+        # Looking for the setup data reads the whole part, so its step begins now and the time is counted to this section.
+        if not quiet and (codec == 'hevc' or codec == 'h264' and SHAPE_JOIN):
+            job_progress.step(('look', number), f'Reading section {number + 1} of {len(sources)} to see what it needs',
+                              'read', file_bytes(part))
         if codec == 'h264' and SHAPE_JOIN:
             # Count keyframes and the SPS/PPS each carries.
             coverage = h264_setup_coverage(part, video['index'])
@@ -28608,7 +28612,8 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
         # Refuse a joined file whose tracks are not the ones planned (codec, language, flags): the join must not change them.
         raise ValueError('The joined MKV has different track parameters or roles.')
     # Packet checking can take a long time, so say what is happening.
-    progress('Checking every packet, clip order and within-clip sync…')
+    progress(f'Checking every packet, clip order and within-clip sync… (reading the joined file, '
+             f'{file_bytes(output) / 1e9:.1f} GB)')
     # Check packets, clip order and sync; it returns where each clip starts and ends in the joined file.
     shifts, bounds = verify_join_packets(sources, output, movies, scratch, primed, facts, ended, lined_up)
     # Some callers check chapters themselves, so stop after the packet check.
@@ -30775,6 +30780,10 @@ def join_steps(sources, movies, trims, extension):
     # read-or-write, bytes).
     steps = [(('cut', number), f'Cutting section {number + 1} of {count}', 'write', source.stat().st_size + sizes[number])
              for number, (source, trim) in enumerate(zip(sources, trims)) if trim != (None, None)]
+    # MKVToolNix's route first reads each HEVC section to see whether its keyframes carry their setup data.
+    steps += [(('look', number), f'Reading section {number + 1} of {count} to see what it needs', 'read', sizes[number])
+              for number, movie in enumerate(movies)
+              if any(track.get('codec_name') == 'hevc' and is_motion_video(track) for track in movie['streams'])]
     # Then appending (writes the total) and checking the joined file (reads it twice over, as weights).
     steps += [('append', 'Appending the sections', 'write', total), ('check', 'Checking the joined file', 'read', 2 * total)]
     # MP4 and MOV need extra steps.
@@ -30843,6 +30852,27 @@ def trial_append_failure(sources, parts, movies, mkvmerge, place, recorded):
         # Only what this trial made.
         shutil.rmtree(place, ignore_errors=True)
     return None
+
+
+# Whether Time Machine is copying a backup now. Anything that goes wrong in asking means "not that we know of".
+def time_machine_running():
+    if sys.platform != 'darwin':
+        return False
+    try:
+        answer = subprocess.run(['/usr/bin/tmutil', 'status'], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return answer.returncode == 0 and 'Running = 1;' in answer.stdout
+
+
+# What a join says before it starts: about how much data it goes through, and what else may slow it.
+def say_what_is_ahead(steps):
+    total = sum(size for *_, size in steps)
+    progress(f'This join works through about {total / 1e9:.1f} GB of reading and writing, more if a first way of '
+             'joining is refused.')
+    if time_machine_running():
+        progress('A Time Machine backup is running. The join will be slower while it does, above all where both use '
+                 'the same drive.')
 
 
 # Cut, arrange, convert, stage, append and check one attempt at the joined MKV, all in a new folder (4.4).
@@ -31773,7 +31803,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             # A nested join leaves progress to the outer job.
             if not nested:
                 # Tell the progress meter the steps of this join.
-                job_progress.begin(join_steps(sources, original_movies, trims, extension))
+                steps = join_steps(sources, original_movies, trims, extension)
+                say_what_is_ahead(steps)
+                job_progress.begin(steps)
                 # The named checks of the join report to that meter: each step logs its start and end and keeps moving (#405).
                 check_steps.begin(progress, None, job_progress.inner)
             # Everything the build and finish steps need, in one dict (the at function lets them name the step running).

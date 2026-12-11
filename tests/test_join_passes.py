@@ -373,6 +373,36 @@ class PassingTrialTests(JoinCase):
 
 
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class ProgressWordsTests(JoinCase):
+    """Item 8: the join says how much data is ahead, warns of a backup, and counts its reading to the right step."""
+
+    def test_estimate_warning_and_the_step_before_the_first_read(self):
+        order = []
+        real_step, real_look = worker.job_progress.step, worker.setup_coverage_and_sei
+
+        def step(key, *args, **named):
+            order.append(key)
+            return real_step(key, *args, **named)
+
+        def look(*args):
+            order.append('read')
+            return real_look(*args)
+
+        out, printed, worked = self.join('words.mkv', [
+            patch.object(worker, 'time_machine_running', lambda: True),
+            patch.object(worker.job_progress, 'step', step),
+            patch.object(worker, 'setup_coverage_and_sei', look)])
+        self.assertTrue(worked, printed)
+        self.assertRegex(printed, r'works through about \d+\.\d GB')
+        self.assertIn('A Time Machine backup is running', printed)
+        self.assertEqual(order[order.index('read') - 1], ('look', 0), order)
+
+    def test_no_backup_no_warning(self):
+        out, printed, worked = self.join('quiet.mkv', [patch.object(worker, 'time_machine_running', lambda: False)])
+        self.assertNotIn('Time Machine', printed)
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
 class DroppedPacketTests(JoinCase):
     """The final check still refuses a joined file that lost one packet in the middle, on both routes."""
 
