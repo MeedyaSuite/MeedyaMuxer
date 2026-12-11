@@ -29181,6 +29181,15 @@ def write_route_chapters(output, movies, parts, originals, source_ids, tools, sc
 # parts are what was appended and is compared with; originals are the clips, whose own chapter details are written.
 def verify_ffmpeg_join_with_chapters(parts, output, movies, baseline, scratch, originals, source_ids, tools, facts,
                                      lined_up):
+    # Sound stored before time zero leaves FFmpeg's append starting a little after zero. A chapter the join makes up for
+    # the start begins at zero, so it would no longer meet the first picture. Only then is the file copied once, which
+    # starts it at zero again, as it did when the chapters were put in by copying. More than the 2 ms of Matroska's clock
+    # rounding only. The clips' own chapters move with their pictures and need no copy. The check follows.
+    plan = join_chapter_plan(movies, *predicted_join_timeline(parts, output, movies))
+    if plan and plan[0][0].get('added') and Fraction(
+            join_probe(output).get('format', {}).get('start_time') or 0) > Fraction(2, 1000):
+        progress('Setting the joined file to start at zero…')
+        restore_join_chapters(output, [])
     progress('Keeping each source’s chapter names, languages, identifiers and flags…')
     write_joined_chapters(output, movies, predicted_join_timeline(parts, output, movies), originals, source_ids, tools,
                           scratch)
