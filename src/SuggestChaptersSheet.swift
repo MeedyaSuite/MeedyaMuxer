@@ -86,6 +86,9 @@ struct SuggestSettings: Codable, Equatable {
     // The name pattern ({n}, {nn} or {nnn} is the chapter number) and the language of the names.
     var pattern: String
     var language: String
+    // The part of the file to look at (ns); only set on the copy sent to the worker, for sub-chapters inside a chapter.
+    var rangeStartNs: Int64? = nil
+    var rangeEndNs: Int64? = nil
 
     /// The safe defaults (D-268), the same as `DEFAULTS` in src/chapter_suggest.py.
     static let defaults = SuggestSettings(
@@ -214,6 +217,8 @@ struct SuggestAddReply: Decodable {
     // How many chapters Replace removed, and how many existing chapter ends were moved to the next new chapter's start.
     var replaced: Int
     var endsMoved: Int?
+    // How many chosen rows were left out because a chapter already starts at that time.
+    var skipped: Int?
 }
 
 /// `--chapter-suggest` with `action` "clear": empty the analysis cache.
@@ -314,6 +319,21 @@ enum SuggestRules {
         return moved
     }
 
+    /// A typed number read for a box: only a finite number is accepted, and it is pulled into the worker's limits.
+    /// - Parameters:
+    ///   - text: what was typed.
+    ///   - range: the smallest and largest value the worker accepts.
+    /// - Returns: the number, or nil (treated as an empty box) for anything else, such as "inf", "nan" or an empty box.
+    static func number(from text: String, in range: ClosedRange<Double>) -> Double? {
+        // Not a number at all.
+        guard let value = Double(text.trimmingCharacters(in: .whitespaces)), value.isFinite else { return nil }
+        // Pulled into the limits, so a huge number can never reach a whole-number conversion.
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
+    /// A whole number from a typed one, or nil when it cannot be one.
+    static func whole(_ value: Double?) -> Int? { value.flatMap { Int(exactly: $0.rounded()) } }
+
     /// The sentence the sheet shows before Add when ends will move, or nil when none do.
     static func endsSentence(_ count: Int) -> String? {
         // Nothing to say for zero.
@@ -411,6 +431,8 @@ final class SuggestChaptersModel: ObservableObject {
     // The waiting task, the request number, the awake hold and the sheet-only picture folder.
     private var waiting: Task<Void, Never>?
     private var generation = 0
+    // Set by stop(): after it nothing more is started, added or shown.
+    private var closed = false
     private var awake: AwakeKeeper.Hold?
     private var previewTask: Task<Void, Never>?
     let previewFolder: URL
@@ -447,7 +469,10 @@ final class SuggestChaptersModel: ObservableObject {
         progress = 0
         step = ""
         message = ""
-        guard let checked = await session.check() else { phase = .failed("The list could not be checked first."); return }
+        guard !closed else { return }
+        guard let checked = await session.check() else { if !closed { phase = .failed("The list could not be checked first.") }; return }
+        // The sheet was closed while the list was being checked: start nothing.
+        guard !closed, !Task.isCancelled else { return }
         base = checked.document
         // Keep the Mac awake while the file is read (D-148); the hold is released when the analysis ends.
         awake = AwakeKeeper.shared.hold("looking for chapter points")
@@ -461,6 +486,8 @@ final class SuggestChaptersModel: ObservableObject {
                 let read = SuggestRules.progress(batch.progress, step: batch.step)
                 Task { @MainActor in self?.absorb(fraction: read.fraction, step: read.step) }
             }
+            // Closed while reading: the answer is thrown away.
+            guard !closed, !Task.isCancelled else { return }
             let answer = try JSONDecoder().decode(SuggestAnalyseReply.self, from: data)
             analysis = answer
             // A track the file does not have falls back to the worker's choice.
@@ -468,6 +495,8 @@ final class SuggestChaptersModel: ObservableObject {
             phase = .ready
             refresh(after: 0)
         } catch {
+            // A closed sheet shows nothing more.
+            guard !closed else { return }
             // A Stop with nothing read, or a failure: the plain reason, and Analyse Again is offered.
             phase = .failed(error.localizedDescription)
         }
@@ -503,7 +532,7 @@ final class SuggestChaptersModel: ObservableObject {
     /// Ask for a new list after the pause; a newer request replaces an older one, and an older answer is dropped.
     func refresh(after milliseconds: UInt64 = SuggestChaptersModel.pause) {
         // Only when there is an analysis to work from.
-        guard phase == .ready, let key = analysis?.key else { return }
+        guard !closed, phase == .ready, let key = analysis?.key else { return }
         waiting?.cancel()
         // Stop a list still being worked out for the old settings.
         ChapterWorker.stop(owner: self)
@@ -520,6 +549,13 @@ final class SuggestChaptersModel: ObservableObject {
         working = true
         var sent = settings
         sent.language = session.mainLanguage
+        // "Every N minutes" and "N equal parts" only work when the regular-marks source is on (the worker's "every").
+        if sent.everyMinutes != nil || sent.everyParts != nil, !sent.sources.contains("every") { sent.sources.append("every") }
+        // Sub-chapters are looked for only inside the chosen chapter's own times.
+        if case .inside(let path) = target, let parent = base?.chapter(at: path) {
+            sent.rangeStartNs = parent.start.knownNanoseconds
+            sent.rangeEndNs = parent.end?.knownNanoseconds
+        }
         let job = SuggestJob(cache: Self.cacheFolder.path, key: key, settings: sent, existing: existing)
         do {
             let answer = try await ChapterWorker.call(SuggestReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self)
@@ -561,7 +597,7 @@ final class SuggestChaptersModel: ObservableObject {
     var chosen: [SuggestRow] { (reply?.rows ?? []).filter { ticked.contains($0.ns) } }
 
     /// Tick every row, or none.
-    func selectAll(_ on: Bool) { ticked = on ? Set((reply?.rows ?? []).map { $0.ns }) : [] }
+    func selectAll(_ on: Bool) { ticked = on ? Set((reply?.rows ?? []).filter { !$0.alreadyChapter }.map { $0.ns }) : [] }
 
     // MARK: What Add would do
 
@@ -585,7 +621,7 @@ final class SuggestChaptersModel: ObservableObject {
 
     /// Add the ticked rows to the list as one Undo step, then stop the worker. Returns true when it worked.
     func add() async -> Bool {
-        guard canAdd, var document = base else { return false }
+        guard !closed, canAdd, var document = base else { return false }
         // Where the rows go.
         var edition = 0
         var parent: [Int] = []
@@ -599,14 +635,20 @@ final class SuggestChaptersModel: ObservableObject {
             select = path
         case .inside(let path): edition = path.edition; parent = path.chapter
         }
+        // Sub-chapters end no later than their parent; every other target ends at the file's end.
+        var endNs = session.info?.duration
+        if case .inside(let path) = target { endNs = document.chapter(at: path)?.end?.knownNanoseconds }
         let rows = chosen.map { SuggestAddRow(ns: $0.ns, name: name(of: $0)) }
         let job = SuggestAddJob(document: document, edition: edition, rows: rows, mode: replaces ? "replace" : "keep",
-                                language: session.mainLanguage, parentPath: parent, endNs: session.info?.duration)
+                                language: session.mainLanguage, parentPath: parent, endNs: endNs)
         do {
             let done = try await ChapterWorker.call(SuggestAddReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self)
-            session.addSuggestedChapters(done.document, count: rows.count, select: select)
+            // The sheet was closed (Cancel) while the worker was busy: nothing is applied.
+            guard !closed, !Task.isCancelled else { return false }
+            session.addSuggestedChapters(done.document, count: rows.count - (done.skipped ?? 0), select: select)
             return true
         } catch {
+            guard !closed else { return false }
             message = error.localizedDescription
             return false
         }
@@ -620,12 +662,12 @@ final class SuggestChaptersModel: ObservableObject {
         preview = nil
         guard let selected, session.hasVideo, let row = reply?.rows.first(where: { $0.ns == selected }), let frame = row.frame else { return }
         previewTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !self.closed else { return }
             try? FileManager.default.createDirectory(at: self.previewFolder, withIntermediateDirectories: true)
             let job = ChapterPictureJob(path: self.session.source.path, frame: frame, image: nil, pictureFolder: self.previewFolder.path, hasVideo: true)
             let done = try? await ChapterWorker.call(ChapterPictureReply.self, script: self.session.script, mode: "--chapter-picture", job: job, owner: self)
             // Only the newest selection shows its picture.
-            guard !Task.isCancelled, let done, self.selected == selected else { return }
+            guard !Task.isCancelled, !self.closed, let done, self.selected == selected else { return }
             self.preview = NSImage(contentsOf: self.previewFolder.appendingPathComponent("\(done.picture.sha256).jpg"))
         }
     }
@@ -634,6 +676,7 @@ final class SuggestChaptersModel: ObservableObject {
 
     /// Stop everything this sheet started and delete its picture folder (Cancel, Escape, Add and closing all end here).
     func stop() {
+        closed = true
         waiting?.cancel()
         previewTask?.cancel()
         generation += 1
@@ -664,12 +707,14 @@ private struct OptionalNumberField: View {
     @Binding var value: Double?
     // The grey hint shown when the box is empty.
     var prompt = "off"
+    // The smallest and largest value the worker accepts; anything typed is pulled into it.
+    var range: ClosedRange<Double> = 0...100_000
 
     var body: some View {
         // The number as text without a trailing ".0"; empty when not set. Anything that is not a number counts as empty.
         let text = Binding<String>(
-            get: { value.map { $0 == $0.rounded() ? String(Int($0)) : String($0) } ?? "" },
-            set: { value = Double($0.trimmingCharacters(in: .whitespaces)) })
+            get: { value.map { Int(exactly: $0).map(String.init) ?? String($0) } ?? "" },
+            set: { value = SuggestRules.number(from: $0, in: range) })
         TextField(title, text: text, prompt: Text(prompt)) // a rounded box that shows the prompt when empty
             .textFieldStyle(.roundedBorder)
             .monospacedDigit() // digits are the same width
@@ -814,21 +859,21 @@ struct SuggestChaptersSheet: View {
                     sourceToggle("Silences", "silence", available: model.analysis?.summary.hasSound ?? true)
                     HStack {
                         Text("A chapter every")
-                        OptionalNumberField(title: "Minutes between chapters", value: $model.settings.everyMinutes)
+                        OptionalNumberField(title: "Minutes between chapters", value: $model.settings.everyMinutes, range: 0.1...100_000)
                         Text("minutes")
                     }
                     HStack {
                         Text("Or split into")
                         OptionalNumberField(title: "Number of equal parts", value: Binding(
                             get: { model.settings.everyParts.map(Double.init) },
-                            set: { model.settings.everyParts = $0.map { Int($0) } }))
+                            set: { model.settings.everyParts = SuggestRules.whole($0) }), range: 1...10_000)
                         Text("equal parts")
                     }
                     HStack {
                         Text("About")
                         OptionalNumberField(title: "About how many chapters", value: Binding(
                             get: { model.settings.aboutCount.map(Double.init) },
-                            set: { model.settings.aboutCount = $0.map { Int($0) } }))
+                            set: { model.settings.aboutCount = SuggestRules.whole($0) }), range: 1...10_000)
                         Text("chapters")
                     }
                     .help("Keeps only the strongest suggestions, about this many.")

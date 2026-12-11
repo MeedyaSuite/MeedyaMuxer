@@ -138,6 +138,46 @@ class AddingAndCancelling(unittest.TestCase):
         self.assertIn('SuggestRules.endsSentence(model.endsMoving)', SHEET)
 
 
+# Protects the fixes from the review of build 83: Select All, typed numbers, regular marks, closing and sub-chapter limits.
+class ReviewFixes(unittest.TestCase):
+    # Scenario: Select All. A failure means chapters that already exist would be ticked again.
+    def test_select_all_leaves_chapters_that_already_exist_unticked(self):
+        # The filter on alreadyChapter is in selectAll.
+        self.assertIn('filter { !$0.alreadyChapter }', SHEET)
+
+    # Scenario: typed numbers. A failure means "inf", "nan" or 1e19 could still crash a whole-number conversion.
+    def test_typed_numbers_go_through_the_safe_rule(self):
+        # The box reads through the rule and the whole-number helper; no bare Int( of a typed value remains.
+        self.assertIn('SuggestRules.number(from: $0, in: range)', SHEET)
+        self.assertIn('SuggestRules.whole($0)', SHEET)
+        self.assertNotIn('$0.map { Int($0) }', SHEET)
+        self.assertNotIn('String(Int($0))', SHEET)
+
+    # Scenario: regular marks. A failure means every-N and equal parts would do nothing.
+    def test_the_every_source_is_added_when_a_regular_setting_is_set(self):
+        # The model adds "every" before it asks.
+        self.assertIn('sent.sources.append("every")', SHEET)
+        self.assertIn('sent.everyMinutes != nil || sent.everyParts != nil', SHEET)
+
+    # Scenario: closing. A failure means a closed sheet could still start work or apply an Add.
+    def test_a_closed_sheet_starts_and_applies_nothing(self):
+        # The flag is set first thing in stop().
+        self.assertIn('func stop() {\n        closed = true', SHEET)
+        # The three awaiting functions check it after their awaits.
+        self.assertIn('guard !closed, !Task.isCancelled else { return false }', SHEET)
+        self.assertIn('guard !closed, !Task.isCancelled else { return }', SHEET)
+        self.assertIn('guard !closed, canAdd', SHEET)
+        self.assertIn('!self.closed', SHEET)
+
+    # Scenario: sub-chapters. A failure means they could be suggested or ended outside their parent.
+    def test_sub_chapters_use_the_parents_times(self):
+        # The suggest job is limited to the parent's start and end.
+        self.assertIn('sent.rangeStartNs = parent.start.knownNanoseconds', SHEET)
+        self.assertIn('sent.rangeEndNs = parent.end?.knownNanoseconds', SHEET)
+        # The add ends at the parent's end, not the file's length.
+        self.assertIn('endNs = document.chapter(at: path)?.end?.knownNanoseconds', SHEET)
+
+
 # Protects the four ways into the sheet and the Settings group.
 class WaysIn(unittest.TestCase):
     # Scenario: the editor's menus, toolbar and empty-list note. A failure means one of the four ways in is missing.
@@ -195,6 +235,11 @@ class Credits(unittest.TestCase):
             # The tool and its folder are in the Credits list.
             self.assertIn(f'name: "{name}', CREDITS, name)
             self.assertIn(f'notices: "{folder}"', CREDITS, folder)
+        # The licence wording comes from the notices files.
+        self.assertIn('BSD-2-Clause. This product uses MediaInfo library, Copyright (c) 2002-2025 MediaArea.net SARL.', CREDITS)
+        self.assertIn('licence: "MIT", notices: "HDR Tool Notices"', CREDITS)
+        self.assertIn('BSD-3-Clause-Clear, with the AOM patent licences, and others', CREDITS)
+        self.assertIn('GPL-2.0-or-later (Qt Core: LGPL-3.0)', CREDITS)
         # The page has the "Bundled tools" heading and shows each tool's licence and notices folder.
         self.assertIn('Text("Bundled tools")', CREDITS)
         self.assertIn('Licence and notices: the \\(tool.notices) folder', CREDITS)

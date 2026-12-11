@@ -731,7 +731,7 @@ def check_target(edition):
 
 # Insert rows into one chapter set of `document` in place. Raises ValueError for a bad set, mode, path, row or size.
 # Side effect: modifies `document`. Returns the number of chapters removed by 'replace'.
-def add_to_document(document, edition_number, rows, mode='keep', language='und', parent_path=(), end_ns=None, moved=None):
+def add_to_document(document, edition_number, rows, mode='keep', language='und', parent_path=(), end_ns=None, moved=None, skipped=None):
     """Put the chosen rows ([{'ns', 'name'}]) into one chapter set of a document, in place. Returns how many existing
     chapters were replaced.
 
@@ -740,7 +740,8 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     next one in its list starts, the last at `end_ns` (or the parent's end). Fresh UIDs avoid every UID in the document.
     The set must be a plain one (check_target). An existing chapter whose explicit end would run past the start of a new
     chapter right after it gets its end moved to that start (the check's own fix `end-at-next-start`); no other chapter is
-    touched. `moved`, when a list, receives one item per end moved, so the caller can say how many."""
+    touched. `moved`, when a list, receives one item per end moved, so the caller can say how many. A row at exactly the time an existing chapter of
+    that list starts is skipped (never made a second chapter there); `skipped`, when a list, receives one item for each."""
     # The list of chapter sets (editions) in the document.
     editions = document.get('editions')
     # Reject a non-integer (or bool) set number, a missing list, or a number out of range.
@@ -787,6 +788,16 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     if mode == 'replace':
         # Empty the list in place.
         del target[:]
+    # Rows at the exact time an existing chapter starts are skipped: a second chapter there would give the old one no length.
+    taken = {chapter['start'] for chapter in target}
+    # Keep the others; the skipped ones are counted for the caller.
+    kept_rows = [row for row in rows if row['ns'] not in taken]
+    # One item per skipped row.
+    if skipped is not None:
+        # Record each skipped row.
+        skipped.extend(row for row in rows if row['ns'] in taken)
+    # Only the kept rows become chapters.
+    rows = kept_rows
     # UIDs already in use anywhere in the document, so the new ones are unique.
     used = chapters.used_uids(document)
     # Build new chapter objects in time order, each with one display (name and language) and a fresh UID.
@@ -865,13 +876,13 @@ def suggest_job(job):
             # 'add' needs a document.
             raise ValueError('The chapter document is missing.')
         # All fields are optional with defaults; parentPath arrives as a list and is turned into a tuple.
-        moved = []
+        moved, skipped = [], []
         # Existing chapter ends that ran past a new chapter are moved to its start (counted in `moved`).
         replaced = add_to_document(document, job.get('edition', 0), job.get('rows') or [], job.get('mode', 'keep'),
                                    job.get('language', 'und'), tuple(job.get('parentPath') or ()), job.get('endNs'),
-                                   moved)
+                                   moved, skipped)
         # The edited document, the count of replaced chapters and the count of existing ends moved.
-        return {'document': document, 'replaced': replaced, 'endsMoved': len(moved)}
+        return {'document': document, 'replaced': replaced, 'endsMoved': len(moved), 'skipped': len(skipped)}
     # Imported here, not at the top: only the suggesting path needs it, and it is not needed for 'add' jobs.
     import chapter_signals
     # `cache` is the folder holding stored analyses; `key` names one (letters and digits only).

@@ -841,13 +841,13 @@ The sheet opens and starts reading the file straight away:
 
 - A bar shows how far the reading has got, in words as well, with a **Stop** button. Stop keeps what has been read so far as a partial list, and says that it covers only part of the file. **Analyse Again** reads the whole file again. Cancel also stops the reading.
 - If the file has more than one sound track, a picker lets you choose the one to listen to for silences. Choosing another track reads the file again.
-- The list on the right has one row for each suggestion, with a tick box, the time, the name, the reasons for it, and a confidence word (high, medium or low). **Select All** and **Select None** are above the list. Select a row to see the exact picture at its time in the preview. The preview is only for looking: it is never added to a chapter. A row that is already a chapter starts unticked.
+- The list on the right has one row for each suggestion, with a tick box, the time, the name, the reasons for it, and a confidence word (high, medium or low). **Select All** and **Select None** are above the list. Select a row to see the exact picture at its time in the preview. The preview is only for looking: it is never added to a chapter. A row that is already a chapter starts unticked, and **Select All** leaves it unticked too.
 - Settings are on the left. Each one starts at a safe value, so that a poor list is short and easy to discard. Changing a setting reads the list again after a short pause, and the ticks and names stay on rows whose time has not changed. The settings are remembered, and **Reset to Defaults** puts them all back.
 
 The settings and their starting values are:
 
 - **Sources**: Scene changes, Black pictures and Silences, all on.
-- **Every N minutes** or **Split into N equal parts**: off. Turn one on to add a chapter at regular places.
+- **Every N minutes** or **Split into N equal parts**: off. Type a number in either box to add chapters at regular places; they appear in the list along with the other suggestions. An empty box is off, and a number outside what the helper accepts is pulled back to the nearest allowed one.
 - **Scene change sensitivity**: 0.40. A higher value finds fewer changes.
 - **Picture chapters**: at least 120 seconds apart.
 - **Sound chapters**: at least 30 seconds apart.
@@ -861,13 +861,13 @@ Chapters go where you choose under **Add to**:
 
 - the chapter set that is selected, which is the default
 - a new chapter set
-- inside the selected chapter, as sub-chapters, which keeps every new time inside that chapter
+- inside the selected chapter, as sub-chapters, which looks only between that chapter's start and end, so every new time is inside it
 
 Under **Chapters already there**, **Keep them** is the default: the chapters already in the list stay. **Replace them** removes that list's chapters first, and the sheet says how many will go, for example "Replace removes 12 chapters." You can still undo it.
 
 Two kinds of chapter set cannot be added to. An ordered set plays its parts in a set order, so detected points do not fit it; the sheet says to add the chapters to a plain set and then use **Generate Edition from Chapter Filter**. A linked set is read-only. Formats such as MP4 and MOV keep only one chapter list, so the sheet warns you when a new set or sub-chapters would be left out, and offers to add the chapters to the main list instead.
 
-If an existing chapter's end runs past the start of a new chapter placed right after it, that end moves back to the start of the new chapter. The sheet says how many ends will move before you press **Add**. No other existing chapter is changed.
+If an existing chapter's end runs past the start of a new chapter placed right after it, that end moves back to the start of the new chapter. The sheet says how many ends will move before you press **Add**. No other existing chapter is changed. A suggestion at exactly the same time as a chapter that is already there is not added a second time, even if you tick it.
 
 Press **Add**, which shows the number of chapters, such as **Add 12 Chapters**. Adding them is one step, so one Undo takes all of them away again. The step is named Add 12 Suggested Chapters. Cancel or Escape stops the reading and changes nothing. Nothing reaches the file until you press **Save**, which runs the usual checks before it writes anything.
 

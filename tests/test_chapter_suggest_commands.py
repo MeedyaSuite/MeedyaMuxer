@@ -299,6 +299,100 @@ class Answering(unittest.TestCase):
             self.assertFalse(checked['hasErrors'], str(checked['problems']))
 
 
+    # Scenario: Keep mode with a new row at exactly the time an existing chapter starts (0-20 and 20-40 plus a row at 20 s).
+    # The row is skipped, nothing becomes zero length, and the check shows no errors. Failure means a same-start or
+    # zero-length error would block Save.
+    def test_a_row_at_the_start_of_an_existing_chapter_is_skipped(self):
+        # The 25 fps MKV clip is the source for the check.
+        path, _ = self.clips['25-mkv']
+
+        # Helper building one existing chapter in the app's document shape.
+        def chapter(uid, start, end):
+            # The chapter dictionary.
+            return {'uid': uid, 'start': start, 'end': end, 'names': [{'name': f'C{uid}', 'language': 'en'}],
+                    'hidden': False, 'enabled': True}
+        # Two existing chapters that meet at 20 s.
+        document = {'editions': [{'uid': 1, 'default': True, 'hidden': False, 'ordered': False, 'names': [],
+                                  'readOnly': False, 'readOnlyReason': None, 'raw': None, 'extra': [],
+                                  'chapters': [chapter(11, 0, 20_000_000_000), chapter(12, 20_000_000_000, 40_000_000_000)]}]}
+        # Add a row at 20 s (same time as the second chapter) and one at 30 s.
+        done = run('--chapter-suggest', {'action': 'add', 'document': document, 'edition': 0, 'mode': 'keep',
+                                         'rows': [{'ns': 20_000_000_000, 'name': 'Clash'}, {'ns': 30_000_000_000, 'name': 'Fine'}],
+                                         'language': 'en', 'endNs': 56_000_000_000})
+        # Exit 0.
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # The reply.
+        reply = answer(done)
+        # One row skipped, and the 30 s row added.
+        self.assertEqual(reply['skipped'], 1)
+        # Three chapters in all: 0, 20 and 30 s.
+        starts = [c['start'] for c in reply['document']['editions'][0]['chapters']]
+        self.assertEqual(starts, [0, 20_000_000_000, 30_000_000_000])
+        # The first chapter keeps its end at 20 s (not moved to zero length).
+        self.assertEqual(reply['document']['editions'][0]['chapters'][0]['end'], 20_000_000_000)
+        # The check finds no errors for an MP4 output.
+        checked = answer(run('--check-chapters', {'source': str(path), 'document': reply['document'], 'output': 'mp4'}))
+        # Nothing blocks saving.
+        self.assertFalse(checked['hasErrors'], str(checked['problems']))
+
+    # Scenario: "every N minutes" and "equal parts" work once the regular source is in the list, which the app adds
+    # whenever either box is set. Failure means those two settings would do nothing through the worker.
+    def test_regular_marks_come_through_the_worker_when_the_every_source_is_on(self):
+        # The 25 fps MP4 clip.
+        path, _ = self.clips['25-mp4']
+        # Analyse it.
+        key = self.analyse(path)
+        # Only the regular source, four equal parts.
+        done = run('--chapter-suggest', {'cache': self.cache, 'key': key, 'existing': [],
+                                         'settings': {'sources': ['every'], 'everyParts': 4, 'startRow': False}})
+        # Exit 0.
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # Four marks: one for the start of each part.
+        self.assertEqual(len(answer(done)['rows']), 4)
+
+    # Scenario: sub-chapters inside a parent of 10 to 20 s. The suggest job is limited to the parent's times, and the add
+    # ends at the parent's end, so no chapter lies outside the parent and the check has no errors.
+    def test_sub_chapters_stay_inside_their_parent(self):
+        # The 25 fps MKV clip.
+        path, _ = self.clips['25-mkv']
+        # Analyse it.
+        key = self.analyse(path)
+        # Only the regular source, 8 parts, limited to 10-20 s as the app sends for a parent.
+        done = run('--chapter-suggest', {'cache': self.cache, 'key': key, 'existing': [],
+                                         'settings': {'sources': ['every'], 'everyParts': 8, 'startRow': False,
+                                                      'rangeStartNs': 10_000_000_000, 'rangeEndNs': 20_000_000_000}})
+        # Exit 0.
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # The rows.
+        rows = answer(done)['rows']
+        # There are some, and each is inside the parent's times.
+        self.assertTrue(rows)
+        # Inside means from the parent's start up to (not past) its end.
+        for row in rows:
+            self.assertTrue(10_000_000_000 <= row['ns'] <= 20_000_000_000, row)
+        # A parent chapter 10-20 s inside a plain set.
+        parent = {'uid': 11, 'start': 10_000_000_000, 'end': 20_000_000_000, 'names': [{'name': 'Parent', 'language': 'en'}],
+                  'hidden': False, 'enabled': True, 'children': []}
+        # The document holding it.
+        document = {'editions': [{'uid': 1, 'default': True, 'hidden': False, 'ordered': False, 'names': [],
+                                  'readOnly': False, 'readOnlyReason': None, 'raw': None, 'extra': [], 'chapters': [parent]}]}
+        # Add the rows inside the parent, ending at the parent's end.
+        done = run('--chapter-suggest', {'action': 'add', 'document': document, 'edition': 0, 'mode': 'keep',
+                                         'rows': [{'ns': r['ns'], 'name': r['name']} for r in rows], 'language': 'en',
+                                         'parentPath': [0], 'endNs': 20_000_000_000})
+        # Exit 0.
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # The edited document.
+        edited = answer(done)['document']
+        # Every sub-chapter ends inside the parent.
+        for child in edited['editions'][0]['chapters'][0]['children']:
+            self.assertLessEqual(child['end'], 20_000_000_000)
+        # The check finds no errors (for example no "outside its parent").
+        checked = answer(run('--check-chapters', {'source': str(path), 'document': edited, 'output': 'mkv'}))
+        # Nothing blocks saving.
+        self.assertFalse(checked['hasErrors'], str(checked['problems']))
+
+
 # Lets the file be run directly with python3 as well as through unittest discovery.
 if __name__ == '__main__':
     # Run all tests in this file when it is executed directly.

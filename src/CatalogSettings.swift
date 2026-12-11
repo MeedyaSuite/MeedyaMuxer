@@ -526,10 +526,10 @@ enum BundledTool {
 
     /// The tools every build contains.
     static let all: [Entry] = [
-        Entry(name: "MKVToolNix", use: "reads and writes MKV files", licence: "GPL-2.0-or-later", notices: "MKVToolNix Notices"),
-        Entry(name: "MediaInfo", use: "reads the facts about a file", licence: "see the notices folder", notices: "MediaInfo Notices"),
-        Entry(name: "IAMF reference decoder (libiamf)", use: "checks each Eclipsa Audio file the app makes", licence: "BSD-3-Clause-Clear, with the AOM patent licences", notices: "IAMF Decoder Notices"),
-        Entry(name: "HDR tools (dovi_tool and hdr10plus_tool)", use: "read and write Dolby Vision and HDR10+ information", licence: "see the notices folder", notices: "HDR Tool Notices"),
+        Entry(name: "MKVToolNix", use: "reads and writes MKV files", licence: "GPL-2.0-or-later (Qt Core: LGPL-3.0)", notices: "MKVToolNix Notices"),
+        Entry(name: "MediaInfo", use: "reads the facts about a file", licence: "BSD-2-Clause. This product uses MediaInfo library, Copyright (c) 2002-2025 MediaArea.net SARL.", notices: "MediaInfo Notices"),
+        Entry(name: "IAMF reference decoder (libiamf)", use: "checks each Eclipsa Audio file the app makes", licence: "BSD-3-Clause-Clear, with the AOM patent licences, and others", notices: "IAMF Decoder Notices"),
+        Entry(name: "HDR tools (dovi_tool and hdr10plus_tool)", use: "read and write Dolby Vision and HDR10+ information", licence: "MIT", notices: "HDR Tool Notices"),
         Entry(name: "Auro-3D detection", use: "spots Auro-3D sound so it is never damaged", licence: "MIT (rewritten from MIT-licensed code)", notices: "Auro-3D Detection Notices"),
     ]
 
@@ -537,6 +537,7 @@ enum BundledTool {
     static let fdkFile = "Contents/MacOS/ffmpeg-fdk"
 
     /// True only when the FDK AAC encoder file is really inside this app, so the standard build never shows the FDK line (D-339).
+    /// The file is what counts, not the kind of build: every local build that contains it shows the line too, and that is correct.
     /// - Parameter bundle: the app (a test passes a folder that does or does not hold the file).
     static func hasFDK(in bundle: URL = Bundle.main.bundleURL) -> Bool {
         // The file must exist at its place inside the app.
