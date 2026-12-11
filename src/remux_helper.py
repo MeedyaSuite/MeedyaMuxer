@@ -129,6 +129,8 @@ import inventory
 import job_progress
 # packet_memory keeps what a join has already hashed of an unchanged source part (#519).
 import packet_memory
+# quick_check is the optional check of the join points and the end only (D-330).
+import quick_check
 # check_steps: names each long checking step, moves the bar through it and logs its start and end (#405).
 import check_steps
 # leftovers: finds and clears working folders left behind by a job that could not clean up.
@@ -5982,6 +5984,8 @@ SHAPE_BLIND_FIELDS = ('sample_aspect_ratio', 'display_aspect_ratio', 'extradata_
 # Switched on by set_shape_join while a join across shapes runs; module-wide state, so only one such join can run at a
 # time.
 SHAPE_JOIN = False
+# The quick check of D-330: whether this join was asked for it, and whether the last check of its file was only partial.
+QUICK_CHECK = {'on': False, 'partly': False}
 
 
 # Inputs: on (True or False). Sets the module-level SHAPE_JOIN switch described above.
@@ -25788,7 +25792,8 @@ def packet_fields(line):
 def scan_join_packets(path, consume, hashed=True, window=None):
     # The ffprobe command: print packets; add a SHA-256 hash of each packet's bytes when asked; read only the requested time window (from%to, in seconds); print time, size, flags and the priming and padding side data; compact format without section names.
     command = [tool('ffprobe'), '-v', 'error', '-show_packets', *(('-show_data_hash', 'sha256') if hashed else ()),
-               *(('-read_intervals', f'{float(window[0]):.6f}%{float(window[1]):.6f}') if window else ()),
+               *(('-read_intervals', ('' if window[0] is None else f'{float(window[0]):.6f}') + f'%{float(window[1]):.6f}')
+                 if window else ()),
                '-show_entries', 'packet=stream_index,pts,pts_time,duration_time,size,' + ('data_hash,' if hashed else '')
                + 'flags:packet_side_data=skip_samples,discard_padding', '-of', 'compact=p=0', str(path)]
     # A temporary text file collects ffprobe's error output, so a full error pipe cannot stall it.
@@ -25862,7 +25867,9 @@ def scan_source_packets(path, consume, hashed=True):
 # holds, for lining up its sound in MP4 and MOV. lined_up names the sound tracks of an MP4 or MOV join that
 # the layout places from the sources' own facts: any section of those may also lose its start skip or end
 # padding, though every packet's time and content is still compared.
-def verify_join_packets(sources, output, movies, scratch, primed=None, facts=None, ended=None, lined_up=()):
+def verify_join_packets(sources, output, movies, scratch, primed=None, facts=None, ended=None, lined_up=(),
+                        quick=None):
+    # quick, a quick_check.Windows, hands over only the packets near the join points and the end (D-330).
     # ExitStack closes a changing number of files in one with block, even if an error is raised.
     from contextlib import ExitStack
 
@@ -25967,7 +25974,10 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
                                                 totals[segment, slot]]) + '\n')
 
             # Scan the source clip and record its packets, or take them from this join's earlier read of the same file.
-            scan_source_packets(source, record)
+            if quick:
+                quick.source(segment, record)
+            else:
+                scan_source_packets(source, record)
             # A video or audio track with no packets cannot be part of a join.
             if any(track['codec_type'] in {'video', 'audio'} and i not in started for i, track in enumerate(streams)):
                 # Refuse and say which clip.
@@ -26067,9 +26077,13 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
                         ended[segment, slot] = added
 
         # Scan the joined file and compare each packet with the recorded one.
-        scan_join_packets(output, compare)
-        packet_memory.remember_digests(output, written_before,
-                                       {index: digest.hexdigest() for index, digest in written_digests.items()})
+        if quick:
+            quick.joined(compare)
+        else:
+            scan_join_packets(output, compare)
+            # Only a read of the whole file may stand for the whole file.
+            packet_memory.remember_digests(output, written_before,
+                                           {index: digest.hexdigest() for index, digest in written_digests.items()})
         # Any record left unread means source packets are missing from the joined file.
         if any(record_file.readline() for record_file in records):
             # Refuse.
@@ -28603,6 +28617,30 @@ def added_chapter(title, start, end):
 # False, otherwise the expected chapter list. Errors: ValueError for changed track parameters, ChapterMismatch for chapters,
 # and whatever verify_join_packets raises. Side effects: may rewrite the chapters of the output file.
 # NOTE: the return value has two shapes (a (shifts, bounds) pair or the chapter plan), depending on check_chapters.
+# The packet check of a joined file. With the quick check turned on for this join (D-330) it first looks only at the join
+# points, the end and the index; where that cannot be done or does not pass, every packet is checked, so the quick check
+# can accept a file but never refuse one.
+def check_join_packets(sources, output, movies, scratch, primed, facts, ended, lined_up):
+    if QUICK_CHECK['on']:
+        QUICK_CHECK['partly'] = False
+        try:
+            windows = quick_check.Windows(sys.modules[__name__], sources, output, movies, scratch)
+            dropped, filled = {}, {}
+            shifts, bounds = verify_join_packets(sources, output, movies, scratch, dropped, None, filled, lined_up,
+                                                 quick=windows)
+            windows.index(shifts)
+        except (ValueError, RuntimeError, OSError, KeyError, subprocess.CalledProcessError) as error:
+            progress(f'The quick check could not confirm this join ({error}), so every packet is checked.')
+        else:
+            for given, found in ((primed, dropped), (ended, filled)):
+                if given is not None:
+                    given.update(found)
+            QUICK_CHECK['partly'] = True
+            progress('Quick check: the join points, the end and the index agree.')
+            return shifts, bounds
+    return verify_join_packets(sources, output, movies, scratch, primed, facts, ended, lined_up)
+
+
 def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=0, check_chapters=True,
                        primed=None, facts=None, ended=None, lined_up=()):
     # Probe the joined file (streams, chapters, format) so it can be compared with the sources.
@@ -28615,7 +28653,7 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
     progress(f'Checking every packet, clip order and within-clip sync… (reading the joined file, '
              f'{file_bytes(output) / 1e9:.1f} GB)')
     # Check packets, clip order and sync; it returns where each clip starts and ends in the joined file.
-    shifts, bounds = verify_join_packets(sources, output, movies, scratch, primed, facts, ended, lined_up)
+    shifts, bounds = check_join_packets(sources, output, movies, scratch, primed, facts, ended, lined_up)
     # Some callers check chapters themselves, so stop after the packet check.
     if not check_chapters:
         # Return the packet check's results only.
@@ -31736,6 +31774,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             scratch = Path(folder)
             # From here a source part that is read and hashed once is not read again while it is unchanged (#519).
             remembered.append(packet_memory.begin(scratch))
+            # The quick check (D-330) is off unless the person turned it on, and is made for MKV output only.
+            QUICK_CHECK.update(on=job.get('quickCheck') is True and extension == '.mkv', partly=False)
+            if job.get('quickCheck') is True and extension != '.mkv':
+                progress('The quick check is for MKV output only, so every packet of this join is checked.')
             # The audio the user asked to convert everything to, or None.
             reference = job.get('convertAudioTo')
             # Track pairing layout chosen by the user, or None.
@@ -32093,6 +32135,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             print('MEEDYA_PROGRESS=1.000', flush=True)
         # Send a progress line (shown in the app and written to the run log).
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
+        if QUICK_CHECK['partly']:
+            progress('This file was only PARTLY checked (quick check, turned on in Settings, Joining): the packets '
+                     'around each join point and at the end were compared, and no keyframe is missing from its index. '
+                     'A packet lost or changed elsewhere would not be found.')
         # Show each notice made during the build.
         for line in early:
             # Report it as a progress line, which the app and the run log both show.
@@ -32127,6 +32173,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             packet_memory.end(remembered[0])
         # Switch the shape mode off.
         set_shape_join(False)
+        QUICK_CHECK.update(on=False, partly=False)
         # Run the clean-up actions (such as removing staged television clips).
         television.close()
         # A nested join gives the outer job back its approval state.

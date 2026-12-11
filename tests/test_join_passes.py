@@ -403,6 +403,81 @@ class ProgressWordsTests(JoinCase):
 
 
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class QuickCheckTests(unittest.TestCase):
+    """D-330: the quick check is off unless asked, says so when used, and never refuses what the full check takes."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name).resolve()
+        cls.clips = [make_hevc(cls.folder / f'long{n}.mkv', n, seconds=60) for n in range(2)]
+        # The same pictures with AAC sound, which MKVToolNix can append.
+        cls.aac = []
+        for n, clip in enumerate(cls.clips):
+            other = cls.folder / f'aac{n}.mkv'
+            media.run(FFMPEG, '-v', 'error', '-nostdin', '-i', clip, '-c:v', 'copy', '-c:a', 'aac', other)
+            cls.aac.append(other)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    join = JoinCase.join
+    SMALL = patch.object(worker.quick_check, 'WINDOW', 4)
+
+    def counted(self, name, patches=(), **extra):
+        whole = []
+        real = worker.scan_join_packets
+
+        def scan(path, consume, hashed=True, window=None):
+            if window is None and hashed and Path(path).name.startswith('joined'):
+                whole.append(path)
+            return real(path, consume, hashed, window)
+
+        out, printed, worked = self.join(name, [patch.object(worker, 'scan_join_packets', scan), *patches], **extra)
+        return out, printed, worked, whole
+
+    def test_off_by_default(self):
+        out, printed, worked, whole = self.counted('full.mkv')
+        self.assertTrue(worked, printed)
+        self.assertTrue(whole)
+        self.assertNotIn('PARTLY', printed)
+
+    def test_on_it_reads_only_windows_and_says_so(self):
+        for name, route, clips in (('quick-mkvmerge.mkv', [], self.aac),
+                                   ('quick-ffmpeg.mkv', [ffmpeg_route()], self.clips)):
+            with self.subTest(name):
+                out, printed, worked, whole = self.counted(
+                    name, [patch.object(worker.quick_check, 'WINDOW', 4), *route], quickCheck=True,
+                    sources=[str(path) for path in clips])
+                self.assertTrue(worked, printed)
+                self.assertNotIn('could not confirm', printed)
+                self.assertEqual(whole, [], printed)
+                self.assertIn('only PARTLY checked', printed)
+
+    def test_a_packet_lost_at_the_join_is_refused(self):
+        out, printed, worked, _ = self.counted(
+            'lost-join.mkv', [patch.object(worker.quick_check, 'WINDOW', 4), damaged_append(1510, 'ffmpeg')],
+            quickCheck=True)
+        self.assertFalse(worked, printed)
+        self.assertFalse(out.exists())
+        self.assertIn('could not confirm', printed)
+        self.assertNotIn('PARTLY', printed)
+
+    def test_a_lost_keyframe_mid_file_is_found_by_the_index(self):
+        out, printed, worked, _ = self.counted(
+            'lost-key.mkv', [patch.object(worker.quick_check, 'WINDOW', 4), damaged_append(750, 'ffmpeg')],
+            quickCheck=True)
+        self.assertFalse(worked, printed)
+        self.assertFalse(out.exists())
+
+    def test_mp4_output_is_checked_in_full(self):
+        out, printed, worked, _ = self.counted('full.mp4', quickCheck=True)
+        self.assertIn('every packet of this join is checked', printed)
+        self.assertNotIn('PARTLY', printed)
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
 class DroppedPacketTests(JoinCase):
     """The final check still refuses a joined file that lost one packet in the middle, on both routes."""
 
