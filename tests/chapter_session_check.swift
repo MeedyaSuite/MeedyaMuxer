@@ -150,6 +150,69 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(session.document.editions.count == 2 && session.document.editions[1].ordered, "redo brings the set back")
 }
 
+/// Adding suggested chapters (#294) is ONE undo step named for the count, and one Undo removes every added chapter.
+/// Scenario: one existing set, then a list with three chapters added at once.
+@MainActor func suggestRules() {
+    // A session with no real file.
+    let session = make("suggest")
+    // An existing set to add into.
+    session.undoManager.beginUndoGrouping()
+    session.addEdition(before: false, relativeTo: nil)
+    session.undoManager.endUndoGrouping()
+    // The list as the worker would hand it back: the same set with three chapters in it.
+    var edited = session.document
+    for second in [10, 20, 30] {
+        // One chapter at each time, named for its position.
+        var chapter = Chapter()
+        chapter.uid = UInt64(900 + second)
+        chapter.start = .nanoseconds(Int64(second) * 1_000_000_000)
+        chapter.names = [ChapterName(name: "Chapter \(second)", language: "en")]
+        edited.editions[0].chapters.append(chapter)
+    }
+    // Add them in one call.
+    session.undoManager.beginUndoGrouping()
+    session.addSuggestedChapters(edited, count: 3)
+    session.undoManager.endUndoGrouping()
+    // All three arrived.
+    expect(session.document.editions[0].chapters.count == 3, "all three suggested chapters were added")
+    // The Undo menu names the step by the count.
+    expect(session.undoManager.undoActionName == "Add 3 Suggested Chapters", "the undo step is named for the count")
+    // One Undo removes all three.
+    session.undoManager.undo()
+    expect(session.document.editions[0].chapters.isEmpty, "one undo removes every added chapter")
+    // One Redo brings them all back.
+    session.undoManager.redo()
+    expect(session.document.editions[0].chapters.count == 3, "redo brings them all back")
+    // The rules that need no window. An existing chapter 0 to 20 s: a new chapter at 10 s moves its end, one at 25 s does not.
+    var held = Chapter()
+    held.start = .nanoseconds(0)
+    held.end = .nanoseconds(20_000_000_000)
+    expect(SuggestRules.endsThatMove(existing: [held], newStarts: [10_000_000_000]) == 1, "an end that runs past a new chapter moves")
+    expect(SuggestRules.endsThatMove(existing: [held], newStarts: [25_000_000_000]) == 0, "an end before the new chapter does not move")
+    // An existing chapter starting at 5 s comes first, so the 0 to 20 s chapter is not the one the new 10 s chapter follows.
+    var between = Chapter()
+    between.start = .nanoseconds(5_000_000_000)
+    expect(SuggestRules.endsThatMove(existing: [held, between], newStarts: [10_000_000_000]) == 0, "another existing chapter in between leaves the end alone")
+    expect(SuggestRules.endsSentence(2) == "2 existing chapter ends move to the start of the next chapter.", "the sentence says how many ends move")
+    // An ordered set and a one-list output are refused with the fixed sentences; a plain set is not.
+    var list = ChapterDocument()
+    list.editions = [ChapterEdition(), ChapterEdition()]
+    list.editions[1].ordered = true
+    expect(SuggestRules.refusal(.set(0), in: list, format: "mkv") == nil, "a plain set can take suggestions")
+    expect(SuggestRules.refusal(.set(1), in: list, format: "mkv") == SuggestRules.orderedRefusal, "an ordered set is refused")
+    expect(SuggestRules.refusal(.newSet, in: list, format: "mp4") == SuggestRules.oneListSentence, "a new set in an MP4 is refused")
+    expect(SuggestRules.refusal(.set(0), in: list, format: "mp4") == nil, "the main list of an MP4 is fine")
+    // The default settings round-trip through JSON and Reset to Defaults brings them back.
+    let store = UserDefaults(suiteName: "suggest-settings-check")!
+    var changed = SuggestSettings.defaults
+    changed.sensitivity = 0.7
+    SuggestSettingsStore.save(changed, to: store)
+    expect(SuggestSettingsStore.load(from: store).sensitivity == 0.7, "settings are remembered")
+    SuggestSettingsStore.reset(in: store)
+    expect(SuggestSettingsStore.load(from: store) == SuggestSettings.defaults, "reset brings the defaults back")
+    store.removePersistentDomain(forName: "suggest-settings-check")
+}
+
 /// Checks that a locked session (one being saved) ignores changes, and how it adopts a re-read file.
 @MainActor func lockedRules() {
     // A session with no real file.
@@ -345,6 +408,7 @@ func running(_ word: String) -> Int {
     switch CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "" {
     case "undo": undoRules()
     case "generate": generateRules()
+    case "suggest": suggestRules()
     case "locked": lockedRules()
     case "stop": stopRules()
     case "sweep": sweepRules()
