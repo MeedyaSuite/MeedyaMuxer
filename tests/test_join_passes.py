@@ -165,6 +165,42 @@ def damaged_append(drop, route=None):
     return patch.object(worker, 'append_join_clips', append)
 
 
+@unittest.skipUnless(HEVC_READY, 'needs FFmpeg with x265')
+class MemoryTests(unittest.TestCase):
+    """Item 3: what a join remembers of a file is what a fresh read finds, and only while the file is unchanged."""
+
+    def test_remembered_packets_and_a_changed_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            clip = make_hevc(Path(folder) / 'a.mkv', seconds=2)
+            fresh = worker.read_clip_packets(clip)
+            digests = worker.packet_hashes(clip)
+            before = worker.packet_memory.begin(folder)
+            try:
+                self.assertEqual(worker.read_clip_packets(clip, kept=True), fresh)
+                with patch.object(worker, 'scan_join_packets', side_effect=AssertionError('read again')):
+                    self.assertEqual(worker.read_clip_packets(clip, kept=True), fresh)
+                worker.packet_memory.remember_digests(clip, worker.packet_memory.revision(clip), digests)
+                self.assertEqual(worker.packet_hashes(clip), digests)
+                with clip.open('ab') as file:
+                    file.write(b'\0')
+                self.assertIsNone(worker.packet_memory.replay(clip))
+                self.assertIsNone(worker.packet_memory.digests(clip))
+            finally:
+                worker.packet_memory.end(before)
+
+    def test_the_checks_digests_are_the_ones_a_fresh_read_gives(self):
+        with tempfile.TemporaryDirectory() as folder:
+            clip = make_hevc(Path(folder) / 'a.mkv', seconds=2)
+            joined = Path(shutil.copy(clip, Path(folder) / 'joined.mkv'))
+            fresh = worker.packet_hashes(joined)
+            before = worker.packet_memory.begin(folder)
+            try:
+                worker.verify_join_packets([clip], joined, [worker.join_probe(clip)], Path(folder))
+                self.assertEqual(worker.packet_memory.digests(joined), fresh)
+            finally:
+                worker.packet_memory.end(before)
+
+
 def chapters_of(path):
     movie = worker.join_probe(path)
     return [(item['tags']['title'], round(float(item['start_time']), 2)) for item in movie['chapters']]

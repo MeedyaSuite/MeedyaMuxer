@@ -25984,8 +25984,10 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
 
         # Compare each joined packet with the next recorded source packet for that track.
         def compare(index, packet):
-            written_digests.setdefault(index, hashlib.sha256()).update(
-                bytes.fromhex(packet['data_hash'].split(':', 1)[1]))
+            # Only a join that remembers needs them.
+            if packet_memory.current is not None:
+                written_digests.setdefault(index, hashlib.sha256()).update(
+                    bytes.fromhex(packet['data_hash'].split(':', 1)[1]))
             # The slot of the output packet.
             slot = indices[index]
             # The next recorded source packet for this slot.
