@@ -235,6 +235,26 @@ class ChapterWritingTests(JoinCase):
 
 
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class RouteChapterTests(JoinCase):
+    """Item 4: on MKVToolNix's route the chapters go in first, and one check covers the finished file."""
+
+    SOUND = False
+
+    def test_one_check_of_the_finished_file(self):
+        calls = []
+        real = worker.verify_join_packets
+        with patch.object(worker, 'verify_join_packets', side_effect=lambda *a, **k: calls.append(1) or real(*a, **k)):
+            out, printed, worked = self.join('once.mkv')
+        self.assertTrue(worked, printed)
+        self.assertNotIn('Trying FFmpeg', printed)
+        self.assertEqual(len(calls), 1, printed)
+        found = chapters_of(out)
+        self.assertEqual([title for title, _ in found], [title for title, _ in EXPECTED])
+        for (_, start), (_, wanted) in zip(found, EXPECTED):
+            self.assertAlmostEqual(start, wanted, delta=0.1)
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
 class DroppedPacketTests(JoinCase):
     """The final check still refuses a joined file that lost one packet in the middle, on both routes."""
 
