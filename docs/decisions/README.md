@@ -343,3 +343,4 @@ machine-detectable:
 | [D-335](335-properties-badges-also-name-the-sound-picture-and-subtitle-formats-after-the-summary-line.md) | 2026-12-11 | Properties badges also name the sound, picture and subtitle formats, after the summary line | in force |
 | [D-336](336-showing-badges-on-the-properties-tab-is-a-setting-on-by-default.md) | 2026-12-11 | Showing badges on the Properties tab is a setting, on by default | in force |
 | [D-337](337-build-82-may-be-built-and-published-once-the-full-test-run-passes.md) | 2026-12-11 | Build 82 may be built and published once the full test run passes | in force |
+| [D-338](338-build-83-is-the-suggest-chapters-screen-and-may-be-published-once-all-tests-and-reviews-pass.md) | 2026-12-11 | Build 83 is the Suggest Chapters screen, and may be published once all tests and reviews pass | in force |
