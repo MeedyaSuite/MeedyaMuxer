@@ -106,7 +106,7 @@ enum InstallProblem: Equatable {
         // The copy is open elsewhere.
         case .running(let path):
             // Asks the person to quit it first.
-            return "The copy at \(path) is open. Quit it and try again. Nothing was changed."
+            return "Another copy of MeedyaMuxer is open, from \(path). Quit it and try again. Nothing was changed."
         // Something appeared during the move.
         case .appeared(let path):
             // Names the path.

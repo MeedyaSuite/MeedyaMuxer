@@ -161,6 +161,34 @@ This setting is in **Settings**, under **Audio**, and is **off** by default (D-2
 - The questions in the Advanced remux are unchanged: they still ask, and Keep Original is still the default.
 - The setting is read when a job is made. **Tried:** the decision rules on generated Dolby Digital and Dolby Digital Plus clips. **Not tried:** a long run on real broadcast recordings.
 
+### Re-encoding sound tracks that are larger than needed
+
+Some sound tracks use more data than they need, for example Dolby Digital stereo at 640 kb/s where 192 to 256 kb/s is usual. You may re-encode such a track to a smaller one. It is **optional**: **Keep (default)** copies the track exactly, and nothing is re-encoded unless you choose it for that track in that file.
+
+**Where.** In the Run Queue, open a file's options. Each track that can be re-encoded is listed with its language, format, speakers and rate. Choose **Re-encode to…** and a bit rate. What will not be kept is listed there before you queue the job; choosing the re-encode is your agreement. The queue row then says, for example, "Track 2 re-encoded to Dolby Digital 192 kb/s". The hint "May use more data than it needs" can be turned off in **Settings**, under **Audio** (**Suggest sound tracks that may be larger than needed**).
+
+**What happens.** The track is replaced in the new file. With any track re-encoded, a new file is always made: the original is not changed, replaced or moved to the Trash, whatever those two options say. A track name that says the old format or bit rate is rewritten; a track with no name stays without one. Each chosen track is read all through first: if its dialogue level or its surround or matrix marks change partway, or part of it is not plain DTS, that track is kept as it is and the Run Log says why. Some sound quality is lost for good in the new track, and encoding it again later would lose more.
+
+**Which tracks.** Dolby Digital, Dolby Digital Plus and plain DTS (including DTS-ES matrix), from one to six channels, in MKV, MP4, M4V or MOV files, into MKV, MP4 or MOV. Never offered for: lossless tracks, Atmos and other spatial sound, any DTS other than plain DTS (DTS-HD Master Audio or High Resolution, DTS:X, DTS-UHD, DTS Express, DTS 96/24, discrete DTS-ES 6.1, headphone mixes, and DTS whose kind is not recognised), Auro-3D, IAMF, AAC, Opus, MP3, tracks over six channels (such as 7.1), two separate mono programmes in one track, a track that cannot be read, audio-only outputs, or joins.
+
+**Formats and bit rates** (only rates below the track's own are offered):
+
+- **Dolby Digital:** mono 64 to 192 (96); stereo 96 to 448 (192); 3.0 to 5.1 320 to 640 (448).
+- **Dolby Digital Plus:** mono 64 to 192 (96); stereo 96 to 640 (192); 3.0 to 5.1 320 to 1024 (640).
+- **AAC:** mono 64 to 128 (96); stereo 128 to 320 (192); 3.0 to 5.1 256 to 640 (384).
+
+The number in brackets is the one first picked. All are in kb/s. Dolby Digital and Dolby Digital Plus are constant rate. AAC uses Apple's encoder with the chosen rate as a target, so a simple sound may come out smaller (a build that uses Fraunhofer FDK uses a constant rate).
+
+**What is kept.** Re-encoding to Dolby Digital or Dolby Digital Plus keeps the settings the encoder can write: dialogue level, Dolby Surround, Headphone and Surround EX marks, downmix preference and levels, mixing level, room type, copyright marks and service type (where the new format allows it). The timing stays in step with the picture.
+
+**What is never kept.** Dynamic range compression values, so night mode on a receiver or television has no effect on the new track. **AAC also cannot carry** the dialogue level (so it may play louder on Dolby equipment; for a level of -27 dB, about 4 dB louder), the surround and headphone marks, or the downmix preference. AAC is marked **not recommended** for such tracks, and so is Dolby Digital Plus below 128 kb/s stereo or 384 kb/s 5.1.
+
+**DTS sources.** DTS is never a target. The DTS dialogue level is turned into the matching Dolby dialogue level for a Dolby target; AAC cannot carry it. The DTS-ES matrix mark, an Lt/Rt matrix mark and the downmix details inside the sound are not kept (AAC is marked not recommended for matrix-marked tracks). A plain 5.1 DTS track over 640 kb/s is suggested as larger than needed. FFmpeg's DTS decoder has no setting for dynamic range compression and is not known to apply it; this was not tested with a track that carries it.
+
+**Checks.** The new track's format, speakers, sample rate, bit rate, length (within one frame), start time and settings are checked, and it is decoded from start to end. If a check fails, the file is made again with that track kept as it was, and the Run Log says why. A track you re-encode gets no added AAC copy and is not touched by the automatic AAC replacement below.
+
+**Not tried:** real disc audio, listening tests, and playback on Apple devices or a receiver.
+
 ### Protect tracks that can't be checked
 
 This setting is in **Settings**, under **Audio**, and is on unless you switch it off.
@@ -263,6 +291,10 @@ Every new file shows its name before the job starts, and you can change it.
 7. Click **Join Clips**.
 
 **Look Up Catalog Metadata**, beside **Output** (also in **Settings**, under **Joining**), looks the joined file up in the catalogs and writes the tags into the joined file itself, after the join has passed its checks. It is off by default. It uses the choices under **Catalogs** in Settings, including what happens when a lookup is not sure (see **Automatic catalog lookup** under Metadata). Only tags go into the file: no sidecar files, NFO or artwork are made for a join, and the pictures and sound are checked to be unchanged. A lookup that fails or finds nothing never stops the join: the file is saved without the tags and the Run Log says why. The name of the first clip, then the tags in the joined file, tell the lookup what to look for.
+
+**Checking the joined file.** Every packet of a joined file is compared with the clips before it is saved. For very large files you can turn on **Settings**, **Joining**, **Quick check of joined MKV files (join points and end only)**. It is off by default. With it on, an MKV is compared only around each join point and at the end, and its index is checked for missing keyframes: a packet lost or changed anywhere else would not be found, and the Run Log says that the file was only partly checked. Where the quick check cannot be made or does not agree, every packet is checked. MP4 and MOV output are always checked in full.
+
+Before it starts, a join says in the Run Log about how much data it goes through, and warns when a Time Machine backup is running.
 
 The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
 
@@ -426,6 +458,17 @@ Every sheet and window that holds a lot (the chapter editor, the trim player, a 
 - In the chapter editor the player takes the main part of the window and the lines between the parts can be dragged; double-click a line to put it back, or choose **Reset Layout** on the **Chapters** menu to put all of them back. **Hide Checks** and **Hide Chapter List** (**Control-Command-S**) give the player more room. See **The window's layout** under Chapter editor.
 - With VoiceOver each line is announced with its name and size and can be moved with the increase and decrease actions.
 
+### More than one copy of MeedyaMuxer
+
+Normally only one copy is open. To have more, tick **Allow more than one copy of MeedyaMuxer to be open at a time** in **Settings**, **General** (off unless you tick it), then choose **New Instance** on the **Jobs** menu (**Option-Command-N**). Up to nine can be open. Each copy has its own list and queue. The second and later copies say their number in the window title, in notifications and in the Run Log.
+
+- Two copies never work on the same file. A file is taken as soon as its job is queued or started, or an editor has it open. Another copy then says which copy is using it and does nothing. An output name that another copy's job will write counts as taken, so a suggested name is numbered around it.
+- While another copy is open, even an idle one, the Mac is not put to sleep, restarted or shut down after the queue.
+- Only one copy at a time can change settings. In the others, **Settings** says so and its controls are greyed out.
+- While another copy is open, MeedyaMuxer does not look for leftover working folders when it starts, or clear old chapter pictures.
+- A file opened from the Finder or the Dock goes to one of the copies; macOS chooses which.
+- With the box unticked, opening MeedyaMuxer again brings the open copy forward. Copies already open stay open until you quit them.
+
 ## Trim player
 
 Open it with the scissors beside a clip, or select a clip and press **Command-T**.
@@ -488,7 +531,17 @@ A queue run does not stop to ask questions. Where a choice would be needed it ta
 
 Drop any media file, or click **Choose File…**. **Switch File** moves between files you have already added. The tab shows the file's facts in groups: the file, then each video, sound, subtitle and picture track, then chapters. A sections list on the left jumps to a group, and **Show** has **Sections List** to hide it.
 
-At the top, a line sums the file up, small badges name its formats (HDR, Dolby Atmos and so on, drawn by the app as plain text), and notices say anything worth knowing, such as a tool that failed or a check that found a problem.
+At the top, a line sums the file up, small badges follow it on the same row (and wrap below when there is no room), and notices say anything worth knowing, such as a tool that failed or a check that found a problem. Section headings show the badges of their own stream.
+
+**Badges.** Each is plain text drawn by the app, and pointing at one shows a sentence saying what it means. The same badge appears only once after the summary line, even when several tracks earn it.
+
+- **Sound format:** AAC, Dolby Digital, Dolby Digital Plus, Dolby TrueHD, DTS, DTS-HD MA, DTS-HD HR, FLAC, ALAC, Opus, PCM and so on. A format the app does not list earns no badge.
+- **Speakers:** Mono, Stereo, 5.1 or 7.1. Six or eight channels are called 5.1 or 7.1 only when the file's channel layout says so.
+- **Picture:** the format (HEVC, H.264, AV1, MPEG-2 and so on) and the size: 1080p, 1080i, 720p, SD, 4K or 8K. The p or i is left off when the file does not say how the picture is scanned. Sizes in between, such as 2560 x 1440, get no size badge.
+- **HDR, bit depth and special sound or picture:** HDR10, Dolby Vision, 10-bit, Atmos, DTS:X, Lossless, Spatial video, 3D and so on.
+- **Subtitles:** Subtitles, plus SDH (for deaf and hard-of-hearing viewers) and Forced only when a track's flags or title say so. The app never guesses them from the words.
+
+To hide every badge on this tab, switch off **Show format badges on the Properties tab** in **Settings** under **General** (on by default). Copied and saved reports stay the same.
 
 ### How much detail
 
@@ -533,7 +586,9 @@ When a video has more than one view, the file's section has a **Stereoscopic** g
 - **Loudness and peaks**: measures loudness, peaks and silences.
 - **Picture check**: counts picture types and notes interlacing and decoding problems.
 
-The last two take longer. A bar shows progress and **Stop** ends a measurement. The results join the grouped view as their own sections. Nothing in the file is changed.
+The last two take longer. The ones you tick run at the same time. While they run, each has its own line saying whether it is waiting, running (with a percentage) or done, and a line below gives the time left. The time left is shown only when it can be worked out from how fast the work is really going; until then, and while any of them has more than one pass still to come (an HDR brightness pass, or several sound tracks), it says **not known yet**. **Stop** ends all of them. The results join the grouped view as their own sections. Nothing in the file is changed.
+
+For HEVC (H.265) video only, the picture check uses the Mac's own video decoder (the part of the chip made for video), which is much faster. If that decoder cannot take the video, reports any problem, or counts a different number of pictures from the number stored in the file, the whole check is done again the slower way, in software, and the line says so. Every other video format is checked in software only: in tests the Mac's decoder missed damage in ProRes and AV1 that software reports, and was slower for 1080p H.264. In the tests made, a report from the Mac's decoder gave the same figures and wording as the software check. The brightness estimate for HDR video is always made in software.
 
 ## Metadata
 
@@ -889,7 +944,7 @@ The Run Log holds every job of a run, one after the other. Each job starts with 
 
 The Settings window lists every section in a sidebar on the left, so none is hidden behind a menu. Each section's page scrolls inside the window, and the window keeps its size when you change section. Drag its edge to make it larger or smaller (it stays within your screen and never gets so small that a page is cut off); MeedyaMuxer remembers the size. Under each setting is a short line; where there is more to say, click the small **i** button beside it to read the rest. The question-mark button under the sidebar opens this topic, and every window of the app that has features of its own (the chapter editor, the trim player and a file's options) has one that opens its topic.
 
-- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Keep the Mac awake while processing** (on by default); **Long lines in the Properties text views** (**Wrap** by default, or **Scroll sideways**; see **Long lines** under Properties); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
+- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Allow more than one copy of MeedyaMuxer to be open at a time** (off by default; see **More than one copy of MeedyaMuxer** under Windows and layout); **Keep the Mac awake while processing** (on by default); **Long lines in the Properties text views** (**Wrap** by default, or **Scroll sideways**; see **Long lines** under Properties); **Show format badges on the Properties tab** (on by default; see **Badges** under Properties); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
 - **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format, an audio export and a trimmed file (`{name}_trimmed` unless you change it). They affect only jobs added afterwards (see **Output names** under Remuxing).
 - **Remuxing**: **Clean up music notes and punctuation read from picture subtitles** (on by default), whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
 - **Trimming and Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV, for both a join and a trim in Remuxing (see **Starting a section on any frame** under Joining and **Trimming a file** under Remuxing).
@@ -897,7 +952,7 @@ The Settings window lists every section in a sidebar on the left, so none is hid
 - **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).
 - **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
-- **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing), and **Replace stereo Dolby Digital with AAC automatically**, which is off unless you switch it on (see Remuxing).
+- **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing), and **Replace stereo Dolby Digital with AAC automatically**, which is off unless you switch it on (see Remuxing), and **Suggest sound tracks that may be larger than needed**, which is on and only hints (see Remuxing).
 - **Catalogs**: keys for online catalogs, the IMDb data folder, and **Automatic Lookup** (when a lookup runs, which catalogs, and what happens when it is not sure).
 - **Credits**: the services and programs the app uses, including MKVToolNix.
 

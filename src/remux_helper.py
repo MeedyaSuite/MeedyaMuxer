@@ -31,6 +31,8 @@ from fractions import Fraction
 # lru_cache remembers a function's answers by argument, so an expensive question is asked once.
 from functools import lru_cache
 # ctypes calls functions in a system C library directly; here it is used to call Apple's ICU text library.
+# functools.partial binds an argument of a function ahead of the call.
+import functools
 import ctypes
 # faulthandler writes a Python traceback to a file if the interpreter itself crashes.
 import faulthandler
@@ -119,12 +121,18 @@ import music_catalog
 import chapters
 # embedded_captions: encodes and verifies in-band captions inside copied AVC and HEVC pictures.
 import embedded_captions
+# Claims that keep separate copies of the app off each other's files (D-326).
+import file_claims
 # flac_removal: coordinates the verified removal of FLAC tracks from an MP4.
 import flac_removal
 # inventory: compares what a file held before and after a copy, so a quiet loss is named (D-032, D-044).
 import inventory
 # job_progress: one percentage that never goes back, plus the current step in words.
 import job_progress
+# packet_memory keeps what a join has already hashed of an unchanged source part (#519).
+import packet_memory
+# quick_check is the optional check of the join points and the end only (D-330).
+import quick_check
 # check_steps: names each long checking step, moves the bar through it and logs its start and end (#405).
 import check_steps
 # leftovers: finds and clears working folders left behind by a job that could not clean up.
@@ -150,6 +158,8 @@ import mp4_audio_boxes
 # audio_flags: reads the matrix and surround flags that Dolby and DTS sound carries inside its own frames (D-155,
 # D-156).
 import audio_flags
+# Optional re-encode of oversized Dolby sound tracks (#512, D-327): rules, tables, header reading and checks.
+import audio_reencode as reencode
 # The central DTS table (D-310, D-311): kinds, headphone mixes and their Run Log wording.
 import dts_variant
 # stereo_kind: the one table of two-channel sound kinds (stereo, binaural, matrixed, made for headphones; D-316, D-318).
@@ -1249,6 +1259,9 @@ def picture_bytes(source, index):
 
 # Hash encoded packets by stream to check copied media without decoding it.
 def packet_hashes(path):
+    # A join's own check has just read and hashed every packet of this same unchanged file: use that (#519).
+    if (known := packet_memory.digests(path)) is not None:
+        return known
     # FFprobe lists every packet with its stream number and a SHA-256 hash of its data; 'compact=p=0' prints one
     # 'key=value|key=value' line per packet without section names.
     command = [tool('ffprobe'), '-v', 'error', '-show_packets',
@@ -3373,7 +3386,7 @@ def match_attachments(expected, actual):
 
 
 # Say, for each track of an MKV made from an MKV, which source track it holds and what changed on purpose.
-def matroska_track_plan(before, planned, written, origins, changed=(), excluded=(), colour_written=(), stereo_written=()):
+def matroska_track_plan(before, planned, written, origins, changed=(), excluded=(), colour_written=(), stereo_written=(), reencoded=None):
     # Position (counted among non-attached tracks) by the source's stream index.
     positions = {stream['index']: position for position, stream in enumerate(
         stream for stream in before['streams'] if not is_attached(stream))}
@@ -3418,7 +3431,12 @@ def matroska_track_plan(before, planned, written, origins, changed=(), excluded=
         # 'Colour' element marked as edited.
         plan.append(matroska_keep.Track(positions[original['index']], kind, flags, name,
                                         ({'Colour'} if number in colour_written else set())
-                                        | ({'StereoMode'} if number in stereo_written else set())))
+                                        | ({'StereoMode'} if number in stereo_written else set())
+                                        # A re-encoded track's old size and rate statistics are not put back.
+                                        | ({'Statistics'} if reencoded and number in reencoded else set()),
+                                        # Its name tags say the new format.
+                                        functools.partial(reencode.renamed_title, codec=reencoded[number])
+                                        if reencoded and number in reencoded else None))
     # Return the plan and the positions of the source tracks that were left out on purpose.
     return plan, {positions[index] for index in excluded if index in positions}
 
@@ -5975,6 +5993,8 @@ SHAPE_BLIND_FIELDS = ('sample_aspect_ratio', 'display_aspect_ratio', 'extradata_
 # Switched on by set_shape_join while a join across shapes runs; module-wide state, so only one such join can run at a
 # time.
 SHAPE_JOIN = False
+# The quick check of D-330: whether this join was asked for it, and whether the last check of its file was only partial.
+QUICK_CHECK = {'on': False, 'partly': False}
 
 
 # Inputs: on (True or False). Sets the module-level SHAPE_JOIN switch described above.
@@ -6763,11 +6783,140 @@ def refuse_limited_range_mjpeg_for_mov(name, movie, extension):
 # the options, then verifies. It is _remux below, run with the bar values of its named checks going to its own
 # update_progress (given by name, as every caller does) and put back afterwards, so a remux that is a step of a join does
 # not leave the join's bar pointing at the wrong place (#405).
+def reencode_spatial(stream, iamf_tracks):
+    """Whether a Dolby track carries spatial or height sound that a re-encode would lose (Atmos, Auro-3D, IAMF)."""
+    return (is_spatial_audio(stream) or has_object_audio(stream) or bool(holds_auro(stream))
+            or needs_spatial_render(stream, iamf_tracks))
+
+
+def reencode_plain_dts(movie, stream):
+    """Whether a DTS track is plain core DTS (or DTS-ES matrix): never DTS-HD, DTS:X, DTS-UHD, DTS Express, 96/24, a
+    headphone mix or a kind that is not recognised. True for tracks that are not DTS."""
+    if stream.get('codec_name') != 'dts':
+        return True
+    ddts, path = None, str((movie.get('format') or {}).get('filename') or '')
+    # An MP4 or MOV can mark a headphone mix in its settings box only.
+    if path.lower().endswith(('.mp4', '.m4v', '.mov')):
+        try:
+            sound = [item['index'] for item in movie['streams'] if item.get('codec_type') == 'audio']
+            entries = mp4_audio_boxes.audio_entries(path) or []
+            ddts = dict(zip(sound, entries)).get(stream['index'], {}).get('ddts_representation')
+        except (OSError, ValueError, KeyError):
+            return False
+    kind = dts_variant.classify(stream, ddts=ddts)
+    return bool(kind) and kind['key'] in ('dts_core', 'dts_es') and not kind['headphone']
+
+
+def reencode_formats(movie, stream, settings):
+    """What one eligible track can become: {codec: {rates, default, notRecommended, losses, target}} (D-327).
+    `target` holds the speaker layout, sample rate and filter for that codec; it is not sent to the app."""
+    channels, layout, sample_rate = stream['channels'], stream['channel_layout'], int(stream['sample_rate'])
+    rate = reencode.source_rate(stream, settings)
+    formats = {}
+    for codec in reencode.TARGET_NAMES:
+        default, rates = reencode.rate_choices(codec, channels, rate)
+        if not rates:
+            continue
+        if codec == 'aac':
+            try:
+                target, reason = companion_parameters(stream, 'aac', selected_aac_encoder()[2])
+            except RuntimeError:
+                continue
+            # A re-encode never changes the speakers or the sample rate.
+            if reason or target['channels'] != channels or target['rate'] != sample_rate:
+                continue
+            target = {key: target[key] for key in ('layout', 'channels', 'rate', 'sample_format', 'filter')}
+            wanted, refused = {}, []
+        else:
+            try:
+                layouts = encoder_layouts(codec)
+            except RuntimeError:
+                continue
+            if layout not in layouts:
+                continue
+            wanted = reencode.carried(settings, codec)
+            refused = reencode.refused_settings(tool('ffmpeg'), codec, default, layout, sample_rate, wanted)
+            if refused is None:
+                continue
+            wanted = {name: value for name, value in wanted.items() if name not in refused}
+            target = {'layout': layout, 'channels': channels, 'rate': sample_rate, 'sample_format': 'fltp',
+                      'filter': None}
+        formats[codec] = {'default': default, 'rates': rates,
+                          'notRecommended': {str(value): why for value in rates
+                                             if (why := reencode.not_recommended(codec, channels, value, settings))},
+                          'losses': reencode.losses(settings, codec, refused),
+                          'target': dict(target, codec=codec, wanted=wanted, changes=[], reencode=True)}
+    return formats
+
+
+def reencode_label(stream, rate):
+    """'English, Dolby Digital 2.0, 640 kb/s' for the Run Log and the options sheet."""
+    language = audio_language_and_role(stream)[0]
+    words = (f'{reencode.SOURCE_NAMES[stream["codec_name"]]} '
+             f'{reencode.channel_words(stream.get("channel_layout"), stream.get("channels"))}, {rate} kb/s')
+    return words if language == 'und' else f'{language_display_name(language)}, {words}'
+
+
+def reencode_keep_reason(source, movie, stream):
+    """Why a chosen track must be kept as it is after looking at all of it, or None. Only reads."""
+    codec = stream.get('codec_name')
+    if codec not in reencode.SOURCE_NAMES:
+        return None
+    if codec == 'dts' and not reencode_plain_dts(movie, stream):
+        return 'it is not plain DTS'
+    try:
+        frames = reencode.packets(tool('ffmpeg'), tool('ffprobe'), source, stream['index'], codec)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return 'it could not be read'
+    return reencode.unsteady(frames, codec)
+
+
+def reencode_choice(source, movie, stream, item, iamf_tracks):
+    """The full target for one chosen re-encode, checked against the same rules the options sheet used.
+    Raises ValueError with the reason when this track may not be re-encoded that way."""
+    number = stream['index'] + 1
+    settings = None
+    if stream.get('codec_name') in reencode.SOURCE_NAMES:
+        settings = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), source, stream['index'],
+                                           stream['codec_name'])
+    why = reencode.ineligible(stream, settings, reencode_spatial(stream, iamf_tracks),
+                              reencode_plain_dts(movie, stream))
+    if why:
+        raise ValueError(f'Track {number} cannot be re-encoded. {why}')
+    offered = reencode_formats(movie, stream, settings).get(item['codec'])
+    if not offered or item['bit_rate'] not in offered['rates']:
+        raise ValueError(f'Track {number} cannot be re-encoded to that format and bit rate. Open the file\'s options '
+                         'and choose again.')
+    return dict(offered['target'], bit_rate=item['bit_rate'], source_rate=reencode.source_rate(stream, settings),
+                losses=offered['losses'])
+
+
+def reencode_report(source, original, target, size, report):
+    """Say what one verified re-encode kept, did not keep and saved."""
+    old = reencode.packets(tool('ffmpeg'), tool('ffprobe'), source, original['index'], original['codec_name'])
+    saved = sum(map(len, old)) - size
+    kept = reencode.kept_words(target['wanted'])
+    lost = ', '.join(item['heading'] for item in target['losses'] if item['heading'] != 'Re-encoded')
+    report(f'Track {original["index"] + 1} ({reencode_label(original, target["source_rate"])}) re-encoded to '
+           f'{reencode.TARGET_NAMES[target["codec"]]} {target["bit_rate"]} kb/s as chosen.'
+           + (f' Kept: {kept}.' if kept else '') + f' Not kept: {lost}.'
+           + (f' About {size_words(saved)} smaller.' if saved > 0 else ''))
+
+
 def remux(*arguments, **named):
     # Send the checks' bar values to this remux's own 0..1 scale while it runs.
     with check_steps.scale(named.get('update_progress')):
-        # Do the work; the result is the message the callers show.
-        return _remux(*arguments, **named)
+        chosen = dict(named.pop('audio_reencode', None) or {})
+        while True:
+            try:
+                # Do the work; the result is the message the callers show.
+                return _remux(*arguments, audio_reencode=chosen, **named)
+            except reencode.ReencodeFailed as failed:
+                # Keep the good copy (D-327): nothing was published, so the file is made again with that track as it was.
+                del chosen[failed.index]
+                (named.get('report') or arguments[2])(
+                    f'Track {failed.index + 1} was not re-encoded: the new track failed its check ({failed.reason}). '
+                    'Making the file again with the original track kept.')
 
 
 # The remux itself; see remux above.
@@ -6779,7 +6928,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
-          edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False):
+          edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
+          audio_reencode=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -7095,6 +7245,16 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     # donors.
     copied_from = ({index for index, action in aac_actions.items() if action} | alac_tracks | flac_tracks
                    | matrix_tracks | set(alac_replacements) | set(alac_replacements.values()))
+    # Chosen re-encodes (#512): stream index -> {'codec', 'bit_rate' in kb/s}.
+    audio_reencode = dict(audio_reencode or {})
+    if audio_reencode.keys() - {stream['index'] for stream in before['streams'] if stream['codec_type'] == 'audio'}:
+        raise ValueError('A track chosen for re-encoding is not a sound track of this file.')
+    # Each chosen track is read through first. One that cannot honestly be re-encoded is kept, and the log says why.
+    for stream in before['streams']:
+        if stream['index'] in audio_reencode and (why := reencode_keep_reason(source, before, stream)):
+            report(f'Track {stream["index"] + 1} was not re-encoded and is kept as it is: {why}.')
+            del audio_reencode[stream['index']]
+    copied_from |= set(audio_reencode)
     # Look for Auro-3D (a 3D sound format) in those tracks and report it.
     detect_auro(source.name, source, before, [source_streams[index] for index in sorted(copied_from)], report)
     # Check each track that is to be replaced by an ALAC copy.
@@ -7114,7 +7274,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Ask which layouts it supports.
         layouts['flac'] = encoder_layouts('flac')
     # AAC conversion needed.
-    if any(aac_actions.values()):
+    if any(aac_actions.values()) or any(item['codec'] == 'aac' for item in audio_reencode.values()):
         # Index 2 of the selected encoder is its layout table.
         layouts['aac'] = selected_aac_encoder()[2]
     # The output plan: (stream, new codec or None, replaces the original) in output order.
@@ -7135,6 +7295,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         add_alac = stream_index in alac_tracks
         # Whether a FLAC companion is wanted.
         add_flac = stream_index in flac_tracks
+        # A chosen re-encode replaces the track; it is never combined with another conversion of the same track.
+        if stream_index in audio_reencode:
+            if action or add_alac or add_flac or stream_index in matrix_tracks or stream_index in alac_replacements:
+                raise ValueError(f'Track {stream_index + 1}: choose either re-encoding or another conversion, not both.')
+            targets[len(planned)] = reencode_choice(source, before, stream, audio_reencode[stream_index], iamf_tracks)
+            planned.append((stream, audio_reencode[stream_index]['codec'], True))
+            continue
         # An ALAC replacement of this track.
         if stream_index in alac_replacements:
             # It cannot also have a matrix companion.
@@ -7348,6 +7515,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         'Output': f'{extension[1:].upper()} · {"update existing" if replace_revision else "new copy"}',
         'Rename track types': [TRACK_TITLE_TYPES[kind] for kind in sorted(auto_titles)],
         'AAC choices': {index + 1: action for index, action in aac_actions.items()},
+        'Re-encoded tracks': {index + 1: f'{item["codec"]} {item["bit_rate"]}k'
+                              for index, item in sorted(audio_reencode.items())},
         'ALAC tracks': sorted(index + 1 for index in alac_tracks),
         'FLAC tracks': sorted(index + 1 for index in flac_tracks),
         'ALAC replacements': {index + 1: donor + 1 for index, donor in alac_replacements.items()},
@@ -7469,6 +7638,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         report('Copying tracks and encoding selected audio companions…')
         # Whether any AAC encoding is needed.
         encode_aac = any(codec == 'aac' for _, codec, _ in planned)
+        # Whether an AAC copy (not a re-encode) is made, for the line about the encoder's quality mode.
+        copies_aac = any(codec == 'aac' and not targets[index].get('reencode')
+                         for index, (_, codec, _) in enumerate(planned))
         # The FFmpeg program path; tool() raises a plain error when it is missing.
         ffmpeg = tool('ffmpeg')
         # If AAC is needed.
@@ -7484,11 +7656,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # libfdk_aac has a quality mode 1 to 5.
             mode = f' mode {fdk_vbr_mode()} of 5' if aac_encoder == 'libfdk_aac' else ''
             # Tell the user the encoder and mode.
-            report(f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]} VBR{mode}.')
+            report(f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]} VBR{mode}.' if copies_aac
+                   else f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]}.')
         # Start the FFmpeg command: quiet, no keyboard, keep original times, optionally ignore edit lists, input 0 is
         # the source.
         command = [ffmpeg, '-v', 'error', '-nostdin', '-copyts',
-                   *(('-ignore_editlist', '1') if carry else ()), '-i', str(source)]
+                   *(('-ignore_editlist', '1') if carry else ()),
+                   # A re-encode decodes at full range, so night-mode compression is not baked into the new track.
+                   *full_range_decode_options([stream for stream, _, _ in planned if stream['index'] in audio_reencode]),
+                   '-i', str(source)]
         # Apple ALAC inputs by plan position.
         apple_inputs = {}
         # Go through the plan.
@@ -7858,7 +8034,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         # ...remember it to write after the copy.
                         audio_start_edits[index] = start_edit
             # A new AAC copy in MP4 or MOV, without carried edit lists.
-            if codec == 'aac' and extension in QUICKTIME_EXTENSIONS and not carry:
+            if codec and targets[index].get('reencode') and extension in QUICKTIME_EXTENSIONS and not carry:
+                # The new encoder adds its own start-up samples; MP4 and MOV need an edit that skips them, or a
+                # delayed track would start early by that much (measured: 256 for Dolby, 2112 for Apple AAC).
+                delay = Fraction(stream.get('start_time') or '0')
+                if delay > 0:
+                    samples = 256 if codec != 'aac' else 2048 if aac_encoder == 'libfdk_aac' else 2112
+                    audio_start_edits[index] = delay, Fraction(samples, int(targets[index]['rate']))
+            elif codec == 'aac' and extension in QUICKTIME_EXTENSIONS and not carry:
                 # Its start offset as an exact fraction.
                 delay = Fraction(stream.get('start_time') or '0')
                 # A positive start means audio begins later than the video.
@@ -7867,6 +8050,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     audio_start_edits[index] = delay, None
             # The track's tags as the user set them.
             source_tags = user_tags(stream)
+            # A re-encoded track's name must not go on saying the old format or rate.
+            reencoding = bool(codec) and targets[index].get('reencode', False)
+            if reencoding:
+                for key in ('title', 'handler_name', 'name'):
+                    if key in source_tags:
+                        source_tags[key] = reencode.renamed_title(source_tags[key], codec)
             # The track title, or None.
             title = source_tags.get('title')
             # Its handler name (the label an MP4 stores for how the track is handled).
@@ -7908,13 +8097,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # The sound being copied: for a replacement, the donor's.
                 encoded_from = source_streams[alac_replacements.get(stream['index'], stream['index'])]
                 # The track has no title yet, so one may be worked out below.
-                if not title:
+                # A re-encoded track with no name stays without one.
+                if not title and not reencoding:
                     # Make one from the codec and layout.
                     label = f'{codec.upper()} ({layout})' if layout else codec.upper()
                     # Use the handler name when there is one, else a title-cased label.
                     title = handler_name or title_case_track_label(label)
                 # Auro-3D tracks keep their name label.
-                if keeps_auro_name(encoded_from, codec) and not AURO_NAME.search(title):
+                if not reencoding and keeps_auro_name(encoded_from, codec) and not AURO_NAME.search(title):
                     # Add the Auro-3D label to the title, so a converted copy still says it holds Auro-3D sound.
                     title = f'{title} · {AURO_LABEL}'
                 # A stereo matrix track.
@@ -7931,12 +8121,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # A companion track gets the plain name made for its codec and layout instead.
                     title = plain
                 # A two-channel copy carries the kind of sound in its name (D-316).
-                if target['channels'] == 2 and not target.get('matrix'):
+                # (A Dolby re-encode keeps the marks inside the sound, so it needs no words added to its name.)
+                if target['channels'] == 2 and not target.get('matrix') and not (reencoding and codec != 'aac'):
                     title = sound_kinds.title_with_kinds(title, stereo_findings(before, encoded_from))
                 # Predicted tags start as a copy of the source's.
                 tags = predicted['tags'] = source_tags.copy()
                 # Store the final title in the predicted tags.
-                tags['title'] = title
+                if title:
+                    tags['title'] = title
                 # A companion keeps no handler name or name tag.
                 if not replace:
                     # A companion is a new track, so it keeps no handler name; pop with a default does nothing when
@@ -7947,7 +8139,17 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # An Apple ALAC input is already encoded; others need FFmpeg options.
                 if index not in apple_inputs:
                     # AAC: use the chosen encoder's own arguments.
-                    if codec == 'aac':
+                    if target.get('reencode') and codec == 'aac':
+                        # A chosen rate: Apple's encoder takes it as a target (constrained variable rate), FDK as a
+                        # constant rate.
+                        command.extend((f'-c:{index}', aac_encoder,
+                                        *((f'-profile:{index}', 'aac_low') if aac_encoder == 'libfdk_aac'
+                                          else (f'-aac_at_mode:{index}', 'cvbr')),
+                                        f'-b:{index}', f'{target["bit_rate"]}k'))
+                    elif target.get('reencode'):
+                        # Dolby targets, with the source's settings.
+                        command.extend(reencode.option_arguments(index, codec, target['bit_rate'], target['wanted']))
+                    elif codec == 'aac':
                         # Build them for this track.
                         command.extend(aac_encoder_args(aac_encoder, str(index), fdk_vbr_mode()))
                     else:
@@ -7969,6 +8171,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         command.extend((f'-filter:{index}', target['filter']))
             # Flags (default, forced, ...) joined with '+', in FFmpeg's own notation.
             flags = '+'.join(k for k, v in predicted.get('disposition', {}).items() if v)
+            # A re-encoded track must not keep the original's size and bit rate statistics.
+            if codec and targets[index].get('reencode'):
+                command.extend(option for key in stream.get('tags', {}) if STATISTIC_TAG.fullmatch(key)
+                               for option in (f'-metadata:s:{index}', f'{key}='))
             # Set the disposition; '0' means no flag.
             command.extend((f'-disposition:{index}', flags or '0'))
             # MP4 and MOV store a handler name and a title.
@@ -7986,7 +8192,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # MKV: only a converted track gets a title.
             elif codec:
                 # Write the title for the converted track.
-                command.extend((f'-metadata:s:{index}', f'title={title}'))
+                if title:
+                    command.extend((f'-metadata:s:{index}', f'title={title}'))
+                # The other names FFmpeg copies from the source are written again in their new form.
+                if reencoding:
+                    command.extend(option for key in ('handler_name', 'name') if source_tags.get(key)
+                                   for option in (f'-metadata:s:{index}', f'{key}={source_tags[key]}'))
                 # A companion has no handler name in MKV.
                 if not replace:
                     # Write an empty handler name, so the companion does not inherit the source track's.
@@ -8470,6 +8681,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 changed=set(hdr_staged) | {stream['index'] for stream, _, _ in planned
                                            if remove_added_setup and stream.get('codec_name') in {'hevc', 'h264'}},
                 excluded=excluded, colour_written=set(hdr_writes),
+                reencoded={position: planned[position][1] for position, target in targets.items()
+                           if target.get('reencode')},
                 # A Stereoscopic choice states the StereoMode itself, so it is not put back from the source.
                 stereo_written={number for number, stream in enumerate(expected['streams'])
                                 if choice != 'auto' and is_motion_video(stream)})
@@ -8737,6 +8950,27 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if extension == '.mkv':
             # MKV: line up attachments (cover pictures and fonts) with the expected ones.
             actual['streams'] = match_attachments(expected['streams'], actual['streams'])
+        # Check every re-encoded track before anything else; a failure keeps the source track (D-327).
+        encoded_sizes = {}
+        for position, (original, _, _) in enumerate(planned):
+            target = targets.get(position, {})
+            if not target.get('reencode'):
+                continue
+            try:
+                written = actual['streams'][position]
+                problems, encoded_sizes[position] = reencode.check(tool('ffmpeg'), tool('ffprobe'), source, original,
+                                                                   partial, written, target)
+                if not problems:
+                    verify_track_offset(original, written)
+                    # It must decode from start to end.
+                    run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-i', str(partial), '-map',
+                        f'0:{written["index"]}', '-f', 'null', '-')
+            except (RuntimeError, ValueError, OSError, IndexError, subprocess.CalledProcessError) as error:
+                problems = [str(error)]
+            if problems:
+                raise reencode.ReencodeFailed(original['index'], '; '.join(problems))
+            # Side data such as the service type is what the encoder wrote, which the check above has compared.
+            expected['streams'][position]['side_data_list'] = written.get('side_data_list', [])
         # Log the staged tracks.
         LOG.info('Staged tracks (index, type, codec): %s. Chapter index tracks: %s.',
                  [(s['index'], s['codec_type'], s.get('codec_name')) for s in after['streams']], sorted(output_chapters))
@@ -8872,7 +9106,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # drift from the picture.
                     raise ValueError('The stereo matrix changed the audio end time by more than one codec frame.')
             # AAC companion: must be AAC-LC with a verified packet hash.
-            if codec == 'aac':
+            if codec and targets[index].get('reencode'):
+                if not output_hash.get(written['index']):
+                    raise reencode.ReencodeFailed(original['index'], 'no sound packets could be read')
+                reencode_report(source, original, targets[index], encoded_sizes[index], report)
+            elif codec == 'aac':
                 # Refuse otherwise.
                 if written.get('profile') != 'LC' or not output_hash.get(written['index']):
                     # Refuse: the new track is not AAC-LC, or its packets could not be hashed, so the AAC cannot be
@@ -13096,7 +13334,8 @@ def sort_planned_audio(planned, targets):
         # Channel count of the output: from the target description if there is one, else from the track.
         channels = targets.get(index, track).get('channels') or 0
         # Companions (a new codec, ALAC or AAC) sort after copies of the original.
-        companion = bool(encoded) or codec == 'alac' or codec == 'aac'
+        # A re-encoded track takes the original's place, so it sorts as an original.
+        companion = (bool(encoded) or codec == 'alac' or codec == 'aac') and not targets.get(index, {}).get('reencode')
         # The key: lossless first (False sorts before True), more channels first (negative), group order, originals before companions.
         return (not lossless, -channels, groups[audio_language_and_role(track)], companion)
 
@@ -19900,8 +20139,79 @@ def queue_inspection(movie, path=None):
             'appleCopy': apple_copy,
             # Track list text and HDR summaries.
             'tracks': describe(movie).splitlines(), 'videoHdr': hdr_streams,
+            # Sound tracks that can be re-encoded (#512).
+            'audioReencode': reencode_inspection(movie, path),
             # What the file's 3D says and why each Stereoscopic choice cannot be used for a format (#447).
             'stereo': stereo_inspection(movie, path)}
+
+
+def reencode_inspection(movie, path):
+    """The sound tracks the person may choose to re-encode, for the per-file options (#512, D-327). Only reads.
+    This is an extra: if anything goes wrong the list is empty and the rest of the file's inspection is unharmed."""
+    try:
+        return _reencode_tracks(movie, path)
+    except Exception:
+        LOG.warning('The sound tracks that could be re-encoded were not worked out.', exc_info=True)
+        return []
+
+
+def _reencode_tracks(movie, path):
+    """The list itself; see reencode_inspection."""
+    if path is None or Path(path).suffix.lower() not in VIDEO_INPUTS:
+        return []
+    iamf_tracks, found = iamf_track_indices(movie), []
+    for stream in movie['streams']:
+        if stream.get('codec_type') != 'audio' or stream.get('codec_name') not in reencode.SOURCE_NAMES:
+            continue
+        settings = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), path, stream['index'], stream['codec_name'])
+        if reencode.ineligible(stream, settings, reencode_spatial(stream, iamf_tracks),
+                               reencode_plain_dts(movie, stream)):
+            continue
+        formats = reencode_formats(movie, stream, settings)
+        if not formats:
+            continue
+        rate = reencode.source_rate(stream, settings)
+        found.append({
+            'stream': stream['index'], 'track': stream['index'] + 1, 'label': reencode_label(stream, rate),
+            'oversized': reencode.oversized(stream, rate), 'usual': reencode.usual_words(stream['channels']),
+            'formats': [{'codec': codec, 'name': reencode.TARGET_NAMES[codec],
+                         **{key: value for key, value in offered.items() if key != 'target'}}
+                        for codec, offered in formats.items()]})
+    return found
+
+
+def reencode_request(job):
+    """The job's chosen re-encodes as {stream index: {'codec', 'bit_rate'}}; raises ValueError when malformed."""
+    items = job.get('audio_reencode') or []
+    if not isinstance(items, list):
+        raise ValueError('audio_reencode must be a list.')
+    chosen = {}
+    for item in items:
+        values = item if isinstance(item, dict) else {}
+        index, codec, rate = values.get('stream'), values.get('codec'), values.get('bit_rate')
+        if (type(index) is not int or type(rate) is not int or codec not in reencode.TARGET_NAMES
+                or index in chosen):
+            raise ValueError('Each audio_reencode entry needs a distinct sound track number, a format of ac3, eac3 or '
+                             'aac and a bit rate in kb/s.')
+        chosen[index] = {'codec': codec, 'bit_rate': rate}
+    return chosen
+
+
+def report_oversized_kept(movie, chosen, report):
+    """One hint per Dolby or plain DTS track that may use more data than it needs and was left as it is."""
+    iamf_tracks = iamf_track_indices(movie)
+    for stream in movie['streams']:
+        if (stream.get('codec_type') != 'audio' or stream.get('codec_name') not in reencode.SOURCE_NAMES
+                or stream['index'] in chosen):
+            continue
+        rate = reencode.source_rate(stream, None)
+        # The sound's own header is not read here, so an ordinary one stands in for it.
+        if reencode.ineligible(stream, {'acmod': 2}, reencode_spatial(stream, iamf_tracks),
+                               reencode_plain_dts(movie, stream)):
+            continue
+        if reencode.oversized(stream, rate):
+            report(f'Track {stream["index"] + 1} ({reencode_label(stream, rate)}) may use more data than it needs '
+                   f'({reencode.usual_words(stream["channels"])} is usual); kept, nothing was chosen.')
 
 
 # The words a lossless companion's source goes by in a plan: the format and its speakers.
@@ -21080,6 +21390,10 @@ def app_version_line():
     # The app's own version text may already carry the build ("v0.24.1 · build 73 ...").
     if version and build and 'build' not in version:
         version = f'{version} · build {build}'
+    # A second or later copy of the app says its number (D-326).
+    copy = os.getenv('MEEDYA_COPY', '')
+    if version and copy.isdigit() and int(copy) > 1:
+        version = f'{version} · copy {copy}'
     return f'MeedyaMuxer {version}' if version else 'MeedyaMuxer (version unknown)'
 
 
@@ -21149,6 +21463,13 @@ def run_native_job(job, batch=False):
                                'FFmpeg would copy the sound but lose the IAMF structure without saying so. Choose MP4. '
                                'Nothing was saved.')
         # An IAMF copy is its own job and never takes the remux paths below (the .mp4 branches would copy the tracks).
+        # Chosen sound re-encodes (#512); only an ordinary MKV, MP4 or MOV remux can make them.
+        chosen_reencodes = reencode_request(job)
+        if chosen_reencodes and (extension not in MEDIA_MUXERS or source.suffix.lower() not in VIDEO_INPUTS
+                                 or job.get('iamf') not in (None, False)
+                                 or extension in QUICKTIME_EXTENSIONS and needs_whole_copy(source, movie)):
+            raise ValueError('Sound cannot be re-encoded for this output. Set every sound track to Keep and try again. '
+                             'Nothing was saved.')
         if job.get('iamf') not in (None, False):
             stage_name = 'Making the IAMF copy'
             statistics(stage_name)
@@ -21169,6 +21490,10 @@ def run_native_job(job, batch=False):
         # Trash the source after export only when explicitly True and not overwriting.
         trash_after_export = job.get('trash_source_after_export') is True and not overwrite
         # Record the file identity when either needs it, to detect changes.
+        # A re-encoded file is not the same as the original, so the original is never replaced or moved (as for a trim).
+        if chosen_reencodes and (overwrite or trash_after_export):
+            raise ValueError('With a sound track re-encoded, the original is never replaced or moved to the Trash. '
+                             'Save a new file instead. Nothing was saved.')
         revision = file_revision(source) if overwrite or trash_after_export else None
         # In-place replacement.
         if overwrite:
@@ -21392,6 +21717,15 @@ def run_native_job(job, batch=False):
             stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
         # Check the container can hold these streams.
         check_mux_compatibility(dict(movie, streams=compatible_streams), extension, bool(include and bitmap), stereoscopic=choice)
+        # A trim copies the file first; the chosen track numbers must still mean the same tracks.
+        if chosen_reencodes and cut:
+            before_cut = {s['index']: (s.get('codec_name'), s.get('channels')) for s in original_movie['streams']}
+            after_cut = {s['index']: (s.get('codec_name'), s.get('channels')) for s in movie['streams']}
+            if any(before_cut.get(index) != after_cut.get(index) for index in chosen_reencodes):
+                raise ValueError('The cut section numbers its sound tracks differently, so the re-encode was not made. '
+                                 'Nothing was saved.')
+        if job.get('suggest_audio_reencode') is True:
+            report_oversized_kept(movie, chosen_reencodes, progress)
         # HDR changes by video stream index.
         hdr_ops = {}
         # HDR requests from the job.
@@ -21511,7 +21845,10 @@ def run_native_job(job, batch=False):
         # Only when AAC is possible.
         if aac_layouts is not None:
             # Choose AAC sources and targets.
-            targets = queued_aac_companions(movie, aac_layouts, job['audio_changes'], progress, languages)
+            # A track chosen for re-encoding gets no AAC copy and is never replaced by one.
+            targets = queued_aac_companions(
+                dict(movie, streams=[s for s in movie['streams'] if s['index'] not in chosen_reencodes]),
+                aac_layouts, job['audio_changes'], progress, languages)
             # The setting 'Replace stereo Dolby Digital with AAC automatically' (#434, D-276); only a true value counts.
             replace_stereo = job.get('replace_stereo_dolby') is True
             # The probed audio tracks by stream number, to look at the chosen ones.
@@ -21708,7 +22045,7 @@ def run_native_job(job, batch=False):
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
                             replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice,
                             # With a package the working copy goes to the package and is never published itself (B81-b).
-                            package_follows=bool(package and quicktime))
+                            package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
@@ -22821,6 +23158,18 @@ def seek_window(packets, kept, skipped=()):
     return max(Fraction(0), min(times) - HASH_MARGIN_BEFORE), max(times) + HASH_MARGIN_AFTER
 
 
+# The part of the source a quick cut reads. No seek where the window begins at or before 0: FFmpeg, asked to seek
+# there, passes over sound stored before time zero and moves its start-up samples to the next packet (#520). The time
+# read is then counted from the file's first packet, which is before 0, so it is not too short.
+def quick_cut_range(window, fast):
+    if not fast:
+        return ()
+    low, high = window
+    if low <= 0:
+        return ('-t', f'{float(high - low) + 1:.6f}')
+    return ('-seek_timestamp', '1', '-ss', f'{float(low):.6f}', '-t', f'{float(high - low):.6f}')
+
+
 # Drop every packet of a track except those from the first to the last chosen, by their own times. FFmpeg's
 # noise filter reads them as whole numbers in the stream's clock.
 # time_drop_expression: FFmpeg expression that drops every packet outside the first to last kept timestamp.
@@ -22843,7 +23192,7 @@ def time_drop_expression(table, kept):
 # include the data hash of each packet (slow on large files). Output: dict of track number to a list of packet
 # dicts (pts, duration, key, hash, skip, padding, size, ts). Side effects: runs ffprobe. Raises whatever
 # scan_join_packets or probe raise.
-def read_clip_packets(path, hashed=True):
+def read_clip_packets(path, hashed=True, kept=False):
     # Result dict, filled by the helper below.
     packets = {}
 
@@ -22867,7 +23216,7 @@ def read_clip_packets(path, hashed=True):
             'ts': int(packet['pts']) if str(packet.get('pts', '')).lstrip('-').isdigit() else None})
 
     # Run the scan; 'record' receives each packet.
-    scan_join_packets(path, record, hashed)
+    (scan_source_packets if kept else scan_join_packets)(path, record, hashed)
     # Give pictures without a duration the usual spacing, for the video tracks only.
     fill_missing_durations(packets, [track['index'] for track in probe(path)['streams'] if is_motion_video(track)])
     # Return the table.
@@ -23522,6 +23871,11 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             raise ValueError('MKVToolNix is not installed')
         # Build the section from parts (re-compressed pictures plus copied packets); 'made' describes the result.
         made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder, chapters)
+        # A section with other track parameters is refused further down in any case. Say so now, from its header, and
+        # not after the long comparison of its pictures and packets (#519).
+        if [join_track_signature(t) for t in join_probe(made['output'])['streams']] != [
+                join_track_signature(t) for t in tracks]:
+            raise ValueError(f'{source.name}: the chosen section has different track parameters.')
     # Every other method is cut with one ffmpeg stream copy, prepared below.
     else:
         # mapping: ffmpeg -map arguments; text_options: per-track subtitle options.
@@ -23583,8 +23937,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                        # -seek_timestamp 1 makes -ss an absolute time, as the packet table's are; without it FFmpeg adds the file's
                        # own first time, which is not zero for television recordings and many camera files (#205).
                        # For a quick cut, seek to the start of the window and read only its length; otherwise add nothing.
-                       *(('-seek_timestamp', '1', '-ss', f'{float(window[0]):.6f}',
-                          '-t', f'{float(window[1] - window[0]):.6f}') if fast else ()),
+                       *quick_cut_range(window, fast),
                        # Then the main input and the text inputs.
                        '-i', str(source), *text_inputs]
             # Chapters are written in the same pass, unless Opus pre-roll rewrites the section afterwards; then
@@ -23645,7 +23998,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         # written_and_checked: reads the staged file and compares its packets with the chosen source packets; returns the table.
         def written_and_checked():
             # Read the section's packets.
-            table = read_clip_packets(output)
+            table = read_clip_packets(output, kept=True)
             # Compare each kept packet list; Opus tracks get a 1 ms allowance for MKVToolNix rounding.
             verify_staged_packets({index: [packets[index][i] for i in chosen] for index, chosen in kept.items()
                                    if index not in converted}, output, positions, table,
@@ -25772,7 +26125,8 @@ def packet_fields(line):
 def scan_join_packets(path, consume, hashed=True, window=None):
     # The ffprobe command: print packets; add a SHA-256 hash of each packet's bytes when asked; read only the requested time window (from%to, in seconds); print time, size, flags and the priming and padding side data; compact format without section names.
     command = [tool('ffprobe'), '-v', 'error', '-show_packets', *(('-show_data_hash', 'sha256') if hashed else ()),
-               *(('-read_intervals', f'{float(window[0]):.6f}%{float(window[1]):.6f}') if window else ()),
+               *(('-read_intervals', ('' if window[0] is None else f'{float(window[0]):.6f}') + f'%{float(window[1]):.6f}')
+                 if window else ()),
                '-show_entries', 'packet=stream_index,pts,pts_time,duration_time,size,' + ('data_hash,' if hashed else '')
                + 'flags:packet_side_data=skip_samples,discard_padding', '-of', 'compact=p=0', str(path)]
     # A temporary text file collects ffprobe's error output, so a full error pipe cannot stall it.
@@ -25810,6 +26164,33 @@ def scan_join_packets(path, consume, hashed=True, window=None):
                 raise command_failure(command[0], status, errors.read())
 
 
+# The packets of a file on the SOURCE side of a comparison (a clip, or a part made from one). When this join has already
+# read this same unchanged file in full and hashed it, those packets are handed back instead of reading it again (#519).
+# Never used for the joined file being checked, which is always read from the disk.
+def scan_source_packets(path, consume, hashed=True):
+    records = packet_memory.replay(path)
+    if records is not None:
+        for index, fields in records:
+            consume(index, fields)
+        return
+    if not hashed:
+        scan_join_packets(path, consume, False)
+        return
+    recording = packet_memory.Recording(path)
+
+    def take(index, fields):
+        recording.add(index, fields)
+        consume(index, fields)
+
+    try:
+        scan_join_packets(path, take)
+    except BaseException:
+        # A read that did not finish is not remembered.
+        recording.drop()
+        raise
+    recording.keep()
+
+
 # Check the order and timing of all copied packets at clip boundaries. Priming and end padding must stay
 # as they were, with one exception that Matroska forces: it holds a start skip only once for each track,
 # so the first sound packet of a later section may arrive without its skip. primed, when given, receives
@@ -25819,7 +26200,9 @@ def scan_join_packets(path, consume, hashed=True, window=None):
 # holds, for lining up its sound in MP4 and MOV. lined_up names the sound tracks of an MP4 or MOV join that
 # the layout places from the sources' own facts: any section of those may also lose its start skip or end
 # padding, though every packet's time and content is still compared.
-def verify_join_packets(sources, output, movies, scratch, primed=None, facts=None, ended=None, lined_up=()):
+def verify_join_packets(sources, output, movies, scratch, primed=None, facts=None, ended=None, lined_up=(),
+                        quick=None):
+    # quick, a quick_check.Windows, hands over only the packets near the join points and the end (D-330).
     # ExitStack closes a changing number of files in one with block, even if an error is raised.
     from contextlib import ExitStack
 
@@ -25923,8 +26306,11 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
                                                 int(packet.get('discard_padding', 0)), first,
                                                 totals[segment, slot]]) + '\n')
 
-            # Scan the source clip and record its packets.
-            scan_join_packets(source, record)
+            # Scan the source clip and record its packets, or take them from this join's earlier read of the same file.
+            if quick:
+                quick.source(segment, record)
+            else:
+                scan_source_packets(source, record)
             # A video or audio track with no packets cannot be part of a join.
             if any(track['codec_type'] in {'video', 'audio'} and i not in started for i, track in enumerate(streams)):
                 # Refuse and say which clip.
@@ -25941,8 +26327,15 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
         # Stream number in the joined file to slot number.
         indices = {track['index']: i for i, track in enumerate(probe(output)['streams'])}
 
+        # The joined file's per-stream digests, in the form the tag writer's check uses, from this one read of it.
+        written_digests, written_before = {}, packet_memory.revision(output)
+
         # Compare each joined packet with the next recorded source packet for that track.
         def compare(index, packet):
+            # Only a join that remembers needs them.
+            if packet_memory.current is not None:
+                written_digests.setdefault(index, hashlib.sha256()).update(
+                    bytes.fromhex(packet['data_hash'].split(':', 1)[1]))
             # The slot of the output packet.
             slot = indices[index]
             # The next recorded source packet for this slot.
@@ -25965,7 +26358,7 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             # Priming or padding changed, other than in the allowed cases above.
             if (padding != kept_padding and not unpadded) or (kept_skip != skip and not dropped):
                 # Refuse.
-                raise ValueError(f'Joining changed audio priming or end padding in track {slot + 1}.')
+                raise JoinMismatch(f'Joining changed audio priming or end padding in track {slot + 1}.', segment)
             # When the skip was dropped, report it to the caller for that clip and track.
             if dropped and primed is not None:
                 # Note how many samples were dropped.
@@ -25980,7 +26373,8 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             # Within one clip every packet must move by the same amount (the first sets it), otherwise the sync changed.
             if abs(delta - offsets.setdefault(segment, delta)) > tolerance:
                 # Refuse.
-                raise ValueError(f'Joining changed timing or sync in {sources[segment].name}, track {slot + 1}.')
+                raise JoinMismatch(f'Joining changed timing or sync in {sources[segment].name}, track {slot + 1} '
+                                   f'(clip {segment + 1}, packet at {float(Fraction(pts)):.3f} s).', segment)
             # The duration the joined file gives the packet.
             written = packet.get('duration_time')
             # Track the span of the video and audio only.
@@ -26009,7 +26403,9 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
                     if added is None and not (last and same_played_length(segment, slot, Fraction(duration),
                                                                            Fraction(written), padding, kept_padding)):
                         # Refuse.
-                        raise ValueError(f'Joining changed a packet duration in track {slot + 1}.')
+                        raise JoinMismatch(f'Joining changed a packet duration in track {slot + 1} (clip '
+                                           f'{segment + 1}, {sources[segment].name}, packet at '
+                                           f'{float(Fraction(pts)):.3f} s).', segment)
                     # Stored another way but played the same (D-201): nothing was added or lost, so nothing is noted.
                     # Remember the samples added, for the caller to account for.
                     if added is not None and ended is not None:
@@ -26017,7 +26413,13 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
                         ended[segment, slot] = added
 
         # Scan the joined file and compare each packet with the recorded one.
-        scan_join_packets(output, compare)
+        if quick:
+            quick.joined(compare)
+        else:
+            scan_join_packets(output, compare)
+            # Only a read of the whole file may stand for the whole file.
+            packet_memory.remember_digests(output, written_before,
+                                           {index: digest.hexdigest() for index, digest in written_digests.items()})
         # Any record left unread means source packets are missing from the joined file.
         if any(record_file.readline() for record_file in records):
             # Refuse.
@@ -26627,15 +27029,6 @@ H264_SETUP_REMOVAL = 'filter_units=remove_types=' + '|'.join(map(str, H264_SETUP
 ORIGINAL_CLIP_TYPES = {'.mp4', '.mov', '.m4v'}
 
 
-# Read a copied video stream's keyframes through bitstream filters, without decoding anything.
-def keyframe_command(path, video_index, filters, muxer):
-    # Drop the packets that are not keyframes, then apply the extra filters.
-    chain = 'noise=drop=not(key)' + (f',{filters}' if filters else '')
-    # The command: quiet, no questions, the one video stream, copied, with the filters as a bitstream filter chain, then the output options.
-    return (tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{video_index}', '-c', 'copy',
-            '-bsf:v', chain, *muxer)
-
-
 # One hash for each packet of a copied stream that has anything left after the filters, in stored order.
 def packet_framehashes(path, video_index, filters=''):
     # Run ffmpeg to copy the stream through the filters and print a SHA-256 hash of each packet.
@@ -26651,21 +27044,57 @@ def sei_packet_count(path, video_index):
     return len(packet_framehashes(path, video_index, f'filter_units=pass_types={HEVC_SEI_UNIT}'))
 
 
-# One hash for each keyframe that has anything left after the filters, in stored order.
-def keyframe_hashes(path, video_index, filters=''):
-    # Run the keyframe command to print a hash of each keyframe.
-    text = run(*keyframe_command(path, video_index, filters, ('-f', 'framehash', '-hash', 'sha256', '-')))
-    # Take the hash column, skipping comment lines.
+# The hash column of FFmpeg's framehash text, skipping the comment lines that start with '#'.
+def framehash_column(text):
     return [line.rsplit(',', 1)[1].strip() for line in text.splitlines() if line and not line.startswith('#')]
+
+
+# The output options that give one hash for each packet.
+FRAMEHASH = ('-f', 'framehash', '-hash', 'sha256')
+# The output options that give the packets' own bytes.
+RAW_VIDEO = ('-f', 'rawvideo')
+
+
+# Several filtered views of one video stream from ONE read of the file (#519). Each view is (keyframes_only, filters,
+# muxer): FFmpeg copies the stream into one output for each, with that view's own bitstream filters, so the results are
+# those of a separate run for each view, and the file is read once. Returns each output's bytes, in the order asked.
+def filtered_views(path, video_index, views):
+    # The outputs go to files, because one program has only one standard output.
+    with tempfile.TemporaryDirectory(prefix='meedya-views-') as folder:
+        command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path)]
+        targets = []
+        for number, (keyframes_only, filters, muxer) in enumerate(views):
+            # A keyframes view drops every other packet first, then applies its own filters.
+            chain = ','.join(part for part in ('noise=drop=not(key)' if keyframes_only else '', filters) if part)
+            targets.append(Path(folder) / f'view-{number}')
+            command += ['-map', f'0:{video_index}', '-c', 'copy', *(('-bsf:v', chain) if chain else ()), *muxer,
+                        str(targets[-1])]
+        # The command is the same whatever the number of views, so a failure is reported as FFmpeg's own.
+        run(*command)
+        return [target.read_bytes() for target in targets]
+
+
+# The views that count a file's keyframes and those that carry each kind of setup data.
+def coverage_views(kinds):
+    return [(True, '', FRAMEHASH), *((True, f'filter_units=pass_types={kind}', FRAMEHASH) for kind in kinds)]
+
+
+# The counts from the outputs of coverage_views.
+def coverage_counts(names, outputs):
+    return {name: len(framehash_column(output.decode())) for name, output in zip(('keyframes', *names), outputs)}
 
 
 # Count the keyframes, and those that carry each kind of setup data inside the video.
 def setup_coverage(path, video_index):
-    # Count the keyframes that remain after a filter.
-    count = lambda filters: len(keyframe_hashes(path, video_index, filters))
-    # The total keyframes, then the keyframes that still hold each of the parameter sets (vps, sps, pps).
-    return {'keyframes': count(''), **{name: count(f'filter_units=pass_types={kind}')
-                                       for name, kind in zip(('vps', 'sps', 'pps'), HEVC_SETUP_UNITS)}}
+    # The total keyframes, then the keyframes that still hold each of the parameter sets (vps, sps, pps), in one read.
+    return coverage_counts(('vps', 'sps', 'pps'), filtered_views(path, video_index, coverage_views(HEVC_SETUP_UNITS)))
+
+
+# setup_coverage and sei_packet_count together, from one read: what stage_for_append asks of an HEVC part.
+def setup_coverage_and_sei(path, video_index):
+    *found, sei = filtered_views(path, video_index, coverage_views(HEVC_SETUP_UNITS)
+                                 + [(False, f'filter_units=pass_types={HEVC_SEI_UNIT}', FRAMEHASH)])
+    return coverage_counts(('vps', 'sps', 'pps'), found), len(framehash_column(sei.decode()))
 
 
 # True when every keyframe carries all three HEVC parameter sets (video, sequence and picture).
@@ -26677,11 +27106,8 @@ def setup_is_complete(coverage):
 # The same for H.264 (sequence and picture parameter sets), which a join across picture shapes needs inside each
 # keyframe, so that every clip's own setup data survives the append (D-101).
 def h264_setup_coverage(path, video_index):
-    # Count keyframes that remain after a filter.
-    count = lambda filters: len(keyframe_hashes(path, video_index, filters))
-    # The total keyframes, and those holding each H.264 parameter set (sps, pps).
-    return {'keyframes': count(''), **{name: count(f'filter_units=pass_types={kind}')
-                                       for name, kind in zip(('sps', 'pps'), H264_SETUP_UNITS)}}
+    # The total keyframes, and those holding each H.264 parameter set (sps, pps), in one read.
+    return coverage_counts(('sps', 'pps'), filtered_views(path, video_index, coverage_views(H264_SETUP_UNITS)))
 
 
 # True when every keyframe carries both H.264 parameter sets.
@@ -26771,25 +27197,10 @@ def hvcc_units(data):
     return units
 
 
-# Every SEI unit in the keyframes, counted by content.
-# Read every SEI unit (type 39) out of the video keyframes of a copied clip and count identical ones.
-# Input: file path and the stream index of the video. Output: a Counter mapping unit bytes to how often it occurs.
-# Raises the error built by command_failure when FFmpeg fails. Runs FFmpeg once (reads only, no files written).
-# Why: SEI messages (extra picture data such as HDR or timing info) may be stored in the hvcC and in the keyframes; the
-# verifier compares them as a multiset because their order or repetition is not guaranteed to be the same.
-def keyframe_sei(path, video_index):
-    # Build the FFmpeg command that outputs only the SEI units of keyframes (the filter_units bitstream filter keeps
-    # just the listed unit types) as raw Annex B data on standard output.
-    command = keyframe_command(path, video_index, f'filter_units=pass_types={HEVC_SEI_UNIT}',
-                               ('-f', 'rawvideo', '-'))
-    # Run it and capture both streams as bytes; capture_output=True keeps the raw video data off the terminal.
-    result = subprocess.run(command, capture_output=True)
-    # A non-zero exit code means FFmpeg failed.
-    if result.returncode:
-        # Turn the failure into the project's readable error; errors='replace' avoids a crash on odd bytes in the message.
-        raise command_failure(command[0], result.returncode, result.stderr.decode(errors='replace'))
+# The SEI units in a raw stream of them, counted by content.
+def sei_units(data):
     # The filter hands units on between start codes. A unit never ends in a zero byte.
-    return Counter(unit.rstrip(b'\0') for unit in re.split(b'\0\0\x01', result.stdout)[1:])
+    return Counter(unit.rstrip(b'\0') for unit in re.split(b'\0\0\x01', data)[1:])
 
 
 # Confirm that a copy differs from its source only by setup data added to video keyframes.
@@ -26803,7 +27214,7 @@ def verify_inband_setup(before, after, video_index, codec='hevc'):
     # The copy is Matroska, which keeps times to the millisecond.
     tolerance = Fraction(1, 1000)
     # Read the per-packet facts (time, size, flags, hash) of every track in both files, keyed by track index.
-    old, new = read_clip_packets(before), read_clip_packets(after)
+    old, new = read_clip_packets(before, kept=True), read_clip_packets(after, kept=True)
     # Position of the video among the tracks in the sorted order, or None when the source does not hold that index.
     video = sorted(old).index(video_index) if video_index in old else None
     # A missing video or a different number of tracks means the copy changed the track layout.
@@ -26848,8 +27259,17 @@ def verify_inband_setup(before, after, video_index, codec='hevc'):
     removed = '|'.join(map(str, (*HEVC_SETUP_UNITS, *((HEVC_SEI_UNIT,) if sei else ()))))
     # Bitstream filter option that removes those unit types.
     strip = f'filter_units=remove_types={removed}'
+    # Filter that keeps only VPS/SPS/PPS units, to look at what setup data each keyframe now holds.
+    passed = 'filter_units=pass_types=' + '|'.join(map(str, HEVC_SETUP_UNITS))
+    # Every view of each file comes from one read of it (#519): the pictures without setup data, the setup data alone,
+    # the SEI messages where there are any, and, for the copy, the coverage counts.
+    asked = [(True, strip, FRAMEHASH), (True, passed, FRAMEHASH)]
+    if sei:
+        asked.append((True, f'filter_units=pass_types={HEVC_SEI_UNIT}', RAW_VIDEO))
+    old_views = filtered_views(before, video_index, asked)
+    new_views = filtered_views(after, written_video, asked + coverage_views(HEVC_SETUP_UNITS))
     # With setup units removed from both, every keyframe picture must hash the same; otherwise the picture data changed.
-    if keyframe_hashes(before, video_index, strip) != keyframe_hashes(after, written_video, strip):
+    if framehash_column(old_views[0].decode()) != framehash_column(new_views[0].decode()):
         # Refuse: the copy altered an actual keyframe picture.
         raise ValueError('Adding setup data changed a keyframe picture.')
     # Only when the setup data holds SEI messages do the SEI checks apply.
@@ -26857,7 +27277,7 @@ def verify_inband_setup(before, after, video_index, codec='hevc'):
         # The stored SEI messages are inserted with the setup data. Each keyframe's own must remain, and
         # nothing may appear that the setup data does not hold.
         # Count the SEI units in the source's keyframes and the copy's keyframes.
-        had, has = keyframe_sei(before, video_index), keyframe_sei(after, written_video)
+        had, has = sei_units(old_views[2]), sei_units(new_views[2])
         # Fail if the copy lost a keyframe's own SEI (had - has is non-empty) or has a kind of SEI that neither the source
         # keyframes nor the stored setup data hold (the set difference minus the stored set).
         if had - has or set(has - had) - set(sei):
@@ -26866,23 +27286,21 @@ def verify_inband_setup(before, after, video_index, codec='hevc'):
         # Tell the user how the SEI comparison was done; progress() writes a status line.
         progress('Keyframe SEI messages were compared as a count of each message.')
     # Count keyframes in the copy and how many carry each kind of setup data.
-    coverage = setup_coverage(after, written_video)
+    coverage = coverage_counts(('vps', 'sps', 'pps'), new_views[len(asked):])
     # Every keyframe must now hold the full setup data, and the keyframe count must equal the number flagged as key in the
     # copy's packet list (sum of booleans counts the True values).
     if not setup_is_complete(coverage) or coverage['keyframes'] != sum(p['key'] for p in new[written_video]):
         # Refuse: some keyframe has no setup data, which would defeat the purpose of the copy.
         raise ValueError('Some keyframes still lack their setup data.')
-    # Filter that keeps only VPS/SPS/PPS units, to look at what setup data each keyframe now holds.
-    passed = 'filter_units=pass_types=' + '|'.join(map(str, HEVC_SETUP_UNITS))
     # allowed = the set of hashes of setup data the source's own keyframes carried.
-    allowed = set(keyframe_hashes(before, video_index, passed))
+    allowed = set(framehash_column(old_views[1].decode()))
     # Rebuild the setup block that the stored hvcC would produce: each setup unit preceded by the 4-byte Annex B start code
     # 00 00 00 01, joined together, which is what the copy inserts into a keyframe.
     packet = b''.join(b'\0\0\0\x01' + unit for kind, unit in stored if kind in HEVC_SETUP_UNITS)
     # Also allow that rebuilt block, by its SHA-256 hash.
     allowed.add(hashlib.sha256(packet).hexdigest())
     # Every setup block found in the copy's keyframes must be one of the allowed ones (subset test).
-    if not set(keyframe_hashes(after, written_video, passed)) <= allowed:
+    if not set(framehash_column(new_views[1].decode())) <= allowed:
         # Refuse: setup data appeared that the source does not hold.
         raise ValueError('Setup data that the source does not hold was added to a keyframe.')
 
@@ -26893,27 +27311,30 @@ def verify_inband_setup(before, after, video_index, codec='hevc'):
 # Inputs: before/after paths, the source video index, the copy's video index and the copy's packet map. Output: None.
 # Raises ValueError with plain wording. Reads the files with FFmpeg only.
 def verify_h264_inband_setup(before, after, video_index, written_video, new):
+    # Filter that keeps only the H.264 setup units (SPS and PPS).
+    passed = 'filter_units=pass_types=' + '|'.join(map(str, H264_SETUP_UNITS))
+    # Every view of each file comes from one read of it (#519).
+    asked = [(True, H264_SETUP_REMOVAL, FRAMEHASH), (True, passed, FRAMEHASH)]
+    old_views = filtered_views(before, video_index, asked)
+    new_views = filtered_views(after, written_video, asked + coverage_views(H264_SETUP_UNITS))
     # With SPS and PPS removed from both, every keyframe picture must hash the same.
-    if keyframe_hashes(before, video_index, H264_SETUP_REMOVAL) != keyframe_hashes(after, written_video,
-                                                                                   H264_SETUP_REMOVAL):
+    if framehash_column(old_views[0].decode()) != framehash_column(new_views[0].decode()):
         # Refuse: a picture changed.
         raise ValueError('Adding setup data changed a keyframe picture.')
     # Count keyframes and how many carry SPS and PPS in the copy.
-    coverage = h264_setup_coverage(after, written_video)
+    coverage = coverage_counts(('sps', 'pps'), new_views[len(asked):])
     # Every keyframe must be complete and the keyframe count must match the packet flags.
     if not h264_setup_is_complete(coverage) or coverage['keyframes'] != sum(p['key'] for p in new[written_video]):
         # Refuse: a keyframe still lacks setup data.
         raise ValueError('Some keyframes still lack their setup data.')
-    # Filter that keeps only the H.264 setup units (SPS and PPS).
-    passed = 'filter_units=pass_types=' + '|'.join(map(str, H264_SETUP_UNITS))
     # allowed = hashes of the setup data the source's own keyframes carried.
-    allowed = set(keyframe_hashes(before, video_index, passed))
+    allowed = set(framehash_column(old_views[1].decode()))
     # Rebuild the block the source's avcC would give: each unit with the 4-byte Annex B start code in front.
     packet = b''.join(b'\0\0\0\x01' + unit for kind, unit in avcc_units(video_extradata(before, video_index)))
     # Also allow that block by its SHA-256 hash.
     allowed.add(hashlib.sha256(packet).hexdigest())
     # Every setup block in the copy's keyframes must be an allowed one.
-    if not set(keyframe_hashes(after, written_video, passed)) <= allowed:
+    if not set(framehash_column(new_views[1].decode())) <= allowed:
         # Refuse: setup data not held by the source was added.
         raise ValueError('Setup data that the source does not hold was added to a keyframe.')
 
@@ -26959,7 +27380,7 @@ def add_inband_setup(before, folder, video_index):
 # sources are never altered. A clip that needs nothing is passed through unchanged.
 # Three reasons for a copy: setup data missing from HEVC/H.264 keyframes, audio that declares start-up samples (kept
 # only by FFmpeg), and MP4 text subtitles that MKV cannot hold as they are.
-def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
+def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet=False):
     # Copies of the two lists that are changed in place as clips are replaced; the inputs stay untouched.
     parts, described = list(staged), list(movies)
     # Walk the clips together with their number (0-based).
@@ -26973,6 +27394,10 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
         # H.264 clips of different picture shapes keep each one's own setup data in the packets for the append, as
         # HEVC always does, or MKVToolNix would write one clip's setup data over another's (D-101).
         # H.264 shape-join mode is on only for clips of different picture shapes (D-101); otherwise H.264 is left alone.
+        # Looking for the setup data reads the whole part, so its step begins now and the time is counted to this section.
+        if not quiet and (codec == 'hevc' or codec == 'h264' and SHAPE_JOIN):
+            job_progress.step(('look', number), f'Reading section {number + 1} of {len(sources)} to see what it needs',
+                              'read', file_bytes(part))
         if codec == 'h264' and SHAPE_JOIN:
             # Count keyframes and the SPS/PPS each carries.
             coverage = h264_setup_coverage(part, video['index'])
@@ -26982,7 +27407,8 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
             added_setup = needs_setup and not (coverage['sps'] or coverage['pps'])
         else:
             # HEVC clips are measured the same way; any other codec gets None (no setup handling).
-            coverage = setup_coverage(part, video['index']) if codec == 'hevc' else None
+            coverage, sei_count = (setup_coverage_and_sei(part, video['index']) if codec == 'hevc'
+                                   else (None, 0))
             # Setup is needed only for a measured clip with at least one incomplete keyframe; bool(None) is False.
             needs_setup = bool(coverage) and not setup_is_complete(coverage)
             # Only setup data that no keyframe of the part carried may be taken out again after joining.
@@ -27009,10 +27435,11 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
         # Check there is room in scratch for the copy before writing it.
         require_room(scratch, file_bytes(part), f'preparing section {number + 1} for MKVToolNix')
         # Report progress for this copy; the size given is twice the part's size (one read plus one write).
-        job_progress.step(('copy', number), f'Preparing section {number + 1} of {len(sources)} for MKVToolNix', 'write',
-                          2 * file_bytes(part), watch=scratch)
+        if not quiet:
+            job_progress.step(('copy', number), f'Preparing section {number + 1} of {len(sources)} for MKVToolNix',
+                              'write', 2 * file_bytes(part), watch=scratch)
         # Asked of the part's own packets, before any setup data is added to them.
-        own_sei = bool(added_setup and codec == 'hevc' and sei_packet_count(part, video['index']))
+        own_sei = bool(added_setup and codec == 'hevc' and sei_count)
         # An MP4/MOV source is copied by FFmpeg to MKV.
         if original:
             # A per-clip folder inside scratch.
@@ -27047,12 +27474,12 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
                 # Prove that only setup data was added.
                 verify_inband_setup(part, output, video['index'], codec)
                 # Packet lists of the copy for the audio-skip check below.
-                after = read_clip_packets(output)
+                after = read_clip_packets(output, kept=True)
             else:
                 # Read the packets of the source part for comparison.
-                before = read_clip_packets(part)
+                before = read_clip_packets(part, kept=True)
                 # Read the packets of the copy.
-                after = read_clip_packets(output)
+                after = read_clip_packets(output, kept=True)
                 # Compare everything but the converted text tracks packet by packet; the text is checked separately.
                 verify_staged_packets({i: p for i, p in before.items() if i not in texts}, output, positions, after)
                 # Check each converted text track.
@@ -27115,7 +27542,9 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
             # Hand the finished cut section to the join space helper to release (the copy has been verified, so it is no longer
             # needed in this form). Only the staged part is released; the sources are passed so a source is never removed.
             join_space.release_staged(part, scratch, sources)
-        # Tell the user which preparation happened.
+        # Tell the user which preparation happened (a trial of the join points says nothing here).
+        if quiet:
+            continue
         if needs_setup:
             # Setup data was added to the keyframes: say so, and that the picture data is unchanged and checked.
             progress(f'Clip {number + 1}: its keyframes now carry their setup data inside the video, as many '
@@ -27180,7 +27609,7 @@ def report_played_priming(primed, movies, ended=()):
 # Inputs: the parts, the output path, mkvmerge path, the clips' probe results, the recorded date. Output: None.
 # Side effects: may delete the output file and write it again with append_join_clips, shifting each clip's pictures
 # earlier by the measured amount; shows progress. Errors: whatever the measuring or appending raises.
-def correct_join_timing(parts, output, mkvmerge, movies, recorded):
+def correct_join_timing(parts, output, mkvmerge, movies, recorded, timed=False, passthrough=False):
     # Measure the offset (in milliseconds) of each clip's pictures against its sound in the joined file; the module itself
     # is passed in so the helper can call back into this file.
     offsets = exact_sections.measure_join_offsets(sys.modules[__name__], parts, output, movies)
@@ -27192,12 +27621,20 @@ def correct_join_timing(parts, output, mkvmerge, movies, recorded):
         # Leave the output as it is.
         return
     # Tell the user which clips will be corrected and by how much (clip numbers start at 1; zero offsets are skipped).
-    progress('Correcting where the pictures sit against the sound and appending again: '
+    progress(('Correcting where the sound sits against the pictures' if timed else
+              'Correcting where the pictures sit against the sound') + ' and appending again: '
              + ', '.join(f'clip {number}, {offset} ms' for number, offset in enumerate(offsets, 1) if offset) + '.')
     # Remove the uncorrected output so the second append starts from an empty path.
     output.unlink()
-    # Append again with each clip's video moved by the negative of its measured offset.
-    append_join_clips(parts, output, mkvmerge, movies, recorded, [-offset for offset in offsets])
+    # Where MKVToolNix was told the frame length (#520) it ignores a shift of the video, so every other track of the
+    # clip is moved by the offset instead. Otherwise the video is moved by the negative of it.
+    how = {'passthrough': True} if passthrough else {}
+    if timed:
+        append_join_clips(parts, output, mkvmerge, movies, recorded, sound_sync=offsets, **how)
+    else:
+        append_join_clips(parts, output, mkvmerge, movies, recorded, [-offset for offset in offsets], **how)
+    if passthrough:
+        restore_codec_delays(parts[0], output, mkvmerge)
 
 
 # True when MKVToolNix, told to copy every packet unchanged, cannot give a correct join, so that run is not worth making (#468).
@@ -27245,9 +27682,105 @@ def copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
 # Errors: RuntimeError when MKVToolNix reports an error (exit status other than a tolerated warning), or whatever run()
 # raises for FFmpeg. Side effects: writes the output file and, on the FFmpeg path, temporary clip copies that are
 # released after the append. No re-encoding happens: all packets are copied.
-def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None, passthrough=False):
+# Whether FFmpeg's append can read a staged part as it is, without first copying it (#519): an MKV this join itself
+# made with FFmpeg, in the attempt's folder, with every track on the 1 ms clock, nothing before time zero, no attached
+# file, and the tracks in their own order. The finished file is checked in full either way.
+def concat_can_read(part, movie, folder):
+    part = Path(part)
+    tags = movie.get('format', {}).get('tags') or {}
+    tracks = movie['streams']
+    return (part.suffix.lower() == '.mkv' and not part.is_symlink() and part.resolve().is_relative_to(folder.resolve())
+            and str(tags.get('encoder') or tags.get('ENCODER') or '').startswith('Lavf')
+            and Fraction(movie['format'].get('start_time') or 0) >= 0
+            and [track['index'] for track in tracks] == list(range(len(tracks)))
+            and all(track.get('time_base') == '1/1000' and track.get('codec_type') != 'attachment'
+                    and not track.get('disposition', {}).get('attached_pic') for track in tracks))
+
+
+# The frame lengths video is made at, in seconds.
+FRAME_LENGTHS = tuple(Fraction(*pair) for pair in ((1001, 24000), (1, 24), (1, 25), (1001, 30000), (1, 30), (1, 48),
+                                                   (1, 50), (1001, 60000), (1, 60), (1001, 120000), (1, 120)))
+
+
+# The one frame length, in nanoseconds, that pictures shown at these times are spaced by, or None when they are not
+# evenly spaced. Every time must lie within a millisecond (Matroska's rounding) of its place.
+def even_frame_length(times):
+    shown = sorted(times)
+    if len(shown) < 2 or shown[-1] <= shown[0]:
+        return None
+
+    def worst(length):
+        return max(abs(time - shown[0] - number * length) for number, time in enumerate(shown))
+
+    length = min(FRAME_LENGTHS, key=worst)
+    if worst(length) > Fraction(1, 1000):
+        length = (shown[-1] - shown[0]) / (len(shown) - 1)
+        if worst(length) > Fraction(1, 1000):
+            return None
+    return round(length * 10 ** 9)
+
+
+# Whether an HEVC track states a frame rate of its own, in its video or sequence parameters. True when that cannot be
+# told, so that nothing is changed.
+def hevc_states_timing(path, index):
+    try:
+        done = subprocess.run([tool('ffmpeg'), '-nostdin', '-hide_banner', '-v', 'info', '-i', str(path), '-map',
+                               f'0:{index}', '-c', 'copy', '-bsf:v', 'trace_headers', '-frames:v', '1', '-f', 'null',
+                               '-'], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    flags = re.findall(rb'(?:vps|vui)_timing_info_present_flag +[01]+ = ([01])', done.stderr)
+    return done.returncode != 0 or not flags or b'1' in flags
+
+
+# The chosen files of the join now running, each with its video track's number. A section made from one starts with the
+# encoder's own parameters, which state a frame rate, while its copied pictures still do not: the chosen file is asked too.
+JOIN_ORIGINALS = []
+
+
+# MKVToolNix 104 gives HEVC that carries no timing information of its own twice the frame length on the picture before
+# each keyframe and on a file's last picture (#520). Told the frame length, it keeps every picture's. It then times the
+# whole joined track by that length, from the first file's option, so it is told only where some part lacks its own
+# timing and every part's pictures are evenly spaced by the same length. The result is checked as always.
+# Gives mkvmerge's options for each part.
+def frame_length_options(mkvmerge, sources, movies):
+    none = [[] for _ in sources]
+    videos = [next((track for track in movie['streams'] if is_motion_video(track)), None) for movie in movies]
+    if any(video is None or video.get('codec_name') != 'hevc' for video in videos):
+        return none
+    parts = [(source, video['index']) for source, video in zip(sources, videos)]
+    if all(hevc_states_timing(*file) for file in parts + JOIN_ORIGINALS):
+        return none
+    lengths = []
+    for source, video in zip(sources, videos):
+        times = []
+
+        def note(index, packet, wanted=video['index'], times=times):
+            if index == wanted:
+                times.append(Fraction(packet['pts_time']))
+
+        try:
+            # The check of the joined file reads these same packets: one read serves both.
+            scan_source_packets(source, note)
+        except ValueError:
+            return none
+        lengths.append(even_frame_length(times))
+    if None in lengths or max(lengths) - min(lengths) > 1000:
+        return none
+    options = []
+    for source in sources:
+        number = next(track['id'] for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']
+                      if track['type'] == 'video')
+        options.append(['--default-duration', f'{number}:{lengths[0]}ns'])
+    return options
+
+
+def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None, passthrough=False,
+                      direct=False, sound_sync=None):
     """Write the clips one after another. `recorded` is the date the joined file should carry, if any.
     video_sync lists, for MKVToolNix, how many milliseconds later each clip's pictures are to be placed.
+    sound_sync does the same for every track of a clip but its video. Gives True when MKVToolNix was told the frame
+    length of the pictures (#520).
     passthrough tells MKVToolNix to copy every packet as it is: its own packet handling takes the delimiter and
     filler units out of H.264 and HEVC packets (#188).
     """
@@ -27261,6 +27794,8 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
         inputs = []
         # Opus codec delay of each clip's audio tracks (nanoseconds), keyed by MKVToolNix track number.
         delays = [opus_delays(mkvmerge, source, movie) for source, movie in zip(sources, movies)]
+        # The frame length of the pictures, where MKVToolNix has to be told it (#520).
+        timed = frame_length_options(mkvmerge, sources, movies)
         # A cut first section's raised Opus codec delay makes MKVToolNix append each later clip that much after its sound
         # ends (#467): the raise in ms, or 0.
         lift = round(max(movies[0].get('opus_delay_raised', {}).values(), default=0) * 1000)
@@ -27276,6 +27811,11 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
                              if track['type'] == 'video')
                 # Add the requested shift to the video track.
                 moves[video] += video_sync[number]
+            # And one for every other track of the clip.
+            if sound_sync and sound_sync[number]:
+                moves.update({track['id']: sound_sync[number]
+                              for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']
+                              if track['type'] != 'video'})
             # Pull this clip back by the part of the raise that decided where MKVToolNix appends it (#467).
             if number and lift and delays[0]:
                 # The previous clip's latest sound end and latest other end, in ms.
@@ -27306,6 +27846,8 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
                         moves[track] += round((delays[0][track] - delay) / 10 ** 6)
             # Make a --sync option 'track:milliseconds' for each track with a non-zero shift, in track order.
             options = [option for track, shift in sorted(moves.items()) if shift for option in ('--sync', f'{track}:{shift}')]
+            # And the frame length of its pictures, where they are evenly spaced (#520).
+            options += timed[number]
             # Any shifts to apply?
             if options:
                 # Later clips are introduced by '+' (append to the previous file), then the options, then the file name.
@@ -27365,7 +27907,7 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
             # Refuse with the exit status.
             raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
         # Done: the MKVToolNix path ends here.
-        return
+        return any(timed)
 
     # FFmpeg path: find the program.
     ffmpeg = tool('ffmpeg')
@@ -27387,6 +27929,14 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
     filenames = [f'clip-{index}.mkv' for index in range(len(sources))]
     # Copy each clip to a temporary MKV so that FFmpeg's concat reads uniform files.
     for index, (source, filename, movie) in enumerate(zip(sources, filenames, movies), 1):
+        # A part FFmpeg itself wrote is read as it is, through a link with a plain name (concat accepts no other).
+        if direct and concat_can_read(source, movie, output.parent):
+            try:
+                (output.parent / filename).symlink_to(Path(source).resolve())
+                continue
+            except OSError:
+                # No link: copy it, as before.
+                pass
         # Tell the user which clip is being prepared.
         progress(f'Preparing clip {index} of {len(sources)} with FFmpeg stream copy…')
         # -map arguments for every track of the clip, to keep all of them in order.
@@ -27417,6 +27967,10 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
     # FFmpeg's own clip copies only feed the append. The joined file is checked against the parts they came from.
     # Remove each temporary clip copy now that the append is done.
     for filename in filenames:
+        # A link made above is taken away; the part it names stays, for the check.
+        if (output.parent / filename).is_symlink():
+            (output.parent / filename).unlink()
+            continue
         # Release it, never touching the sources.
         join_space.release_staged(output.parent / filename, output.parent, sources)
 
@@ -28496,6 +29050,30 @@ def added_chapter(title, start, end):
 # False, otherwise the expected chapter list. Errors: ValueError for changed track parameters, ChapterMismatch for chapters,
 # and whatever verify_join_packets raises. Side effects: may rewrite the chapters of the output file.
 # NOTE: the return value has two shapes (a (shifts, bounds) pair or the chapter plan), depending on check_chapters.
+# The packet check of a joined file. With the quick check turned on for this join (D-330) it first looks only at the join
+# points, the end and the index; where that cannot be done or does not pass, every packet is checked, so the quick check
+# can accept a file but never refuse one.
+def check_join_packets(sources, output, movies, scratch, primed, facts, ended, lined_up):
+    if QUICK_CHECK['on']:
+        QUICK_CHECK['partly'] = False
+        try:
+            windows = quick_check.Windows(sys.modules[__name__], sources, output, movies, scratch)
+            dropped, filled = {}, {}
+            shifts, bounds = verify_join_packets(sources, output, movies, scratch, dropped, None, filled, lined_up,
+                                                 quick=windows)
+            windows.index(shifts)
+        except (ValueError, RuntimeError, OSError, KeyError, subprocess.CalledProcessError) as error:
+            progress(f'The quick check could not confirm this join ({error}), so every packet is checked.')
+        else:
+            for given, found in ((primed, dropped), (ended, filled)):
+                if given is not None:
+                    given.update(found)
+            QUICK_CHECK['partly'] = True
+            progress('Quick check: the join points, the end and the index agree.')
+            return shifts, bounds
+    return verify_join_packets(sources, output, movies, scratch, primed, facts, ended, lined_up)
+
+
 def verify_join_output(sources, output, movies, baseline, scratch, restore_chapters=0, check_chapters=True,
                        primed=None, facts=None, ended=None, lined_up=()):
     # Probe the joined file (streams, chapters, format) so it can be compared with the sources.
@@ -28505,9 +29083,10 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
         # Refuse a joined file whose tracks are not the ones planned (codec, language, flags): the join must not change them.
         raise ValueError('The joined MKV has different track parameters or roles.')
     # Packet checking can take a long time, so say what is happening.
-    progress('Checking every packet, clip order and within-clip sync…')
+    progress(f'Checking every packet, clip order and within-clip sync… (reading the joined file, '
+             f'{file_bytes(output) / 1e9:.1f} GB)')
     # Check packets, clip order and sync; it returns where each clip starts and ends in the joined file.
-    shifts, bounds = verify_join_packets(sources, output, movies, scratch, primed, facts, ended, lined_up)
+    shifts, bounds = check_join_packets(sources, output, movies, scratch, primed, facts, ended, lined_up)
     # Some callers check chapters themselves, so stop after the packet check.
     if not check_chapters:
         # Return the packet check's results only.
@@ -28536,15 +29115,106 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
     # Chapters still not right and no rewrite left.
     if not matches:
         # Refuse with ChapterMismatch (not retried with FFmpeg).
-        raise ChapterMismatch('Joining changed or lost source chapter metadata or chapter times.')
+        mismatch = ChapterMismatch('Joining changed or lost source chapter metadata or chapter times.')
+        # The packet check had passed, so where each clip landed is known; a caller that writes chapters can use it.
+        mismatch.timeline = shifts, bounds
+        raise mismatch
     # After a pass that found the chapters right, return the plan so the caller can compare it with other checks.
     return expected
+
+
+# The time of the first video packet of a file; only the file's start is read.
+def first_video_time(path):
+    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', 'V:0', '-read_intervals', '%+#1',
+               '-show_entries', 'packet=pts_time', '-of', 'compact=p=0', str(path))
+    return Fraction(packet_fields(text.splitlines()[0])['pts_time']) if text.strip() else Fraction(0)
+
+
+# Where FFmpeg's append is expected to put each clip: one after another by their durations, all moved by as much as the
+# first one was (its first video packet in the joined file against the same packet in its part). Only a first guess for
+# the chapter times; the check reads the joined file and refuses any guess that is wrong.
+def predicted_join_timeline(parts, output, movies):
+    moved = first_video_time(output) - first_video_time(parts[0])
+    shifts, bounds, at = {}, {}, Fraction(0)
+    for number, movie in enumerate(movies):
+        duration = Fraction(movie['format'].get('duration') or 0)
+        shifts[number] = at + moved
+        bounds[number] = at + moved, at + moved + duration
+        at += duration
+    return shifts, bounds
+
+
+# Write the joined file's chapters once, in place, with MKVToolNix (#519): the clips' own names, languages, identifiers
+# and flags at the times of the joined timeline. Only the file's header is changed. Returns False when there are no
+# chapters to write. written, when given, holds the times to use for each planned chapter; else the plan's own are used.
+def write_joined_chapters(output, movies, timeline, sources, source_ids, tools, scratch, written=None):
+    plan = join_chapter_plan(movies, *timeline)
+    if not plan:
+        return False
+    if written is None:
+        written = [{key: Fraction(chapter[key]) + shift for key in ('start_time', 'end_time')}
+                   for chapter, shift in plan]
+    write_matroska_chapters(output, joined_chapter_document(plan, written, sources, source_ids, movies, tools[0]),
+                            tools, scratch)
+    return True
+
+
+# Write the final chapters on MKVToolNix's route before its check, so that the check need not run a second time after
+# them (#519). Only when MKVToolNix's own chapters are the planned ones by count and by name, as the check itself
+# demands: anything else is left alone, so that the check refuses it as before. The times kept are MKVToolNix's, which
+# the check then compares with where it finds each clip.
+def write_route_chapters(output, movies, parts, originals, source_ids, tools, scratch):
+    found = join_probe(output).get('chapters', [])
+    timeline = predicted_join_timeline(parts, output, movies)
+    plan = join_chapter_plan(movies, *timeline)
+    if not plan or len(found) != len(plan) or any(
+            user_tags(old) != user_tags(new) for (old, _), new in zip(plan, found)):
+        return False
+    progress('Keeping each source’s chapter languages, identifiers and flags…')
+    return write_joined_chapters(output, movies, timeline, originals, source_ids, tools, scratch,
+                                 [{key: chapter[key] for key in ('start_time', 'end_time')} for chapter in found])
+
+
+# Check a join that FFmpeg appended and give it its chapters with as few full reads as can be (#519): the chapters are
+# written first at the expected times and checked with the packets; only when those times turn out wrong are they
+# written again from where the check found each clip, and the whole check is run again.
+# parts are what was appended and is compared with; originals are the clips, whose own chapter details are written.
+def verify_ffmpeg_join_with_chapters(parts, output, movies, baseline, scratch, originals, source_ids, tools, facts,
+                                     lined_up):
+    # Sound stored before time zero leaves FFmpeg's append starting a little after zero. A chapter the join makes up for
+    # the start begins at zero, so it would no longer meet the first picture. Only then is the file copied once, which
+    # starts it at zero again, as it did when the chapters were put in by copying. More than the 2 ms of Matroska's clock
+    # rounding only. The clips' own chapters move with their pictures and need no copy. The check follows.
+    plan = join_chapter_plan(movies, *predicted_join_timeline(parts, output, movies))
+    if plan and plan[0][0].get('added') and Fraction(
+            join_probe(output).get('format', {}).get('start_time') or 0) > Fraction(2, 1000):
+        progress('Setting the joined file to start at zero…')
+        restore_join_chapters(output, [])
+    progress('Keeping each source’s chapter names, languages, identifiers and flags…')
+    write_joined_chapters(output, movies, predicted_join_timeline(parts, output, movies), originals, source_ids, tools,
+                          scratch)
+    try:
+        return verify_join_output(parts, output, movies, baseline, scratch, facts=facts, lined_up=lined_up)
+    except ChapterMismatch as mismatch:
+        progress('The chapter times are corrected to where each clip landed, and the file is checked again…')
+        if facts is not None:
+            facts.clear()
+        write_joined_chapters(output, movies, mismatch.timeline, originals, source_ids, tools, scratch)
+        return verify_join_output(parts, output, movies, baseline, scratch, facts=facts, lined_up=lined_up)
 
 
 # The joined file's chapters are not the clips' chapters (a kind of ValueError that a join does not retry with FFmpeg).
 class ChapterMismatch(ValueError):
     # The class adds nothing to ValueError; it exists so code can catch this one case by type with except ChapterMismatch.
     pass
+
+
+class JoinMismatch(ValueError):
+    """The check refused the joined file at a packet of one clip; segment is that clip's place, from 0."""
+
+    def __init__(self, message, segment):
+        super().__init__(message)
+        self.segment = segment
 
 
 # MKVToolNix changed the packets of a track (segment is the clip, slot the track, both counted from 0).
@@ -30480,11 +31150,20 @@ def exact_start_notice(number, source, choice, error, method=exact_starts.KEYFRA
 
 
 # The same, where the whole join failed: the cause may be another clip, or nothing to do with exact starts.
-def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFRAME):
+def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFRAME, elsewhere=None):
     # Failure reason without a trailing full stop so the sentence reads well.
     reason = str(error).rstrip('.')
     # Frames between the chosen start and the keyframe the section started at instead.
     frames = choice["wanted"] - choice["first_key"]
+    # The check failed at a clip that starts no section exactly (elsewhere is its place, from 0): do not say that an
+    # exact start failed (#520). The join is still made another way, as that can cure it.
+    if elsewhere is not None:
+        started = (f'a hidden lead-in of {frames} frame(s) starts this section on the chosen frame' if method ==
+                   exact_starts.LEAD_IN else f'this section starts {frames} frame(s) early, at keyframe '
+                   f'{choice["first_key"] + 1}')
+        return (f'Clip {number + 1} ({source.name}): {started}. The join was checked and FAILED at clip '
+                f'{elsewhere + 1}, which has no exact start ({reason}), so it is made again another way.'
+                + ('' if method == exact_starts.LEAD_IN else early_frames_note(number, frames)))
     # A re-compressed start can fall back to a hidden lead-in.
     if method == exact_starts.LEAD_IN:
         # Return the notice for the lead-in case.
@@ -30499,7 +31178,7 @@ def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFR
 
 
 # The line that ends a join in which an exact start failed, or None. asked are the methods the join began with.
-def failed_starts_summary(asked, methods, choices):
+def failed_starts_summary(asked, methods, choices, elsewhere=False):
     # One (clip number, frames early) pair for every section that began with an exact start method and now starts at
     # its keyframe.
     failed = [(number + 1, choices[number]['wanted'] - choices[number]['first_key'])
@@ -30511,7 +31190,10 @@ def failed_starts_summary(asked, methods, choices):
         return None
     # Build the single WARNING line; 'and they can repeat at the join before it' is added for every clip after the
     # first because its early frames also play at the end of the section before.
-    return ('WARNING: an exact start FAILED its checks, so the joined file does not start every section where you '
+    # elsewhere: the join failed only at clips that had no exact start (#520).
+    said = ('the join FAILED its checks at a clip with no exact start and was made again without the exact starts, so '
+            'the' if elsewhere else 'an exact start FAILED its checks, so the')
+    return (f'WARNING: {said} joined file does not start every section where you '
             'chose: ' + '; '.join(f'clip {number} starts {frames} frame(s) early' + (
                 f' and they can repeat at the join before it' if number > 1 else '') for number, frames in failed)
             + '. See the lines above for the reason.')
@@ -30598,6 +31280,10 @@ def join_steps(sources, movies, trims, extension):
     # read-or-write, bytes).
     steps = [(('cut', number), f'Cutting section {number + 1} of {count}', 'write', source.stat().st_size + sizes[number])
              for number, (source, trim) in enumerate(zip(sources, trims)) if trim != (None, None)]
+    # MKVToolNix's route first reads each HEVC section to see whether its keyframes carry their setup data.
+    steps += [(('look', number), f'Reading section {number + 1} of {count} to see what it needs', 'read', sizes[number])
+              for number, movie in enumerate(movies)
+              if any(track.get('codec_name') == 'hevc' and is_motion_video(track) for track in movie['streams'])]
     # Then appending (writes the total) and checking the joined file (reads it twice over, as weights).
     steps += [('append', 'Appending the sections', 'write', total), ('check', 'Checking the joined file', 'read', 2 * total)]
     # MP4 and MOV need extra steps.
@@ -30612,10 +31298,92 @@ def join_steps(sources, movies, trims, extension):
     return steps + [('inventory', 'Checking what the joined file holds', 'read', total)]
 
 
+# From this many bytes of sections, MKVToolNix's append is first tried on a few seconds either side of each join point,
+# so that a join it cannot make is known before the long preparation of every section (#519). Below it, the trial would
+# cost about as much as it saves.
+TRIAL_APPEND_FROM = 2 * 10 ** 9
+# How many seconds are taken from each side of a join point.
+TRIAL_SECONDS = 5
+
+
+# Try MKVToolNix's append on the ends and starts of neighbouring sections, prepared and checked as the whole sections
+# would be. Returns the check's reason when it refused a join point, else None. It decides only which tool is tried
+# first: the finished file is checked in full whichever makes it, and MKVToolNix is still tried in full if FFmpeg's join
+# then fails. A tool that cannot run says nothing, so the join goes on as it would without the trial.
+def trial_append_failure(sources, parts, movies, mkvmerge, place, recorded):
+    try:
+        for number in range(len(parts) - 1):
+            folder = place / f'join-{number}'
+            cuts, held = [], []
+            for side, clip, before, after in (('end', number, ('-sseof', f'-{TRIAL_SECONDS}'), ()),
+                                              ('start', number + 1, (), ('-t', str(TRIAL_SECONDS)))):
+                (folder / side).mkdir(parents=True)
+                cut = folder / side / parts[clip].name
+                run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', *before, '-i', str(parts[clip]), '-map', '0',
+                    '-c', 'copy', '-map_chapters', '-1', *after, str(cut))
+                movie = join_probe(cut)
+                movie['chapters'] = []
+                for old, new in zip(movies[clip]['streams'], movie['streams']):
+                    new.update({key: old[key] for key in ('slot', 'generated', *AURO_FACTS) if key in old})
+                cuts.append(cut)
+                held.append(movie)
+            staged, described = stage_for_append(sources[number:number + 2], cuts, held, folder, quiet=True)
+            baseline = [join_track_signature(track) for track in described[0]['streams']]
+            output = folder / 'joined.mkv'
+            passthrough = False
+            while True:
+                timed = append_join_clips(staged, output, mkvmerge, described, recorded,
+                                          **({'passthrough': True} if passthrough else {}))
+                if passthrough:
+                    restore_codec_delays(staged[0], output, mkvmerge)
+                if timed:
+                    correct_join_timing(staged, output, mkvmerge, described, recorded, True, passthrough)
+                try:
+                    verify_join_output(staged, output, described, baseline, folder, check_chapters=False)
+                    break
+                except PacketsChanged as changed:
+                    if passthrough or described[0]['streams'][changed.slot]['codec_type'] != 'video':
+                        raise
+                    output.unlink(missing_ok=True)
+                    passthrough = True
+    except ValueError as error:
+        return str(error)
+    except (OSError, RuntimeError, subprocess.CalledProcessError):
+        LOG.warning('The trial of the join points could not be made.', exc_info=True)
+    finally:
+        # Only what this trial made.
+        shutil.rmtree(place, ignore_errors=True)
+    return None
+
+
+# Whether Time Machine is copying a backup now. Anything that goes wrong in asking means "not that we know of".
+def time_machine_running():
+    if sys.platform != 'darwin':
+        return False
+    try:
+        answer = subprocess.run(['/usr/bin/tmutil', 'status'], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return answer.returncode == 0 and 'Running = 1;' in answer.stdout
+
+
+# What a join says before it starts: about how much data it goes through, and what else may slow it.
+def say_what_is_ahead(steps):
+    total = sum(size for *_, size in steps)
+    progress(f'This join works through about {total / 1e9:.1f} GB of reading and writing, more if a first way of '
+             'joining is refused.')
+    if time_machine_running():
+        progress('A Time Machine backup is running. The join will be slower while it does, above all where both use '
+                 'the same drive.')
+
+
 # Cut, arrange, convert, stage, append and check one attempt at the joined MKV, all in a new folder (4.4).
 # movies are this attempt's own copies. methods says how each section starts and is changed where a clip falls
 # back, with the notice added to early.
 def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
+    JOIN_ORIGINALS[:] = [(source, track['index']) for source, movie in zip(sources, movies)
+                         for track in [next((t for t in movie['streams'] if is_motion_video(t)), None)]
+                         if track and track.get('codec_name') == 'hevc']
     # Unpack the output format, track layout and audio reference from the plan.
     extension, layout, reference = plan['extension'], plan['layout'], plan['reference']
     # The speaker-layout setting, and whether any clip's chapters have a layered structure (set from
@@ -30822,205 +31590,265 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     passthrough = False
     # True when the copy-unchanged run was left out because it could not pass (#468); the Opus refusal below reads it.
     copy_run_skipped = False
+    # True once the joined file holds the final chapters, written in place with MKVToolNix (#519).
+    chapters_written = False
     # Level 2 (4.4): with a re-compressed start, any failure from here on makes the whole join again without it.
-    with falling_back(methods), explained_by_leading(leaving, methods):
-        # MKVToolNix is tried first, but only when it is installed and no clip needs its tracks reordered (only
-        # FFmpeg's append handles that).
-        if mkvmerge and not reordered:
-            try:
-                # Prepare the parts MKVToolNix would not append faithfully (copy sound with start-up samples to MKV,
-                # give HEVC keyframes their own setup data). release_cuts lets it delete the cut files when FFmpeg's
-                # append cannot be needed afterwards.
-                parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder,
-                                                      release_cuts=not ffmpeg_join_reachable(methods, movies))
-                # Check each prepared part, numbering them from 0.
-                for i, part in enumerate(parts):
-                    # The part's first moving-picture track.
-                    video = next(track for track in part_movies[i]['streams'] if is_motion_video(track))
-                    # Check leading pictures again on the prepared part (only the first clip may start with
-                    # undecodable ones).
-                    check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
-                # Stop with a clear message if the drive cannot hold the output, which is about as large as the parts.
-                require_room(attempt_folder, file_bytes(*parts), 'appending the sections')
-                # Tell the progress display the append step has begun, weighted by the bytes it writes.
-                job_progress.step('append', size=file_bytes(*parts))
-                # Tell the user which tool is appending.
-                progress('Appending with MKVToolNix…')
-                # Loop that runs again in passthrough mode if the first result changed the video packets.
-                while True:
-                    # Append the parts into the output with mkvmerge; in passthrough mode the extra option tells it
-                    # not to touch the packets.
-                    append_join_clips(parts, output, mkvmerge, part_movies, recorded, **({'passthrough': True} if passthrough else {}))
-                    # Passthrough does not carry sound codec delay.
-                    if passthrough:
-                        # Write the first clip's codec delay (the start-up samples an AAC or Opus track declares) back
-                        # into the output.
-                        restore_codec_delays(parts[0], output, mkvmerge)
-                    # A re-compressed start can leave later pictures late against their sound.
-                    if exact_starts.RECOMPRESS in methods:
-                        # Measure that in the uncorrected file and append once more with the correction.
-                        correct_join_timing(parts, output, mkvmerge, part_movies, recorded)
-                    # Two dicts that verify_join_output fills in: sound start skips and ends at the join points, used
-                    # for the later report.
-                    primed, ended = {}, {}
-                    # Show that the checking step has begun, sized as twice the output (it is read twice).
-                    job_progress.step('check', size=2 * file_bytes(output))
+    # The tools that write the chapters into the joined MKV's header, when this join has chapters to write there.
+    tools = matroska_chapter_tools() if extension == '.mkv' and not layered \
+        and any(movie.get('chapters') for movie in movies) else None
+    trial = None
+    if (mkvmerge and not reordered and len(staged) > 1 and not SHAPE_JOIN and ffmpeg_join_reachable(methods, movies)
+            and all(part.suffix.lower() == '.mkv' for part in staged) and file_bytes(*staged) >= TRIAL_APPEND_FROM):
+        job_progress.step('trial', 'Trying the join points with MKVToolNix', 'write', TRIAL_APPEND_FROM // 20)
+        progress('Trying MKVToolNix on a few seconds either side of each join point first…')
+        if trial := trial_append_failure(sources, staged, movies, mkvmerge, attempt_folder / 'trial', recorded):
+            progress(f'MKVToolNix did not pass at a join point ({trial}), so FFmpeg stream copy is tried first. The '
+                     'finished file is checked in full whichever makes it.')
+    while True:
+        with falling_back(methods), explained_by_leading(leaving, methods):
+            # MKVToolNix is tried first, but only when it is installed and no clip needs its tracks reordered (only
+            # FFmpeg's append handles that).
+            if mkvmerge and not reordered and not trial:
+                try:
+                    # Prepare the parts MKVToolNix would not append faithfully (copy sound with start-up samples to MKV,
+                    # give HEVC keyframes their own setup data). release_cuts lets it delete the cut files when FFmpeg's
+                    # append cannot be needed afterwards.
+                    parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder,
+                                                          release_cuts=not ffmpeg_join_reachable(methods, movies))
+                    # Check each prepared part, numbering them from 0.
+                    for i, part in enumerate(parts):
+                        # The part's first moving-picture track.
+                        video = next(track for track in part_movies[i]['streams'] if is_motion_video(track))
+                        # Check leading pictures again on the prepared part (only the first clip may start with
+                        # undecodable ones).
+                        check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
+                    # Stop with a clear message if the drive cannot hold the output, which is about as large as the parts.
+                    require_room(attempt_folder, file_bytes(*parts), 'appending the sections')
+                    # Tell the progress display the append step has begun, weighted by the bytes it writes.
+                    job_progress.step('append', size=file_bytes(*parts))
+                    # Tell the user which tool is appending.
+                    progress('Appending with MKVToolNix…')
+                    # Loop that runs again in passthrough mode if the first result changed the video packets.
+                    while True:
+                        # Append the parts into the output with mkvmerge; in passthrough mode the extra option tells it
+                        # not to touch the packets.
+                        timed = append_join_clips(parts, output, mkvmerge, part_movies, recorded,
+                                                  **({'passthrough': True} if passthrough else {}))
+                        # Passthrough does not carry sound codec delay.
+                        if passthrough:
+                            # Write the first clip's codec delay (the start-up samples an AAC or Opus track declares) back
+                            # into the output.
+                            restore_codec_delays(parts[0], output, mkvmerge)
+                        # A re-compressed start can leave later pictures late against their sound, and a stated frame
+                        # length leaves them early where the clip before has sound past its last picture (#520).
+                        if timed or exact_starts.RECOMPRESS in methods:
+                            # Measure that in the uncorrected file and append once more with the correction.
+                            correct_join_timing(parts, output, mkvmerge, part_movies, recorded,
+                                                **({'timed': True} if timed else {}),
+                                                **({'passthrough': True} if passthrough else {}))
+                        # Two dicts that verify_join_output fills in: sound start skips and ends at the join points, used
+                        # for the later report.
+                        # The chapters go in before the check, which then covers them too.
+                        chapters_written = bool(tools) and write_route_chapters(
+                            output, part_movies, parts, sources, source_ids, tools, attempt_folder)
+                        primed, ended = {}, {}
+                        # Show that the checking step has begun, sized as twice the output (it is read twice).
+                        job_progress.step('check', size=2 * file_bytes(output))
+                        try:
+                            # Compare the output with its parts (tracks, packets, chapters); chapters are not compared
+                            # when a clip has a layered chapter structure.
+                            verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
+                                                          check_chapters=not layered, primed=primed, facts=facts,
+                                                          ended=ended, lined_up=lined_up)
+                            # Verified: leave the retry loop.
+                            break
+                        # MKVToolNix changed the packets of one track (changed.segment is the clip, changed.slot the
+                        # track).
+                        except PacketsChanged as changed:
+                            # MKVToolNix's own packet handling can take non-picture units out of the video. It is run
+                            # once more told to copy packets unchanged, before FFmpeg is tried (#188, D-044).
+                            # Only one retry is made, and only for video; any other change is raised to the outer handler,
+                            # which tries FFmpeg.
+                            if passthrough or part_movies[0]['streams'][changed.slot]['codec_type'] != 'video':
+                                # Re-raise the same exception.
+                                raise
+                            # A cut Opus join with a padded last sound packet cannot pass the copy-unchanged run (#454, D-291), so
+                            # that run, which writes and checks the whole join again, is not made (#468).
+                            if copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
+                                # Remember it for the refusal's wording, then stop this route with the reason.
+                                copy_run_skipped = True
+                                # The message is shown as the cause by the lines below.
+                                raise RuntimeError('MKVToolNix 104 gets the length of a sound packet that ends partway through wrong '
+                                                   'when it copies every packet unchanged')
+                            # Find out what MKVToolNix took out of the video (words, or '' when unknown).
+                            found = mkvtoolnix_removed(parts[changed.segment],
+                                                       part_movies[changed.segment]['streams'][changed.slot], output,
+                                                       changed.slot)
+                            # Tell the user what happened, choosing the sentence by what was found.
+                            progress({
+                                'delimiters': 'MKVToolNix removed the access unit delimiters inside the video, so it was '
+                                              'run again told to copy packets unchanged.',
+                                'filler': 'MKVToolNix removed the filler data inside the video, so it was run again '
+                                          'told to copy packets unchanged.'}.get(
+                                found, 'MKVToolNix changed the video packets; it was run again told to copy them '
+                                       'unchanged.'))
+                            # Delete the unusable output so the retry starts clean (missing_ok avoids an error when it is
+                            # already gone).
+                            output.unlink(missing_ok=True)
+                            # Forget the cached facts, which described the deleted file.
+                            facts.clear()
+                            # Run the loop again in passthrough mode.
+                            passthrough = True
+                    # Later checks compare the output with the parts it was made from. A section that was replaced by a
+                    # copy is not read again: a join made again starts from the sources.
+                    # Look at every earlier staged file.
+                    for earlier in staged:
+                        # Files that the append replaced with copies.
+                        if earlier not in parts:
+                            # Delete it, unless it is a source or one of the parts (never delete the only good copy).
+                            join_space.release_staged(earlier, attempt_folder, [*sources, *parts])
+                    # From here on the parts are the staged files and their probes.
+                    staged, movies = parts, part_movies
+                    # Only an MKV output has a single start skip per sound track.
+                    if extension == '.mkv':
+                        # Say what that skip and the full last frames mean at the join points.
+                        report_played_priming(primed, movies, ended)
+                # A clip that cannot be joined stops the whole attempt without trying FFmpeg.
+                except CannotJoin:
+                    # Re-raise it unchanged.
+                    raise
+                # The chapter check found that FFmpeg's chapter list is shorter than the file's.
+                except ChapterMismatch as error:
+                    # FFmpeg's own chapter list is already short, so it would check the join against the wrong list and
+                    # publish it with chapters missing (#197). Say which clip, and keep nothing.
+                    # Remove the output; nothing may be published with chapters missing.
+                    output.unlink(missing_ok=True)
+                    # Look at each clip to say which one loses chapters.
+                    for source, movie in zip(sources, movies):
+                        # Read the clip's own chapters with mkvextract (only for MKV clips and only when the tools exist).
+                        tree = read_matroska_chapters(source, matroska_chapter_tools()[0]) \
+                            if source.suffix.lower() == '.mkv' and matroska_chapter_tools() else None
+                        # Walrus: reason is the plain-words description of the loss, None when this clip loses nothing.
+                        if reason := matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
+                            # Stop with the reason and say nothing was written.
+                            raise ValueError(reason + ' Nothing was written.') from error
+                    # No clip explains it: report the original message.
+                    raise ValueError(f'{error} Nothing was written.') from error
+                # Any other failure of the MKVToolNix route falls through to FFmpeg's append.
+                except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                    # Keep the error for the later messages.
+                    failure = error
+                    chapters_written = False
+                    # Say what happened, and that FFmpeg is tried next only when FFmpeg really will be (not for a
+                    # re-compressed start and not for a cut Opus section, which are refused further down).
+                    progress(f'MKVToolNix join could not be verified: {error}' + (
+                        ' Trying FFmpeg stream copy.' if ffmpeg_join_reachable(methods, movies) else ''))
+                    # Remove the unverified output.
+                    output.unlink(missing_ok=True)
+            # Only reached when MKVToolNix was not used or failed.
+            if not output.exists():
+                try:
+                    # Opus sound cut partway through a clip needs MKVToolNix's start skip.
+                    if any(movie.get('opus_pre_roll') for movie in movies):
+                        # FFmpeg's append was not measured with a raised start skip, so it is not used for such a join.
+                        # The clips whose sound is cut, named so the user knows which one to change.
+                        cut = ', '.join(f'clip {number + 1} ({source.name})' for number, (source, movie)
+                                        in enumerate(zip(sources, movies)) if movie.get('opus_pre_roll'))
+                        # Without MKVToolNix, or with the clips reordered, the old fixed message is the right one.
+                        if not mkvmerge or reordered:
+                            # Refuse with that message.
+                            raise CannotJoin(NO_MKVTOOLNIX_FOR_OPUS) from failure
+                        # After a copy-unchanged run, say why it failed: MKVToolNix 104 gets the length of a sound packet
+                        # that ends partway through wrong in that mode (#454).
+                        if copy_run_skipped:
+                            # Refuse naming the cut clip(s), the cause and the two ways round it; nothing was written.
+                            raise CannotJoin(
+                                f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
+                                'holds delimiter or filler units, so MKVToolNix would have to copy every packet unchanged, and '
+                                'MKVToolNix 104 gets the length of sound that ends partway through a packet wrong when it does '
+                                f'(a clip here ends that way), so it was not tried. Nothing was joined. Start {cut} at its '
+                                'beginning, so that the join can be made another way, or use clips whose video has no '
+                                'delimiter or filler units.') from failure
+                        # After a copy-unchanged run, say why it failed.
+                        if passthrough:
+                            # Refuse naming the cut clip(s), the cause and the two ways round it.
+                            raise CannotJoin(
+                                f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
+                                'holds delimiter or filler units, so MKVToolNix had to copy every packet unchanged, and the '
+                                f'result failed the check ({failure}). MKVToolNix 104 does this when a clip\'s sound ends '
+                                f'partway through a sound packet, which is common. Nothing was joined. Start {cut} at its '
+                                'beginning, so that the join can be made another way, or use clips whose video has no '
+                                'delimiter or filler units.') from failure
+                        # Otherwise the earlier wording, with the clip named.
+                        raise CannotJoin(
+                            f'This join cuts Opus sound partway through {cut}, and MKVToolNix could not append it with the '
+                            f'video and sound unchanged ({failure}). Nothing was joined. Start {cut} at its beginning, or '
+                            'choose clips whose video has no delimiter or filler units.') from failure
                     try:
-                        # Compare the output with its parts (tracks, packets, chapters); chapters are not compared
-                        # when a clip has a layered chapter structure.
-                        verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
-                                                      check_chapters=not layered, primed=primed, facts=facts,
-                                                      ended=ended, lined_up=lined_up)
-                        # Verified: leave the retry loop.
-                        break
-                    # MKVToolNix changed the packets of one track (changed.segment is the clip, changed.slot the
-                    # track).
-                    except PacketsChanged as changed:
-                        # MKVToolNix's own packet handling can take non-picture units out of the video. It is run
-                        # once more told to copy packets unchanged, before FFmpeg is tried (#188, D-044).
-                        # Only one retry is made, and only for video; any other change is raised to the outer handler,
-                        # which tries FFmpeg.
-                        if passthrough or part_movies[0]['streams'][changed.slot]['codec_type'] != 'video':
-                            # Re-raise the same exception.
-                            raise
-                        # A cut Opus join with a padded last sound packet cannot pass the copy-unchanged run (#454, D-291), so
-                        # that run, which writes and checks the whole join again, is not made (#468).
-                        if copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
-                            # Remember it for the refusal's wording, then stop this route with the reason.
-                            copy_run_skipped = True
-                            # The message is shown as the cause by the lines below.
-                            raise RuntimeError('MKVToolNix 104 gets the length of a sound packet that ends partway through wrong '
-                                               'when it copies every packet unchanged')
-                        # Find out what MKVToolNix took out of the video (words, or '' when unknown).
-                        found = mkvtoolnix_removed(parts[changed.segment],
-                                                   part_movies[changed.segment]['streams'][changed.slot], output,
-                                                   changed.slot)
-                        # Tell the user what happened, choosing the sentence by what was found.
-                        progress({
-                            'delimiters': 'MKVToolNix removed the access unit delimiters inside the video, so it was '
-                                          'run again told to copy packets unchanged.',
-                            'filler': 'MKVToolNix removed the filler data inside the video, so it was run again '
-                                      'told to copy packets unchanged.'}.get(
-                            found, 'MKVToolNix changed the video packets; it was run again told to copy them '
-                                   'unchanged.'))
-                        # Delete the unusable output so the retry starts clean (missing_ok avoids an error when it is
-                        # already gone).
-                        output.unlink(missing_ok=True)
-                        # Forget the cached facts, which described the deleted file.
-                        facts.clear()
-                        # Run the loop again in passthrough mode.
-                        passthrough = True
-                # Later checks compare the output with the parts it was made from. A section that was replaced by a
-                # copy is not read again: a join made again starts from the sources.
-                # Look at every earlier staged file.
-                for earlier in staged:
-                    # Files that the append replaced with copies.
-                    if earlier not in parts:
-                        # Delete it, unless it is a source or one of the parts (never delete the only good copy).
-                        join_space.release_staged(earlier, attempt_folder, [*sources, *parts])
-                # From here on the parts are the staged files and their probes.
-                staged, movies = parts, part_movies
-                # Only an MKV output has a single start skip per sound track.
-                if extension == '.mkv':
-                    # Say what that skip and the full last frames mean at the join points.
-                    report_played_priming(primed, movies, ended)
-            # A clip that cannot be joined stops the whole attempt without trying FFmpeg.
-            except CannotJoin:
-                # Re-raise it unchanged.
-                raise
-            # The chapter check found that FFmpeg's chapter list is shorter than the file's.
-            except ChapterMismatch as error:
-                # FFmpeg's own chapter list is already short, so it would check the join against the wrong list and
-                # publish it with chapters missing (#197). Say which clip, and keep nothing.
-                # Remove the output; nothing may be published with chapters missing.
-                output.unlink(missing_ok=True)
-                # Look at each clip to say which one loses chapters.
-                for source, movie in zip(sources, movies):
-                    # Read the clip's own chapters with mkvextract (only for MKV clips and only when the tools exist).
-                    tree = read_matroska_chapters(source, matroska_chapter_tools()[0]) \
-                        if source.suffix.lower() == '.mkv' and matroska_chapter_tools() else None
-                    # Walrus: reason is the plain-words description of the loss, None when this clip loses nothing.
-                    if reason := matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
-                        # Stop with the reason and say nothing was written.
-                        raise ValueError(reason + ' Nothing was written.') from error
-                # No clip explains it: report the original message.
-                raise ValueError(f'{error} Nothing was written.') from error
-            # Any other failure of the MKVToolNix route falls through to FFmpeg's append.
-            except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
-                # Keep the error for the later messages.
-                failure = error
-                # Say what happened, and that FFmpeg is tried next only when FFmpeg really will be (not for a
-                # re-compressed start and not for a cut Opus section, which are refused further down).
-                progress(f'MKVToolNix join could not be verified: {error}' + (
-                    ' Trying FFmpeg stream copy.' if ffmpeg_join_reachable(methods, movies) else ''))
-                # Remove the unverified output.
-                output.unlink(missing_ok=True)
-        # Only reached when MKVToolNix was not used or failed.
-        if not output.exists():
-            # Opus sound cut partway through a clip needs MKVToolNix's start skip.
-            if any(movie.get('opus_pre_roll') for movie in movies):
-                # FFmpeg's append was not measured with a raised start skip, so it is not used for such a join.
-                # The clips whose sound is cut, named so the user knows which one to change.
-                cut = ', '.join(f'clip {number + 1} ({source.name})' for number, (source, movie)
-                                in enumerate(zip(sources, movies)) if movie.get('opus_pre_roll'))
-                # Without MKVToolNix, or with the clips reordered, the old fixed message is the right one.
-                if not mkvmerge or reordered:
-                    # Refuse with that message.
-                    raise CannotJoin(NO_MKVTOOLNIX_FOR_OPUS) from failure
-                # After a copy-unchanged run, say why it failed: MKVToolNix 104 gets the length of a sound packet
-                # that ends partway through wrong in that mode (#454).
-                if copy_run_skipped:
-                    # Refuse naming the cut clip(s), the cause and the two ways round it; nothing was written.
-                    raise CannotJoin(
-                        f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
-                        'holds delimiter or filler units, so MKVToolNix would have to copy every packet unchanged, and '
-                        'MKVToolNix 104 gets the length of sound that ends partway through a packet wrong when it does '
-                        f'(a clip here ends that way), so it was not tried. Nothing was joined. Start {cut} at its '
-                        'beginning, so that the join can be made another way, or use clips whose video has no '
-                        'delimiter or filler units.') from failure
-                # After a copy-unchanged run, say why it failed.
-                if passthrough:
-                    # Refuse naming the cut clip(s), the cause and the two ways round it.
-                    raise CannotJoin(
-                        f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
-                        'holds delimiter or filler units, so MKVToolNix had to copy every packet unchanged, and the '
-                        f'result failed the check ({failure}). MKVToolNix 104 does this when a clip\'s sound ends '
-                        f'partway through a sound packet, which is common. Nothing was joined. Start {cut} at its '
-                        'beginning, so that the join can be made another way, or use clips whose video has no '
-                        'delimiter or filler units.') from failure
-                # Otherwise the earlier wording, with the clip named.
-                raise CannotJoin(
-                    f'This join cuts Opus sound partway through {cut}, and MKVToolNix could not append it with the '
-                    f'video and sound unchanged ({failure}). Nothing was joined. Start {cut} at its beginning, or '
-                    'choose clips whose video has no delimiter or filler units.') from failure
-            try:
-                # A re-compressed start cannot be appended by FFmpeg (4.3.6); this raises ExactJoinFailed.
-                refuse_ffmpeg_join(methods)
-            # In that case show the MKVToolNix failure as the cause.
-            except ExactJoinFailed as refused:
-                # What went wrong with MKVToolNix, where it was tried, is the reason worth giving.
-                raise refused from failure
-            # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
-            release_append_copies(attempt_folder, [*sources, *staged])
-            # Stop with a clear message if the drive cannot hold twice the staged files.
-            require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg')
-            # Tell the progress display that FFmpeg's append has begun.
-            job_progress.step(('ffmpeg', 0), 'Appending the sections with FFmpeg', 'write', file_bytes(*staged),
-                              watch=attempt_folder)
-            # Tell the user which tool is appending.
-            progress('Appending with FFmpeg stream copy…')
-            # Append with FFmpeg's stream copy (no mkvmerge, no re-encoding).
-            append_join_clips(staged, output, None, movies, recorded)
-            # Show that the check has begun.
-            job_progress.step('check', 'Checking the joined file', 'read', 2 * file_bytes(output))
-            # Verify the output; chapters are restored from the sources unless a clip has a layered chapter structure.
-            verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
-                                          restore_chapters=0 if layered else 2, check_chapters=not layered,
-                                          facts=facts, lined_up=lined_up)
+                        # A re-compressed start cannot be appended by FFmpeg (4.3.6); this raises ExactJoinFailed.
+                        refuse_ffmpeg_join(methods)
+                    # In that case show the MKVToolNix failure as the cause.
+                    except ExactJoinFailed as refused:
+                        # What went wrong with MKVToolNix, where it was tried, is the reason worth giving.
+                        raise refused from failure
+                    # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
+                    release_append_copies(attempt_folder, [*sources, *staged])
+                    # Stop with a clear message if the drive cannot hold twice the staged files.
+                    require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg')
+                    # Tell the progress display that FFmpeg's append has begun.
+                    job_progress.step(('ffmpeg', 0), 'Appending the sections with FFmpeg', 'write', file_bytes(*staged),
+                                      watch=attempt_folder)
+                    # Tell the user which tool is appending.
+                    progress('Appending with FFmpeg stream copy…')
+                    # Append with FFmpeg's stream copy (no mkvmerge, no re-encoding).
+                    # Parts that FFmpeg wrote are read as they are; should the check then refuse the result, the join is made
+                    # once more from prepared copies, as before.
+                    # Not where a section starts exactly: a refused check there must go straight to the other ways of starting
+                    # it, as before.
+                    direct = not any(method in EXACT_METHODS for method in methods) and any(
+                        concat_can_read(part, movie, output.parent) for part, movie in zip(staged, movies))
+                    while True:
+                        try:
+                            append_join_clips(staged, output, None, movies, recorded,
+                                              **({'direct': True} if direct else {}))
+                            # Show that the check has begun.
+                            job_progress.step('check', 'Checking the joined file', 'read', 2 * file_bytes(output))
+                            # An MKV with a plain chapter list has its chapters written in place by MKVToolNix, where it is installed,
+                            # rather than by FFmpeg rewriting the whole file (twice) first (#519).
+                            if tools:
+                                verified = verify_ffmpeg_join_with_chapters(staged, output, movies, baseline, attempt_folder,
+                                                                            sources, source_ids, tools, facts, lined_up)
+                                chapters_written = True
+                            else:
+                                # Verify the output; chapters are restored from the sources unless a clip has a layered chapter
+                                # structure.
+                                verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
+                                                              restore_chapters=0 if layered else 2, check_chapters=not layered,
+                                                              facts=facts, lined_up=lined_up)
+                            break
+                        except ValueError as error:
+                            if not direct:
+                                raise
+                            progress(f'The join read straight from the cut sections did not pass its check ({error}). It is '
+                                     'made again from prepared copies.')
+                            output.unlink(missing_ok=True)
+                            if facts is not None:
+                                facts.clear()
+                            chapters_written, direct = False, False
+                except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                    if not trial:
+                        raise
+                    progress(f'FFmpeg stream copy could not be verified either ({error}). MKVToolNix is now tried on the '
+                             'whole sections.')
+                    output.unlink(missing_ok=True)
+                    facts.clear()
+                    chapters_written, trial = False, None
+                    continue
+        break
     # Return everything the later stages need, in one dict.
     return {'output': output, 'verified': verified, 'staged': staged, 'movies': movies, 'templates': templates,
             'baseline': baseline, 'source_ids': source_ids, 'facts': facts, 'lined_up': lined_up,
-            'sound_led': sound_led}
+            'sound_led': sound_led, 'chapters_written': chapters_written}
 
 
 # Give the video of a joined MP4 or MOV one sample description for each section whose picture shape differs from the
@@ -31253,6 +32081,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
     stage_name = 'Checking join inputs'
     # ExitStack collects clean-up actions (such as staged television clips) so they all run when the job ends, even after an error.
     television = ExitStack()
+    # What this join remembers of the parts it has read; set once the staging folder exists.
+    remembered = []
 
     # The part of the job now running, which a failure report names.
     def at(name):
@@ -31416,6 +32246,12 @@ def run_join_job(job, nested=False, staged=False, batch=False):
         with job_control.staging('.meedya-join-', destination.parent) as folder:
             # The staging folder as a Path, so the / operator can build file names inside it.
             scratch = Path(folder)
+            # From here a source part that is read and hashed once is not read again while it is unchanged (#519).
+            remembered.append(packet_memory.begin(scratch))
+            # The quick check (D-330) is off unless the person turned it on, and is made for MKV output only.
+            QUICK_CHECK.update(on=job.get('quickCheck') is True and extension == '.mkv', partly=False)
+            if job.get('quickCheck') is True and extension != '.mkv':
+                progress('The quick check is for MKV output only, so every packet of this join is checked.')
             # The audio the user asked to convert everything to, or None.
             reference = job.get('convertAudioTo')
             # Track pairing layout chosen by the user, or None.
@@ -31483,7 +32319,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             # A nested join leaves progress to the outer job.
             if not nested:
                 # Tell the progress meter the steps of this join.
-                job_progress.begin(join_steps(sources, original_movies, trims, extension))
+                steps = join_steps(sources, original_movies, trims, extension)
+                say_what_is_ahead(steps)
+                job_progress.begin(steps)
                 # The named checks of the join report to that meter: each step logs its start and end and keeps moving (#405).
                 check_steps.begin(progress, None, job_progress.inner)
             # Everything the build and finish steps need, in one dict (the at function lets them name the step running).
@@ -31491,6 +32329,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
             # Notes that build_join adds to, for the final report.
             early = []
+            # For each time the join was made again: whether an exact start may have been at fault.
+            blamed = []
             # Holds the first staged file and its description from the latest attempt, for later use.
             joined_parts = []
             # A copy of the starting methods, so a retry can tell what was changed.
@@ -31540,8 +32380,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Check the output again after the chapters were written, without the chapter comparison.
                     verify_join_output(staged, output, movies, baseline, folder, check_chapters=False,
                                        lined_up=lined_up)
-                # For MKV with a plain chapter list, rewrite the chapters to keep each source's languages and identifiers.
-                if extension == '.mkv' and chapters:
+                # For MKV with a plain chapter list, rewrite the chapters to keep each source's languages and
+                # identifiers, unless build_join has already written them and checked the file with them.
+                if extension == '.mkv' and chapters and not made['chapters_written']:
                     # MKVToolNix present: use it to write the chapters back with their languages, identifiers and flags.
                     if tools := matroska_chapter_tools():
                         # Send a progress line (shown in the app and written to the run log).
@@ -31687,6 +32528,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     cause = error.__cause__ if isinstance(error, ExactJoinFailed) and error.__cause__ else error
                     # If any section used a re-compressed start, only those give way.
                     giving = exact_starts.RECOMPRESS if exact_starts.RECOMPRESS in methods else None
+                    # The clip the check failed at, when it named one that starts no section exactly.
+                    failed_at = getattr(cause, 'segment', None)
+                    elsewhere = failed_at if failed_at is not None and methods[failed_at] not in EXACT_METHODS else None
+                    blamed.append(elsewhere is None)
                     # Go through each section by position; list() copies the methods because give_way changes them.
                     for i, method in enumerate(list(methods)):
                         # Sections to downgrade: the re-compressed ones, or when none, any exact start.
@@ -31697,7 +32542,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                             now = give_way(methods, choices, i)
                             # Make the notice that says the section was joined again, and why.
                             early.append(joined_again_notice(i, sources[i], tried, getattr(cause, 'reason', cause),
-                                                             now))
+                                                             now, elsewhere))
                             # Report it as a progress line, which the app and the run log both show.
                             progress(early[-1])
                     # Next attempt number, which also names the next scratch folder.
@@ -31770,12 +32615,16 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             print('MEEDYA_PROGRESS=1.000', flush=True)
         # Send a progress line (shown in the app and written to the run log).
         progress(f'Joined and verified {len(sources)} clip(s): {destination}')
+        if QUICK_CHECK['partly']:
+            progress('This file was only PARTLY checked (quick check, turned on in Settings, Joining): the packets '
+                     'around each join point and at the end were compared, and no keyframe is missing from its index. '
+                     'A packet lost or changed elsewhere would not be found.')
         # Show each notice made during the build.
         for line in early:
             # Report it as a progress line, which the app and the run log both show.
             progress(line)
         # Summarise any exact start that failed.
-        if summary := failed_starts_summary(asked, methods, plan['choices']):
+        if summary := failed_starts_summary(asked, methods, plan['choices'], bool(blamed) and not any(blamed)):
             # Report it as a progress line, which the app and the run log both show.
             progress(summary)
             # Tell the app too, as a machine-readable warning line.
@@ -31799,8 +32648,12 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             job_progress.end()
             # And the checks that reported to it.
             check_steps.end()
+        # Forget the packets of this join's parts.
+        if remembered:
+            packet_memory.end(remembered[0])
         # Switch the shape mode off.
         set_shape_join(False)
+        QUICK_CHECK.update(on=False, partly=False)
         # Run the clean-up actions (such as removing staged television clips).
         television.close()
         # A nested join gives the outer job back its approval state.
@@ -32875,6 +33728,31 @@ STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--join-check'], ['--auro-detect']
                       ['--metadata-edit'])
 
 
+# Hold this command's claims (D-326) while it runs. wanted is a list of (path, role) pairs; a path that is missing or not
+# text is left for the job itself to refuse. When another copy of the app holds one, the sentence is printed for the app
+# (after lead, so the chapter editor reads it as its own message) and the worker ends before any work is done.
+@contextmanager
+def claimed_for_job(wanted, what, lead=''):
+    claims = file_claims.claim_all([(path, role) for path, role in wanted if isinstance(path, str) and path], what)
+    try:
+        claims.__enter__()
+    except file_claims.ClaimedElsewhere as error:
+        print(f'{lead}{error}', file=sys.stderr, flush=True)
+        raise SystemExit(file_claims.CLAIMED_STATUS)
+    try:
+        yield
+    finally:
+        claims.__exit__(None, None, None)
+
+
+# The (path, role) pairs of a remux or join job: every source, and the name it will write.
+def job_wants(job):
+    if not isinstance(job, dict):
+        return []
+    sources = job.get('sources') if isinstance(job.get('sources'), list) else [job.get('source')]
+    return [(path, 'source') for path in sources] + [(job.get('destination'), 'output')]
+
+
 # Read worker settings from standard input and route the requested operation.
 # Reads the settings line from descriptor 0 one byte at a time, so nothing after the line is taken into a buffer (D-305).
 # Returns the line as text (without its line break); input that ends first gives what was read.
@@ -32989,7 +33867,9 @@ def dispatch():
     # --job: run a native job (a remux or similar) described by the JSON argument.
     if len(sys.argv) == 3 and sys.argv[1] == '--job':
         # Run the job; it is the second argument, as JSON text.
-        run_native_job(json.loads(sys.argv[2]), batch=batch)
+        job = json.loads(sys.argv[2])
+        with claimed_for_job(job_wants(job), 'a remux'):
+            run_native_job(job, batch=batch)
     # --leftovers: list working files that earlier runs left behind.
     elif sys.argv[1:] == ['--leftovers']:
         # Report any leftover working files from earlier runs.
@@ -33032,12 +33912,21 @@ def dispatch():
         # Edit commands carry a JSON document in the settings.
         edits = json.loads(settings['metadataEdits']) if sys.argv[1] == '--metadata-edit' else None
         # Run the metadata job with the mode, and the edits for --metadata-edit.
-        run_metadata_job(sys.argv[2], sys.argv[1], edits, batch=batch)
+        # Looking only (--metadata-inspect) claims nothing; the two commands that can save claim the file.
+        wanted = [] if sys.argv[1] == '--metadata-inspect' else [(sys.argv[2], 'source')]
+        with claimed_for_job(wanted, 'a metadata save'):
+            run_metadata_job(sys.argv[2], sys.argv[1], edits, batch=batch)
     # Chapter commands (the CHAPTER_COMMANDS list).
     elif len(sys.argv) == 3 and sys.argv[1] in CHAPTER_COMMANDS:
         try:
+            # Only saving writes to the file, so only it claims it; an argument that is not a job is refused below.
+            wanted = []
+            if sys.argv[1] == '--save-chapters':
+                job = json.loads(sys.argv[2])
+                wanted = [(job.get('source'), 'source')] if isinstance(job, dict) else []
             # Run it; its result is printed as one MEEDYA_CHAPTERS= line by run_chapter_command.
-            run_chapter_command(sys.argv[1], sys.argv[2])
+            with claimed_for_job(wanted, 'a chapter save', 'Chapters: '):
+                run_chapter_command(sys.argv[1], sys.argv[2])
         # Any ordinary error becomes a short message on standard error instead of a traceback, because the app shows that text to the user.
         except (ValueError, RuntimeError, OSError, LookupError, TypeError, ArithmeticError, AttributeError,
                 UnicodeError) as error:
@@ -33051,7 +33940,9 @@ def dispatch():
     # --join: join clips described by the JSON argument (run_join_job).
     elif len(sys.argv) == 3 and sys.argv[1] == '--join':
         # Run the join; its result is not needed here.
-        run_join_job(json.loads(sys.argv[2]), batch=batch)
+        job = json.loads(sys.argv[2])
+        with claimed_for_job(job_wants(job), 'a join'):
+            run_join_job(job, batch=batch)
     # --join-check: report whether the clips could be joined, without writing media.
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
         # Run the check.
@@ -33072,7 +33963,9 @@ def dispatch():
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
     else:
         # No known command: start the interactive remux (main), with the file path if one was given.
-        main(sys.argv[1] if len(sys.argv) > 1 else None)
+        path = sys.argv[1] if len(sys.argv) > 1 else None
+        with claimed_for_job([(path, 'source')] if path and not path.startswith('--') else [], 'the Advanced workflow'):
+            main(path)
 
 
 

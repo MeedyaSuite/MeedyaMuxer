@@ -63,7 +63,7 @@ EXCEPTIONS = {
     ('MacRemuxHelperApp.swift', 'Settings {'): ('the Settings scene is resizable and remembers its size through SettingsShell (.resizableSheet, D-180, tests/test_settings_layout.py)', 1),
 }
 # Scenes that are already resizable windows of their own (their frames have flexible minimum sizes); the value is the file that declares each.
-RESIZABLE_WINDOWS = {'Window(appTitle, id: "main")': 'MacRemuxHelperApp.swift',
+RESIZABLE_WINDOWS = {'Window(InstanceSlots.windowTitle(appTitle, number: ThisCopy.number), id: "main")': 'MacRemuxHelperApp.swift',
                      'Window("MeedyaMuxer Guide", id: GuideSelection.window)': 'MacRemuxHelperApp.swift'}
 
 

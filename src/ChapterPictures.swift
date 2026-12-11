@@ -57,9 +57,14 @@ enum ChapterPictureFolder {
     /// True when the folder item belongs to a session that is still open; compared by its last path part, the session id.
     private static func isOpen(_ item: URL) -> Bool { open.contains(item.lastPathComponent) }
 
+    /// Whether another copy of the app is open; the app sets it at launch (InstanceSlots).
+    static var otherCopyOpen: () -> Bool = { false }
+
     /// Removes folders a crash left behind (older than a day), except those of open sessions.
     /// Side effects: deletes folders under `root` whose modification time is more than 86,400 seconds (one day) ago.
     static func sweepOld() {
+        // This copy only knows its own open editors, so with another copy open nothing is removed (D-326).
+        if otherCopyOpen() { return }
         // The shared file manager (the object that lists and removes files).
         let manager = FileManager.default
         // List the session folders with each one's modification date; try? turns an error (no folder yet) into nil and guard-else leaves.
