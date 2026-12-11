@@ -5411,12 +5411,13 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         # index to the front and compares the boxes. Each name says what is being done.
         steps = check_steps.Sequence(0.10, 1.0, [
             ('writing the catalog tags into the copy', 1 if matroska else 2, None)]
-            + ([('fingerprinting every packet of the original', 4, media_bytes),
+            + ([('comparing tracks, chapters and tags with the original', 1, None),
+                ('fingerprinting every packet of the original', 4, media_bytes),
                 ('fingerprinting every packet of the tagged copy', 4, media_bytes)] if matroska else
                ([('moving the index to the front and checking every sample', 4, media_bytes)] if faststart else [])
                + [('comparing the file boxes with the original', 2, media_bytes)])
-            + [('comparing tracks, chapters, tags and pictures with the original', 1, None),
-               ('writing artwork, sidecars and the manifest', 1, None)]
+            + ([] if matroska else [('comparing tracks, chapters, tags and pictures with the original', 1, None)])
+            + [('writing artwork, sidecars and the manifest', 1, None)]
             + ([('making the trickplay preview', 5, media_bytes)] if preview else []))
         # The copy is the first step of the package's bar (0 to 10 percent of it).
         copying = check_steps.start('copying the media file into the package', 0.0, 0.10, media_bytes)
@@ -5434,6 +5435,14 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
                 target, record, Path(scratch), matroska_tools, track_names=track_selectors,
                 track_properties=property_selectors, edited_fields=edited_fields, resolution=resolution,
                 custom=custom)
+            # The comparison of tracks, chapters and tags reads only the headers, so it comes before the two reads of
+            # every packet: a detail the tagged copy cannot keep is then known at once (#521).
+            steps.next()
+            # Names of anything the tagged copy no longer holds, ignoring what the job changed on purpose. (walrus := assigns and tests in one step.)
+            if lost := _matroska_edit_losses(source, target, before, track_names, track_properties, replaced,
+                                             retitled, custom):
+                # Say exactly what would be lost; nothing is published.
+                raise ValueError(f'The tagged copy would not keep: {", ".join(lost)}. Nothing was saved.')
             # The third item of matroska_tools is a function that hashes every media packet of a file.
             packet_hashes = matroska_tools[2]
             # Fingerprint the original's packets first, then the tagged copy's: they must be the same.
@@ -5446,13 +5455,6 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             if original_packets != packet_hashes(target):
                 # Plain sentence for the person.
                 raise ValueError('Media packet verification failed after Matroska tagging.')
-            # The comparison of tracks and chapters follows.
-            steps.next()
-            # Names of anything the tagged copy no longer holds, ignoring what the job changed on purpose. (walrus := assigns and tests in one step.)
-            if lost := _matroska_edit_losses(source, target, before, track_names, track_properties, replaced,
-                                             retitled, custom):
-                # Say exactly what would be lost; nothing is published.
-                raise ValueError(f'The tagged copy would not keep: {", ".join(lost)}. Nothing was saved.')
         # MP4 / MOV branch: edit the boxes directly.
         else:
             # Write the Apple-style tags (title, date, plot, quality code and so on) and the cover into the movie index.
