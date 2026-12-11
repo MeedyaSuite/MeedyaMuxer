@@ -320,6 +320,59 @@ class EarlyTrackCheckTests(JoinCase):
 
 
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class TrialAppendTests(JoinCase):
+    """Item 5: a short trial of the join points picks the tool, and never decides what is accepted."""
+
+    def test_a_join_mkvtoolnix_cannot_make_skips_its_preparation(self):
+        full = []
+        real = worker.stage_for_append
+
+        def stage(*args, **named):
+            full.append(named.get('quiet', False))
+            return real(*args, **named)
+
+        out, printed, worked = self.join('trial.mkv', [patch.object(worker, 'TRIAL_APPEND_FROM', 0),
+                                                       patch.object(worker, 'stage_for_append', stage)])
+        self.assertTrue(worked, printed)
+        self.assertIn('did not pass at a join point', printed)
+        self.assertEqual(full, [True])
+        self.assertEqual([title for title, _ in chapters_of(out)], [title for title, _ in EXPECTED])
+
+    def test_mkvtoolnix_is_still_tried_in_full_when_ffmpeg_then_fails(self):
+        real = worker.append_join_clips
+
+        def append(sources, output, mkvmerge, movies, *rest, **named):
+            if not mkvmerge:
+                raise RuntimeError('FFmpeg is made to fail by this test.')
+            return real(sources, output, mkvmerge, movies, *rest, **named)
+
+        out, printed, worked = self.join('back.mkv', [
+            patch.object(worker, 'TRIAL_APPEND_FROM', 0), patch.object(worker, 'append_join_clips', append),
+            patch.object(worker, 'trial_append_failure', lambda *a: 'a false alarm')])
+        self.assertIn('MKVToolNix is now tried on the whole sections', printed)
+        self.assertIn('Appending with MKVToolNix', printed)
+
+    def test_small_joins_are_not_tried(self):
+        out, printed, worked = self.join('small.mkv')
+        self.assertTrue(worked, printed)
+        self.assertNotIn('Trying MKVToolNix on a few seconds', printed)
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class PassingTrialTests(JoinCase):
+    """Item 5: where the trial passes, MKVToolNix is used and the final check still catches a lost packet."""
+
+    SOUND = False
+
+    def test_the_trial_passes_and_the_whole_join_is_checked(self):
+        out, printed, worked = self.join('passes.mkv', [patch.object(worker, 'TRIAL_APPEND_FROM', 0)])
+        self.assertTrue(worked, printed)
+        self.assertIn('Trying MKVToolNix on a few seconds', printed)
+        self.assertNotIn('did not pass at a join point', printed)
+        self.assertNotIn('Trying FFmpeg', printed)
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
 class DroppedPacketTests(JoinCase):
     """The final check still refuses a joined file that lost one packet in the middle, on both routes."""
 

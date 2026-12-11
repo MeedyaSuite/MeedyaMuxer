@@ -27030,7 +27030,7 @@ def add_inband_setup(before, folder, video_index):
 # sources are never altered. A clip that needs nothing is passed through unchanged.
 # Three reasons for a copy: setup data missing from HEVC/H.264 keyframes, audio that declares start-up samples (kept
 # only by FFmpeg), and MP4 text subtitles that MKV cannot hold as they are.
-def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
+def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet=False):
     # Copies of the two lists that are changed in place as clips are replaced; the inputs stay untouched.
     parts, described = list(staged), list(movies)
     # Walk the clips together with their number (0-based).
@@ -27081,8 +27081,9 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
         # Check there is room in scratch for the copy before writing it.
         require_room(scratch, file_bytes(part), f'preparing section {number + 1} for MKVToolNix')
         # Report progress for this copy; the size given is twice the part's size (one read plus one write).
-        job_progress.step(('copy', number), f'Preparing section {number + 1} of {len(sources)} for MKVToolNix', 'write',
-                          2 * file_bytes(part), watch=scratch)
+        if not quiet:
+            job_progress.step(('copy', number), f'Preparing section {number + 1} of {len(sources)} for MKVToolNix',
+                              'write', 2 * file_bytes(part), watch=scratch)
         # Asked of the part's own packets, before any setup data is added to them.
         own_sei = bool(added_setup and codec == 'hevc' and sei_count)
         # An MP4/MOV source is copied by FFmpeg to MKV.
@@ -27187,7 +27188,9 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False):
             # Hand the finished cut section to the join space helper to release (the copy has been verified, so it is no longer
             # needed in this form). Only the staged part is released; the sources are passed so a source is never removed.
             join_space.release_staged(part, scratch, sources)
-        # Tell the user which preparation happened.
+        # Tell the user which preparation happened (a trial of the join points says nothing here).
+        if quiet:
+            continue
         if needs_setup:
             # Setup data was added to the keyframes: say so, and that the picture data is unchanged and checked.
             progress(f'Clip {number + 1}: its keyframes now carry their setup data inside the video, as many '
@@ -30786,6 +30789,62 @@ def join_steps(sources, movies, trims, extension):
     return steps + [('inventory', 'Checking what the joined file holds', 'read', total)]
 
 
+# From this many bytes of sections, MKVToolNix's append is first tried on a few seconds either side of each join point,
+# so that a join it cannot make is known before the long preparation of every section (#519). Below it, the trial would
+# cost about as much as it saves.
+TRIAL_APPEND_FROM = 2 * 10 ** 9
+# How many seconds are taken from each side of a join point.
+TRIAL_SECONDS = 5
+
+
+# Try MKVToolNix's append on the ends and starts of neighbouring sections, prepared and checked as the whole sections
+# would be. Returns the check's reason when it refused a join point, else None. It decides only which tool is tried
+# first: the finished file is checked in full whichever makes it, and MKVToolNix is still tried in full if FFmpeg's join
+# then fails. A tool that cannot run says nothing, so the join goes on as it would without the trial.
+def trial_append_failure(sources, parts, movies, mkvmerge, place, recorded):
+    try:
+        for number in range(len(parts) - 1):
+            folder = place / f'join-{number}'
+            cuts, held = [], []
+            for side, clip, before, after in (('end', number, ('-sseof', f'-{TRIAL_SECONDS}'), ()),
+                                              ('start', number + 1, (), ('-t', str(TRIAL_SECONDS)))):
+                (folder / side).mkdir(parents=True)
+                cut = folder / side / parts[clip].name
+                run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', *before, '-i', str(parts[clip]), '-map', '0',
+                    '-c', 'copy', '-map_chapters', '-1', *after, str(cut))
+                movie = join_probe(cut)
+                movie['chapters'] = []
+                for old, new in zip(movies[clip]['streams'], movie['streams']):
+                    new.update({key: old[key] for key in ('slot', 'generated', *AURO_FACTS) if key in old})
+                cuts.append(cut)
+                held.append(movie)
+            staged, described = stage_for_append(sources[number:number + 2], cuts, held, folder, quiet=True)
+            baseline = [join_track_signature(track) for track in described[0]['streams']]
+            output = folder / 'joined.mkv'
+            passthrough = False
+            while True:
+                append_join_clips(staged, output, mkvmerge, described, recorded,
+                                  **({'passthrough': True} if passthrough else {}))
+                if passthrough:
+                    restore_codec_delays(staged[0], output, mkvmerge)
+                try:
+                    verify_join_output(staged, output, described, baseline, folder, check_chapters=False)
+                    break
+                except PacketsChanged as changed:
+                    if passthrough or described[0]['streams'][changed.slot]['codec_type'] != 'video':
+                        raise
+                    output.unlink(missing_ok=True)
+                    passthrough = True
+    except ValueError as error:
+        return str(error)
+    except (OSError, RuntimeError, subprocess.CalledProcessError):
+        LOG.warning('The trial of the join points could not be made.', exc_info=True)
+    finally:
+        # Only what this trial made.
+        shutil.rmtree(place, ignore_errors=True)
+    return None
+
+
 # Cut, arrange, convert, stage, append and check one attempt at the joined MKV, all in a new folder (4.4).
 # movies are this attempt's own copies. methods says how each section starts and is changed where a clip falls
 # back, with the notice added to early.
@@ -31002,228 +31061,248 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     # The tools that write the chapters into the joined MKV's header, when this join has chapters to write there.
     tools = matroska_chapter_tools() if extension == '.mkv' and not layered \
         and any(movie.get('chapters') for movie in movies) else None
-    with falling_back(methods), explained_by_leading(leaving, methods):
-        # MKVToolNix is tried first, but only when it is installed and no clip needs its tracks reordered (only
-        # FFmpeg's append handles that).
-        if mkvmerge and not reordered:
-            try:
-                # Prepare the parts MKVToolNix would not append faithfully (copy sound with start-up samples to MKV,
-                # give HEVC keyframes their own setup data). release_cuts lets it delete the cut files when FFmpeg's
-                # append cannot be needed afterwards.
-                parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder,
-                                                      release_cuts=not ffmpeg_join_reachable(methods, movies))
-                # Check each prepared part, numbering them from 0.
-                for i, part in enumerate(parts):
-                    # The part's first moving-picture track.
-                    video = next(track for track in part_movies[i]['streams'] if is_motion_video(track))
-                    # Check leading pictures again on the prepared part (only the first clip may start with
-                    # undecodable ones).
-                    check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
-                # Stop with a clear message if the drive cannot hold the output, which is about as large as the parts.
-                require_room(attempt_folder, file_bytes(*parts), 'appending the sections')
-                # Tell the progress display the append step has begun, weighted by the bytes it writes.
-                job_progress.step('append', size=file_bytes(*parts))
-                # Tell the user which tool is appending.
-                progress('Appending with MKVToolNix…')
-                # Loop that runs again in passthrough mode if the first result changed the video packets.
-                while True:
-                    # Append the parts into the output with mkvmerge; in passthrough mode the extra option tells it
-                    # not to touch the packets.
-                    append_join_clips(parts, output, mkvmerge, part_movies, recorded, **({'passthrough': True} if passthrough else {}))
-                    # Passthrough does not carry sound codec delay.
-                    if passthrough:
-                        # Write the first clip's codec delay (the start-up samples an AAC or Opus track declares) back
-                        # into the output.
-                        restore_codec_delays(parts[0], output, mkvmerge)
-                    # A re-compressed start can leave later pictures late against their sound.
-                    if exact_starts.RECOMPRESS in methods:
-                        # Measure that in the uncorrected file and append once more with the correction.
-                        correct_join_timing(parts, output, mkvmerge, part_movies, recorded)
-                    # Two dicts that verify_join_output fills in: sound start skips and ends at the join points, used
-                    # for the later report.
-                    # The chapters go in before the check, which then covers them too.
-                    chapters_written = bool(tools) and write_route_chapters(
-                        output, part_movies, parts, sources, source_ids, tools, attempt_folder)
-                    primed, ended = {}, {}
-                    # Show that the checking step has begun, sized as twice the output (it is read twice).
-                    job_progress.step('check', size=2 * file_bytes(output))
-                    try:
-                        # Compare the output with its parts (tracks, packets, chapters); chapters are not compared
-                        # when a clip has a layered chapter structure.
-                        verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
-                                                      check_chapters=not layered, primed=primed, facts=facts,
-                                                      ended=ended, lined_up=lined_up)
-                        # Verified: leave the retry loop.
-                        break
-                    # MKVToolNix changed the packets of one track (changed.segment is the clip, changed.slot the
-                    # track).
-                    except PacketsChanged as changed:
-                        # MKVToolNix's own packet handling can take non-picture units out of the video. It is run
-                        # once more told to copy packets unchanged, before FFmpeg is tried (#188, D-044).
-                        # Only one retry is made, and only for video; any other change is raised to the outer handler,
-                        # which tries FFmpeg.
-                        if passthrough or part_movies[0]['streams'][changed.slot]['codec_type'] != 'video':
-                            # Re-raise the same exception.
-                            raise
-                        # A cut Opus join with a padded last sound packet cannot pass the copy-unchanged run (#454, D-291), so
-                        # that run, which writes and checks the whole join again, is not made (#468).
-                        if copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
-                            # Remember it for the refusal's wording, then stop this route with the reason.
-                            copy_run_skipped = True
-                            # The message is shown as the cause by the lines below.
-                            raise RuntimeError('MKVToolNix 104 gets the length of a sound packet that ends partway through wrong '
-                                               'when it copies every packet unchanged')
-                        # Find out what MKVToolNix took out of the video (words, or '' when unknown).
-                        found = mkvtoolnix_removed(parts[changed.segment],
-                                                   part_movies[changed.segment]['streams'][changed.slot], output,
-                                                   changed.slot)
-                        # Tell the user what happened, choosing the sentence by what was found.
-                        progress({
-                            'delimiters': 'MKVToolNix removed the access unit delimiters inside the video, so it was '
-                                          'run again told to copy packets unchanged.',
-                            'filler': 'MKVToolNix removed the filler data inside the video, so it was run again '
-                                      'told to copy packets unchanged.'}.get(
-                            found, 'MKVToolNix changed the video packets; it was run again told to copy them '
-                                   'unchanged.'))
-                        # Delete the unusable output so the retry starts clean (missing_ok avoids an error when it is
-                        # already gone).
-                        output.unlink(missing_ok=True)
-                        # Forget the cached facts, which described the deleted file.
-                        facts.clear()
-                        # Run the loop again in passthrough mode.
-                        passthrough = True
-                # Later checks compare the output with the parts it was made from. A section that was replaced by a
-                # copy is not read again: a join made again starts from the sources.
-                # Look at every earlier staged file.
-                for earlier in staged:
-                    # Files that the append replaced with copies.
-                    if earlier not in parts:
-                        # Delete it, unless it is a source or one of the parts (never delete the only good copy).
-                        join_space.release_staged(earlier, attempt_folder, [*sources, *parts])
-                # From here on the parts are the staged files and their probes.
-                staged, movies = parts, part_movies
-                # Only an MKV output has a single start skip per sound track.
-                if extension == '.mkv':
-                    # Say what that skip and the full last frames mean at the join points.
-                    report_played_priming(primed, movies, ended)
-            # A clip that cannot be joined stops the whole attempt without trying FFmpeg.
-            except CannotJoin:
-                # Re-raise it unchanged.
-                raise
-            # The chapter check found that FFmpeg's chapter list is shorter than the file's.
-            except ChapterMismatch as error:
-                # FFmpeg's own chapter list is already short, so it would check the join against the wrong list and
-                # publish it with chapters missing (#197). Say which clip, and keep nothing.
-                # Remove the output; nothing may be published with chapters missing.
-                output.unlink(missing_ok=True)
-                # Look at each clip to say which one loses chapters.
-                for source, movie in zip(sources, movies):
-                    # Read the clip's own chapters with mkvextract (only for MKV clips and only when the tools exist).
-                    tree = read_matroska_chapters(source, matroska_chapter_tools()[0]) \
-                        if source.suffix.lower() == '.mkv' and matroska_chapter_tools() else None
-                    # Walrus: reason is the plain-words description of the loss, None when this clip loses nothing.
-                    if reason := matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
-                        # Stop with the reason and say nothing was written.
-                        raise ValueError(reason + ' Nothing was written.') from error
-                # No clip explains it: report the original message.
-                raise ValueError(f'{error} Nothing was written.') from error
-            # Any other failure of the MKVToolNix route falls through to FFmpeg's append.
-            except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
-                # Keep the error for the later messages.
-                failure = error
-                chapters_written = False
-                # Say what happened, and that FFmpeg is tried next only when FFmpeg really will be (not for a
-                # re-compressed start and not for a cut Opus section, which are refused further down).
-                progress(f'MKVToolNix join could not be verified: {error}' + (
-                    ' Trying FFmpeg stream copy.' if ffmpeg_join_reachable(methods, movies) else ''))
-                # Remove the unverified output.
-                output.unlink(missing_ok=True)
-        # Only reached when MKVToolNix was not used or failed.
-        if not output.exists():
-            # Opus sound cut partway through a clip needs MKVToolNix's start skip.
-            if any(movie.get('opus_pre_roll') for movie in movies):
-                # FFmpeg's append was not measured with a raised start skip, so it is not used for such a join.
-                # The clips whose sound is cut, named so the user knows which one to change.
-                cut = ', '.join(f'clip {number + 1} ({source.name})' for number, (source, movie)
-                                in enumerate(zip(sources, movies)) if movie.get('opus_pre_roll'))
-                # Without MKVToolNix, or with the clips reordered, the old fixed message is the right one.
-                if not mkvmerge or reordered:
-                    # Refuse with that message.
-                    raise CannotJoin(NO_MKVTOOLNIX_FOR_OPUS) from failure
-                # After a copy-unchanged run, say why it failed: MKVToolNix 104 gets the length of a sound packet
-                # that ends partway through wrong in that mode (#454).
-                if copy_run_skipped:
-                    # Refuse naming the cut clip(s), the cause and the two ways round it; nothing was written.
-                    raise CannotJoin(
-                        f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
-                        'holds delimiter or filler units, so MKVToolNix would have to copy every packet unchanged, and '
-                        'MKVToolNix 104 gets the length of sound that ends partway through a packet wrong when it does '
-                        f'(a clip here ends that way), so it was not tried. Nothing was joined. Start {cut} at its '
-                        'beginning, so that the join can be made another way, or use clips whose video has no '
-                        'delimiter or filler units.') from failure
-                # After a copy-unchanged run, say why it failed.
-                if passthrough:
-                    # Refuse naming the cut clip(s), the cause and the two ways round it.
-                    raise CannotJoin(
-                        f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
-                        'holds delimiter or filler units, so MKVToolNix had to copy every packet unchanged, and the '
-                        f'result failed the check ({failure}). MKVToolNix 104 does this when a clip\'s sound ends '
-                        f'partway through a sound packet, which is common. Nothing was joined. Start {cut} at its '
-                        'beginning, so that the join can be made another way, or use clips whose video has no '
-                        'delimiter or filler units.') from failure
-                # Otherwise the earlier wording, with the clip named.
-                raise CannotJoin(
-                    f'This join cuts Opus sound partway through {cut}, and MKVToolNix could not append it with the '
-                    f'video and sound unchanged ({failure}). Nothing was joined. Start {cut} at its beginning, or '
-                    'choose clips whose video has no delimiter or filler units.') from failure
-            try:
-                # A re-compressed start cannot be appended by FFmpeg (4.3.6); this raises ExactJoinFailed.
-                refuse_ffmpeg_join(methods)
-            # In that case show the MKVToolNix failure as the cause.
-            except ExactJoinFailed as refused:
-                # What went wrong with MKVToolNix, where it was tried, is the reason worth giving.
-                raise refused from failure
-            # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
-            release_append_copies(attempt_folder, [*sources, *staged])
-            # Stop with a clear message if the drive cannot hold twice the staged files.
-            require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg')
-            # Tell the progress display that FFmpeg's append has begun.
-            job_progress.step(('ffmpeg', 0), 'Appending the sections with FFmpeg', 'write', file_bytes(*staged),
-                              watch=attempt_folder)
-            # Tell the user which tool is appending.
-            progress('Appending with FFmpeg stream copy…')
-            # Append with FFmpeg's stream copy (no mkvmerge, no re-encoding).
-            # Parts that FFmpeg wrote are read as they are; should the check then refuse the result, the join is made
-            # once more from prepared copies, as before.
-            direct = any(concat_can_read(part, movie, output.parent) for part, movie in zip(staged, movies))
-            while True:
+    trial = None
+    if (mkvmerge and not reordered and len(staged) > 1 and not SHAPE_JOIN and ffmpeg_join_reachable(methods, movies)
+            and all(part.suffix.lower() == '.mkv' for part in staged) and file_bytes(*staged) >= TRIAL_APPEND_FROM):
+        job_progress.step('trial', 'Trying the join points with MKVToolNix', 'write', TRIAL_APPEND_FROM // 20)
+        progress('Trying MKVToolNix on a few seconds either side of each join point first…')
+        if trial := trial_append_failure(sources, staged, movies, mkvmerge, attempt_folder / 'trial', recorded):
+            progress(f'MKVToolNix did not pass at a join point ({trial}), so FFmpeg stream copy is tried first. The '
+                     'finished file is checked in full whichever makes it.')
+    while True:
+        with falling_back(methods), explained_by_leading(leaving, methods):
+            # MKVToolNix is tried first, but only when it is installed and no clip needs its tracks reordered (only
+            # FFmpeg's append handles that).
+            if mkvmerge and not reordered and not trial:
                 try:
-                    append_join_clips(staged, output, None, movies, recorded,
-                                      **({'direct': True} if direct else {}))
-                    # Show that the check has begun.
-                    job_progress.step('check', 'Checking the joined file', 'read', 2 * file_bytes(output))
-                    # An MKV with a plain chapter list has its chapters written in place by MKVToolNix, where it is installed,
-                    # rather than by FFmpeg rewriting the whole file (twice) first (#519).
-                    if tools:
-                        verified = verify_ffmpeg_join_with_chapters(staged, output, movies, baseline, attempt_folder,
-                                                                    sources, source_ids, tools, facts, lined_up)
-                        chapters_written = True
-                    else:
-                        # Verify the output; chapters are restored from the sources unless a clip has a layered chapter
-                        # structure.
-                        verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
-                                                      restore_chapters=0 if layered else 2, check_chapters=not layered,
-                                                      facts=facts, lined_up=lined_up)
-                    break
-                except ValueError as error:
-                    if not direct:
-                        raise
-                    progress(f'The join read straight from the cut sections did not pass its check ({error}). It is '
-                             'made again from prepared copies.')
+                    # Prepare the parts MKVToolNix would not append faithfully (copy sound with start-up samples to MKV,
+                    # give HEVC keyframes their own setup data). release_cuts lets it delete the cut files when FFmpeg's
+                    # append cannot be needed afterwards.
+                    parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder,
+                                                          release_cuts=not ffmpeg_join_reachable(methods, movies))
+                    # Check each prepared part, numbering them from 0.
+                    for i, part in enumerate(parts):
+                        # The part's first moving-picture track.
+                        video = next(track for track in part_movies[i]['streams'] if is_motion_video(track))
+                        # Check leading pictures again on the prepared part (only the first clip may start with
+                        # undecodable ones).
+                        check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
+                    # Stop with a clear message if the drive cannot hold the output, which is about as large as the parts.
+                    require_room(attempt_folder, file_bytes(*parts), 'appending the sections')
+                    # Tell the progress display the append step has begun, weighted by the bytes it writes.
+                    job_progress.step('append', size=file_bytes(*parts))
+                    # Tell the user which tool is appending.
+                    progress('Appending with MKVToolNix…')
+                    # Loop that runs again in passthrough mode if the first result changed the video packets.
+                    while True:
+                        # Append the parts into the output with mkvmerge; in passthrough mode the extra option tells it
+                        # not to touch the packets.
+                        append_join_clips(parts, output, mkvmerge, part_movies, recorded, **({'passthrough': True} if passthrough else {}))
+                        # Passthrough does not carry sound codec delay.
+                        if passthrough:
+                            # Write the first clip's codec delay (the start-up samples an AAC or Opus track declares) back
+                            # into the output.
+                            restore_codec_delays(parts[0], output, mkvmerge)
+                        # A re-compressed start can leave later pictures late against their sound.
+                        if exact_starts.RECOMPRESS in methods:
+                            # Measure that in the uncorrected file and append once more with the correction.
+                            correct_join_timing(parts, output, mkvmerge, part_movies, recorded)
+                        # Two dicts that verify_join_output fills in: sound start skips and ends at the join points, used
+                        # for the later report.
+                        # The chapters go in before the check, which then covers them too.
+                        chapters_written = bool(tools) and write_route_chapters(
+                            output, part_movies, parts, sources, source_ids, tools, attempt_folder)
+                        primed, ended = {}, {}
+                        # Show that the checking step has begun, sized as twice the output (it is read twice).
+                        job_progress.step('check', size=2 * file_bytes(output))
+                        try:
+                            # Compare the output with its parts (tracks, packets, chapters); chapters are not compared
+                            # when a clip has a layered chapter structure.
+                            verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
+                                                          check_chapters=not layered, primed=primed, facts=facts,
+                                                          ended=ended, lined_up=lined_up)
+                            # Verified: leave the retry loop.
+                            break
+                        # MKVToolNix changed the packets of one track (changed.segment is the clip, changed.slot the
+                        # track).
+                        except PacketsChanged as changed:
+                            # MKVToolNix's own packet handling can take non-picture units out of the video. It is run
+                            # once more told to copy packets unchanged, before FFmpeg is tried (#188, D-044).
+                            # Only one retry is made, and only for video; any other change is raised to the outer handler,
+                            # which tries FFmpeg.
+                            if passthrough or part_movies[0]['streams'][changed.slot]['codec_type'] != 'video':
+                                # Re-raise the same exception.
+                                raise
+                            # A cut Opus join with a padded last sound packet cannot pass the copy-unchanged run (#454, D-291), so
+                            # that run, which writes and checks the whole join again, is not made (#468).
+                            if copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
+                                # Remember it for the refusal's wording, then stop this route with the reason.
+                                copy_run_skipped = True
+                                # The message is shown as the cause by the lines below.
+                                raise RuntimeError('MKVToolNix 104 gets the length of a sound packet that ends partway through wrong '
+                                                   'when it copies every packet unchanged')
+                            # Find out what MKVToolNix took out of the video (words, or '' when unknown).
+                            found = mkvtoolnix_removed(parts[changed.segment],
+                                                       part_movies[changed.segment]['streams'][changed.slot], output,
+                                                       changed.slot)
+                            # Tell the user what happened, choosing the sentence by what was found.
+                            progress({
+                                'delimiters': 'MKVToolNix removed the access unit delimiters inside the video, so it was '
+                                              'run again told to copy packets unchanged.',
+                                'filler': 'MKVToolNix removed the filler data inside the video, so it was run again '
+                                          'told to copy packets unchanged.'}.get(
+                                found, 'MKVToolNix changed the video packets; it was run again told to copy them '
+                                       'unchanged.'))
+                            # Delete the unusable output so the retry starts clean (missing_ok avoids an error when it is
+                            # already gone).
+                            output.unlink(missing_ok=True)
+                            # Forget the cached facts, which described the deleted file.
+                            facts.clear()
+                            # Run the loop again in passthrough mode.
+                            passthrough = True
+                    # Later checks compare the output with the parts it was made from. A section that was replaced by a
+                    # copy is not read again: a join made again starts from the sources.
+                    # Look at every earlier staged file.
+                    for earlier in staged:
+                        # Files that the append replaced with copies.
+                        if earlier not in parts:
+                            # Delete it, unless it is a source or one of the parts (never delete the only good copy).
+                            join_space.release_staged(earlier, attempt_folder, [*sources, *parts])
+                    # From here on the parts are the staged files and their probes.
+                    staged, movies = parts, part_movies
+                    # Only an MKV output has a single start skip per sound track.
+                    if extension == '.mkv':
+                        # Say what that skip and the full last frames mean at the join points.
+                        report_played_priming(primed, movies, ended)
+                # A clip that cannot be joined stops the whole attempt without trying FFmpeg.
+                except CannotJoin:
+                    # Re-raise it unchanged.
+                    raise
+                # The chapter check found that FFmpeg's chapter list is shorter than the file's.
+                except ChapterMismatch as error:
+                    # FFmpeg's own chapter list is already short, so it would check the join against the wrong list and
+                    # publish it with chapters missing (#197). Say which clip, and keep nothing.
+                    # Remove the output; nothing may be published with chapters missing.
                     output.unlink(missing_ok=True)
-                    if facts is not None:
-                        facts.clear()
-                    chapters_written, direct = False, False
+                    # Look at each clip to say which one loses chapters.
+                    for source, movie in zip(sources, movies):
+                        # Read the clip's own chapters with mkvextract (only for MKV clips and only when the tools exist).
+                        tree = read_matroska_chapters(source, matroska_chapter_tools()[0]) \
+                            if source.suffix.lower() == '.mkv' and matroska_chapter_tools() else None
+                        # Walrus: reason is the plain-words description of the loss, None when this clip loses nothing.
+                        if reason := matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
+                            # Stop with the reason and say nothing was written.
+                            raise ValueError(reason + ' Nothing was written.') from error
+                    # No clip explains it: report the original message.
+                    raise ValueError(f'{error} Nothing was written.') from error
+                # Any other failure of the MKVToolNix route falls through to FFmpeg's append.
+                except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                    # Keep the error for the later messages.
+                    failure = error
+                    chapters_written = False
+                    # Say what happened, and that FFmpeg is tried next only when FFmpeg really will be (not for a
+                    # re-compressed start and not for a cut Opus section, which are refused further down).
+                    progress(f'MKVToolNix join could not be verified: {error}' + (
+                        ' Trying FFmpeg stream copy.' if ffmpeg_join_reachable(methods, movies) else ''))
+                    # Remove the unverified output.
+                    output.unlink(missing_ok=True)
+            # Only reached when MKVToolNix was not used or failed.
+            if not output.exists():
+                try:
+                    # Opus sound cut partway through a clip needs MKVToolNix's start skip.
+                    if any(movie.get('opus_pre_roll') for movie in movies):
+                        # FFmpeg's append was not measured with a raised start skip, so it is not used for such a join.
+                        # The clips whose sound is cut, named so the user knows which one to change.
+                        cut = ', '.join(f'clip {number + 1} ({source.name})' for number, (source, movie)
+                                        in enumerate(zip(sources, movies)) if movie.get('opus_pre_roll'))
+                        # Without MKVToolNix, or with the clips reordered, the old fixed message is the right one.
+                        if not mkvmerge or reordered:
+                            # Refuse with that message.
+                            raise CannotJoin(NO_MKVTOOLNIX_FOR_OPUS) from failure
+                        # After a copy-unchanged run, say why it failed: MKVToolNix 104 gets the length of a sound packet
+                        # that ends partway through wrong in that mode (#454).
+                        if copy_run_skipped:
+                            # Refuse naming the cut clip(s), the cause and the two ways round it; nothing was written.
+                            raise CannotJoin(
+                                f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
+                                'holds delimiter or filler units, so MKVToolNix would have to copy every packet unchanged, and '
+                                'MKVToolNix 104 gets the length of sound that ends partway through a packet wrong when it does '
+                                f'(a clip here ends that way), so it was not tried. Nothing was joined. Start {cut} at its '
+                                'beginning, so that the join can be made another way, or use clips whose video has no '
+                                'delimiter or filler units.') from failure
+                        # After a copy-unchanged run, say why it failed.
+                        if passthrough:
+                            # Refuse naming the cut clip(s), the cause and the two ways round it.
+                            raise CannotJoin(
+                                f'This join cuts Opus sound partway through {cut}, so only MKVToolNix can join it. The video '
+                                'holds delimiter or filler units, so MKVToolNix had to copy every packet unchanged, and the '
+                                f'result failed the check ({failure}). MKVToolNix 104 does this when a clip\'s sound ends '
+                                f'partway through a sound packet, which is common. Nothing was joined. Start {cut} at its '
+                                'beginning, so that the join can be made another way, or use clips whose video has no '
+                                'delimiter or filler units.') from failure
+                        # Otherwise the earlier wording, with the clip named.
+                        raise CannotJoin(
+                            f'This join cuts Opus sound partway through {cut}, and MKVToolNix could not append it with the '
+                            f'video and sound unchanged ({failure}). Nothing was joined. Start {cut} at its beginning, or '
+                            'choose clips whose video has no delimiter or filler units.') from failure
+                    try:
+                        # A re-compressed start cannot be appended by FFmpeg (4.3.6); this raises ExactJoinFailed.
+                        refuse_ffmpeg_join(methods)
+                    # In that case show the MKVToolNix failure as the cause.
+                    except ExactJoinFailed as refused:
+                        # What went wrong with MKVToolNix, where it was tried, is the reason worth giving.
+                        raise refused from failure
+                    # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
+                    release_append_copies(attempt_folder, [*sources, *staged])
+                    # Stop with a clear message if the drive cannot hold twice the staged files.
+                    require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg')
+                    # Tell the progress display that FFmpeg's append has begun.
+                    job_progress.step(('ffmpeg', 0), 'Appending the sections with FFmpeg', 'write', file_bytes(*staged),
+                                      watch=attempt_folder)
+                    # Tell the user which tool is appending.
+                    progress('Appending with FFmpeg stream copy…')
+                    # Append with FFmpeg's stream copy (no mkvmerge, no re-encoding).
+                    # Parts that FFmpeg wrote are read as they are; should the check then refuse the result, the join is made
+                    # once more from prepared copies, as before.
+                    direct = any(concat_can_read(part, movie, output.parent) for part, movie in zip(staged, movies))
+                    while True:
+                        try:
+                            append_join_clips(staged, output, None, movies, recorded,
+                                              **({'direct': True} if direct else {}))
+                            # Show that the check has begun.
+                            job_progress.step('check', 'Checking the joined file', 'read', 2 * file_bytes(output))
+                            # An MKV with a plain chapter list has its chapters written in place by MKVToolNix, where it is installed,
+                            # rather than by FFmpeg rewriting the whole file (twice) first (#519).
+                            if tools:
+                                verified = verify_ffmpeg_join_with_chapters(staged, output, movies, baseline, attempt_folder,
+                                                                            sources, source_ids, tools, facts, lined_up)
+                                chapters_written = True
+                            else:
+                                # Verify the output; chapters are restored from the sources unless a clip has a layered chapter
+                                # structure.
+                                verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
+                                                              restore_chapters=0 if layered else 2, check_chapters=not layered,
+                                                              facts=facts, lined_up=lined_up)
+                            break
+                        except ValueError as error:
+                            if not direct:
+                                raise
+                            progress(f'The join read straight from the cut sections did not pass its check ({error}). It is '
+                                     'made again from prepared copies.')
+                            output.unlink(missing_ok=True)
+                            if facts is not None:
+                                facts.clear()
+                            chapters_written, direct = False, False
+                except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                    if not trial:
+                        raise
+                    progress(f'FFmpeg stream copy could not be verified either ({error}). MKVToolNix is now tried on the '
+                             'whole sections.')
+                    output.unlink(missing_ok=True)
+                    facts.clear()
+                    chapters_written, trial = False, None
+                    continue
+        break
     # Return everything the later stages need, in one dict.
     return {'output': output, 'verified': verified, 'staged': staged, 'movies': movies, 'templates': templates,
             'baseline': baseline, 'source_ids': source_ids, 'facts': facts, 'lined_up': lined_up,
