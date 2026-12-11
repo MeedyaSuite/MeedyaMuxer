@@ -228,7 +228,7 @@ struct SuggestClearReply: Decodable { var removed: Int }
 // MARK: - Where the chosen chapters go, and the rules about it (no window needed)
 
 /// The place the chosen chapters are added to (D-266).
-enum SuggestTarget: Equatable {
+enum SuggestTarget: Hashable {
     // A plain chapter set, by position (the default is the selected one).
     case set(Int)
     // A new empty set, added at the end of the list.
@@ -259,8 +259,9 @@ enum SuggestRules {
         case .inside(let path): number = path.edition
         case .newSet: number = nil
         }
-        // A new set or sub-chapters are left out of a one-list output (D-269).
-        if oneListFormats.contains(format.lowercased()), number == nil { return oneListSentence }
+        // A new set or sub-chapters are left out of a one-list output (D-269); a file with no chapter set yet has no main
+        // list to point to, so its first set is allowed.
+        if oneListFormats.contains(format.lowercased()), number == nil, !document.editions.isEmpty { return oneListSentence }
         if oneListFormats.contains(format.lowercased()), case .inside = target { return oneListSentence }
         // A missing set cannot take them.
         guard let number else { return nil }
@@ -392,7 +393,7 @@ final class SuggestChaptersModel: ObservableObject {
         didSet { if settings != oldValue { SuggestSettingsStore.save(settings); refresh() } }
     }
     // The sound track to listen to (changing it analyses again), when the file has more than one.
-    @Published var soundTrack: Int?
+    @Published private(set) var soundTrack: Int?
     // Where the chapters go, and whether the chapters already there are replaced (the default keeps them, D-266).
     @Published var target: SuggestTarget { didSet { if target != oldValue { refresh(after: 0) } } }
     @Published var replaces = false
@@ -426,7 +427,8 @@ final class SuggestChaptersModel: ObservableObject {
         settings = remembered
         // The set of the selected row, else the default set, else the first.
         let editions = session.document.editions
-        target = .set(selection.map { min($0.edition, max(editions.count - 1, 0)) } ?? editions.firstIndex(where: { $0.isDefault }) ?? 0)
+        // A file with no chapter set yet starts with a new set.
+        target = editions.isEmpty ? .newSet : .set(selection.map { min($0.edition, max(editions.count - 1, 0)) } ?? editions.firstIndex(where: { $0.isDefault }) ?? 0)
         // A folder only this sheet uses, deleted on close; the preview never attaches a picture to a chapter.
         previewFolder = FileManager.default.temporaryDirectory.appendingPathComponent("SuggestPreview-\(UUID().uuidString)", isDirectory: true)
     }
@@ -475,6 +477,16 @@ final class SuggestChaptersModel: ObservableObject {
     private func absorb(fraction: Double?, step words: String?) {
         if let fraction { progress = fraction }
         if let words, !words.isEmpty { step = words }
+    }
+
+    /// Listen to another sound track: the file is analysed again for it.
+    /// - Parameter track: the stream number.
+    func chooseSoundTrack(_ track: Int?) {
+        // Nothing to do for the track already in use.
+        guard track != soundTrack else { return }
+        soundTrack = track
+        // Read again; the first analysis stays in the cache.
+        Task { await start() }
     }
 
     /// Stop reading the file; the worker keeps what it read as a partial list.
@@ -627,5 +639,380 @@ final class SuggestChaptersModel: ObservableObject {
         generation += 1
         ChapterWorker.stop(owner: self)
         try? FileManager.default.removeItem(at: previewFolder)
+    }
+}
+
+// MARK: - Opening the sheet
+
+/// A request to open the sheet: which row was selected when it was asked for (so the sheet starts from that chapter set).
+/// `Identifiable` lets SwiftUI show it as a sheet that is presented for an item.
+struct SuggestOpening: Identifiable {
+    // A fresh id for each request so SwiftUI treats each as a new sheet.
+    let id = UUID()
+    // The selected row, if any.
+    var selection: ChapterPath?
+}
+
+// MARK: - A small box for an optional number
+
+/// A text box for a number that may be left empty (empty means "not set"). What is typed is read as a number whenever it can
+/// be, so the list follows after the model's pause.
+private struct OptionalNumberField: View {
+    // The label, also read by VoiceOver.
+    let title: String
+    // The number, or nil when the box is empty.
+    @Binding var value: Double?
+    // The grey hint shown when the box is empty.
+    var prompt = "off"
+
+    var body: some View {
+        // The number as text without a trailing ".0"; empty when not set. Anything that is not a number counts as empty.
+        let text = Binding<String>(
+            get: { value.map { $0 == $0.rounded() ? String(Int($0)) : String($0) } ?? "" },
+            set: { value = Double($0.trimmingCharacters(in: .whitespaces)) })
+        TextField(title, text: text, prompt: Text(prompt)) // a rounded box that shows the prompt when empty
+            .textFieldStyle(.roundedBorder)
+            .monospacedDigit() // digits are the same width
+            .frame(width: 80)
+            .accessibilityLabel(title)
+    }
+}
+
+// MARK: - The sheet
+
+/// The "Suggest Chapters..." sheet: settings on the left, the list on the right, Cancel and Add below. Analysis starts when the
+/// sheet opens. The sheet is resizable and remembers its size (D-136). Cancel and Escape stop the analysis and change nothing.
+struct SuggestChaptersSheet: View {
+    // The editor tab the chapters will be added to.
+    @ObservedObject var session: ChapterSession
+    // Closes the sheet.
+    let close: () -> Void
+    // The sheet's own state.
+    @StateObject private var model: SuggestChaptersModel
+    // True while Add is running its worker call, so it cannot be pressed twice.
+    @State private var adding = false
+
+    init(session: ChapterSession, opening: SuggestOpening, close: @escaping () -> Void) {
+        self.session = session // keep the tab the chapters will be added to
+        self.close = close // keep the closure that dismisses the sheet
+        // Create the model once with StateObject(wrappedValue:).
+        _model = StateObject(wrappedValue: SuggestChaptersModel(session: session, selection: opening.selection))
+    }
+
+    /// Stops the worker and closes without adding anything.
+    private func cancel() {
+        model.stop() // stop the analysis and any picture, and delete the sheet's picture folder
+        close() // dismiss the sheet
+    }
+
+    /// Adds the ticked rows as one Undo step, then closes.
+    private func add() {
+        // The guard also covers the Return key firing while Add is greyed out.
+        guard model.canAdd, !adding else { return }
+        adding = true
+        Task {
+            // Close only when the worker's answer was put into the list.
+            if await model.add() { model.stop(); close() }
+            adding = false
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) { // the two columns, a divider, then the buttons
+            HStack(alignment: .top, spacing: 0) {
+                // The left column scrolls because there are many settings.
+                ScrollView { settings.padding(14) }.frame(minWidth: 300, idealWidth: 340, maxWidth: 420)
+                Divider() // a thin line between the columns
+                results.padding(14).frame(minWidth: 460, maxWidth: .infinity) // the right column takes the rest
+            }
+            Divider() // a thin line above the buttons
+            HStack(alignment: .firstTextBaseline) {
+                footerText // what Add will do, or why it cannot
+                Spacer()
+                // Cancel is also bound to Escape.
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                    .help("Close without adding anything. Nothing in the chapter list changes.")
+                // Add is bound to Return and greyed unless something is ticked and the target can take it.
+                Button(model.chosen.count == 1 ? "Add 1 Chapter" : "Add \(model.chosen.count) Chapters", action: add)
+                    .keyboardShortcut(.defaultAction).disabled(!model.canAdd || adding)
+                    .help("Add the ticked chapters to the list as one step you can undo. Nothing is written to the file until you save the chapters.")
+            }
+            .padding(12)
+        }
+        // Resizable with a remembered size (D-136); screenShare 0.8 caps it at 80% of the screen.
+        .resizableSheet(minWidth: 860, minHeight: 560, idealWidth: 980, idealHeight: 680, autosaveName: "suggestChapters", screenShare: 0.8)
+        // Look through the file when the sheet opens.
+        .task { await model.start() }
+        // Closing the sheet any way at all stops the worker.
+        .onDisappear { model.stop() }
+    }
+
+    // MARK: Footer
+
+    /// The line beside the buttons: why the target is refused, the ends that will move, or what Replace removes.
+    @ViewBuilder private var footerText: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            // A refused target explains itself in red.
+            if let refusal = model.refusal { Text(refusal).foregroundStyle(.red) }
+            // Replace says how many chapters go.
+            if model.replaces, model.refusal == nil, model.removedCount > 0 {
+                Text(model.removedCount == 1 ? "Replace removes 1 chapter." : "Replace removes \(model.removedCount) chapters.")
+            }
+            // The ends that move, said before Add.
+            if let ends = SuggestRules.endsSentence(model.endsMoving) { Text(ends) }
+            // A failure of the last list or add.
+            if !model.message.isEmpty { Text(model.message).foregroundStyle(.red) }
+        }
+        .font(.caption).fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: Settings column
+
+    /// The track picker, the target, and every setting.
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Suggest Chapters").font(.headline) // the heading
+            Text("Looks through the whole file for good places to start chapters. Nothing changes until you press Add, and nothing reaches the file until you save.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
+            // A sound track picker only when the file has more than one.
+            if let tracks = model.analysis?.summary.soundTracks, tracks.count > 1 {
+                Picker("Sound track to listen to", selection: Binding(get: { model.soundTrack }, set: { model.chooseSoundTrack($0) })) {
+                    ForEach(tracks, id: \.self) { track in Text("Track \(track)").tag(Optional(track)) }
+                }
+                .help("Silences are found in this sound track. Choosing another reads the file again.")
+            }
+
+            GroupBox("Where the chapters go") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Add to", selection: $model.target) {
+                        // One entry per chapter set.
+                        ForEach(session.document.editions.indices, id: \.self) { number in
+                            Text(session.displayName(ChapterPath(edition: number))).tag(SuggestTarget.set(number))
+                        }
+                        // A new set, always possible.
+                        Text("A new chapter set").tag(SuggestTarget.newSet)
+                        // Inside the selected chapter, when a chapter is selected.
+                        if let chapter = session.selection, !chapter.isEdition {
+                            Text("Inside the selected chapter").tag(SuggestTarget.inside(chapter))
+                        }
+                    }
+                    Picker("Chapters already there", selection: $model.replaces) {
+                        Text("Keep them").tag(false)
+                        Text("Replace them").tag(true)
+                    }
+                    .pickerStyle(.radioGroup)
+                    .help("Keep is the default. Replace removes the chapters of that list first; you can still undo it.")
+                }
+                .padding(4)
+            }
+
+            GroupBox("What to look for") {
+                VStack(alignment: .leading, spacing: 6) {
+                    sourceToggle("Scene changes", "scene", available: model.analysis?.summary.hasPictures ?? true)
+                    sourceToggle("Black pictures", "black", available: model.analysis?.summary.hasPictures ?? true)
+                    sourceToggle("Silences", "silence", available: model.analysis?.summary.hasSound ?? true)
+                    HStack {
+                        Text("A chapter every")
+                        OptionalNumberField(title: "Minutes between chapters", value: $model.settings.everyMinutes)
+                        Text("minutes")
+                    }
+                    HStack {
+                        Text("Or split into")
+                        OptionalNumberField(title: "Number of equal parts", value: Binding(
+                            get: { model.settings.everyParts.map(Double.init) },
+                            set: { model.settings.everyParts = $0.map { Int($0) } }))
+                        Text("equal parts")
+                    }
+                    HStack {
+                        Text("About")
+                        OptionalNumberField(title: "About how many chapters", value: Binding(
+                            get: { model.settings.aboutCount.map(Double.init) },
+                            set: { model.settings.aboutCount = $0.map { Int($0) } }))
+                        Text("chapters")
+                    }
+                    .help("Keeps only the strongest suggestions, about this many.")
+                }
+                .padding(4)
+            }
+
+            GroupBox("How sensitive") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Scene change sensitivity: \(model.settings.sensitivity, specifier: "%.2f")")
+                    Slider(value: $model.settings.sensitivity, in: 0.05...1.0).accessibilityLabel("Scene change sensitivity")
+                    Stepper("At least \(Int(model.settings.gapSceneSeconds)) seconds between picture chapters",
+                            value: $model.settings.gapSceneSeconds, in: 0...3600, step: 10)
+                    Stepper("At least \(Int(model.settings.gapSilenceSeconds)) seconds between sound chapters",
+                            value: $model.settings.gapSilenceSeconds, in: 0...3600, step: 5)
+                    Stepper("Silence is quieter than \(Int(model.settings.silenceDb)) dB", value: $model.settings.silenceDb, in: -100...0, step: 5)
+                    Stepper("and lasts \(model.settings.silenceSeconds, specifier: "%.1f") seconds", value: $model.settings.silenceSeconds, in: 0.1...600, step: 0.5)
+                    Stepper("Black lasts \(model.settings.blackSeconds, specifier: "%.1f") seconds", value: $model.settings.blackSeconds, in: 0...600, step: 0.1)
+                    Stepper("and is \(model.settings.blackPercent) per cent black", value: $model.settings.blackPercent, in: 1...100)
+                    Stepper("Start \(model.settings.leadInSeconds, specifier: "%.2f") seconds before the sound returns", value: $model.settings.leadInSeconds, in: 0...60, step: 0.25)
+                    Toggle("Show weaker suggestions", isOn: $model.settings.showWeak)
+                }
+                .padding(4)
+            }
+
+            GroupBox("Names") {
+                TextField("Name pattern", text: $model.settings.pattern, prompt: Text("Chapter {n}"))
+                    .textFieldStyle(.roundedBorder)
+                    .help("{n} is the chapter number. {nn} and {nnn} pad it to two or three digits.")
+                    .padding(4)
+            }
+
+            // Back to the safe defaults (also in Settings).
+            Button("Reset to Defaults") {
+                SuggestSettingsStore.reset()
+                var fresh = SuggestSettings.defaults
+                fresh.language = session.mainLanguage
+                model.settings = fresh
+            }
+            .help("Put every Suggest Chapters setting back to its safe starting value.")
+        }
+    }
+
+    /// One tick box for a kind of evidence; greyed with a reason when the file has none.
+    private func sourceToggle(_ title: String, _ name: String, available: Bool) -> some View {
+        Toggle(title, isOn: Binding(get: { model.settings.sources.contains(name) }, set: { model.settings.set(source: name, on: $0) }))
+            .disabled(!available)
+            .help(available ? "Use \(title.lowercased()) to suggest chapters." : "This file has nothing of this kind to look at.")
+    }
+
+    // MARK: Results column
+
+    /// The right column: progress while reading, then the counts, the list and the picture.
+    private var results: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch model.phase {
+            case .analysing:
+                // The bar, the step in words, and Stop.
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: model.progress).accessibilityLabel("Looking through the file")
+                    HStack {
+                        Text(model.step.isEmpty ? "Starting..." : model.step).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Stop") { model.stopAnalysis() }
+                            .help("Stop reading the file. What was read so far is kept as a partial list.")
+                    }
+                }
+            case .failed(let reason):
+                // Nothing usable: say why and offer another go.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(reason).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    Button("Analyse Again") { Task { await model.start() } }
+                }
+            case .ready:
+                EmptyView()
+            }
+            if let reply = model.reply {
+                list(reply)
+            } else if model.phase == .ready, model.working {
+                ProgressView().controlSize(.small)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// The header, notes, rows and picture for one reply.
+    @ViewBuilder private func list(_ reply: SuggestReply) -> some View {
+        HStack {
+            Text(summary(reply.counts)).font(.callout).foregroundStyle(.secondary)
+            Spacer()
+            Button("Select All") { model.selectAll(true) }
+            Button("Select None") { model.selectAll(false) }
+        }
+        // Notes from the worker and from a stopped analysis, in plain words.
+        ForEach(Array(((model.analysis?.notes ?? []) + reply.notes).enumerated()), id: \.offset) { _, note in
+            Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        if reply.partial {
+            Button("Analyse Again") { Task { await model.start() } }.help("Read the whole file again.")
+        }
+        // The rows, one per suggestion.
+        List(reply.rows) { row in rowView(row) }
+            .listStyle(.inset)
+            .accessibilityLabel("Suggested chapters")
+        // The exact picture of the selected row.
+        if let image = model.preview {
+            Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 180)
+                .accessibilityLabel("The picture at the selected chapter")
+        }
+    }
+
+    /// The counts line above the list.
+    private func summary(_ counts: SuggestCounts) -> String {
+        var parts = ["\(counts.total) suggested (\(counts.high) high, \(counts.medium) medium, \(counts.low) low)"]
+        if counts.alreadyChapters > 0 { parts.append("\(counts.alreadyChapters) already chapters") }
+        if counts.hiddenWeak > 0 { parts.append("\(counts.hiddenWeak) weaker hidden") }
+        return parts.joined(separator: ", ")
+    }
+
+    /// One suggested chapter: tick box, time, editable name, reasons and confidence.
+    private func rowView(_ row: SuggestRow) -> some View {
+        let name = Binding(get: { model.name(of: row) }, set: { model.names[row.ns] = $0 })
+        let time = ChapterClock.shown(row.ns)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Toggle("", isOn: Binding(get: { model.ticked.contains(row.ns) },
+                                     set: { if $0 { model.ticked.insert(row.ns) } else { model.ticked.remove(row.ns) } }))
+                .labelsHidden()
+                .accessibilityLabel("Add the chapter at \(time)")
+            Text(time).monospacedDigit().frame(width: 130, alignment: .leading)
+            TextField("Name", text: name).textFieldStyle(.roundedBorder).frame(minWidth: 140)
+                .accessibilityLabel("Name of the chapter at \(time)")
+            VStack(alignment: .leading, spacing: 0) {
+                Text(row.reasons.joined(separator: "; ")).font(.caption).foregroundStyle(.secondary)
+                Text(row.alreadyChapter ? "Already a chapter, \(row.confidence) confidence" : "\(row.confidence.capitalized) confidence")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+        .background(model.selected == row.ns ? Color.accentColor.opacity(0.15) : Color.clear)
+        .contentShape(Rectangle()) // the whole row answers a click
+        .onTapGesture { model.selected = row.ns } // selecting a row previews its exact picture
+    }
+}
+
+// MARK: - Settings page group
+
+/// The "Suggest Chapters" group on the Settings Chapters page: the advanced flash distance, Reset to Defaults and Clear Analysis
+/// Cache. The remembered settings are the same ones the sheet uses.
+struct SuggestChaptersSettingsGroup: View {
+    // The remembered settings, read once and written back on every change.
+    @State private var settings = SuggestSettingsStore.load()
+    // The answer to the last Clear Analysis Cache.
+    @State private var cleared = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Suggest Chapters").font(.headline).accessibilityAddTraits(.isHeader)
+            // Advanced: the flash distance.
+            DisclosureGroup("Advanced") {
+                Stepper("A flash is set aside when pictures differ by less than \(Int(settings.flashDistance))",
+                        value: Binding(get: { settings.flashDistance }, set: { settings.flashDistance = $0; SuggestSettingsStore.save(settings) }),
+                        in: 0...255, step: 1)
+                    .help("Brief bright flashes are not scene changes. This is how different two pictures must be (0 to 255) before a change counts.")
+            }
+            HStack {
+                // Back to the safe defaults.
+                Button("Reset to Defaults") { SuggestSettingsStore.reset(); settings = .defaults; cleared = "" }
+                    .help("Put every Suggest Chapters setting back to its safe starting value.")
+                // Empty the stored analyses.
+                Button("Clear Analysis Cache") { Task { cleared = await Self.clearCache() } }
+                    .help("Remove the stored results of looking through files. They are made again when needed.")
+            }
+            if !cleared.isEmpty { Text(cleared).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    /// Empties the analysis cache through the worker and says what happened.
+    private static func clearCache() async -> String {
+        // The worker script inside the app.
+        guard let script = Bundle.main.url(forResource: "remux_helper", withExtension: "py") else { return "The helper was not found." }
+        do {
+            let reply = try await ChapterWorker.call(SuggestClearReply.self, script: script, mode: "--chapter-suggest",
+                                                     job: SuggestClearJob(cache: SuggestChaptersModel.cacheFolder.path))
+            return reply.removed == 1 ? "1 stored analysis removed." : "\(reply.removed) stored analyses removed."
+        } catch { return error.localizedDescription }
     }
 }

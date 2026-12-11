@@ -633,6 +633,8 @@ private struct ChapterSettings: View {
             // Lists the formats that can and cannot hold chapter pictures.
             SettingNote(summary: "Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files.",
                         detail: "Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files. MKV, WebM, FLAC and Ogg cannot hold them, and the app lists each picture it leaves out before saving.")
+            // The Suggest Chapters group: advanced flash distance, Reset to Defaults and Clear Analysis Cache (#294).
+            SuggestChaptersSettingsGroup()
         }
     }
 }
