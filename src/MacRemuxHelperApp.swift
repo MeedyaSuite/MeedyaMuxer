@@ -2940,6 +2940,8 @@ final class Workflow: ObservableObject {
     @Published fileprivate var analysisSections: [String] = []
     // Status text of the measurements.
     @Published fileprivate var analysisStatus = ""
+    // Each stage's state and the time left while a measurement runs (#525).
+    @Published fileprivate var analysisProgress = AnalysisProgress()
     // The running measurement worker; the didSet updates keep-awake.
     private var analysisProcess: Process? { didSet { refreshAwake() } }
     // Counter used to ignore results of an older measurement.
@@ -4736,7 +4738,7 @@ final class Workflow: ObservableObject {
     }
 
     /// Measure the whole file in the background, replacing any earlier measurement.
-    /// - Parameters: source the file; again true to force a new measurement even when the same one was made. Runs `media_analysis.py` in the background; its output lines are tagged MEEDYA_ANALYSIS_STATUS=, MEEDYA_ANALYSIS= (text section as JSON string) and MEEDYA_ANALYSIS_FACTS= (JSON facts), and exit code 3 means some measurements failed.
+    /// - Parameters: source the file; again true to force a new measurement even when the same one was made. Runs `media_analysis.py` in the background; its output lines are tagged MEEDYA_ANALYSIS_STATE= (one stage's state as JSON), MEEDYA_ANALYSIS= (text section as JSON string) and MEEDYA_ANALYSIS_FACTS= (JSON facts), and exit code 3 means some measurements failed.
     fileprivate func analyseProperties(_ source: URL, again: Bool = false) {
         // Which measurement stages the person chose, as the argument string for the script.
         let stages = analysisChoices.stages
@@ -4760,6 +4762,8 @@ final class Workflow: ObservableObject {
         analysisFinished = false
         // Clear old results.
         analysisSections = []
+        // Forget the earlier run's stages.
+        analysisProgress = AnalysisProgress()
         // Clear old facts.
         scanDocuments = []
         // Redraw the report without measurements.
@@ -4815,10 +4819,13 @@ final class Workflow: ObservableObject {
                     // Output from a replaced or stopped measurement is ignored.
                     // A newer or stopped run owns the state now; stop reading.
                     guard current == analysisRun else { return }
-                    // Progress text for the person.
-                    if line.hasPrefix("MEEDYA_ANALYSIS_STATUS=") {
-                        // Everything after the tag.
-                        analysisStatus = String(line.dropFirst("MEEDYA_ANALYSIS_STATUS=".count))
+                    // Where one stage has got to.
+                    if line.hasPrefix("MEEDYA_ANALYSIS_STATE="),
+                       let report = try? JSONDecoder().decode(AnalysisStageReport.self, from: Data(line.dropFirst("MEEDYA_ANALYSIS_STATE=".count).utf8)) {
+                        // The stage rows and the time left.
+                        analysisProgress.apply(report, now: Date().timeIntervalSinceReferenceDate)
+                        // The same in one line, for the report's status text.
+                        analysisStatus = analysisProgress.summary
                     // A finished section of text, JSON-encoded as a string.
                     } else if line.hasPrefix("MEEDYA_ANALYSIS="),
                               // Decode the JSON string.
@@ -4866,6 +4873,8 @@ final class Workflow: ObservableObject {
             }
             // Release the process.
             analysisProcess = nil
+            // The stages are only listed while they run.
+            analysisProgress = AnalysisProgress()
         }
     }
 
@@ -4878,6 +4887,8 @@ final class Workflow: ObservableObject {
         analysisProcess?.terminate()
         // Forget it.
         analysisProcess = nil
+        // No stages are running any more.
+        analysisProgress = AnalysisProgress()
         // Message only for a deliberate stop.
         analysisStatus = user ? "Analysis stopped." : ""
     }
@@ -11538,8 +11549,11 @@ struct MacRemuxHelperApp: App {
                     // Grey text.
                     .foregroundStyle(.secondary)
             }
-            // Measurement status, when present.
-            if !workflow.analysisStatus.isEmpty {
+            // While measuring: every stage with its state, and the time left.
+            if workflow.analysing && !workflow.analysisProgress.isEmpty {
+                AnalysisProgressRows(progress: workflow.analysisProgress)
+            // Otherwise the measurement status, when present.
+            } else if !workflow.analysisStatus.isEmpty {
                 // Horizontal stack that lays its children out left to right.
                 HStack {
                     // Spinner while measuring.
