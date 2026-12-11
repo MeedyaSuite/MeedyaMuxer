@@ -338,3 +338,4 @@ machine-detectable:
 | [D-330](330-an-optional-quick-check-of-a-join-off-by-default.md) | 2026-12-10 | An optional quick check of a join, off by default (supersedes D-093 in part) | in force |
 | [D-331](331-a-re-encode-never-replaces-the-original-and-changing-sound-settings-keep-the-source-track.md) | 2026-12-10 | A re-encode never replaces the original, and changing sound settings keep the source track | in force |
 | [D-332](332-old-unpublished-builds-are-published-where-allowed-and-the-local-copies-removed.md) | 2026-12-11 | Old builds are published where allowed, and published local copies removed | in force |
+| [D-333](333-every-build-also-makes-a-private-meedyamuxer-plus-copy-that-is-never-published.md) | 2026-12-11 | Every build also makes a private MeedyaMuxer Plus copy that is never published | in force |

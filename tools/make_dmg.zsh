@@ -78,6 +78,11 @@ if [[ -n "${MEEDYA_DMG_TEST_SKIP_NOTARISATION:-}" ]]; then
 fi
 # zsh modifier :a makes the path absolute and removes . and .. parts, so later cd and checks cannot be fooled by relative paths.
 app=${app:a}
+# The private plus copy holds encoders that may not be distributed, so it is never packaged (D-333).
+if [[ -e "$app/Contents/MacOS/ffmpeg-fdk" || -e "$app/Contents/Resources/FDK Licenses" ]]; then
+    print -u2 "This app contains the FDK AAC encoder and may not be distributed. No DMG is made."
+    exit 1
+fi
 # Same for the output folder.
 outdir=${outdir:a}
 # Safety rule: this script never writes into /Applications (the DMG only links to it).

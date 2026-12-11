@@ -14,6 +14,9 @@ sources="$repo/src"
 default_destination="$repo/build/MeedyaMuxer.app"
 # Where a release build is written before it is zipped and turned into a DMG.
 release_destination="$repo/build/release/MeedyaMuxer.app"
+# The private "plus" copy: a local build with the encoders that may not be distributed (FDK AAC). It is made after
+# every standard build, replaces the one before it, and is never published (D-333).
+plus_destination="$repo/build/release/MeedyaMuxerPlus/MeedyaMuxer.app"
 # Signing with the same certificate each time lets macOS keep Keychain permission across updates.
 # Without a Developer ID certificate the app is signed ad hoc. MEEDYA_SIGN_IDENTITY overrides the choice.
 # Use MEEDYA_SIGN_IDENTITY if set; otherwise ask the keychain for valid code-signing identities and let awk print the hash of the first 'Developer ID Application' one, then stop (exit).
@@ -99,6 +102,10 @@ else
     fi
     # Use the argument as the destination, or the default path.
     destination=${1:-"$default_destination"}
+    # The plus copy's folder is made on first use.
+    if [[ "${destination:a}" == "$plus_destination" ]]; then
+        mkdir -p "${destination:a:h}"
+    fi
 fi
 # Only the two conventional locations allow replacing an existing app.
 # Make the destination an absolute path (:a), so the checks below compare like with like.
@@ -107,7 +114,8 @@ destination=${destination:a}
 install_mode=new
 # The two standard paths may be replaced in place.
 if [[ "$destination" == "$default_destination" ||
-      ( "$release_build" == true && "$destination" == "$release_destination" ) ]]; then
+      ( "$release_build" == true && "$destination" == "$release_destination" ) ||
+      ( "$release_build" == false && "$destination" == "$plus_destination" ) ]]; then
     # Allow replacing an existing app at a standard path.
     install_mode=replace
 fi
@@ -469,6 +477,10 @@ if [[ "$release_build" == false ]]; then
         fdk_binary="$fdk_build/ffmpeg-fdk"
         # Its licences.
         fdk_licenses="$fdk_build/FDK Licenses"
+    # The copy of the FDK build kept for this purpose.
+    elif [[ -x "$repo/build/tool-builds/fdk/ffmpeg-fdk" ]]; then
+        fdk_binary="$repo/build/tool-builds/fdk/ffmpeg-fdk"
+        fdk_licenses="$repo/build/tool-builds/fdk/FDK Licenses"
     # Reuse the earlier local build.
     else
         # Current default app.
@@ -698,4 +710,12 @@ if [[ "$release_build" == true ]]; then
 else
     # Print the app path.
     print -r -- "$destination"
+fi
+# Every standard build also makes the private plus copy (D-333). A build to any other place does not.
+if [[ "$destination" == "$default_destination" || "$destination" == "$release_destination" ]]; then
+    print 'Making the private MeedyaMuxer Plus copy (never publish it)…'
+    # A failure here leaves the build above as it is, and the earlier plus copy in place.
+    if ! /bin/zsh "$repo/BuildApp.command" "$plus_destination"; then
+        print -u2 'WARNING: the MeedyaMuxer Plus copy was NOT made. Any copy in build/release/MeedyaMuxerPlus/ is older than this build.'
+    fi
 fi
