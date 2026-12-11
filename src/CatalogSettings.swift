@@ -508,6 +508,46 @@ struct CatalogSettings: View {
     }
 }
 
+/// The tools that are inside the app, for the Credits page's "Bundled tools" section (D-339, #531). A plain value list, so a
+/// test can read it without a window. Each entry names the tool, what it is used for, its licence (only where the licence
+/// file in the repository says so) and the folder inside the app's Resources folder that holds its licence and notices.
+enum BundledTool {
+    /// One bundled tool.
+    struct Entry: Equatable {
+        // The tool's name as shown.
+        let name: String
+        // What the app uses it for, in a few plain words.
+        let use: String
+        // The licence in short form, or the words "see the notices folder" where the repository does not state it.
+        let licence: String
+        // The folder in the app's Resources folder with its licence and notices.
+        let notices: String
+    }
+
+    /// The tools every build contains.
+    static let all: [Entry] = [
+        Entry(name: "MKVToolNix", use: "reads and writes MKV files", licence: "GPL-2.0-or-later (Qt Core: LGPL-3.0)", notices: "MKVToolNix Notices"),
+        Entry(name: "MediaInfo", use: "reads the facts about a file", licence: "BSD-2-Clause. This product uses MediaInfo library, Copyright (c) 2002-2025 MediaArea.net SARL.", notices: "MediaInfo Notices"),
+        Entry(name: "IAMF reference decoder (libiamf)", use: "checks each Eclipsa Audio file the app makes", licence: "BSD-3-Clause-Clear, with the AOM patent licences, and others", notices: "IAMF Decoder Notices"),
+        Entry(name: "HDR tools (dovi_tool and hdr10plus_tool)", use: "read and write Dolby Vision and HDR10+ information", licence: "MIT", notices: "HDR Tool Notices"),
+        Entry(name: "Auro-3D detection", use: "spots Auro-3D sound so it is never damaged", licence: "MIT (rewritten from MIT-licensed code)", notices: "Auro-3D Detection Notices"),
+    ]
+
+    /// The encoder file that local builds carry inside the app (D-333). The standard build does not contain it.
+    static let fdkFile = "Contents/MacOS/ffmpeg-fdk"
+
+    /// True only when the FDK AAC encoder file is really inside this app, so the standard build never shows the FDK line (D-339).
+    /// The file is what counts, not the kind of build: every local build that contains it shows the line too, and that is correct.
+    /// - Parameter bundle: the app (a test passes a folder that does or does not hold the file).
+    static func hasFDK(in bundle: URL = Bundle.main.bundleURL) -> Bool {
+        // The file must exist at its place inside the app.
+        FileManager.default.fileExists(atPath: bundle.appendingPathComponent(fdkFile).path)
+    }
+
+    /// The marked FDK line, shown only when the encoder file is in this copy.
+    static let fdkLine = "This copy contains Fraunhofer FDK AAC for internal testing. It must not be distributed."
+}
+
 /// The Credits page: the attribution the catalog providers require (TheTVDB, the complete TMDB notice, IMDb) and the MKVToolNix licence note.
 struct CatalogCredits: View {
     // The page content.
@@ -560,6 +600,24 @@ struct CatalogCredits: View {
                 .fixedSize(horizontal: false, vertical: true)
                 // Fill the width and align to the left.
                 .frame(maxWidth: .infinity, alignment: .leading)
+            // The bundled tools, each with its licence and the folder that holds its notices (D-339, #531).
+            Text("Bundled tools").font(.headline).accessibilityAddTraits(.isHeader)
+            // One block of text per tool.
+            ForEach(BundledTool.all, id: \.name) { tool in
+                Text("\(tool.name): \(tool.use). Licence: \(tool.licence). Licence and notices: the \(tool.notices) folder in the app's Resources folder.")
+                    .font(.footnote) // small text
+                    .lineLimit(nil) // the whole line must be shown
+                    .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
+                    .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
+            }
+            // The marked FDK line: only when the encoder file is really in this app.
+            if BundledTool.hasFDK() {
+                Text(BundledTool.fdkLine)
+                    .font(.footnote.bold()) // bold so it is plainly marked
+                    .lineLimit(nil) // the whole line must be shown
+                    .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
+                    .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
+            }
         }
     }
 }

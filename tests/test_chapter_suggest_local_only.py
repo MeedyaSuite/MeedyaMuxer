@@ -35,7 +35,7 @@ import chapter_suggest_fixtures as fx
 # The Python files that make up Suggest Chapters (and the test fixtures); each must stay free of network code.
 PYTHON_FILES = ('src/chapter_signals.py', 'src/chapter_suggest.py', 'tests/chapter_suggest_fixtures.py')
 # The Swift helper added for streaming; checked only if it exists.
-SWIFT_FILES = ('src/ChapterWorkerStream.swift',)
+SWIFT_FILES = ('src/ChapterWorkerStream.swift', 'src/SuggestChaptersSheet.swift')
 # Top-level Python module names that can open a network connection or load code from text/elsewhere (importlib and
 # selectors/asyncio are included because they can reach sockets or import by name).
 NETWORK_MODULES = {'socket', 'socketserver', 'urllib', 'http', 'ssl', 'requests', 'ftplib', 'smtplib', 'poplib',

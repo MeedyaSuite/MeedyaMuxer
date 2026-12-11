@@ -820,6 +820,61 @@ Right-click the tree, or use the **Edit** menu above it, for these actions: Add 
 
 Copy to Another File works between files open in the editor: use **Open Another File…** to add a second file, which gets its own tab.
 
+To have MeedyaMuxer propose where chapters could start, see **Suggesting chapters** just below.
+
+### Suggesting chapters
+
+MeedyaMuxer can look through a file and propose chapters where a new part often starts: where the picture changes to a new scene, where the picture goes black, and where the sound goes quiet. It only proposes them. The chapter list does not change until you add the ones you want, and nothing reaches the file until you save.
+
+To find it, use any of these:
+
+- the **Chapters** menu in the menu bar, then **Suggest Chapters…**
+- the **Edit** menu above the chapter tree, or the same item when you right-click the tree
+- the **Suggest Chapters…** button in the editor's toolbar, beside **Add Chapter at Player Position**
+- the **Suggest Chapters…** button shown when a file has no chapters yet
+
+The item is available only when the chapter list has loaded, nothing else is working on the list, and the file has pictures or sound. Otherwise it is greyed out.
+
+The whole file is read once, on your Mac. Nothing is sent over the internet, and no sound, picture or title leaves the Mac. The suggestions are picture and sound timings only: the app does not listen for speech, so it cannot give chapters names taken from what people say. New chapters are named Chapter 1, Chapter 2 and so on, and you can edit each name in the sheet.
+
+The sheet opens and starts reading the file straight away:
+
+- A bar shows how far the reading has got, in words as well, with a **Stop** button. Stop keeps what has been read so far as a partial list, and says that it covers only part of the file. **Analyse Again** reads the whole file again. Cancel also stops the reading.
+- If the file has more than one sound track, a picker lets you choose the one to listen to for silences. Choosing another track reads the file again.
+- The list on the right has one row for each suggestion, with a tick box, the time, the name, the reasons for it, and a confidence word (high, medium or low). **Select All** and **Select None** are above the list. Select a row to see the exact picture at its time in the preview. The preview is only for looking: it is never added to a chapter. A row that is already a chapter starts unticked, and **Select All** leaves it unticked too.
+- Settings are on the left. Each one starts at a safe value, so that a poor list is short and easy to discard. Changing a setting reads the list again after a short pause, and the ticks and names stay on rows whose time has not changed. The settings are remembered, and **Reset to Defaults** puts them all back.
+
+The settings and their starting values are:
+
+- **Sources**: Scene changes, Black pictures and Silences, all on.
+- **Every N minutes** or **Split into N equal parts**: off. Type a number in either box to add chapters at regular places; they appear in the list along with the other suggestions. An empty box is off, and a number outside what the helper accepts is pulled back to the nearest allowed one.
+- **Scene change sensitivity**: 0.40. A higher value finds fewer changes.
+- **Picture chapters**: at least 120 seconds apart.
+- **Sound chapters**: at least 30 seconds apart.
+- **Silence**: quieter than -50 dB, and lasting at least 2.0 seconds.
+- **Black**: lasting at least 0.3 seconds, with the picture at least 98 per cent black.
+- **Lead-in**: a chapter starts 0.25 seconds before the sound returns.
+- **About how many chapters**: off. When you set a number, only the strongest suggestions are kept, about that many.
+- **Show weaker suggestions**: off. Turn it on to see low-confidence suggestions as well.
+
+Chapters go where you choose under **Add to**:
+
+- the chapter set that is selected, which is the default
+- a new chapter set
+- inside the selected chapter, as sub-chapters, which looks only between that chapter's start and end, so every new time is inside it
+
+Under **Chapters already there**, **Keep them** is the default: the chapters already in the list stay. **Replace them** removes that list's chapters first, and the sheet says how many will go, for example "Replace removes 12 chapters." You can still undo it.
+
+Two kinds of chapter set cannot be added to. An ordered set plays its parts in a set order, so detected points do not fit it; the sheet says to add the chapters to a plain set and then use **Generate Edition from Chapter Filter**. A linked set is read-only. Formats such as MP4 and MOV keep only one chapter list, so the sheet warns you when a new set or sub-chapters would be left out, and offers to add the chapters to the main list instead.
+
+If an existing chapter's end runs past the start of a new chapter placed right after it, that end moves back to the start of the new chapter. The sheet says how many ends will move before you press **Add**. No other existing chapter is changed. A suggestion at exactly the same time as a chapter that is already there is not added a second time, even if you tick it.
+
+Press **Add**, which shows the number of chapters, such as **Add 12 Chapters**. Adding them is one step, so one Undo takes all of them away again. The step is named Add 12 Suggested Chapters. Cancel or Escape stops the reading and changes nothing. Nothing reaches the file until you press **Save**, which runs the usual checks before it writes anything.
+
+In **Settings**, under **Chapters**, the **Suggest Chapters** group has an advanced **flash distance**, which sets how different two pictures must be before a brief bright flash is ignored as a scene change. It also has **Reset to Defaults** and **Clear Analysis Cache**, which removes the stored results of earlier readings. They are made again when needed.
+
+Suggesting chapters does not suggest titles from speech. It is not in the queue, and it does not work on many files at once: each file is read on its own, from the chapter editor.
+
 ### Picking times with the player
 
 Click a chapter and the player goes to its start. For a file with pictures the player steps one picture at a time and sends the picture number to the worker, which works out the exact time from the file's own picture times. The player reads those times as whole numbers from the file (not from rounded text), so a time counts as "on a picture" only when it is exactly on it, the same test the worker makes when it checks your chapters, and the end of the last picture is exact. For a sound file it steps by one millisecond and sends milliseconds. The editor shows every time to nine decimal places; see **Chapter time precision** for what each file type saves. The buttons are **Set Start Here**, **Set End Here**, **Add Chapter Here** and **Go to Start**, also on the Chapters menu. A file that cannot be previewed says so, and you can still type the times. A time that is not on a picture is marked, and **Snap to Picture** in the checks moves it; nothing is moved silently.
@@ -950,11 +1005,11 @@ The Settings window lists every section in a sidebar on the left, so none is hid
 - **Trimming and Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV, for both a join and a trim in Remuxing (see **Starting a section on any frame** under Joining and **Trimming a file** under Remuxing).
 - **Track Titles**: which kinds of track are renamed by default.
 - **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).
-- **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only).
+- **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only). The **Suggest Chapters** group holds the advanced flash distance, **Reset to Defaults** for the suggestion settings, and **Clear Analysis Cache** (see **Suggesting chapters** under Chapter editor).
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
 - **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing), and **Replace stereo Dolby Digital with AAC automatically**, which is off unless you switch it on (see Remuxing), and **Suggest sound tracks that may be larger than needed**, which is on and only hints (see Remuxing).
 - **Catalogs**: keys for online catalogs, the IMDb data folder, and **Automatic Lookup** (when a lookup runs, which catalogs, and what happens when it is not sure).
-- **Credits**: the services and programs the app uses, including MKVToolNix.
+- **Credits**: the services and programs the app uses, including MKVToolNix. A **Bundled tools** section names each program inside the app (MKVToolNix, MediaInfo, the IAMF decoder, the HDR tools and the Auro-3D detection), with its licence and the folder of notices that comes with it. A copy that contains the FDK AAC encoder (a local build) also shows a marked line: "This copy contains Fraunhofer FDK AAC for internal testing. It must not be distributed." The published app does not contain it.
 
 The app also remembers the size of every window and sheet that can be resized (the Settings window too), the last Settings section, output folder, join output format, join save folder, whether you enter times or frames, and whether the chapter editor shows times or picture numbers. The chapter editor's only settings are in **Chapters**.
 

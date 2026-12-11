@@ -520,8 +520,28 @@ def _merge(candidates, signals):
         rows.append({'ns': anchor.ns if anchor.source in ('scene', 'black') else _snap(signals, anchor.ns),
                      'sources': sorted({m.source for m in members}), 'reasons': reasons, 'rank': rank,
                      'strength': max(m.strength for m in members), 'weak': all(m.weak for m in members)})
+    # Rows whose final (snapped) times are equal become one row: combined reasons and sources, the higher confidence.
+    joined = {}
+    # Walk the rows; the first row at a time stays and later ones at that time are folded into it.
+    for row in rows:
+        # The earlier row at this time, if any.
+        first = joined.get(row['ns'])
+        # No earlier row: this one stands.
+        if first is None:
+            # Remember it by its time.
+            joined[row['ns']] = row
+            # Next row.
+            continue
+        # Same time: combine the kinds of evidence, the reasons (no repeats), the strength and the rank.
+        first['sources'] = sorted(set(first['sources']) | set(row['sources']))
+        # Reasons keep their order and drop repeats.
+        first['reasons'] += [reason for reason in row['reasons'] if reason not in first['reasons']]
+        # The higher confidence and strength win.
+        first['rank'], first['strength'] = max(first['rank'], row['rank']), max(first['strength'], row['strength'])
+        # Weak only when both were weak.
+        first['weak'] = first['weak'] and row['weak']
     # Rows come back unsorted; suggest() sorts them in time order later.
-    return rows
+    return list(joined.values())
 
 
 # Keep only the strongest `limit` candidates of one source and add a note if any were dropped. `what` names the source
@@ -547,7 +567,8 @@ def suggest(signals, settings=None, existing=()):
     `signals` has `header`, `times`, `scene`, `black`, `signature` and `levels` (see `chapter_signals.Signals`);
     `settings` is a dict (see DEFAULTS); `existing` is the start times (ns) of chapters the file already has. Returns
     {'rows': [...], 'counts': {...}, 'notes': [...]}: each row is {'ns', 'name', 'reasons', 'sources', 'confidence',
-    'ticked', 'alreadyChapter', 'weak'} in time order. Raises ValueError for settings that cannot be used."""
+    'ticked', 'alreadyChapter', 'weak', 'frame'} in time order ('frame' is the picture number, counting from 0 as
+    `--chapter-picture` does, or None for a sound-only file). Raises ValueError for settings that cannot be used."""
     # Validate and complete the settings first, so nothing below needs to re-check them.
     s = settings_from(settings)
     # The summary the analysis stored: start/end times, frame length, whether the analysis stopped early.
@@ -612,7 +633,8 @@ def suggest(signals, settings=None, existing=()):
     # The part of the file that the signals cover and the person asked for.
     covered = header.get('pictureUntilNs'), header.get('soundUntilNs')
     # Drop candidates outside the chosen range.
-    candidates = [c for c in candidates if start <= c.ns <= end]
+    # A range end the person (or the sub-chapter parent) gave is not itself inside the range: a chapter there would start where the next one does.
+    candidates = [c for c in candidates if start <= c.ns and (c.ns < end if s['rangeEndNs'] is not None else c.ns <= end)]
     # If the analysis was stopped early, tell the person how much of the file the suggestions cover.
     if header.get('partial'):
         # Which of the two covered-until times exist.
@@ -648,6 +670,50 @@ def suggest(signals, settings=None, existing=()):
                          'strength': 1.0, 'weak': False})
     # Time order for display and for naming.
     rows.sort(key=lambda row: row['ns'])
+    # Sub-chapter mode (a range end is given): the one general rule, applied to the FINAL snapped times. A row must start at or
+    # after the range start and early enough to leave one picture (1 ms in a sound-only file) before the range end.
+    if s['rangeEndNs'] is not None:
+        # One picture, or 1 ms with no pictures.
+        one = (header.get('frameNs') or 0) if pictures else 0
+        # A zero or missing picture length also falls back to 1 ms.
+        one = one or 1_000_000
+        # The latest start that still leaves one picture.
+        latest = s['rangeEndNs'] - one
+        # The rows that stay, by time.
+        inside = {}
+        # Walk in time order.
+        for row in rows:
+            # A row snapped to before the start moves to the first picture at or after the start (or to the start itself).
+            if row['ns'] < start:
+                # The first picture at or after the start, else the start.
+                place = bisect_left(signals.times, start) if pictures else None
+                # No such picture: the row cannot be kept.
+                if pictures and place >= len(signals.times):
+                    # Drop it.
+                    continue
+                # Move it.
+                row['ns'] = signals.times[place] if pictures else start
+            # Too late to leave one picture before the end: dropped.
+            if row['ns'] > latest:
+                # Drop it.
+                continue
+            # A row at a time already kept is merged into the first (reasons joined), never kept twice.
+            first = inside.get(row['ns'])
+            # Not seen: keep it.
+            if first is None:
+                # Remember it by time.
+                inside[row['ns']] = row
+            else:
+                # Combine as _merge does.
+                first['sources'] = sorted(set(first['sources']) | set(row['sources']))
+                # Reasons without repeats.
+                first['reasons'] += [reason for reason in row['reasons'] if reason not in first['reasons']]
+                # Higher confidence and strength; weak only when both are.
+                first['rank'], first['strength'] = max(first['rank'], row['rank']), max(first['strength'], row['strength'])
+                # Weak only when both were weak.
+                first['weak'] = first['weak'] and row['weak']
+        # Back to a time-ordered list.
+        rows = sorted(inside.values(), key=lambda row: row['ns'])
     # How close an existing chapter must be to count as 'already a chapter': one picture length, or 10 ms with no pictures.
     tolerance = (header.get('frameNs') or 0) if pictures else TOLERANCE_NO_PICTURES_NS
     # A zero or missing picture length also falls back to 10 ms.
@@ -670,6 +736,15 @@ def suggest(signals, settings=None, existing=()):
         row['ticked'] = not row['alreadyChapter'] and row['rank'] > 1
         # Keep this row.
         kept.append(row)
+    # Give each row its picture number: the index of its picture in the stored picture times, which are the same sorted
+    # times `grab_frame` counts from 0, so the sheet can preview exactly this picture. A sound-only file has none.
+    for row in kept:
+        # The row time is a picture time already; at_or_before makes sure of a picture even if it were not.
+        row['frame'] = bisect_right(signals.times, row['ns']) - 1 if pictures else None
+        # A time before the first picture uses the first picture (the same rule as at_or_before).
+        if pictures and row['frame'] < 0:
+            # Picture number 0 is the first picture.
+            row['frame'] = 0
     # Number the rows in time order using the person's name pattern.
     kept = name_rows(kept, s['pattern'])
     # The internal ranking fields are not part of the result.
@@ -721,14 +796,17 @@ def check_target(edition):
 
 # Insert rows into one chapter set of `document` in place. Raises ValueError for a bad set, mode, path, row or size.
 # Side effect: modifies `document`. Returns the number of chapters removed by 'replace'.
-def add_to_document(document, edition_number, rows, mode='keep', language='und', parent_path=(), end_ns=None):
+def add_to_document(document, edition_number, rows, mode='keep', language='und', parent_path=(), end_ns=None, moved=None, skipped=None, frame_ns=None):
     """Put the chosen rows ([{'ns', 'name'}]) into one chapter set of a document, in place. Returns how many existing
     chapters were replaced.
 
     mode 'keep' leaves the chapters already there; 'replace' removes the chapters of that list first. `parent_path`
     names a chapter (positions from the top) to add the rows inside as sub-chapters. Each new chapter ends where the
     next one in its list starts, the last at `end_ns` (or the parent's end). Fresh UIDs avoid every UID in the document.
-    The set must be a plain one (check_target)."""
+    The set must be a plain one (check_target). An existing chapter whose explicit end would run past the start of a new
+    chapter right after it gets its end moved to that start (the check's own fix `end-at-next-start`); no other chapter is
+    touched. `moved`, when a list, receives one item per end moved, so the caller can say how many. A row at exactly the time an existing chapter of
+    that list starts is skipped (never made a second chapter there); `skipped`, when a list, receives one item for each."""
     # The list of chapter sets (editions) in the document.
     editions = document.get('editions')
     # Reject a non-integer (or bool) set number, a missing list, or a number out of range.
@@ -775,6 +853,54 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     if mode == 'replace':
         # Empty the list in place.
         del target[:]
+    # Sub-chapters must start before their parent's end: rows at or after the limit are skipped.
+    cap = end_ns if end_ns is not None else (parent['end'] if parent and parent.get('end') is not None else None)
+    # One picture (1 ms when the caller gave no picture length): the least a sub-chapter may last.
+    one = frame_ns or 1_000_000
+    # Only for sub-chapters; a top-level row may sit anywhere the file has.
+    if parent is not None:
+        # The parent's start; a row before it is outside.
+        low = parent['start'] if isinstance(parent.get('start'), int) else 0
+        # The latest start that leaves one picture before the end (no limit when the end is unknown).
+        high = cap - one if cap is not None else None
+        # A row is outside when it starts before the parent or too late.
+        outside = [row for row in rows if row['ns'] < low or (high is not None and row['ns'] > high)]
+        # Rows outside are counted as skipped.
+        if skipped is not None:
+            # One item per row left out.
+            skipped.extend(outside)
+        # Keep only the rows inside.
+        rows = [row for row in rows if row not in outside]
+    # Two rows at one time would make one chapter with no length: keep the first.
+    seen = set()
+    # The rows left after removing repeats.
+    unique = []
+    # Walk in the order given.
+    for row in rows:
+        # A repeat is skipped and counted.
+        if row['ns'] in seen:
+            # Count it.
+            if skipped is not None:
+                # One item for this repeat.
+                skipped.append(row)
+            # Next row.
+            continue
+        # First row at this time.
+        seen.add(row['ns'])
+        # Keep it.
+        unique.append(row)
+    # Carry on with the unique rows.
+    rows = unique
+    # Rows at the exact time an existing chapter starts are skipped: a second chapter there would give the old one no length.
+    taken = {chapter['start'] for chapter in target}
+    # Keep the others; the skipped ones are counted for the caller.
+    kept_rows = [row for row in rows if row['ns'] not in taken]
+    # One item per skipped row.
+    if skipped is not None:
+        # Record each skipped row.
+        skipped.extend(row for row in rows if row['ns'] in taken)
+    # Only the kept rows become chapters.
+    rows = kept_rows
     # UIDs already in use anywhere in the document, so the new ones are unique.
     used = chapters.used_uids(document)
     # Build new chapter objects in time order, each with one display (name and language) and a fresh UID.
@@ -787,21 +913,31 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     # End limit for the last new chapter: the explicit end, else the parent's end when it has one.
     limit = end_ns if end_ns is not None else (parent['end'] if parent and parent.get('end') is not None else None)
     # Give each new chapter an end (identified by id() because the list was re-sorted).
-    _set_ends(target, {id(chapter) for chapter in fresh}, limit)
+    _set_ends(target, {id(chapter) for chapter in fresh}, limit, moved)
     # Tell the caller how many existing chapters were replaced.
     return replaced
 
 
 # Set the end time of each newly added chapter: the start of the next chapter in the list, or `limit` for the last. No end
 # is set if that would not be later than the start.
-def _set_ends(target, fresh, limit):
+def _set_ends(target, fresh, limit, moved=None):
     """Give every chapter just added (`fresh` holds their `id()`s) an end: the next chapter's start, else `limit`
     when that is later than its start."""
     # Look at each chapter with its position.
     for place, chapter in enumerate(target):
-        # Only chapters that were just added get an end; existing ones keep theirs.
+        # Only chapters that were just added get an end; existing ones keep theirs, except for the overlap case below.
         if id(chapter) not in fresh:
-            # Skip chapters that already existed: they keep their own end.
+            # An existing chapter with an explicit end that runs past the start of a new chapter right after it: move
+            # only that end to the new chapter's start (the same result as the check's fix `end-at-next-start`).
+            if place + 1 < len(target) and id(target[place + 1]) in fresh and chapter.get('end') is not None \
+                    and chapter['end'] > target[place + 1]['start'] >= chapter['start']:
+                # Move the end.
+                chapter['end'] = target[place + 1]['start']
+                # Record it for the caller's count.
+                if moved is not None:
+                    # One item per end moved.
+                    moved.append(place)
+            # Existing chapters otherwise keep their own end.
             continue
         # The next chapter's start, or the limit when this is the last one.
         following = target[place + 1]['start'] if place + 1 < len(target) else limit
@@ -817,12 +953,23 @@ def suggest_job(job):
     """The worker's `--chapter-suggest`: pure arithmetic over a stored analysis (no media is read, nothing is started).
 
     job: {'cache', 'key', 'settings', 'existing' (start times in ns)} returns the suggestions and, with the stored
-    summary, what the file holds. With 'action': 'add' it instead puts chosen rows into a document:
+    summary, what the file holds. With 'action': 'clear' ({'cache': folder}) it removes the stored analyses and returns
+    {'removed': n}. With 'action': 'add' it instead puts chosen rows into a document:
     {'document', 'edition', 'rows', 'mode', 'language', 'parentPath', 'endNs'} returns {'document', 'replaced'}."""
     # The job must be a dict decoded from JSON.
     if not isinstance(job, dict):
         # A job that is not a dict is refused.
         raise ValueError('The chapter job is not in the expected form.')
+    # 'clear' mode: the Clear Analysis Cache button; removes every stored analysis in the folder and nothing else.
+    if job.get('action') == 'clear':
+        # Imported here, like the suggesting path below.
+        import chapter_signals
+        # The folder must be given as text.
+        if not isinstance(job.get('cache'), str) or not job.get('cache'):
+            # Refuse a missing folder in plain words.
+            raise ValueError('The analysis results were not named.')
+        # clear_cache returns how many stores it removed.
+        return {'removed': chapter_signals.clear_cache(job['cache'])}
     # 'add' mode: edit a chapter document and hand it back.
     if job.get('action') == 'add':
         # The document to edit.
@@ -832,10 +979,13 @@ def suggest_job(job):
             # 'add' needs a document.
             raise ValueError('The chapter document is missing.')
         # All fields are optional with defaults; parentPath arrives as a list and is turned into a tuple.
+        moved, skipped = [], []
+        # Existing chapter ends that ran past a new chapter are moved to its start (counted in `moved`).
         replaced = add_to_document(document, job.get('edition', 0), job.get('rows') or [], job.get('mode', 'keep'),
-                                   job.get('language', 'und'), tuple(job.get('parentPath') or ()), job.get('endNs'))
-        # The edited document and the count of replaced chapters.
-        return {'document': document, 'replaced': replaced}
+                                   job.get('language', 'und'), tuple(job.get('parentPath') or ()), job.get('endNs'),
+                                   moved, skipped, job.get('frameNs'))
+        # The edited document, the count of replaced chapters and the count of existing ends moved.
+        return {'document': document, 'replaced': replaced, 'endsMoved': len(moved), 'skipped': len(skipped)}
     # Imported here, not at the top: only the suggesting path needs it, and it is not needed for 'add' jobs.
     import chapter_signals
     # `cache` is the folder holding stored analyses; `key` names one (letters and digits only).
