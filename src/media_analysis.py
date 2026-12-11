@@ -17,8 +17,8 @@
 Three levels, each printed as soon as it is ready:
   scan      reads the packet table and Dolby frame headers. Nothing is decoded.
   loudness  decodes the audio.
-  picture   decodes the video, with the Mac's video decoder (VideoToolbox) where that gives a clean result, and
-            otherwise in software.
+  picture   decodes the video: HEVC with the Mac's video decoder (VideoToolbox) where that gives a clean result,
+            everything else, and any doubtful result, in software.
 The stages asked for run at the same time; their reports are printed in the order above.
 """
 # array: typed arrays store raw numbers (8 bytes each) instead of one Python object per number, which matters for
@@ -1470,6 +1470,10 @@ def software_frames(path, stream, report_progress):
 SHOWN_FRAME = re.compile(r' n: *\d+ .*?pts_time:(\S+) .*?fmt:(\S+) .*? i:([PTB]) .*?type:(\S)')
 
 
+# The video formats, by FFprobe's name, whose picture check may use the Mac's video decoder.
+HARDWARE_CODECS = {'hevc'}
+
+
 # True for a line of FFmpeg's log that means the hardware result must not be used: any error, or a warning from the
 # video decoder or about the hardware. Warnings from elsewhere (for example about a subtitle track's header) are not
 # decoding failures, and the software check does not report warnings either.
@@ -1557,11 +1561,17 @@ def picture(path, movie, report_progress, status=None):
         RECORD.target, RECORD.group = stream['index'], 'Picture check'
         # Add the heading line that names the track.
         lines.append(title(stream, number))
-        # The Mac's video decoder first; on any doubt, the whole check again in software.
+        # HEVC goes to the Mac's video decoder first; on any doubt, the whole check again in software. Every other
+        # format is checked in software only: damaged ProRes and AV1 get through the hardware without a message while
+        # software reports the damage, and 1080p H.264 is several times slower in hardware on the Mac this was
+        # measured on.
         update = status(f'Checking the picture, video track {number}…') if status else report_progress
-        found = hardware_frames(path, stream, update, float(movie.get('format', {}).get('start_time') or 0))
+        tried = stream.get('codec_name') in HARDWARE_CODECS
+        found = hardware_frames(path, stream, update, float(movie.get('format', {}).get('start_time') or 0)) \
+            if tried else None
         if found is None:
-            if status:
+            # Only a hardware run that was given up makes this a repeat.
+            if status and tried:
                 update = status(f'Checking the picture again in software, video track {number}…', again=True)
             found = software_frames(path, stream, update)
         types, scans, exit_status, problems = found

@@ -758,6 +758,19 @@ def mi_format(track):
     return None if not name else (name, track.get('Format_Commercial_IfAny') or track.get('Format_Commercial'))
 
 
+# FFprobe's names for the two MPEG video formats, and the words shown for them.
+MPEG_NAMES = {'mpeg1video': 'MPEG-1', 'mpeg2video': 'MPEG-2'}
+
+
+# MediaInfo's version of an 'MPEG Video' track as 'MPEG-1' or 'MPEG-2', or None for other formats or no version.
+# Input: a track dict, whose Format_Version reads '1', '2', 'Version 1' or 'Version 2'.
+def mi_mpeg_version(track):
+    if track.get('Format') != 'MPEG Video':
+        return None
+    version = str(track.get('Format_Version') or '').replace('Version', '').strip()
+    return f'MPEG-{version}' if version in ('1', '2') else None
+
+
 # MediaInfo's HDR description: the first non-empty of the commercial, string and plain HDR_Format fields. Input: a track dict. Output: text or None.
 def mi_hdr(track):
     # 'or' chains pick the first truthy value.
@@ -993,6 +1006,9 @@ VIDEO_FACTS = [
     # Format: FFprobe codec name as a one-item tuple (so codec_text() can add an extra), versus MediaInfo's (Format, commercial name) pair from mi_format().
     ('video.format', 'Format', 'Overview', K, 'codec', 'codec', (lambda s: s.get('codec_name') and (s['codec_name'],),
                                                                 'codec_name'), (mi_format, 'Format', 'Format_Commercial')),
+    # Which MPEG video it is (MPEG-1 or MPEG-2): FFprobe's codec name, or MediaInfo's version of 'MPEG Video'.
+    ('video.mpeg_version', 'MPEG version', 'Overview', S, 'text', 'codec',
+     (lambda s: MPEG_NAMES.get(s.get('codec_name')), 'codec_name'), (mi_mpeg_version, 'Format_Version', 'Format')),
     # Profile (for example Main 10) from either tool.
     ('video.profile', 'Profile', 'Overview', K, 'text', 'codec', 'profile', 'Format_Profile'),
     # Level: FFprobe's number converted by ff_level(); MediaInfo's Format_Level text.
@@ -1947,6 +1963,7 @@ PICTURE_FORMAT_BADGES = {
     'av1': ('AV1', 'The picture is stored as AV1.'),
     'vp9': ('VP9', 'The picture is stored as VP9.'),
     'vp8': ('VP8', 'The picture is stored as VP8.'),
+    'mpeg1': ('MPEG-1', 'The picture is stored as MPEG-1 video.'),
     'mpeg2': ('MPEG-2', 'The picture is stored as MPEG-2 video.'),
     'vc1': ('VC-1', 'The picture is stored as VC-1.'),
     'prores': ('ProRes', 'The picture is stored as Apple ProRes.'),
@@ -2039,6 +2056,10 @@ def size_badges(by_id, width, height):
     return []
 
 
+# A title such as 'Forced: No' or 'SDH=false' says the track is not that.
+NOT_DENIED = r'(?!\s*[:=]\s*(?:no|false|off|0)\b)'
+
+
 # The badges for a subtitle stream: Subtitles, plus SDH and Forced only when a flag or the track title says so.
 def subtitle_badges(facts):
     by_id = {f['id']: f for f in facts}
@@ -2047,8 +2068,10 @@ def subtitle_badges(facts):
     flags = by_id.get('subtitle.flags')
     title = by_id.get('subtitle.name')
     for name, flag, pattern, meaning in (
-            ('SDH', 'hearing impaired', r'\bSDH\b', 'for deaf and hard-of-hearing viewers'),
-            ('Forced', 'forced', r'(?<![\w-])(?<!not )(?<!non )forced(?![\w-])', 'as forced (shown even with subtitles off)')):
+            ('SDH', 'hearing impaired', r'\b(?<!not )(?<!not-)(?<!non )(?<!non-)SDH\b' + NOT_DENIED,
+             'for deaf and hard-of-hearing viewers'),
+            ('Forced', 'forced', r'(?<![\w-])(?<!not )(?<!non )forced(?![\w-])' + NOT_DENIED,
+             'as forced (shown even with subtitles off)')):
         if flags and flag in flags['value']:
             found.append(badge(name, 'subtitle', f'A subtitle track is flagged {meaning}.', flags['sources']))
         elif title and re.search(pattern, title['value'], re.I):
@@ -2065,6 +2088,10 @@ def video_badges(facts):
     by_id = {f['id']: f for f in facts}
     # The badges, in the order found: the picture format first.
     key = _format_key(by_id, 'video.format')
+    # MediaInfo calls MPEG-1 and MPEG-2 video both 'MPEG Video', so only the stated version says which it is; with
+    # no version there is no badge.
+    if key in ('mpeg2', 'mpeg1video'):
+        key = {'MPEG-1': 'mpeg1', 'MPEG-2': 'mpeg2'}.get((by_id.get('video.mpeg_version') or {}).get('value'))
     found = []
     if key in PICTURE_FORMAT_BADGES:
         name, why = PICTURE_FORMAT_BADGES[key]

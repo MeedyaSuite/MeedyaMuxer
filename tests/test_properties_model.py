@@ -359,6 +359,31 @@ class FormatBadges(unittest.TestCase):
                                 ['Subtitles', 'Forced'], ['Subtitles'], ['Subtitles']])
         self.assertEqual(summary, ['Subtitles', 'SDH', 'Forced'])
 
+    def test_a_title_that_says_a_track_is_not_sdh_or_forced_earns_no_badge(self):
+        def titled(title):
+            return self.badges(dict(codec_type='subtitle', codec_name='subrip', tags={'title': title}))[0][0]
+        for title in ('Forced: No', 'forced=false', 'SDH: no', 'non-SDH', 'Non SDH', 'not SDH', 'English (not-SDH)'):
+            with self.subTest(title=title):
+                self.assertEqual(titled(title), ['Subtitles'])
+        self.assertEqual(titled('Forced: Yes'), ['Subtitles', 'Forced'])
+        self.assertEqual(titled('English-SDH'), ['Subtitles', 'SDH'])
+
+    def test_mpeg_1_and_mpeg_2_are_told_apart_by_the_version(self):
+        def shown(codec=None, mediainfo=None):
+            stream = dict(index=0, codec_type='video', width=352, height=288, **({'codec_name': codec} if codec else {}))
+            tracks = {'media': {'track': [{'@type': 'Video', 'StreamOrder': '0', 'Width': '352', 'Height': '288', **mediainfo}]}} \
+                if mediainfo else None
+            built = model.build_model(file={'name': 'x.mpg'}, ffprobe={'format': {}, 'streams': [stream]},
+                                      mediainfo=tracks)
+            return [b['text'] for b in section(built, 'stream:0')['badges'] if b['text'].startswith('MPEG')]
+        video = {'Format': 'MPEG Video'}
+        self.assertEqual(shown('mpeg1video'), ['MPEG-1'])
+        self.assertEqual(shown('mpeg2video'), ['MPEG-2'])
+        self.assertEqual(shown('mpeg1video', dict(video, Format_Version='1')), ['MPEG-1'])
+        self.assertEqual(shown('mpeg2video', dict(video, Format_Version='Version 2')), ['MPEG-2'])
+        self.assertEqual(shown(None, dict(video, Format_Version='1')), ['MPEG-1'])
+        self.assertEqual(shown(None, video), [])
+
 
 # Protects graceful behaviour when a tool is missing, fails, times out, or nothing ran: the model must still build and say so.
 class Partial(unittest.TestCase):

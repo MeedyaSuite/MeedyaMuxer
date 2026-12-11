@@ -251,7 +251,10 @@ class SameFindings(unittest.TestCase):
                 # Both runs get the same description of the file.
                 movie = analysis.probe(str(path))
                 # Hardware where it is accepted.
-                normal = self.report(path, movie)
+                with mock.patch.object(analysis, 'hardware_frames', wraps=analysis.hardware_frames) as hardware:
+                    normal = self.report(path, movie)
+                # Only HEVC is ever handed to the hardware.
+                self.assertEqual(hardware.called, movie['streams'][0]['codec_name'] == 'hevc')
                 # Refusing every hardware run gives the software report.
                 with mock.patch.object(analysis, 'hardware_frames', return_value=None):
                     software = self.report(path, movie)
@@ -259,6 +262,44 @@ class SameFindings(unittest.TestCase):
                 self.assertEqual(normal, software)
 
     # Runs all three stages on a real clip.
+    def test_a_clean_hevc_clip_really_uses_the_hardware(self):
+        path = next(clip for clip in self.clips if clip.name == 'progressive.mkv')
+        movie, found = analysis.probe(str(path)), []
+        real = analysis.hardware_frames
+
+        def watched(*arguments):
+            found.append(real(*arguments))
+            return found[-1]
+
+        # The software decode must not run at all: the report is made from the hardware figures.
+        with mock.patch.object(analysis, 'hardware_frames', watched), \
+                mock.patch.object(analysis, 'software_frames', side_effect=AssertionError('software was used')):
+            self.report(path, movie)
+        self.assertEqual(len(found), 1)
+        self.assertIsNotNone(found[0])
+        self.assertEqual(sum(found[0][0].values()), 180)
+
+    def test_damaged_prores_and_av1_are_checked_in_software(self):
+        for name, options in (('prores.mov', ('-c:v', 'prores_ks')), ('av1.mkv', ('-c:v', 'libsvtav1'))):
+            with self.subTest(name):
+                path = Path(self.folder.name, name)
+                made = subprocess.run((shutil.which('ffmpeg'), '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                                       'testsrc2=s=640x360:r=25:d=4', *options, str(path)),
+                                      capture_output=True, timeout=300)
+                if made.returncode:
+                    self.skipTest(f'this FFmpeg cannot make {name}')
+                data, rnd = bytearray(path.read_bytes()), random.Random(5)
+                for _ in range(8):
+                    at = rnd.randrange(len(data) // 10, len(data) * 8 // 10)
+                    data[at:at + 600] = bytes(rnd.randrange(256) for _ in range(600))
+                path.write_bytes(data)
+                movie = analysis.probe(str(path))
+                with mock.patch.object(analysis, 'hardware_frames') as hardware, \
+                        mock.patch.object(analysis, 'software_frames', wraps=analysis.software_frames) as software:
+                    self.report(path, movie)
+                hardware.assert_not_called()
+                software.assert_called_once()
+
     def test_the_stages_report_states_and_results_in_order(self):
         with tempfile.TemporaryDirectory() as folder:
             # Picture and sound, so that every stage has work.
