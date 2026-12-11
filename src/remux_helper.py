@@ -31332,7 +31332,10 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     # Append with FFmpeg's stream copy (no mkvmerge, no re-encoding).
                     # Parts that FFmpeg wrote are read as they are; should the check then refuse the result, the join is made
                     # once more from prepared copies, as before.
-                    direct = any(concat_can_read(part, movie, output.parent) for part, movie in zip(staged, movies))
+                    # Not where a section starts exactly: a refused check there must go straight to the other ways of starting
+                    # it, as before.
+                    direct = not any(method in EXACT_METHODS for method in methods) and any(
+                        concat_can_read(part, movie, output.parent) for part, movie in zip(staged, movies))
                     while True:
                         try:
                             append_join_clips(staged, output, None, movies, recorded,
