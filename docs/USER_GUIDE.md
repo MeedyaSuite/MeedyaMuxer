@@ -426,6 +426,17 @@ Every sheet and window that holds a lot (the chapter editor, the trim player, a 
 - In the chapter editor the player takes the main part of the window and the lines between the parts can be dragged; double-click a line to put it back, or choose **Reset Layout** on the **Chapters** menu to put all of them back. **Hide Checks** and **Hide Chapter List** (**Control-Command-S**) give the player more room. See **The window's layout** under Chapter editor.
 - With VoiceOver each line is announced with its name and size and can be moved with the increase and decrease actions.
 
+### More than one copy of MeedyaMuxer
+
+Normally only one copy is open. To have more, tick **Allow more than one copy of MeedyaMuxer to be open at a time** in **Settings**, **General** (off unless you tick it), then choose **New Instance** on the **Jobs** menu (**Option-Command-N**). Up to nine can be open. Each copy has its own list and queue. The second and later copies say their number in the window title, in notifications and in the Run Log.
+
+- Two copies never work on the same file. A file is taken as soon as its job is queued or started, or an editor has it open. Another copy then says which copy is using it and does nothing. An output name that another copy's job will write counts as taken, so a suggested name is numbered around it.
+- While another copy is open, even an idle one, the Mac is not put to sleep, restarted or shut down after the queue.
+- Only one copy at a time can change settings. In the others, **Settings** says so and its controls are greyed out.
+- While another copy is open, MeedyaMuxer does not look for leftover working folders when it starts, or clear old chapter pictures.
+- A file opened from the Finder or the Dock goes to one of the copies; macOS chooses which.
+- With the box unticked, opening MeedyaMuxer again brings the open copy forward. Copies already open stay open until you quit them.
+
 ## Trim player
 
 Open it with the scissors beside a clip, or select a clip and press **Command-T**.
@@ -889,7 +900,7 @@ The Run Log holds every job of a run, one after the other. Each job starts with 
 
 The Settings window lists every section in a sidebar on the left, so none is hidden behind a menu. Each section's page scrolls inside the window, and the window keeps its size when you change section. Drag its edge to make it larger or smaller (it stays within your screen and never gets so small that a page is cut off); MeedyaMuxer remembers the size. Under each setting is a short line; where there is more to say, click the small **i** button beside it to read the rest. The question-mark button under the sidebar opens this topic, and every window of the app that has features of its own (the chapter editor, the trim player and a file's options) has one that opens its topic.
 
-- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Keep the Mac awake while processing** (on by default); **Long lines in the Properties text views** (**Wrap** by default, or **Scroll sideways**; see **Long lines** under Properties); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
+- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Allow more than one copy of MeedyaMuxer to be open at a time** (off by default; see **More than one copy of MeedyaMuxer** under Windows and layout); **Keep the Mac awake while processing** (on by default); **Long lines in the Properties text views** (**Wrap** by default, or **Scroll sideways**; see **Long lines** under Properties); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
 - **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format, an audio export and a trimmed file (`{name}_trimmed` unless you change it). They affect only jobs added afterwards (see **Output names** under Remuxing).
 - **Remuxing**: **Clean up music notes and punctuation read from picture subtitles** (on by default), whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
 - **Trimming and Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV, for both a join and a trim in Remuxing (see **Starting a section on any frame** under Joining and **Trimming a file** under Remuxing).

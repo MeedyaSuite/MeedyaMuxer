@@ -223,6 +223,10 @@ private struct GeneralSettings: View {
     @State private var place = InstallPlace.Where.development
     // Keep the Mac awake while jobs run; on by default.
     @AppStorage(AwakeKeeper.key) private var keepAwake = true
+    // Whether more than one copy of the app may be open (D-325); off by default.
+    @AppStorage(InstanceSlots.settingKey) private var allowMoreCopies = false
+    // How many copies are open, read when the page appears.
+    @State private var openCopies = 1
     // What the Mac does when the whole queue finishes (stored as the choice's raw string).
     @AppStorage(CompletionChoice.key) private var whenFinished = CompletionChoice.nothing.rawValue
     // Whether the finish action also runs when some jobs failed; off by default.
@@ -293,6 +297,16 @@ private struct GeneralSettings: View {
                         + "cancel it. Never after a stopped queue, and never while a chapter or metadata change is unsaved. It "
                         + "also happens on battery. The first time, macOS asks whether MeedyaMuxer may control System Events "
                         + "(Privacy & Security, Automation); if you say no, nothing happens and the Run Log says why.")
+            // More than one copy of the app at a time (D-324, D-325).
+            Toggle("Allow more than one copy of MeedyaMuxer to be open at a time", isOn: $allowMoreCopies)
+                .onChange(of: allowMoreCopies) { _ in openCopies = ThisCopy.openCount }
+                .help("Use Jobs > New Instance to open another copy. Two copies never work on the same file.")
+            SettingNote(summary: "Off unless you choose it. Use Jobs > New Instance to open another copy. Two copies never "
+                        + "work on the same file, and the Mac is not put to sleep or shut down while another copy is open.")
+            if !allowMoreCopies && openCopies > 1 {
+                SettingNote(summary: "\(openCopies) copies are open now. They stay open until you quit them; new copies "
+                            + "will not open.")
+            }
             // Choose wrap or scroll-sideways for the MediaInfo, FFprobe and Measurements views.
             Picker("Long lines in the Properties text views", selection: $longLines) {
                 // One entry per mode; the raw string is both the label and the stored value.
@@ -351,6 +365,7 @@ private struct GeneralSettings: View {
         .onAppear {
             // Set the install-location state.
             check()
+            openCopies = ThisCopy.openCount
             // Re-ask macOS whether System Events control is allowed (the user may have changed it in System Settings).
             automation.refresh()
         }
@@ -638,6 +653,196 @@ private struct PictureLimitSettings: View {
 
 // The product name shown in window titles, dialogs and the Run Log header.
 private let appTitle = "MeedyaMuxer"
+
+/// This copy of the app among the copies open now (D-324, D-325, D-326; InstanceSlots.swift and FileClaims.swift).
+@MainActor
+private enum ThisCopy {
+    // Taken the first time it is read, at launch, and kept until the app ends.
+    static let slots = InstanceSlots(folder: InstanceSlots.supportFolder.appendingPathComponent("instances"),
+                                     build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "",
+                                     bundle: Bundle.main.bundleURL.path,
+                                     replacing: InstanceSlots.replacedProcess(ProcessInfo.processInfo.environment))
+    static let claims = FileClaims(folder: InstanceSlots.supportFolder.appendingPathComponent("claims"),
+                                   launch: slots.record.launch, copy: slots.number ?? 0)
+    static let settingsLock = SettingsLock(folder: InstanceSlots.supportFolder.appendingPathComponent("instances"))
+    /// This copy's number; nil when every slot was taken.
+    static var number: Int? { slots.number }
+    /// True while this launch is handing over to a copy already open, and will quit.
+    static var steppingAside = false
+    /// Files opened with a launch that is handing over.
+    static var handedFiles: [URL] = []
+
+    /// Running copies that take no slot: build 81 and older, told by their Info.plist, or (should that plist have been
+    /// replaced under a running copy) one that started well before this one and holds no slot.
+    static var olderCopies: [NSRunningApplication] {
+        let identifiers = [AppIdentity.bundleID] + AppIdentity.previousBundleIDs
+        let slotted = Set(slots.others().map(\.pid))
+        let started = NSRunningApplication.current.launchDate ?? Date()
+        return NSWorkspace.shared.runningApplications.filter { app in
+            guard let identifier = app.bundleIdentifier, identifiers.contains(identifier), !app.isTerminated,
+                  app.processIdentifier != getpid(), app.processIdentifier != slots.replacing else { return false }
+            let info = app.bundleURL.flatMap { NSDictionary(contentsOf: $0.appendingPathComponent("Contents/Info.plist")) }
+            if info?[InstanceSlots.infoKey] == nil { return true }
+            guard !slotted.contains(app.processIdentifier), let launched = app.launchDate else { return false }
+            return launched < started.addingTimeInterval(-10)
+        }
+    }
+
+    /// Whether any other copy of the app is open.
+    static var otherOpen: Bool { !slots.others().isEmpty || !olderCopies.isEmpty }
+    /// How many copies are open, this one included.
+    static var openCount: Int { 1 + slots.others().count + olderCopies.count }
+    /// Whether this launch does the install work: a copy an install has just opened always does.
+    static var seesToInstall: Bool {
+        InstanceSlots.justInstalled(ProcessInfo.processInfo.environment) || !otherOpen || number == 1
+    }
+    /// What every worker is told about this copy.
+    static var environment: [String: String] {
+        InstanceSlots.workerEnvironment(launch: slots.record.launch, number: number, otherOpen: otherOpen)
+    }
+
+    /// Puts the same into this app's own environment, which every worker it starts is given. Whether another copy is
+    /// open changes while the app runs, so this is called again before work starts.
+    static func exportEnvironment() {
+        for (name, value) in environment { setenv(name, value, 1) }
+    }
+
+    /// Words for why the Mac may not be put to sleep or shut down, or nil when no other copy is open.
+    static var finishBlocker: String? {
+        InstanceSlots.finishBlocker(others: slots.others().map(\.copy), olderOpen: !olderCopies.isEmpty)
+    }
+
+    /// Jobs > New Instance: another copy of this app, or a plain refusal when nine are open.
+    static func openAnother() {
+        guard slots.others().count < InstanceSlots.maximum - 1 else { return say("Nine copies are already open.") }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.environment = InstanceSlots.newInstanceEnvironment
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
+            guard let error else { return }
+            let reason = error.localizedDescription
+            DispatchQueue.main.async { MainActor.assumeIsolated { say("Another copy could not be opened. " + reason) } }
+        }
+    }
+
+    private static func say(_ words: String) {
+        let alert = NSAlert()
+        alert.messageText = words
+        alert.runModal()
+    }
+
+    /// A launch that gives way: hands its files to the open copy, brings that copy forward and quits. A message is shown
+    /// only when the open copy is another build, or when every copy number is taken.
+    static func handOver() {
+        let candidates = olderCopies.map { (pid: $0.processIdentifier, since: $0.launchDate?.timeIntervalSince1970 ?? 0) }
+            + slots.others().filter { $0.pid > 0 }.map { (pid: $0.pid, since: $0.since) }
+        let open = InstanceSlots.target(candidates.filter { NSRunningApplication(processIdentifier: $0.pid) != nil })
+            .flatMap { NSRunningApplication(processIdentifier: $0) }
+        let bundle = open?.bundleURL
+        let info = bundle.flatMap { NSDictionary(contentsOf: $0.appendingPathComponent("Contents/Info.plist")) }
+        let build = info?["CFBundleVersion"] as? String ?? "unknown"
+        let finish = {
+            open?.activate(options: [.activateIgnoringOtherApps])
+            NSApplication.shared.terminate(nil)
+        }
+        if number == nil || (open != nil && build != slots.record.build) {
+            NSApplication.shared.setActivationPolicy(.accessory)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = number == nil ? "Nine copies are already open." : "Another MeedyaMuxer is already open"
+            if number != nil, let bundle {
+                alert.informativeText = "Build \(build), in \(bundle.deletingLastPathComponent().path), is open, so this "
+                    + "one (build \(slots.record.build)) will quit. Quit the open one first to use this one."
+            }
+            alert.runModal()
+        }
+        guard let bundle else {
+            notHandedOver("The open copy of MeedyaMuxer could not be found.")
+            return finish()
+        }
+        guard !handedFiles.isEmpty else { return finish() }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = false
+        NSWorkspace.shared.open(handedFiles, withApplicationAt: bundle, configuration: configuration) { _, error in
+            let reason = error?.localizedDescription
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let reason { notHandedOver("The open copy did not take the files. \(reason)") }
+                    finish()
+                }
+            }
+        }
+    }
+
+    /// Never quits without saying so when something went wrong: names the files that were not passed on.
+    private static func notHandedOver(_ why: String) {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = why
+        let names = handedFiles.map(\.lastPathComponent).joined(separator: "\n")
+        alert.informativeText = names.isEmpty ? "This copy will quit."
+            : "This copy will quit. Open these files in the other copy:\n\(names)"
+        alert.runModal()
+    }
+}
+
+/// A Settings page of a copy that does not hold the Settings lock: a banner, and its controls greyed out.
+private struct SettingsGate<Content: View>: View {
+    @ObservedObject var lock: SettingsLock
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !lock.mine {
+                Label("Another copy of MeedyaMuxer has Settings open. Close Settings there to change settings here.",
+                      systemImage: "lock")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(Color.secondary.opacity(0.12))
+            }
+            content().disabled(!lock.mine)
+        }
+        .background(SettingsLockWindow(lock: lock))
+    }
+}
+
+/// Holds the Settings lock while the window this view is in is open. The window is only hidden when closed, so this
+/// follows the window rather than the view appearing.
+private struct SettingsLockWindow: NSViewRepresentable {
+    let lock: SettingsLock
+
+    final class Reader: NSView {
+        var lock: SettingsLock?
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            let lock = lock
+            let centre = NotificationCenter.default
+            observers = [
+                centre.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { _ in lock?.take() },
+                centre.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in lock?.release() },
+            ]
+            DispatchQueue.main.async { lock?.take() }
+        }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    }
+
+    func makeNSView(context: Context) -> Reader {
+        let view = Reader()
+        view.lock = lock
+        return view
+    }
+
+    func updateNSView(_ view: Reader, context: Context) {}
+}
 
 /// The bottom-right label (D-224): the version and the build number, as in the release tag and DMG name.
 private let appVersion: String = {
@@ -2631,7 +2836,7 @@ final class Workflow: ObservableObject {
     private var pendingProperties: URL?
     private var pendingMetadata: URL?
     // The chapter editor, and the chapters edited for a remux (by source file), written into its new output.
-    @Published fileprivate var chapterTarget: ChapterTarget?
+    @Published fileprivate var chapterTarget: ChapterTarget? { didSet { syncClaims() } }
     @Published fileprivate var editedChapters: [URL: ChapterDocument] = [:]
     // The file whose metadata is shown on the Metadata tab.
     @Published fileprivate var metadataSource: URL?
@@ -2640,7 +2845,7 @@ final class Workflow: ObservableObject {
     // The worker's snapshot of the file's metadata.
     @Published fileprivate var metadataDocument: MetadataDocument?
     // Keep the draft here so switching tabs does not discard unsaved edits.
-    fileprivate var metadataDraft = MetadataDraft()
+    fileprivate var metadataDraft = MetadataDraft() { didSet { scheduleClaimSync() } }
     // The file shown on the Properties tab.
     @Published fileprivate var propertiesSource: URL?
     // The grouped Properties view (#349): the worker's model, the whole-file measurements put into it, and the person's choices.
@@ -2885,9 +3090,9 @@ final class Workflow: ObservableObject {
     // Files in the Remux list.
     @Published private(set) var sources: [URL] = []
     // Waiting jobs keep their prepared destinations and settings even when defaults change.
-    @Published private(set) fileprivate var pendingJobs: [QueuedRemux] = []
+    @Published private(set) fileprivate var pendingJobs: [QueuedRemux] = [] { didSet { scheduleClaimSync() } }
     // The job running now.
-    @Published private(set) fileprivate var activeJob: QueuedRemux?
+    @Published private(set) fileprivate var activeJob: QueuedRemux? { didSet { scheduleClaimSync() } }
     /// Jobs that stopped for a detail that was not on the agreed list, waiting for a person to look (D-113).
     @Published private(set) fileprivate var stoppedReviews: [StoppedReview] = []
     /// Files whose catalog lookup was held for review, to resolve once the run has finished (D-216).
@@ -3990,6 +4195,64 @@ final class Workflow: ObservableObject {
         releaseAuroChecks(removed)
     }
 
+    // MARK: Claims on files, shared with other copies (D-326)
+
+    /// The files a job reads and the name it writes.
+    private func claimWants(_ job: QueuedRemux) -> [FileClaims.Want] {
+        let what: String
+        switch job.jobKind {
+        case .remux: what = "a remux"
+        case .join: what = "a join"
+        case .metadataSave: what = "a metadata save"
+        case .iamfCopy: what = "an IAMF copy"
+        }
+        var wants = job.inputs.map { FileClaims.Want(path: $0.path, role: .source, what: what) }
+        if !job.outputName.isEmpty {
+            wants.append(.init(path: job.folder.appendingPathComponent(job.outputName).path, role: .output, what: what))
+        }
+        return wants
+    }
+
+    /// Holds exactly the claims the waiting and running jobs and the open editors need.
+    fileprivate func syncClaims() {
+        var wants = ((activeJob.map { [$0] } ?? []) + pendingJobs).flatMap { claimWants($0) }
+        if let target = chapterTarget {
+            wants.append(.init(path: target.source.path, role: .editor, what: "the chapter editor"))
+        }
+        if metadataDraft.editing || metadataDraft.hasEdits, let source = metadataSource {
+            wants.append(.init(path: source.path, role: .editor, what: "the metadata editor"))
+        }
+        ThisCopy.claims.hold(wants)
+    }
+
+    /// The same, after the change in hand has finished, so a job moving from waiting to running is never let go between.
+    private func scheduleClaimSync() {
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.syncClaims() } }
+    }
+
+    /// Why another copy's work stops this one from using these files, or nil.
+    private func claimRefusal(_ wants: [FileClaims.Want]) -> String? {
+        ThisCopy.claims.refusals(wants).first
+    }
+
+    /// `OutputNamer.taken`, also counting names another copy is writing or reading.
+    private func takenNames(in folder: URL, reserved: Set<String>, listing: Bool) -> (String) -> Bool {
+        let onDisk = OutputNamer.taken(in: folder, reserved: reserved, listing: listing)
+        let claims = ThisCopy.claims
+        return { name in onDisk(name) || claims.heldByOther(folder.appendingPathComponent(name).path) != nil }
+    }
+
+    /// The Edit button of the Metadata tab: the file is claimed while it is being edited.
+    fileprivate func beginMetadataEditing() {
+        if let source = metadataSource,
+           let words = claimRefusal([.init(path: source.path, role: .editor, what: "the metadata editor")]) {
+            metadataStatus = words
+            return
+        }
+        metadataDraft.editing = true
+        syncClaims()
+    }
+
     /// Remove a waiting job and release the reserved destination path.
     /// - Parameter id: the job's identifier. Ignored while a queue runs, because the queue then owns the list.
     func removePendingJob(_ id: UUID) {
@@ -4155,6 +4418,10 @@ final class Workflow: ObservableObject {
         }
         if reservedDestinations.contains(job.destinationKey) {
             status = "A job in the queue now uses the name \(job.outputName). Remove that job first."
+            return
+        }
+        if let words = claimRefusal(claimWants(job)) {
+            status = words
             return
         }
         // The job goes back to the front of the queue, and its output name is reserved again.
@@ -4366,6 +4633,13 @@ final class Workflow: ObservableObject {
     fileprivate func showChapters(of source: URL, forRemux: Bool) {
         // The chapter editor runs the worker, so it needs the script and an idle app.
         guard let script = engine, !running, !inspecting, !joining else { return }
+        // The editor claims its file, so one another copy is using is not opened (D-326).
+        if let words = claimRefusal([.init(path: source.path, role: .editor, what: "the chapter editor")]) {
+            status = words
+            transcript.append(words + "\n")
+            return
+        }
+        ThisCopy.exportEnvironment()
         // Remux mode: edits are kept with the file and applied to the new output.
         if forRemux {
             // The output format decides which chapter kinds can be written.
@@ -4853,6 +5127,11 @@ final class Workflow: ObservableObject {
             metadataStatus = "A job in the queue already saves \(name) there."
             return
         }
+        if let words = claimRefusal([.init(path: source.path, role: .source, what: "a metadata save"),
+                                     .init(path: folder.appendingPathComponent(name).path, role: .output, what: "a metadata save")]) {
+            metadataStatus = words
+            return
+        }
         reservedDestinations.insert(key)
         let changed = MetadataMarks.summary(fieldCount: custom.count, marks: marks)
         pendingJobs.append(QueuedRemux(source: source, folder: folder, destinationKey: key, trashesSourceAfterExport: false,
@@ -5044,7 +5323,7 @@ final class Workflow: ObservableObject {
         // The one notification.
         let content = UNMutableNotificationContent()
         // Words.
-        content.title = "A lookup needs your answer: \(file)"
+        content.title = InstanceSlots.notificationPrefix(number: ThisCopy.number) + "A lookup needs your answer: \(file)"
         // A calm sound.
         content.sound = .default
         // Deliver at once.
@@ -5235,6 +5514,8 @@ final class Workflow: ObservableObject {
         if metadataDraft.editing || metadataDraft.hasEdits { return "metadata changes are not saved" }
         // A trim window or an options sheet for a file is open.
         if trimming != nil || editor != nil { return "a window for a file is open" }
+        // Sleep, restart or shut down would end the other copy's work (D-326).
+        if let other = ThisCopy.finishBlocker { return other }
         // Nothing is holding work.
         return nil
     }
@@ -5305,7 +5586,7 @@ final class Workflow: ObservableObject {
         // The notification's content.
         let content = UNMutableNotificationContent()
         // Headline.
-        content.title = title
+        content.title = InstanceSlots.notificationPrefix(number: ThisCopy.number) + title
         // Body text.
         content.body = detail
         // Default alert sound.
@@ -5653,7 +5934,7 @@ final class Workflow: ObservableObject {
         let workflow: OutputWorkflow = trimmed ? .trim : source.pathExtension.lowercased() == ext ? .remux
             : chosen.isAudio ? .audio : .convert
         // Names already in use in the folder plus those reserved by other jobs; listing reads the whole folder so a drive that ignores capitals is covered.
-        let taken = OutputNamer.taken(in: folder, reserved: reserved, listing: listing)
+        let taken = takenNames(in: folder, reserved: reserved, listing: listing)
         // FAT and exFAT drives forbid more characters in names, so the naming rules are stricter there.
         let fat = OutputNameRules.isFAT(folder.path)
         // The name made from the pattern; derived outputs (package, subtitles, data) are kept clear of collisions too.
@@ -5901,6 +6182,13 @@ final class Workflow: ObservableObject {
                 // Not queued.
                 return nil
             }
+            // Another copy of the app may be using the source or the name (D-326).
+            if let words = claimRefusal([.init(path: source.path, role: .source, what: "a remux"),
+                                         .init(path: folder.appendingPathComponent(filename).path, role: .output, what: "a remux")]) {
+                status = words
+                transcript.append("Could not add \(source.lastPathComponent): \(words)\n")
+                return nil
+            }
             // Key under which the name is reserved.
             let destinationKey = OutputNamer.reservationKey(folder: folder, name: filename)
             // Reserve it so no other job takes it.
@@ -5972,7 +6260,7 @@ final class Workflow: ObservableObject {
     /// with _IAMF added, kept free of every other file and queued name. The copy is its own worker job (D-309).
     private func iamfJob(after main: QueuedRemux, plan: IAMFPlan) -> QueuedRemux? {
         // The first free <name>_IAMF.mp4 beside the main output.
-        let taken = OutputNamer.taken(in: main.folder, reserved: reservedDestinations, listing: true)
+        let taken = takenNames(in: main.folder, reserved: reservedDestinations, listing: true)
         guard let stem = OutputNamer.nextFree(IAMFCopy.stem(forOutput: main.outputName), extension: IAMFCopy.fileExtension, taken: taken) else {
             transcript.append("IAMF: no free name was found for the copy of \(main.name), so it was not queued.\n")
             return nil
@@ -5990,6 +6278,11 @@ final class Workflow: ObservableObject {
                                                approximate: AudioSettings.iamfApproximateAllowed, track: plan.track,
                                                agreed: plan.needsAgreement ? true : nil))
         guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else { return nil }
+        if let words = claimRefusal([.init(path: main.folder.appendingPathComponent(filename).path, role: .output,
+                                           what: "an IAMF copy")]) {
+            transcript.append("IAMF: the copy of \(main.name) was not queued. \(words)\n")
+            return nil
+        }
         // Reserve the name so no other job takes it.
         let key = OutputNamer.reservationKey(folder: main.folder, name: filename)
         reservedDestinations.insert(key)
@@ -6560,7 +6853,7 @@ final class Workflow: ObservableObject {
         // Extension of the joined format.
         let ext = joinFormat
         // Names in use in the folder and reserved by queue jobs.
-        let taken = OutputNamer.taken(in: folder, reserved: reservedDestinations, listing: listing)
+        let taken = takenNames(in: folder, reserved: reservedDestinations, listing: listing)
         // Stricter rules on FAT drives.
         let fat = OutputNameRules.isFAT(folder.path)
         // The name from the join naming pattern.
@@ -6629,6 +6922,10 @@ final class Workflow: ObservableObject {
             status = QueueJobRules.clashMessage(file)
             return
         }
+        if let words = claimRefusal(claimWants(job)) {
+            status = words
+            return
+        }
         reservedDestinations.insert(job.destinationKey)
         pendingJobs.append(job)
         // Clips, sections, Auro-3D ticks and the typed name go; format, folder, unit and lookup are settings and stay.
@@ -6652,6 +6949,13 @@ final class Workflow: ObservableObject {
             // Show the plan's own error texts after a fixed lead-in so the user knows what to change.
             status = "Choose another file name. " + planned.plan.errors.joined(separator: " ")
             // Leave the function; nothing has been reserved yet.
+            return
+        }
+        // Another copy of the app may be using a clip or the name (D-326).
+        let wants = joinList.map { FileClaims.Want(path: $0.url.path, role: .source, what: "a join") }
+            + [.init(path: planned.folder.appendingPathComponent(planned.plan.name).path, role: .output, what: "a join")]
+        if let words = claimRefusal(wants) {
+            status = words
             return
         }
         // Locate the Python worker script; jobEngine() reports its own failure to the user, so just stop on nil.
@@ -7442,6 +7746,8 @@ final class Workflow: ObservableObject {
                      unagreed: (([LossItem]) -> Void)? = nil,
                      jobPosition: (number: Int, of: Int)? = nil,
                      update: (Double) -> Void) async -> Bool {
+        // The worker is told this copy's number, launch ID and whether another copy is open (D-326).
+        ThisCopy.exportEnvironment()
         // Process is Foundation's way to launch a child program.
         let worker = Process()
         // One pipe carries both standard output and error, so lines arrive in order.
@@ -8026,7 +8332,12 @@ final class InstallAlerts: InstallQuestions {
         // OpenConfiguration says how to launch.
         let configuration = NSWorkspace.OpenConfiguration()
         // Pass the install marker variables to the new copy.
+        // The new copy is told which process is quitting, so it does not give way to it (D-325), and this one lets its
+        // copy number go first, so the new one is copy 1.
+        var environment = environment
+        environment[InstallPlace.installedByVariable] = String(getpid())
         configuration.environment = environment
+        ThisCopy.slots.release()
         // The same app is running (this one), so a new instance is asked for.
         configuration.createsNewApplicationInstance = true
         // Launch the other copy; the completion closure runs on a background queue.
@@ -8040,6 +8351,8 @@ final class InstallAlerts: InstallQuestions {
                     // This copy quits only once the other one is open.
                     // A nil reason means the open worked, so quit now; otherwise carry on to the message.
                     guard let reason else { NSApp.terminate(nil); return }
+                    // This copy stays for now, so it takes its number back.
+                    ThisCopy.slots.take()
                     // Alert for the failure.
                     let alert = NSAlert()
                     // Title depends on whether the app had been moved.
@@ -8210,9 +8523,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                InstallAlerts.atLaunch()
+                if ThisCopy.steppingAside { return ThisCopy.handOver() }
+                if ThisCopy.seesToInstall { InstallAlerts.atLaunch() }
                 // Look for temporary files an earlier run may have left behind.
-                Workflow.shared.findLeftovers()
+                // Another copy's running job owns files that would look left over (D-326).
+                if !ThisCopy.otherOpen { Workflow.shared.findLeftovers() }
                 // Start listening for a shutdown or logout.
                 Workflow.shared.watchForPowerOff()
                 // Start the folder watcher that feeds the queue.
@@ -8221,14 +8536,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Before any window opens: with the setting off, a launch that finds another copy open gives way to it (D-325).
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        let allowed = UserDefaults.standard.bool(forKey: InstanceSlots.settingKey)
+        ThisCopy.steppingAside = InstanceSlots.stepsAside(allowed: allowed, number: ThisCopy.number,
+                                                          earlierOpen: !ThisCopy.slots.earlier().isEmpty,
+                                                          olderOpen: !ThisCopy.olderCopies.isEmpty)
+        // No Dock icon and no windows while it hands over.
+        if ThisCopy.steppingAside {
+            NSApplication.shared.setActivationPolicy(.prohibited)
+            return
+        }
+        ThisCopy.exportEnvironment()
+        ChapterPictureFolder.otherCopyOpen = { MainActor.assumeIsolated { ThisCopy.otherOpen } }
+    }
+
     /// Receive files from Open With and the Dock icon.
     func application(_ application: NSApplication, open urls: [URL]) {
+        if ThisCopy.steppingAside { ThisCopy.handedFiles += urls; return }
         // Hand the opened files to the workflow, which adds them to the list.
         Workflow.shared.openFiles(urls)
     }
 
     /// Leave no preview tool running behind the app.
     func applicationWillTerminate(_ notification: Notification) {
+        // A launch that gave way started nothing.
+        if ThisCopy.steppingAside { return }
         // Release any "keep awake" holds taken during a job.
         AwakeKeeper.shared.releaseAll()
         // Stop listening for shutdown.
@@ -9037,7 +9370,9 @@ private struct MetadataEditor: View {
                         Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                     }
                     // Edit starts editing; it is the Return key's default action.
-                    Button("Edit") { draft.editing = true }.keyboardShortcut(.defaultAction)
+                    Button("Edit") { workflow.beginMetadataEditing() }.keyboardShortcut(.defaultAction)
+                        // Leaving edit mode lets the claim go.
+                        .onAppear { workflow.syncClaims() }
                         // Not available for read-only files.
                         .disabled(document.readOnlyReason != nil)
                 }
@@ -9425,6 +9760,8 @@ private struct AppCommands: Commands {
     // The shared job model; @ObservedObject re-evaluates the menus whenever a @Published value on it changes so enabled states stay current.
     // See https://developer.apple.com/documentation/swiftui/observedobject
     @ObservedObject var workflow: Workflow
+    // Whether Settings allows more than one copy: Jobs > New Instance is shown only then (D-325).
+    let allowsMoreCopies: Bool
 
     // The per-file options sheet is editing a listed file, so job commands wait for it to close.
     // True while any per-file sheet (options editor, trim, chapter editor) is open. Menu job commands use it to disable themselves.
@@ -9508,6 +9845,11 @@ private struct AppCommands: Commands {
                 .disabled(editing || workflow.running || workflow.inspecting)
             // Reveal the log folder; always allowed.
             Button("Open Logs") { workflow.openLogs() }
+            // Another, separate copy of the app (D-324), when Settings allows it.
+            if allowsMoreCopies {
+                Divider()
+                Button("New Instance") { ThisCopy.openAnother() }.keyboardShortcut("n", modifiers: [.command, .option])
+            }
         }
     }
 
@@ -9607,6 +9949,8 @@ struct MacRemuxHelperApp: App {
     @StateObject private var workflow = Workflow.shared
     // Whether joining looks up catalogue titles online; off by default.
     @AppStorage(JoinLookup.key) private var joinLookup = false
+    // Read here so that the New Instance menu command follows the setting at once.
+    @AppStorage(InstanceSlots.settingKey) private var allowMoreCopies = false
     // Read here so that the Auro-3D lines follow the setting as soon as it changes.
     // Whether unchecked Auro-3D audio is protected (kept untouched); on by default.
     @AppStorage(AudioSettings.protectUncheckedKey) private var protectUnchecked = true
@@ -9614,7 +9958,8 @@ struct MacRemuxHelperApp: App {
     // Runs once at launch.
     init() {
         // Moves preferences from the old app name's settings into the current ones, so users keep their choices.
-        AppIdentity.migratePreferences()
+        // Only copy 1 does it: it replaces the whole settings domain (D-326).
+        if ThisCopy.number == 1 { AppIdentity.migratePreferences() }
     }
 
     // The one-line status text under the queue: 'Inspecting files...' while looking at inputs, otherwise the Workflow status.
@@ -11478,7 +11823,7 @@ struct MacRemuxHelperApp: App {
     // The app's scenes: main window, Guide window and Settings window.
     var body: some Scene {
         // Main window; id lets the app open it by name.
-        Window(appTitle, id: "main") {
+        Window(InstanceSlots.windowTitle(appTitle, number: ThisCopy.number), id: "main") {
             // Column layout with no spacing.
             VStack(spacing: 0) {
                 // Banner offering to install the app into Applications once the user is done.
@@ -11638,7 +11983,7 @@ struct MacRemuxHelperApp: App {
         // App-wide menu commands.
         .commands {
             // Main app menu commands.
-            AppCommands(workflow: workflow)
+            AppCommands(workflow: workflow, allowsMoreCopies: allowMoreCopies)
             // Chapter menu commands.
             ChapterCommands()
         }
@@ -11651,6 +11996,8 @@ struct MacRemuxHelperApp: App {
             // One fixed frame for every section, so changing section never resizes the window (D-180).
             // Settings shell builds each section's page from this closure.
             SettingsShell(page: { section in
+                // Only one copy at a time may change settings (D-326).
+                SettingsGate(lock: ThisCopy.settingsLock) {
                 // Choose by section.
                 switch section {
                 // General.
@@ -11675,6 +12022,7 @@ struct MacRemuxHelperApp: App {
                 case .catalogs: CatalogSettings()
                 // Credits.
                 case .credits: CatalogCredits()
+                }
                 }
             // Footer guide button.
             }, footer: { GuideButton(topic: "Settings") })
