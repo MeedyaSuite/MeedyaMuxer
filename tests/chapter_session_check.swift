@@ -219,14 +219,13 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(SuggestRules.refusal(.newSet, in: list, format: "mp4") == SuggestRules.oneListSentence, "a new set in an MP4 is refused")
     expect(SuggestRules.refusal(.set(0), in: list, format: "mp4") == nil, "the main list of an MP4 is fine")
     // The default settings round-trip through JSON and Reset to Defaults brings them back.
-    let store = UserDefaults(suiteName: "suggest-settings-check")!
+    let store = MemorySettings()
     var changed = SuggestSettings.defaults
     changed.sensitivity = 0.7
     SuggestSettingsStore.save(changed, to: store)
     expect(SuggestSettingsStore.load(from: store).sensitivity == 0.7, "settings are remembered")
     SuggestSettingsStore.reset(in: store)
     expect(SuggestSettingsStore.load(from: store) == SuggestSettings.defaults, "reset brings the defaults back")
-    store.removePersistentDomain(forName: "suggest-settings-check")
 }
 
 /// Checks that a locked session (one being saved) ignores changes, and how it adopts a re-read file.

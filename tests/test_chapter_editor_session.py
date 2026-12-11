@@ -53,7 +53,7 @@ class Sessions(unittest.TestCase):
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{ARCH}-apple-macos13.0',
              '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / name) for name in FILES],
-             str(root / 'main.swift'), '-o', str(cls.program)], capture_output=True, text=True, timeout=900)
+             str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'), '-o', str(cls.program)], capture_output=True, text=True, timeout=900)
         # A failed build aborts the class with the compiler's message.
         if built.returncode:
             # Show the end of the compiler output; the full text can be very long.

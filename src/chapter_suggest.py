@@ -670,6 +670,50 @@ def suggest(signals, settings=None, existing=()):
                          'strength': 1.0, 'weak': False})
     # Time order for display and for naming.
     rows.sort(key=lambda row: row['ns'])
+    # Sub-chapter mode (a range end is given): the one general rule, applied to the FINAL snapped times. A row must start at or
+    # after the range start and early enough to leave one picture (1 ms in a sound-only file) before the range end.
+    if s['rangeEndNs'] is not None:
+        # One picture, or 1 ms with no pictures.
+        one = (header.get('frameNs') or 0) if pictures else 0
+        # A zero or missing picture length also falls back to 1 ms.
+        one = one or 1_000_000
+        # The latest start that still leaves one picture.
+        latest = s['rangeEndNs'] - one
+        # The rows that stay, by time.
+        inside = {}
+        # Walk in time order.
+        for row in rows:
+            # A row snapped to before the start moves to the first picture at or after the start (or to the start itself).
+            if row['ns'] < start:
+                # The first picture at or after the start, else the start.
+                place = bisect_left(signals.times, start) if pictures else None
+                # No such picture: the row cannot be kept.
+                if pictures and place >= len(signals.times):
+                    # Drop it.
+                    continue
+                # Move it.
+                row['ns'] = signals.times[place] if pictures else start
+            # Too late to leave one picture before the end: dropped.
+            if row['ns'] > latest:
+                # Drop it.
+                continue
+            # A row at a time already kept is merged into the first (reasons joined), never kept twice.
+            first = inside.get(row['ns'])
+            # Not seen: keep it.
+            if first is None:
+                # Remember it by time.
+                inside[row['ns']] = row
+            else:
+                # Combine as _merge does.
+                first['sources'] = sorted(set(first['sources']) | set(row['sources']))
+                # Reasons without repeats.
+                first['reasons'] += [reason for reason in row['reasons'] if reason not in first['reasons']]
+                # Higher confidence and strength; weak only when both are.
+                first['rank'], first['strength'] = max(first['rank'], row['rank']), max(first['strength'], row['strength'])
+                # Weak only when both were weak.
+                first['weak'] = first['weak'] and row['weak']
+        # Back to a time-ordered list.
+        rows = sorted(inside.values(), key=lambda row: row['ns'])
     # How close an existing chapter must be to count as 'already a chapter': one picture length, or 10 ms with no pictures.
     tolerance = (header.get('frameNs') or 0) if pictures else TOLERANCE_NO_PICTURES_NS
     # A zero or missing picture length also falls back to 10 ms.
@@ -752,7 +796,7 @@ def check_target(edition):
 
 # Insert rows into one chapter set of `document` in place. Raises ValueError for a bad set, mode, path, row or size.
 # Side effect: modifies `document`. Returns the number of chapters removed by 'replace'.
-def add_to_document(document, edition_number, rows, mode='keep', language='und', parent_path=(), end_ns=None, moved=None, skipped=None):
+def add_to_document(document, edition_number, rows, mode='keep', language='und', parent_path=(), end_ns=None, moved=None, skipped=None, frame_ns=None):
     """Put the chosen rows ([{'ns', 'name'}]) into one chapter set of a document, in place. Returns how many existing
     chapters were replaced.
 
@@ -811,14 +855,22 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
         del target[:]
     # Sub-chapters must start before their parent's end: rows at or after the limit are skipped.
     cap = end_ns if end_ns is not None else (parent['end'] if parent and parent.get('end') is not None else None)
+    # One picture (1 ms when the caller gave no picture length): the least a sub-chapter may last.
+    one = frame_ns or 1_000_000
     # Only for sub-chapters; a top-level row may sit anywhere the file has.
-    if parent is not None and cap is not None:
+    if parent is not None:
+        # The parent's start; a row before it is outside.
+        low = parent['start'] if isinstance(parent.get('start'), int) else 0
+        # The latest start that leaves one picture before the end (no limit when the end is unknown).
+        high = cap - one if cap is not None else None
+        # A row is outside when it starts before the parent or too late.
+        outside = [row for row in rows if row['ns'] < low or (high is not None and row['ns'] > high)]
         # Rows outside are counted as skipped.
         if skipped is not None:
             # One item per row left out.
-            skipped.extend(row for row in rows if row['ns'] >= cap)
-        # Keep only the rows before the end.
-        rows = [row for row in rows if row['ns'] < cap]
+            skipped.extend(outside)
+        # Keep only the rows inside.
+        rows = [row for row in rows if row not in outside]
     # Two rows at one time would make one chapter with no length: keep the first.
     seen = set()
     # The rows left after removing repeats.
@@ -931,7 +983,7 @@ def suggest_job(job):
         # Existing chapter ends that ran past a new chapter are moved to its start (counted in `moved`).
         replaced = add_to_document(document, job.get('edition', 0), job.get('rows') or [], job.get('mode', 'keep'),
                                    job.get('language', 'und'), tuple(job.get('parentPath') or ()), job.get('endNs'),
-                                   moved, skipped)
+                                   moved, skipped, job.get('frameNs'))
         # The edited document, the count of replaced chapters and the count of existing ends moved.
         return {'document': document, 'replaced': replaced, 'endsMoved': len(moved), 'skipped': len(skipped)}
     # Imported here, not at the top: only the suggesting path needs it, and it is not needed for 'add' jobs.

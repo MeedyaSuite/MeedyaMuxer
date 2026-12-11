@@ -208,6 +208,8 @@ struct SuggestAddJob: Encodable {
     var parentPath: [Int]
     // Where the last new chapter ends (the file's length).
     var endNs: Int64?
+    // The length of one picture, so a sub-chapter is never shorter than one (nil for a sound-only file).
+    var frameNs: Int64?
 }
 
 /// The reply to the add action.
@@ -640,7 +642,7 @@ final class SuggestChaptersModel: ObservableObject {
         if case .inside(let path) = target { endNs = document.chapter(at: path)?.end?.knownNanoseconds }
         let rows = chosen.map { SuggestAddRow(ns: $0.ns, name: name(of: $0)) }
         let job = SuggestAddJob(document: document, edition: edition, rows: rows, mode: replaces ? "replace" : "keep",
-                                language: session.mainLanguage, parentPath: parent, endNs: endNs)
+                                language: session.mainLanguage, parentPath: parent, endNs: endNs, frameNs: session.info?.frameNs)
         do {
             let done = try await ChapterWorker.call(SuggestAddReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self)
             // The sheet was closed (Cancel) while the worker was busy: nothing is applied.
