@@ -43,7 +43,11 @@ enum PropertiesSettings {
     static let sourcesKey = "properties.showSources"
     // Key for whether the sections list is hidden.
     static let sidebarHiddenKey = "properties.sidebarHidden"
+    // Key for the "Show format badges on the Properties tab" switch in Settings; on unless switched off (D-335).
+    static let badgesKey = "properties.showBadges"
 
+    /// Whether the Properties tab draws its badges: yes unless the person switched them off.
+    static func showBadges(in store: SettingsStore) -> Bool { store.object(forKey: badgesKey) as? Bool ?? true }
     /// Returns the saved detail level, or .standard when nothing is saved or the stored text is not a known level.
     /// - Parameter store: where the settings are kept.
     /// - Returns: the level to use; never fails.
@@ -158,7 +162,7 @@ enum PropertiesLayout {
     }
 }
 
-/// Lines of views that wrap, for the badges. A custom SwiftUI Layout: it puts views left to right and starts a new row
+/// Lines of views that wrap, for the summary line and the badges. A custom SwiftUI Layout: it puts views left to right and starts a new row
 /// when the next one would pass the available width, like text wrapping.
 /// See https://developer.apple.com/documentation/swiftui/layout .
 /// Lines of views that wrap, for the badges.
@@ -177,37 +181,46 @@ struct FlowLayout: Layout {
     /// Puts each badge where arrange(_:_:) worked out. SwiftUI calls this once the final bounds are known.
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         // Walk the computed points with their index so each point matches its subview.
-        for (index, point) in arrange(bounds.width, subviews).points.enumerated() {
-            // Offset by the bounds' top-left corner; .unspecified lets the badge keep its own natural size.
-            subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: .unspecified)
+        let arranged = arrange(bounds.width, subviews)
+        for (index, point) in arranged.points.enumerated() {
+            // Offset by the bounds' top-left corner; each view gets the size worked out for it.
+            subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y),
+                                  proposal: ProposedViewSize(arranged.sizes[index]))
         }
     }
 
-    /// Works out positions without placing anything, so sizeThatFits and placeSubviews agree.
+    /// Works out positions without placing anything, so sizeThatFits and placeSubviews agree. A view wider than the line
+    /// (a long summary) is asked to wrap its own text; the views of one row are centred on each other.
     /// - Parameters:
     ///   - width: the line width to wrap at.
     ///   - subviews: the views to arrange.
-    /// - Returns: the total size and each view's top-left point.
-    private func arrange(_ width: CGFloat, _ subviews: Subviews) -> (size: CGSize, points: [CGPoint]) {
-        // Running state: positions so far, the cursor (x, y), the height of the current row and the widest row reached.
-        var points: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, widest: CGFloat = 0
+    /// - Returns: the total size, and each view's top-left point and size.
+    private func arrange(_ width: CGFloat, _ subviews: Subviews) -> (size: CGSize, points: [CGPoint], sizes: [CGSize]) {
+        // Running state: positions and sizes so far, the cursor, the row's height and first view, and the widest row reached.
+        var points: [CGPoint] = [], sizes: [CGSize] = [], x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, widest: CGFloat = 0
+        var first = 0
+        // Moves each view of the finished row down by half the height it has to spare.
+        func centreRow() { for index in first..<points.count { points[index].y += (row - sizes[index].height) / 2 } }
         // Visit the views in order.
         for view in subviews {
-            // Ask the view for its natural size.
-            let size = view.sizeThatFits(.unspecified)
-            // If something is already on this row and this view would overflow, drop to a new row (x back to 0, y down by the row height plus spacing).
-            if x > 0, x + size.width > width { x = 0; y += row + spacing; row = 0 }
-            // Record this view's top-left point.
+            // The natural size; a view wider than the line wraps inside it (never narrower than 200 points).
+            var size = view.sizeThatFits(.unspecified)
+            if size.width > width { size = view.sizeThatFits(ProposedViewSize(width: max(width, 200), height: nil)) }
+            // If something is already on this row and this view would overflow, drop to a new row.
+            if x > 0, x + size.width > width { centreRow(); first = points.count; x = 0; y += row + spacing; row = 0 }
+            // Record this view's top-left point and size.
             points.append(CGPoint(x: x, y: y))
+            sizes.append(size)
             // Move the cursor right by the view's width plus the gap.
             x += size.width + spacing
             // The row is as tall as its tallest view.
             row = max(row, size.height)
-            // Track the widest row; subtract the trailing gap that was added after the last view.
+            // Track the widest row, without the trailing gap.
             widest = max(widest, x - spacing)
         }
-        // Total height is the last y plus its row; return both values as a labelled tuple.
-        return (CGSize(width: widest, height: y + row), points)
+        centreRow()
+        // Total height is the last y plus its row.
+        return (CGSize(width: widest, height: y + row), points, sizes)
     }
 }
 
@@ -341,6 +354,8 @@ struct PropertiesBody: View {
     let sidebarShown: Bool
     /// What the worker or the measurement is saying now ("our checks 3 of 5").
     var progress: String = ""
+    // Whether the header and the section headings draw their badges (the Settings switch).
+    var showBadges: Bool = true
 
     // The pane store from the SwiftUI environment (the app's shared settings holder), used to save collapsed groups.
     @Environment(\.paneStore) private var store
@@ -437,15 +452,17 @@ struct PropertiesBody: View {
                 .help(model.text("path") ?? model.fileName)
                 // Marks the text as a heading for VoiceOver's heading navigation.
                 .accessibilityAddTraits(.isHeader)
-            // Show the summary line only when there is one.
-            if !model.summary.line.isEmpty {
-                // Selectable text that wraps downwards rather than truncating.
-                Text(verbatim: model.summary.line).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-            // Show badges only when there are some.
-            if !model.summary.badges.isEmpty {
-                // Badges wrap onto several rows through FlowLayout; each badge explains itself in its tooltip.
-                FlowLayout { ForEach(model.summary.badges) { FormatBadge(text: $0.text, explain: $0.explain) } }
+            // The summary line with the badges after it on the same row, wrapping below when there is no room (D-335).
+            let badges = showBadges ? model.summary.badges : []
+            if !model.summary.line.isEmpty || !badges.isEmpty {
+                FlowLayout {
+                    if !model.summary.line.isEmpty {
+                        // Selectable text that wraps downwards rather than truncating.
+                        Text(verbatim: model.summary.line).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                    // Each badge explains itself in its tooltip.
+                    ForEach(badges) { FormatBadge(text: $0.text, explain: $0.explain) }
+                }
             }
             // The notices block, defined below.
             notices
@@ -586,14 +603,16 @@ struct PropertiesBody: View {
     private func sectionView(_ section: PropSection, labelWidth: CGFloat) -> some View {
         // Stack with 8 points between items.
         VStack(alignment: .leading, spacing: 8) {
-            // Title row.
-            HStack(spacing: 8) {
-                // The section's symbol.
-                Image(systemName: section.symbol).foregroundStyle(.secondary)
-                // The section title, large and semibold, selectable so it can be copied.
-                Text(verbatim: section.title).font(.title3.weight(.semibold)).textSelection(.enabled)
+            // Title row; the badges wrap below the title when there is no room.
+            FlowLayout(spacing: 8) {
+                HStack(spacing: 8) {
+                    // The section's symbol.
+                    Image(systemName: section.symbol).foregroundStyle(.secondary)
+                    // The section title, large and semibold, selectable so it can be copied.
+                    Text(verbatim: section.title).font(.title3.weight(.semibold)).textSelection(.enabled)
+                }
                 // The section's badges.
-                ForEach(section.badges) { FormatBadge(text: $0.text, explain: $0.explain) }
+                ForEach(showBadges ? section.badges : []) { FormatBadge(text: $0.text, explain: $0.explain) }
             }
             // Read the whole title row (symbol, title, badges) as one element.
             .accessibilityElement(children: .combine)

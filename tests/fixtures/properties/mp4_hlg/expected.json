@@ -409,6 +409,16 @@
   {
    "badges": [
     {
+     "explain": "The picture is stored as HEVC (H.265).",
+     "id": "hevc",
+     "kind": "format",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "HEVC"
+    },
+    {
      "explain": "Hybrid Log-Gamma high dynamic range.",
      "id": "hlg",
      "kind": "hdr",
@@ -416,6 +426,16 @@
       "ffprobe"
      ],
      "text": "HLG"
+    },
+    {
+     "explain": "An HD size picture (about 1280 x 720).",
+     "id": "720p",
+     "kind": "size",
+     "sources": [
+      "ffprobe",
+      "mediainfo"
+     ],
+     "text": "720p"
     },
     {
      "explain": "Each colour is stored with more than 8 bits.",
@@ -1019,7 +1039,28 @@
    "trackId": 1
   },
   {
-   "badges": [],
+   "badges": [
+    {
+     "explain": "The sound is stored as AAC.",
+     "id": "aac",
+     "kind": "format",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "AAC"
+    },
+    {
+     "explain": "One sound channel.",
+     "id": "mono",
+     "kind": "speakers",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "Mono"
+    }
+   ],
    "groups": [
     {
      "facts": [
@@ -1509,7 +1550,28 @@
    "trackId": 2
   },
   {
-   "badges": [],
+   "badges": [
+    {
+     "explain": "The sound is stored as Dolby Digital Plus (E-AC-3).",
+     "id": "dolby-digital-plus",
+     "kind": "format",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "Dolby Digital Plus"
+    },
+    {
+     "explain": "Five speakers and a low-frequency channel.",
+     "id": "5-1",
+     "kind": "speakers",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "5.1"
+    }
+   ],
    "groups": [
     {
      "facts": [
@@ -2038,7 +2100,18 @@
    "trackId": 3
   },
   {
-   "badges": [],
+   "badges": [
+    {
+     "explain": "The file has a subtitle track.",
+     "id": "subtitles",
+     "kind": "subtitle",
+     "sources": [
+      "mediainfo",
+      "ffprobe"
+     ],
+     "text": "Subtitles"
+    }
+   ],
    "groups": [
     {
      "facts": [
@@ -2616,6 +2689,16 @@
  "summary": {
   "badges": [
    {
+    "explain": "The picture is stored as HEVC (H.265).",
+    "id": "hevc",
+    "kind": "format",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "HEVC"
+   },
+   {
     "explain": "Hybrid Log-Gamma high dynamic range.",
     "id": "hlg",
     "kind": "hdr",
@@ -2623,6 +2706,16 @@
      "ffprobe"
     ],
     "text": "HLG"
+   },
+   {
+    "explain": "An HD size picture (about 1280 x 720).",
+    "id": "720p",
+    "kind": "size",
+    "sources": [
+     "ffprobe",
+     "mediainfo"
+    ],
+    "text": "720p"
    },
    {
     "explain": "Each colour is stored with more than 8 bits.",
@@ -2633,6 +2726,56 @@
      "mediainfo"
     ],
     "text": "10-bit"
+   },
+   {
+    "explain": "The sound is stored as AAC.",
+    "id": "aac",
+    "kind": "format",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "AAC"
+   },
+   {
+    "explain": "One sound channel.",
+    "id": "mono",
+    "kind": "speakers",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "Mono"
+   },
+   {
+    "explain": "The sound is stored as Dolby Digital Plus (E-AC-3).",
+    "id": "dolby-digital-plus",
+    "kind": "format",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "Dolby Digital Plus"
+   },
+   {
+    "explain": "Five speakers and a low-frequency channel.",
+    "id": "5-1",
+    "kind": "speakers",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "5.1"
+   },
+   {
+    "explain": "The file has a subtitle track.",
+    "id": "subtitles",
+    "kind": "subtitle",
+    "sources": [
+     "mediainfo",
+     "ffprobe"
+    ],
+    "text": "Subtitles"
    }
   ],
   "line": "MPEG-4, 0:00:06, 1.59 MB - HEVC 1280x720 23.976 fps - 1 video, 2 audio, 1 subtitle - 2 chapters"

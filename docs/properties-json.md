@@ -22,6 +22,10 @@ always treat it as plain text.
 
 `id`, `kind`, `text` (the short text the app draws), `explain` (one plain sentence) and `sources`.
 
+Video, audio and subtitle sections have badges, and `summary.badges` holds each text once. Besides HDR, 4K or 8K, bit
+depth, spatial and quality badges there are `kind` `format` (sound or picture format), `speakers` (Mono, Stereo, 5.1,
+7.1), `size` (1080p, 1080i, 1080, 720p, 720i, 720, SD) and `subtitle` (Subtitles, SDH, Forced) (D-335).
+
 ## Sections, groups and facts
 
 A section has `id`, `kind` (`file`, `video`, `audio`, `subtitle`, `picture`, `data`, `chapters`, and so on), `title`,

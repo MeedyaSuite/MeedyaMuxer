@@ -10,7 +10,7 @@ FFprobe       : done
 Our scan      : not run
 
 MPEG-4, 0:00:06, 1.59 MB - HEVC 1280x720 23.976 fps - 1 video, 2 audio, 1 subtitle - 2 chapters
-Badges: HLG, 10-bit
+Badges: HEVC, HLG, 720p, 10-bit, AAC, Mono, Dolby Digital Plus, 5.1, Subtitles
 
 Notices
   Information: Subtitle 1 - Timed text has no language set.
