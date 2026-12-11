@@ -183,6 +183,110 @@ class Answering(unittest.TestCase):
         # And the usual plain message.
         self.assertIn('Chapters: ', done.stderr)
 
+    # Helper (not a test): analyse a clip into the scratch cache and return the cache key.
+    def analyse(self, path):
+        # Run the real worker; the answer carries the key of the stored analysis.
+        done = run('--chapter-analyse', {'source': str(path), 'cache': self.cache})
+        # Exit 0, with stderr shown on failure.
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # The key names the stored analysis.
+        return answer(done)['key']
+
+    # Scenario: every suggested row carries `frame`, the picture number the sheet previews with `--chapter-picture`
+    # (`grab_frame` counts pictures from 0 in sorted presentation order). Failure means the preview would show a
+    # different picture from the one the row's time names. A sound-only file has no pictures, so its rows say None.
+    def test_each_row_names_its_picture_number(self):
+        # The 25 fps MP4 clip with planted cuts.
+        path, _ = self.clips['25-mp4']
+        # Short gaps so the closely spaced planted cuts all show.
+        done = run('--chapter-suggest', {'cache': self.cache, 'key': self.analyse(path), 'existing': [],
+                                         'settings': {'gapSceneSeconds': 1, 'gapSilenceSeconds': 1}})
+        # Exit 0.
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # The suggested rows.
+        rows = answer(done)['rows']
+        # There must be rows, or the loop below proves nothing.
+        self.assertTrue(rows)
+        # The picture times as the picture grabber counts them: sorted, counting from 0, in whole nanoseconds.
+        times = [round(time * 1_000_000_000) for time in fx.picture_times(path)]
+        # Each row's picture number must index exactly its own time.
+        for row in rows:
+            # Fails with the row if the number points at another picture.
+            self.assertEqual(times[row['frame']], row['ns'], row)
+        # A sound-only file has no picture numbers.
+        sound_path, _ = self.clips['sound-flac']
+        # Its suggestions, from silences and regular marks.
+        done = run('--chapter-suggest', {'cache': self.cache, 'key': self.analyse(sound_path), 'existing': [],
+                                         'settings': {'sources': ['silence', 'every']}})
+        # Exit 0.
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # There are rows to check.
+        sound_rows = answer(done)['rows']
+        # At least one row.
+        self.assertTrue(sound_rows)
+        # Every row has frame None.
+        self.assertTrue(all(row['frame'] is None for row in sound_rows))
+
+    # Scenario: the Clear Analysis Cache button. The clear action removes the stored analyses and reports how many;
+    # a second clear finds none; a missing folder name is refused in one plain line. Failure means the button would
+    # leave stores behind or crash.
+    def test_clear_removes_stored_analyses(self):
+        # Store one analysis.
+        self.analyse(self.clips['25-mp4'][0])
+        # Clear the folder.
+        done = run('--chapter-suggest', {'action': 'clear', 'cache': self.cache})
+        # Exit 0.
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # One store was removed.
+        self.assertEqual(answer(done), {'removed': 1})
+        # Clearing again removes nothing.
+        self.assertEqual(answer(run('--chapter-suggest', {'action': 'clear', 'cache': self.cache})), {'removed': 0})
+        # No folder named: refused with the usual plain line.
+        done = run('--chapter-suggest', {'action': 'clear'})
+        # Exit 1 and a Chapters: line.
+        self.assertEqual(done.returncode, 1)
+        # The plain prefix.
+        self.assertTrue(done.stderr.startswith('Chapters: '))
+
+    # Scenario: Keep mode adds a new chapter inside an existing chapter that has an explicit end. The existing chapter
+    # then runs past the new one's start. The check reports "overlaps-next": a warning for MKV (saving is allowed) and
+    # an error for MP4-family outputs (saving is blocked until the end is fixed). Failure means this behaviour changed.
+    def test_keep_mode_overlap_level_by_output(self):
+        # The 25 fps MKV clip is the source for the check.
+        path, _ = self.clips['25-mkv']
+        # An edition with one chapter 0 to 20 s that has an explicit end.
+        document = {'editions': [{'uid': 1, 'default': True, 'hidden': False, 'ordered': False, 'names': [],
+                                  'readOnly': False, 'readOnlyReason': None, 'raw': None, 'extra': [],
+                                  'chapters': [{'uid': 11, 'start': 0, 'end': 20_000_000_000,
+                                                'names': [{'text': 'One', 'language': 'en'}],
+                                                'hidden': False, 'enabled': True}]}]}
+        # Keep mode adds a chapter at 10 s.
+        done = run('--chapter-suggest', {'action': 'add', 'document': document, 'edition': 0, 'mode': 'keep',
+                                         'rows': [{'ns': 10_000_000_000, 'name': 'Two'}], 'language': 'en',
+                                         'endNs': 56_000_000_000})
+        # Exit 0.
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # The edited document.
+        edited = answer(done)['document']
+        # The first chapter still ends at 20 s, past the new one's start.
+        self.assertEqual(edited['editions'][0]['chapters'][0]['end'], 20_000_000_000)
+        # The overlap levels and whether saving is blocked, per output.
+        found = {}
+        # MKV and MP4 outputs.
+        for output in ('mkv', 'mp4'):
+            # Run --check-chapters through the real worker.
+            done = run('--check-chapters', {'source': str(path), 'document': edited, 'output': output})
+            # Exit 0.
+            self.assertEqual(done.returncode, 0, done.stderr)
+            # The reply.
+            reply = answer(done)
+            # The levels of the overlap problems, and whether any error blocks saving.
+            found[output] = ({p['level'] for p in reply['problems'] if p['code'] == 'overlaps-next'}, reply['hasErrors'])
+        # MKV: a warning only, nothing blocks.
+        self.assertEqual(found['mkv'], ({'warning'}, False))
+        # MP4: an error that blocks saving.
+        self.assertEqual(found['mp4'], ({'error'}, True))
+
 
 # Lets the file be run directly with python3 as well as through unittest discovery.
 if __name__ == '__main__':

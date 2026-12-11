@@ -547,7 +547,8 @@ def suggest(signals, settings=None, existing=()):
     `signals` has `header`, `times`, `scene`, `black`, `signature` and `levels` (see `chapter_signals.Signals`);
     `settings` is a dict (see DEFAULTS); `existing` is the start times (ns) of chapters the file already has. Returns
     {'rows': [...], 'counts': {...}, 'notes': [...]}: each row is {'ns', 'name', 'reasons', 'sources', 'confidence',
-    'ticked', 'alreadyChapter', 'weak'} in time order. Raises ValueError for settings that cannot be used."""
+    'ticked', 'alreadyChapter', 'weak', 'frame'} in time order ('frame' is the picture number, counting from 0 as
+    `--chapter-picture` does, or None for a sound-only file). Raises ValueError for settings that cannot be used."""
     # Validate and complete the settings first, so nothing below needs to re-check them.
     s = settings_from(settings)
     # The summary the analysis stored: start/end times, frame length, whether the analysis stopped early.
@@ -670,6 +671,15 @@ def suggest(signals, settings=None, existing=()):
         row['ticked'] = not row['alreadyChapter'] and row['rank'] > 1
         # Keep this row.
         kept.append(row)
+    # Give each row its picture number: the index of its picture in the stored picture times, which are the same sorted
+    # times `grab_frame` counts from 0, so the sheet can preview exactly this picture. A sound-only file has none.
+    for row in kept:
+        # The row time is a picture time already; at_or_before makes sure of a picture even if it were not.
+        row['frame'] = bisect_right(signals.times, row['ns']) - 1 if pictures else None
+        # A time before the first picture uses the first picture (the same rule as at_or_before).
+        if pictures and row['frame'] < 0:
+            # Picture number 0 is the first picture.
+            row['frame'] = 0
     # Number the rows in time order using the person's name pattern.
     kept = name_rows(kept, s['pattern'])
     # The internal ranking fields are not part of the result.
@@ -817,12 +827,23 @@ def suggest_job(job):
     """The worker's `--chapter-suggest`: pure arithmetic over a stored analysis (no media is read, nothing is started).
 
     job: {'cache', 'key', 'settings', 'existing' (start times in ns)} returns the suggestions and, with the stored
-    summary, what the file holds. With 'action': 'add' it instead puts chosen rows into a document:
+    summary, what the file holds. With 'action': 'clear' ({'cache': folder}) it removes the stored analyses and returns
+    {'removed': n}. With 'action': 'add' it instead puts chosen rows into a document:
     {'document', 'edition', 'rows', 'mode', 'language', 'parentPath', 'endNs'} returns {'document', 'replaced'}."""
     # The job must be a dict decoded from JSON.
     if not isinstance(job, dict):
         # A job that is not a dict is refused.
         raise ValueError('The chapter job is not in the expected form.')
+    # 'clear' mode: the Clear Analysis Cache button; removes every stored analysis in the folder and nothing else.
+    if job.get('action') == 'clear':
+        # Imported here, like the suggesting path below.
+        import chapter_signals
+        # The folder must be given as text.
+        if not isinstance(job.get('cache'), str) or not job.get('cache'):
+            # Refuse a missing folder in plain words.
+            raise ValueError('The analysis results were not named.')
+        # clear_cache returns how many stores it removed.
+        return {'removed': chapter_signals.clear_cache(job['cache'])}
     # 'add' mode: edit a chapter document and hand it back.
     if job.get('action') == 'add':
         # The document to edit.
