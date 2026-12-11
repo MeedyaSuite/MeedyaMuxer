@@ -346,3 +346,5 @@ machine-detectable:
 | [D-338](338-build-83-is-the-suggest-chapters-screen-and-may-be-published-once-all-tests-and-reviews-pass.md) | 2026-12-11 | Build 83 is the Suggest Chapters screen, and may be published once all tests and reviews pass | in force |
 | [D-339](339-build-83-also-gets-a-bundled-tools-credits-section-and-a-plus-build-fdk-line.md) | 2026-12-11 | Build 83 also gets a bundled-tools Credits section and a Plus-build FDK line | in force |
 | [D-340](340-adding-suggested-chapters-moves-only-the-clashing-existing-chapter-ends-back.md) | 2026-12-11 | Adding suggested chapters moves only the clashing existing chapter ends back | in force |
+| [D-341](341-build-84-is-the-time-machine-drive-feature-plus-the-planners-list.md) | 2026-12-11 | Build 84 is the Time Machine drive feature plus the planner's list | in force |
+| [D-342](342-when-a-job-writes-to-the-time-machine-drive-the-app-asks-before-stopping-the-running-backup.md) | 2026-12-11 | When a job writes to the Time Machine drive, the app asks before stopping the running backup | in force |
