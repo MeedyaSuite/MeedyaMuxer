@@ -586,7 +586,9 @@ When a video has more than one view, the file's section has a **Stereoscopic** g
 - **Loudness and peaks**: measures loudness, peaks and silences.
 - **Picture check**: counts picture types and notes interlacing and decoding problems.
 
-The last two take longer. A bar shows progress and **Stop** ends a measurement. The results join the grouped view as their own sections. Nothing in the file is changed.
+The last two take longer. The ones you tick run at the same time. While they run, each has its own line saying whether it is waiting, running (with a percentage) or done, and a line below gives the time left. The time left is shown only when it can be worked out from how fast the work is really going; until then, and while any of them has more than one pass still to come (an HDR brightness pass, or several sound tracks), it says **not known yet**. **Stop** ends all of them. The results join the grouped view as their own sections. Nothing in the file is changed.
+
+The picture check uses the Mac's own video decoder (the part of the chip made for video), which is much faster. If that decoder cannot take the video, reports any problem, or counts a different number of pictures from the number stored in the file, the whole check is done again the slower way, in software, and the line says so. This happens for damaged files and, on the Mac this was tested on, for interlaced H.264. The figures and the wording of the report are the same either way. The brightness estimate for HDR video is always made in software.
 
 ## Metadata
 
