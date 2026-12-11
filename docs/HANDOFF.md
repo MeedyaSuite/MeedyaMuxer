@@ -1,15 +1,11 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 11 December 2026 (build 83 being released).
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 11 December 2026 (build 83 published).
 
-## Build 83 (v0.32.0 build 83): being released
+## Build 83 (v0.32.0 build 83): published, 11 December 2026
 
-Suggest Chapters screen (#294, D-264 to D-272, D-338, D-340) and the Credits "Bundled tools" section plus the FDK line
-(#531, D-339). Plan: [plans/build83-suggest-chapters.md](plans/build83-suggest-chapters.md). Approved by D-338 once tests
-and reviews pass: full suite 276 modules, 0 failed; three Opus review rounds, the last found no serious problems.
-Release as in [plans/run-plan.md](plans/run-plan.md) section 7. Nobody has clicked the new screen: the owner's manual check
-list is at the end of the plan.
+Pre-release `v0.32.0-build83-alpha` on GitHub (source commit `72b5a6b` on `alpha`, PR #535). Suggest Chapters screen (#294, D-338, D-340) and the Credits "Bundled tools" section plus FDK line (#531, D-339). Full suite 276 modules, 0 failed; three Opus review rounds, the last clean. DMG notarised, stapled and checked from the mounted image (signature, Gatekeeper, version, no FDK file, `--setup-tools`, join smoke test). DMG SHA-256 `9cb25f5fb1cda3059a3580d074ecf4fe14b5ae1797b8cd8d3799a989d5cb802a`; the downloaded copy matched. Local: `build/release/` (build 83 only) and the private Plus copy in `build/release/MeedyaMuxerPlus/` (D-333, never published). Nobody has clicked the new screen: the owner's manual check list is at the end of [plans/build83-suggest-chapters.md](plans/build83-suggest-chapters.md).
 
 ## Next: build 84 (approval NOT yet given)
 
