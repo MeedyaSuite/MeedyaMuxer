@@ -348,3 +348,4 @@ machine-detectable:
 | [D-340](340-adding-suggested-chapters-moves-only-the-clashing-existing-chapter-ends-back.md) | 2026-12-11 | Adding suggested chapters moves only the clashing existing chapter ends back | in force |
 | [D-341](341-build-84-is-the-time-machine-drive-feature-plus-the-planners-list.md) | 2026-12-11 | Build 84 is the Time Machine drive feature plus the planner's list | in force |
 | [D-342](342-when-a-job-writes-to-the-time-machine-drive-the-app-asks-before-stopping-the-running-backup.md) | 2026-12-11 | When a job writes to the Time Machine drive, the app asks before stopping the running backup | in force |
+| [D-343](343-suggest-chapters-sheet-shows-a-simple-view-with-advanced-settings-behind-a-button-and-build-84-updates-all-help.md) | 2026-12-11 | Suggest Chapters shows a simple view with the tuning behind Advanced, and build 84 updates all in-app help | in force |
