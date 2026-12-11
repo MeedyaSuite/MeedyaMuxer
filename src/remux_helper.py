@@ -27287,7 +27287,7 @@ def report_played_priming(primed, movies, ended=()):
 # Inputs: the parts, the output path, mkvmerge path, the clips' probe results, the recorded date. Output: None.
 # Side effects: may delete the output file and write it again with append_join_clips, shifting each clip's pictures
 # earlier by the measured amount; shows progress. Errors: whatever the measuring or appending raises.
-def correct_join_timing(parts, output, mkvmerge, movies, recorded):
+def correct_join_timing(parts, output, mkvmerge, movies, recorded, timed=False, passthrough=False):
     # Measure the offset (in milliseconds) of each clip's pictures against its sound in the joined file; the module itself
     # is passed in so the helper can call back into this file.
     offsets = exact_sections.measure_join_offsets(sys.modules[__name__], parts, output, movies)
@@ -27299,12 +27299,20 @@ def correct_join_timing(parts, output, mkvmerge, movies, recorded):
         # Leave the output as it is.
         return
     # Tell the user which clips will be corrected and by how much (clip numbers start at 1; zero offsets are skipped).
-    progress('Correcting where the pictures sit against the sound and appending again: '
+    progress(('Correcting where the sound sits against the pictures' if timed else
+              'Correcting where the pictures sit against the sound') + ' and appending again: '
              + ', '.join(f'clip {number}, {offset} ms' for number, offset in enumerate(offsets, 1) if offset) + '.')
     # Remove the uncorrected output so the second append starts from an empty path.
     output.unlink()
-    # Append again with each clip's video moved by the negative of its measured offset.
-    append_join_clips(parts, output, mkvmerge, movies, recorded, [-offset for offset in offsets])
+    # Where MKVToolNix was told the frame length (#520) it ignores a shift of the video, so every other track of the
+    # clip is moved by the offset instead. Otherwise the video is moved by the negative of it.
+    how = {'passthrough': True} if passthrough else {}
+    if timed:
+        append_join_clips(parts, output, mkvmerge, movies, recorded, sound_sync=offsets, **how)
+    else:
+        append_join_clips(parts, output, mkvmerge, movies, recorded, [-offset for offset in offsets], **how)
+    if passthrough:
+        restore_codec_delays(parts[0], output, mkvmerge)
 
 
 # True when MKVToolNix, told to copy every packet unchanged, cannot give a correct join, so that run is not worth making (#468).
@@ -27446,9 +27454,11 @@ def frame_length_options(mkvmerge, sources, movies):
 
 
 def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None, passthrough=False,
-                      direct=False):
+                      direct=False, sound_sync=None):
     """Write the clips one after another. `recorded` is the date the joined file should carry, if any.
     video_sync lists, for MKVToolNix, how many milliseconds later each clip's pictures are to be placed.
+    sound_sync does the same for every track of a clip but its video. Gives True when MKVToolNix was told the frame
+    length of the pictures (#520).
     passthrough tells MKVToolNix to copy every packet as it is: its own packet handling takes the delimiter and
     filler units out of H.264 and HEVC packets (#188).
     """
@@ -27479,6 +27489,11 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
                              if track['type'] == 'video')
                 # Add the requested shift to the video track.
                 moves[video] += video_sync[number]
+            # And one for every other track of the clip.
+            if sound_sync and sound_sync[number]:
+                moves.update({track['id']: sound_sync[number]
+                              for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']
+                              if track['type'] != 'video'})
             # Pull this clip back by the part of the raise that decided where MKVToolNix appends it (#467).
             if number and lift and delays[0]:
                 # The previous clip's latest sound end and latest other end, in ms.
@@ -27570,7 +27585,7 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
             # Refuse with the exit status.
             raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
         # Done: the MKVToolNix path ends here.
-        return
+        return any(timed)
 
     # FFmpeg path: find the program.
     ffmpeg = tool('ffmpeg')
@@ -30986,10 +31001,12 @@ def trial_append_failure(sources, parts, movies, mkvmerge, place, recorded):
             output = folder / 'joined.mkv'
             passthrough = False
             while True:
-                append_join_clips(staged, output, mkvmerge, described, recorded,
-                                  **({'passthrough': True} if passthrough else {}))
+                timed = append_join_clips(staged, output, mkvmerge, described, recorded,
+                                          **({'passthrough': True} if passthrough else {}))
                 if passthrough:
                     restore_codec_delays(staged[0], output, mkvmerge)
+                if timed:
+                    correct_join_timing(staged, output, mkvmerge, described, recorded, True, passthrough)
                 try:
                     verify_join_output(staged, output, described, baseline, folder, check_chapters=False)
                     break
@@ -31284,16 +31301,20 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     while True:
                         # Append the parts into the output with mkvmerge; in passthrough mode the extra option tells it
                         # not to touch the packets.
-                        append_join_clips(parts, output, mkvmerge, part_movies, recorded, **({'passthrough': True} if passthrough else {}))
+                        timed = append_join_clips(parts, output, mkvmerge, part_movies, recorded,
+                                                  **({'passthrough': True} if passthrough else {}))
                         # Passthrough does not carry sound codec delay.
                         if passthrough:
                             # Write the first clip's codec delay (the start-up samples an AAC or Opus track declares) back
                             # into the output.
                             restore_codec_delays(parts[0], output, mkvmerge)
-                        # A re-compressed start can leave later pictures late against their sound.
-                        if exact_starts.RECOMPRESS in methods:
+                        # A re-compressed start can leave later pictures late against their sound, and a stated frame
+                        # length leaves them early where the clip before has sound past its last picture (#520).
+                        if timed or exact_starts.RECOMPRESS in methods:
                             # Measure that in the uncorrected file and append once more with the correction.
-                            correct_join_timing(parts, output, mkvmerge, part_movies, recorded)
+                            correct_join_timing(parts, output, mkvmerge, part_movies, recorded,
+                                                **({'timed': True} if timed else {}),
+                                                **({'passthrough': True} if passthrough else {}))
                         # Two dicts that verify_join_output fills in: sound start skips and ends at the join points, used
                         # for the later report.
                         # The chapters go in before the check, which then covers them too.

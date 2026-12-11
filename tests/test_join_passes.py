@@ -156,12 +156,13 @@ def damaged_append(drop, route=None):
     def append(sources, output, mkvmerge, movies, *rest, **named):
         if route == 'ffmpeg' and mkvmerge:
             raise RuntimeError('MKVToolNix is made to fail by this test.')
-        real(sources, output, mkvmerge, movies, *rest, **named)
+        timed = real(sources, output, mkvmerge, movies, *rest, **named)
         rewritten = output.with_name('rewritten.mkv')
         chain = () if drop is None else ('-bsf:v', f'noise=drop=eq(n\\,{drop})')
         media.run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-copyts', '-i', output, '-map', '0', '-c', 'copy', *chain,
                   '-avoid_negative_ts', 'disabled', rewritten)
         rewritten.replace(output)
+        return timed
 
     return patch.object(worker, 'append_join_clips', append)
 
@@ -561,6 +562,26 @@ class FrameLengthTests(unittest.TestCase):
         self.assertTrue(worked, printed)
         self.assertIn('Trying FFmpeg', printed)
         self.assertEqual(picture_lengths(out), {Fraction(1, 25)})
+
+    def test_sound_past_the_last_picture_is_put_right_by_moving_the_next_sound(self):
+        # The first clip's sound runs past its pictures and the second's starts a little after its first picture:
+        # MKVToolNix, told the frame length, then puts the second clip's pictures early against its sound.
+        clips = []
+        for number, picture in enumerate(self.clips):
+            clip = self.folder / f'late{number}.mkv'
+            media.run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', picture, '-itsoffset', '0.05' if number else '0',
+                      '-f', 'lavfi', '-i', f'anoisesrc=r=48000:a=0.3:seed={number + 3}:d=4.008', '-c:v', 'copy',
+                      '-c:a', 'aac', clip)
+            clips.append(clip)
+        with patch.object(type(self), 'clips', clips):
+            out, printed, worked = self.join('late.mkv')
+            self.assertTrue(worked, printed)
+            self.assertIn('Correcting where the sound sits against the pictures', printed)
+            self.assertNotIn('Trying FFmpeg', printed)
+            self.assertEqual(picture_lengths(out), {Fraction(1, 25)})
+            _, printed, _ = self.join('late-uncorrected.mkv',
+                                      [patch.object(worker, 'correct_join_timing', lambda *a, **k: None)])
+            self.assertRegex(printed, r'changed timing or sync in late1.mkv, track 2 \(clip 2')
 
     def test_a_failure_at_a_clip_without_an_exact_start_is_not_blamed_on_one(self):
         trims = [{'unit': 'frames', 'start': '', 'end': ''}, {'unit': 'frames', 'start': '40', 'end': ''}]
