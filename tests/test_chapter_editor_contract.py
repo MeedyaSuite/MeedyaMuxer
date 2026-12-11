@@ -55,7 +55,7 @@ SWIFTC = shutil.which('swiftc')
 # The build script as text: it lists every Swift file and every worker file copied into the app.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 # Swift files added for the chapter editor; each must appear in the build list.
-NEW_FILES = ('ChapterModel.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'ChapterWorkerStream.swift')
+NEW_FILES = ('ChapterModel.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'ChapterWorkerStream.swift')
 # The Swift files compiled with the check program (no window code), enough to test the data model.
 MODEL_FILES = ('ChapterModel.swift', 'LossNotice.swift', 'SettingsStore.swift')
 # The CPU type (arm64 or x86_64), used to pick the swiftc target triple.

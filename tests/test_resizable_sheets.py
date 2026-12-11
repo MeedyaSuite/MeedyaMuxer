@@ -45,6 +45,7 @@ SHEETS = {
     'BlackBarsSheet': 'blackBars',
     'ChapterBulkSheet': 'chapterBulk',
     'EditionFilterSheet': 'editionFilter',
+    'SuggestChaptersSheet': 'suggestChapters',
     'TrimPlayerView': 'trimPlayer',
     'QueueFileEditor': 'queueFileOptions',
     'CatalogQuestionSheet': 'catalogQuestion',

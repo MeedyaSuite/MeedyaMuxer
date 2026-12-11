@@ -832,7 +832,7 @@ The findings and their triage go in the run's scan report, and anything left bec
 ## 7. Release build (P41)
 
 1. **Before starting:** R9 and P40 are clean, the tree is clean, and HEAD is pushed to `feature/audio-formats`.
-2. **Version:** by D-004 new functionality raises the minor version and fixes raise the patch version; `CFBundleVersion` is the next build number (the last built is 82, version 0.31.0). Set both in `BuildApp.command` and commit "release candidate v<version> build N (no tag)".
+2. **Version:** by D-004 new functionality raises the minor version and fixes raise the patch version; `CFBundleVersion` is the next build number (the last built is 83, version 0.32.0). Set both in `BuildApp.command` and commit "release candidate v<version> build N (no tag)".
 3. **Build** in this worktree, by the README section "Build and publish a GitHub release":
    - MediaInfo is reused from `build/MeedyaMuxer.app`, or `MEEDYA_MEDIAINFO_BUILD` is set;
    - MKVToolNix is taken from the official DMG named by `MEEDYA_MKVTOOLNIX_BUILD` at the pinned version (104.0 after Q1);

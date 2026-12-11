@@ -699,6 +699,8 @@ final class ChapterSession: ObservableObject, Identifiable {
     @Published var bulk: ChapterBulkRequest?
     // The open "Generate Edition from Chapter Filter" sheet, if any (#392; the sheet is in EditionFilterSheet.swift).
     @Published var editionFilter: EditionFilterOpening?
+    // The open "Suggest Chapters" sheet, if any (#294; the sheet is in SuggestChaptersSheet.swift).
+    @Published var suggest: SuggestOpening?
     /// The black-bar offer being looked at (D-133): nothing is cropped until the person chooses "Remove Bars" in its sheet.
     // What the black-bar sheet is showing.
     @Published var barsPreview: BarsPreview?
@@ -816,6 +818,8 @@ final class ChapterSession: ObservableObject, Identifiable {
     var errorCount: Int { problems.filter(\.isError).count }
     // True when the file has a video track (so picture numbers make sense); false if unknown.
     var hasVideo: Bool { info?.hasVideo ?? false }
+    /// True when Suggest Chapters can be opened: the list is loaded, not locked or busy, and the file has pictures or sound.
+    var canSuggest: Bool { loaded && !locked && !busy && info != nil }
     // The file's name without its folder, shown in messages.
     var name: String { source.lastPathComponent }
 
@@ -2427,6 +2431,10 @@ struct ChapterActions {
     var canGenerateEdition = false
     // Opens the "Generate Edition from Chapter Filter" sheet (#392).
     var generateEdition: () -> Void = {}
+    // True when "Suggest Chapters" can be opened (#294).
+    var canSuggest = false
+    // Opens the "Suggest Chapters" sheet.
+    var suggestChapters: () -> Void = {}
     // Menu command closures: each one does nothing until the window supplies the real action.
     var addAtPlayer: () -> Void = {}
     // Add a chapter at the very start of the file.
@@ -2573,6 +2581,8 @@ struct ChapterCommands: Commands {
             Button("Add Chapter at Start") { actions?.addAtStart() }.disabled(actions?.canAdd != true)
             // Add a chapter at the file's end.
             Button("Add Chapter at End") { actions?.addAtEnd() }.disabled(actions?.canAdd != true)
+            // Open the Suggest Chapters sheet in the editor in front (#294).
+            Button("Suggest Chapters…") { actions?.suggestChapters() }.disabled(actions?.canSuggest != true)
             // A separator line in the menu.
             Divider()
             // Set the chapter's start from the player.
@@ -2710,6 +2720,10 @@ private struct ChapterMenuContent: View {
         Button("Generate Edition from Chapter Filter…") { session.editionFilter = EditionFilterOpening(selection: path) }
             // Needs a loaded list with at least one chapter set.
             .disabled(session.document.editions.isEmpty)
+        // Open the sheet that suggests chapters from scene changes, black pictures and silences (#294).
+        Button("Suggest Chapters…") { session.suggest = SuggestOpening(selection: path) }
+            // Needs a loaded file that is not busy.
+            .disabled(!session.canSuggest)
         // Move the chapter up or down: only in an ordered set, where the order is the play order.
         Button("Move Chapter Up") { if let path { session.moveChapter(path, by: -1) } }
             .disabled(path.map { !session.canMoveChapter($0, by: -1) } ?? true) // greyed with no row, or when the chapter cannot move that way (first or last, or not in an ordered set)
@@ -2962,9 +2976,11 @@ private struct ChapterTreeView: View {
             // Show a hint when there are no sets.
             if session.document.editions.isEmpty {
                 // The hint says how to make the first chapter.
-                Text("This file has no chapters. Use Add Chapter at Player Position, or the Edit menu, to make some.")
+                Text("This file has no chapters. Use Add Chapter at Player Position, the Edit menu, or Suggest Chapters to make some.")
                     // Styled as a quiet note.
                     .font(.callout).foregroundStyle(.secondary).padding(8)
+                // The fourth way into the sheet.
+                Button("Suggest Chapters…") { session.suggest = SuggestOpening(selection: nil) }.disabled(!session.canSuggest)
             }
         }
         // A plain window-coloured background.
@@ -4434,6 +4450,10 @@ struct ChapterEditorBody: View {
         actions.canGenerateEdition = session.loaded && !session.busy && !session.locked && !session.document.editions.isEmpty
         // Open the filter sheet with the current selection.
         actions.generateEdition = { session.editionFilter = EditionFilterOpening(selection: session.selection) }
+        // Suggest Chapters needs a loaded, idle file.
+        actions.canSuggest = session.canSuggest
+        // Open the suggest sheet with the current selection.
+        actions.suggestChapters = { session.suggest = SuggestOpening(selection: session.selection) }
         // The selected chapter's path, or nil when a set is selected or nothing is.
         let picturePath = session.selection.flatMap { $0.isEdition ? nil : $0 }
         // Whether that chapter's set can be edited.
@@ -4519,6 +4539,8 @@ struct ChapterEditorBody: View {
             // The label is shortened when compact.
             Button(compact ? "Add Chapter" : "Add Chapter at Player Position") { menuActions().addAtPlayer() }
                 .disabled(!session.loaded || session.locked || session.busy).help("Add Chapter at Player Position: Option-Command-N, or N in the player") // greyed until the file is read, and while a job runs
+            Button("Suggest Chapters…") { session.suggest = SuggestOpening(selection: session.selection) } // opens the Suggest Chapters sheet
+                .disabled(!session.canSuggest).help("Look through the file for good places to start chapters") // greyed until the file is read, and while a job runs
             Menu("Edit") { ChapterMenuContent(session: session, model: model, path: session.selection) } // the Edit menu with the same items as the right-click menu
                 .menuStyle(.borderlessButton).fixedSize().disabled(!session.loaded || session.locked || session.busy) // borderless, natural size, greyed like the add button
                 .accessibilityLabel("Edit the chapter list: add, duplicate, remove and more") // VoiceOver label
@@ -4647,6 +4669,10 @@ struct ChapterEditorBody: View {
         // The filter sheet, shown while `session.editionFilter` is set.
         .sheet(item: $session.editionFilter) { opening in
             EditionFilterSheet(session: session, opening: opening) { session.editionFilter = nil } // the sheet's content; its closure closes it
+        }
+        // The Suggest Chapters sheet, shown while `session.suggest` is set.
+        .sheet(item: $session.suggest) { opening in
+            SuggestChaptersSheet(session: session, opening: opening) { session.suggest = nil } // the sheet's content; its closure closes it
         }
         // The black-bars sheet, shown while `session.barsPreview` is set.
         .sheet(item: $session.barsPreview) { preview in

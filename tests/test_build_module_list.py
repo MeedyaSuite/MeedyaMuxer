@@ -89,12 +89,16 @@ class BuildListTests(unittest.TestCase):
         listed = re.findall(r'"\$sources/([A-Za-z_]+\.swift)"', line)
         # The sheet is compiled with the app, and every file named there exists.
         self.assertIn('EditionFilterSheet.swift', listed)
+        # The Suggest Chapters sheet is compiled with the app too.
+        self.assertIn('SuggestChaptersSheet.swift', listed)
         # Every Swift file named in the compile line must exist in src/.
         self.assertEqual([name for name in listed if not (SRC / name).is_file()], [])
         # The worker side of the sheet is copied too (the sheet calls --generate-edition).
         copied = set(re.search(r'cp "\$sources"/\{([^}]*)\}', build).group(1).split(','))
         # The three Python helpers must be in the cp list of the build script.
         self.assertLessEqual({'edition_filter.py', 'ordered_editions.py', 'chapter_files.py'}, copied)
+        # The Suggest Chapters worker modules are copied (the sheet calls --chapter-analyse and --chapter-suggest).
+        self.assertLessEqual({'chapter_signals.py', 'chapter_suggest.py'}, copied)
 
 
 # Run the tests when the file is executed directly.

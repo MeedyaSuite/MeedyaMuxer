@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # The Swift compiler, or None (then the class is skipped).
 SWIFTC = shutil.which('swiftc')
 # The app's Swift files the session code depends on; compiled together with the check program, no window is opened.
-FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift',
+FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift',
          'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift')
 # The CPU type (arm64 or x86_64) for the swiftc target triple.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
@@ -53,7 +53,7 @@ class Sessions(unittest.TestCase):
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{ARCH}-apple-macos13.0',
              '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / name) for name in FILES],
-             str(root / 'main.swift'), '-o', str(cls.program)], capture_output=True, text=True, timeout=900)
+             str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'), '-o', str(cls.program)], capture_output=True, text=True, timeout=900)
         # A failed build aborts the class with the compiler's message.
         if built.returncode:
             # Show the end of the compiler output; the full text can be very long.
@@ -78,6 +78,11 @@ class Sessions(unittest.TestCase):
     def test_a_generated_edition_is_one_undo_step_and_a_new_default_takes_the_flag(self):
         # generate mode: creating an edition counts as one undo step.
         self.run_mode('generate')
+
+    # Scenario: mode "suggest". A failure means adding suggested chapters takes more than one Undo or is named wrongly.
+    def test_suggested_chapters_are_added_in_one_undo_step(self):
+        # suggest mode: adding several suggested chapters counts as one undo step.
+        self.run_mode('suggest')
 
     # Scenario: mode "locked". A failure means the list can change mid-save or a reread throws away newer edits.
     def test_a_list_cannot_change_while_locked_and_a_reread_keeps_newer_edits(self):

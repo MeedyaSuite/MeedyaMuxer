@@ -4,6 +4,8 @@
 sets, and adding rows as Keep or Replace. Pure functions only: nothing here opens a file or starts a program."""
 # copy.deepcopy makes an independent copy of a document to prove a refused request changed nothing.
 import copy
+import random
+from bisect import bisect_left
 # Path builds the repository root path used to find src/.
 from pathlib import Path
 # sys.path is edited below so the product modules import from src/.
@@ -644,6 +646,54 @@ class RangeAndPartial(unittest.TestCase):
         # Only the cut inside the range.
         self.assertEqual(times(found), [50 * FRAME])
 
+    # Scenario: a cut exactly at the range end (a parent's end). The range is half-open there, so the row is not suggested;
+    # a sub-chapter starting where its parent ends would be outside the parent. Failure means Save would be blocked.
+    def test_a_cut_exactly_at_the_range_end_is_left_out(self):
+        # Cuts at pictures 10, 15 and 20 with a range of pictures 10 to 20.
+        found = suggest.suggest(make(pictures=100, scene={10: 0.9, 15: 0.9, 20: 0.9}),
+                                {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False,
+                                 'rangeStartNs': 10 * FRAME, 'rangeEndNs': 20 * FRAME})
+        # The cut at the end is out; the cut at the start is in.
+        self.assertEqual(times(found), [10 * FRAME, 15 * FRAME])
+
+    # Scenario: add rows inside a parent 10-20 s with a row exactly at 20 s and a repeated time. The row at the end and
+    # the repeat are skipped. Failure means an outside-parent error or a zero-length chapter.
+    def test_adding_inside_a_parent_skips_rows_at_its_end_and_repeats(self):
+        # A set with a parent chapter 10-20 s followed by 20-40 s.
+        def chapter(uid, start, end):
+            # A chapter in the document shape the worker uses.
+            return suggest.chapters.new_chapter(start, [{'name': f'C{uid}', 'language': 'en'}], uid, end)
+        # The edition holding both chapters.
+        edition = suggest.chapters.new_edition([chapter(1, 10 * NS, 20 * NS), chapter(2, 20 * NS, 40 * NS)], True, 9)
+        # The document.
+        document = {'editions': [edition]}
+        # Rows at 12 s (twice), 15 s and 20 s.
+        skipped = []
+        # Add them inside the first chapter, ending at its end.
+        suggest.add_to_document(document, 0, [{'ns': 12 * NS, 'name': 'A'}, {'ns': 12 * NS, 'name': 'B'},
+                                              {'ns': 15 * NS, 'name': 'C'}, {'ns': 20 * NS, 'name': 'D'}],
+                                'keep', 'en', (0,), 20 * NS, None, skipped)
+        # Two children only: 12 s and 15 s.
+        children = document['editions'][0]['chapters'][0]['children']
+        self.assertEqual([child['start'] for child in children], [12 * NS, 15 * NS])
+        # The last child ends at the parent's end.
+        self.assertEqual(children[-1]['end'], 20 * NS)
+        # Two rows were skipped.
+        self.assertEqual(len(skipped), 2)
+
+    # Scenario: a scene cut at 8.56 s with no gap plus seven equal parts over 60 s: an equal-parts mark snaps back to the same
+    # picture as the cut. Every row must have its own time. Failure means two chapters at one time.
+    def test_two_rows_never_share_one_time(self):
+        # 60 s of pictures at 25 a second and a cut at picture 214 (8.56 s).
+        found = suggest.suggest(make(pictures=1500, scene={214: 0.9}),
+                                {'sources': ['scene', 'every'], 'gapSceneSeconds': 0, 'everyParts': 7, 'startRow': False})
+        # Every row's time is different.
+        stamps = times(found)
+        self.assertEqual(len(stamps), len(set(stamps)))
+        # The cut is still there, with both reasons kept.
+        row = next(row for row in found['rows'] if row['ns'] == 214 * FRAME)
+        self.assertGreaterEqual(len(row['reasons']), 1)
+
     # Scenario: a partial analysis that reached 41 minutes must produce a note containing 'first 41 min'. Failure means users
     # think a partial answer covers the whole file.
     def test_a_partial_result_is_named_in_the_notes(self):
@@ -652,6 +702,157 @@ class RangeAndPartial(unittest.TestCase):
                                 {'sources': ['scene'], 'startRow': False})
         # The note says how far the analysis got.
         self.assertTrue(any('first 41 min' in note for note in found['notes']), found['notes'])
+
+
+# SubChapterLimits protects the one general rule of sub-chapter mode: every final row starts at or after the parent's start and
+# leaves at least one picture before the parent's end, whatever snapping and merging did. The two repros come from review.
+class SubChapterLimits(unittest.TestCase):
+    # Scenario: 23.976 fps, parent 1:00.000 to 2:00.000, four equal parts. The first mark used to snap back to 59.9766 s,
+    # outside the parent. Failure means an outside-parent error.
+    def test_marks_never_snap_to_before_the_parent_start(self):
+        # One picture at 23.976 fps, in whole nanoseconds.
+        frame = 41_708_333
+        # 130 seconds of pictures.
+        signals = make(pictures=3100, frame=frame)
+        # Four equal parts of the parent's times.
+        found = suggest.suggest(signals, {'sources': ['every'], 'everyParts': 4, 'startRow': False,
+                                          'rangeStartNs': 60 * NS, 'rangeEndNs': 120 * NS})
+        # At least one mark.
+        self.assertTrue(found['rows'])
+        # Every mark is inside: not before the start, and one picture before the end at the latest.
+        for row in found['rows']:
+            self.assertTrue(60 * NS <= row['ns'] <= 120 * NS - frame, row['ns'])
+
+    # Scenario: a cut one picture before a range end that is not on a picture. The row would leave less than one picture, so
+    # suggest() drops it itself (not only the add step). Failure means a too-short last child.
+    def test_suggest_leaves_one_picture_before_the_range_end(self):
+        # Cuts at pictures 10 and 19; the range ends half a picture after picture 19.
+        found = suggest.suggest(make(pictures=100, scene={10: 0.9, 19: 0.9}),
+                                {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False,
+                                 'rangeStartNs': 5 * FRAME, 'rangeEndNs': 19 * FRAME + FRAME // 2})
+        # Only the early cut stays.
+        self.assertEqual(times(found), [10 * FRAME])
+
+    # Scenario: a parent ending at 21.302 s (between pictures) and a silence row at 21.280 s. The last child used to be only
+    # 22 ms long (too-short). Failure means the check would block Save.
+    def test_a_row_too_close_to_the_parent_end_is_dropped(self):
+        # Pictures 40 ms apart.
+        document = {'editions': [suggest.chapters.new_edition([
+            suggest.chapters.new_chapter(20 * NS, [{'name': 'P', 'language': 'en'}], 1, 21_302_000_000)], True, 9)]}
+        # A row at 21.280 s and one at 20.5 s, added inside the parent with the 40 ms picture length.
+        skipped = []
+        suggest.add_to_document(document, 0, [{'ns': 21_280_000_000, 'name': 'late'}, {'ns': 20_500_000_000, 'name': 'ok'}],
+                                'keep', 'en', (0,), 21_302_000_000, None, skipped, 40_000_000)
+        # Only the early row was added.
+        children = document['editions'][0]['chapters'][0]['children']
+        self.assertEqual([child['start'] for child in children], [20_500_000_000])
+        # And the late one was counted as skipped.
+        self.assertEqual(len(skipped), 1)
+
+    # Scenario: a few hundred random runs of suggest, add and check, with random cuts, gaps (including 0), regular marks,
+    # silences, existing chapters, parents that are not on a picture and MKV or MP4 output. The rule: the check finds no error.
+    def test_random_runs_never_produce_a_blocking_error(self):
+        # A fixed seed keeps the runs the same every time.
+        rng = random.Random(8300)
+        # The runs.
+        for run in range(300):
+            # The picture length: 25 fps or 23.976 fps.
+            frame = rng.choice([40_000_000, 41_708_333])
+            # About a minute of pictures.
+            count = 1500
+            # Total length.
+            duration = count * frame
+            # Random strong cuts.
+            cuts = {rng.randrange(5, count - 5): 0.9 for _ in range(rng.randrange(0, 8))}
+            # Sound: mostly loud with a few silences of random length (10 ms bins).
+            levels = [-20.0] * (duration // 10_000_000)
+            # Silences.
+            for _ in range(rng.randrange(0, 4)):
+                # Where and how long (in bins).
+                at, length = rng.randrange(0, len(levels) - 400), rng.randrange(200, 400)
+                # Quiet bins.
+                levels[at:at + length] = [-80.0] * length
+            # The signals.
+            signals = make(pictures=count, scene=cuts, levels=levels, rate=48000, frame=frame)
+            # Random settings.
+            sources = rng.sample(['scene', 'black', 'silence', 'every'], rng.randrange(1, 5))
+            # The settings dictionary; gaps may be 0.
+            settings = {'sources': sources, 'gapSceneSeconds': rng.choice([0, 1, 5, 30]),
+                        'gapSilenceSeconds': rng.choice([0, 1, 5, 30]), 'startRow': rng.choice([True, False]),
+                        'silenceSeconds': 2.0}
+            # Regular marks when that source is on.
+            if 'every' in sources:
+                # Either every N minutes or N equal parts.
+                if rng.random() < 0.5:
+                    settings['everyParts'] = rng.randrange(1, 9)
+                else:
+                    settings['everyMinutes'] = rng.choice([0.1, 0.25, 0.5])
+            # Sub-chapter mode half the time.
+            inside = rng.random() < 0.5
+            # The output: MKV or MP4.
+            output = rng.choice(['mkv', 'mp4'])
+            # Existing chapters and the parent.
+            if inside:
+                # A parent that is not on a picture boundary, at least 3 s long.
+                start = rng.randrange(0, duration // 2) + rng.randrange(0, frame)
+                # Its end.
+                end = min(start + rng.randrange(3 * NS, 30 * NS) + rng.randrange(0, frame), duration)
+                # Skip a parent too short to hold anything.
+                if end - start < 3 * NS:
+                    continue
+                # The sheet's range is the parent's times.
+                settings['rangeStartNs'], settings['rangeEndNs'] = start, end
+                # Existing children on pictures inside the parent, ending at the next start.
+                existing = sorted({signals.times[min(bisect_left(signals.times, rng.randrange(start, end)), count - 1)]
+                                   for _ in range(rng.randrange(0, 3))})
+                # Keep only those that are inside and leave room.
+                existing = [value for value in existing if start <= value <= end - 2 * frame]
+            else:
+                # Existing top-level chapters on pictures.
+                existing = sorted({signals.times[rng.randrange(0, count)] for _ in range(rng.randrange(0, 3))})
+                # No parent.
+                start = end = None
+            # What the sheet would send: the suggestions, all ticked.
+            rows = suggest.suggest(signals, settings, existing)['rows']
+            # The rows as the add action takes them.
+            chosen = [{'ns': row['ns'], 'name': row['name']} for row in rows]
+            # Build the existing chapters (each ending at the next start, the last at the limit).
+            def build(starts, limit):
+                # New chapters with names.
+                made = [suggest.chapters.new_chapter(value, [{'name': 'E', 'language': 'en'}], 100 + number)
+                        for number, value in enumerate(starts)]
+                # Each ends at the next start, the last at the limit.
+                for number, chapter in enumerate(made):
+                    # The end.
+                    chapter['end'] = made[number + 1]['start'] if number + 1 < len(made) else limit
+                # The chapters.
+                return made
+            # The document.
+            if inside:
+                # The parent holds the existing children.
+                parent = suggest.chapters.new_chapter(start, [{'name': 'P', 'language': 'en'}], 1, end)
+                # Its children.
+                parent['children'] = build(existing, end)
+                # A following chapter that starts where the parent ends, when there is room.
+                tops = [parent] + ([suggest.chapters.new_chapter(end, [{'name': 'N', 'language': 'en'}], 2, duration)]
+                                   if end < duration else [])
+                # The edition.
+                document = {'editions': [suggest.chapters.new_edition(tops, True, 9)]}
+                # The add arguments for sub-chapters.
+                args = ((0,), end)
+            else:
+                # Top-level existing chapters.
+                document = {'editions': [suggest.chapters.new_edition(build(existing, duration), True, 9)]}
+                # The add arguments for the set.
+                args = ((), duration)
+            # Add the rows (keep mode) with the picture length.
+            suggest.add_to_document(document, 0, chosen, 'keep', 'en', args[0], args[1], None, None, frame)
+            # The checks, as the editor runs them.
+            problems = suggest.chapters.check(document, output, duration, frame, None)
+            # No error may block Save.
+            errors = [problem for problem in problems if problem['level'] == 'error' and problem['code'] != 'empty-edition']
+            # Fail with the run's details.
+            self.assertEqual(errors, [], f'run {run} {output} inside={inside} settings={settings} existing={existing}')
 
 
 # Naming protects the chapter names generated for suggestions.
