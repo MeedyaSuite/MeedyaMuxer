@@ -644,6 +644,54 @@ class RangeAndPartial(unittest.TestCase):
         # Only the cut inside the range.
         self.assertEqual(times(found), [50 * FRAME])
 
+    # Scenario: a cut exactly at the range end (a parent's end). The range is half-open there, so the row is not suggested;
+    # a sub-chapter starting where its parent ends would be outside the parent. Failure means Save would be blocked.
+    def test_a_cut_exactly_at_the_range_end_is_left_out(self):
+        # Cuts at pictures 10, 15 and 20 with a range of pictures 10 to 20.
+        found = suggest.suggest(make(pictures=100, scene={10: 0.9, 15: 0.9, 20: 0.9}),
+                                {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False,
+                                 'rangeStartNs': 10 * FRAME, 'rangeEndNs': 20 * FRAME})
+        # The cut at the end is out; the cut at the start is in.
+        self.assertEqual(times(found), [10 * FRAME, 15 * FRAME])
+
+    # Scenario: add rows inside a parent 10-20 s with a row exactly at 20 s and a repeated time. The row at the end and
+    # the repeat are skipped. Failure means an outside-parent error or a zero-length chapter.
+    def test_adding_inside_a_parent_skips_rows_at_its_end_and_repeats(self):
+        # A set with a parent chapter 10-20 s followed by 20-40 s.
+        def chapter(uid, start, end):
+            # A chapter in the document shape the worker uses.
+            return suggest.chapters.new_chapter(start, [{'name': f'C{uid}', 'language': 'en'}], uid, end)
+        # The edition holding both chapters.
+        edition = suggest.chapters.new_edition([chapter(1, 10 * NS, 20 * NS), chapter(2, 20 * NS, 40 * NS)], True, 9)
+        # The document.
+        document = {'editions': [edition]}
+        # Rows at 12 s (twice), 15 s and 20 s.
+        skipped = []
+        # Add them inside the first chapter, ending at its end.
+        suggest.add_to_document(document, 0, [{'ns': 12 * NS, 'name': 'A'}, {'ns': 12 * NS, 'name': 'B'},
+                                              {'ns': 15 * NS, 'name': 'C'}, {'ns': 20 * NS, 'name': 'D'}],
+                                'keep', 'en', (0,), 20 * NS, None, skipped)
+        # Two children only: 12 s and 15 s.
+        children = document['editions'][0]['chapters'][0]['children']
+        self.assertEqual([child['start'] for child in children], [12 * NS, 15 * NS])
+        # The last child ends at the parent's end.
+        self.assertEqual(children[-1]['end'], 20 * NS)
+        # Two rows were skipped.
+        self.assertEqual(len(skipped), 2)
+
+    # Scenario: a scene cut at 8.56 s with no gap plus seven equal parts over 60 s: an equal-parts mark snaps back to the same
+    # picture as the cut. Every row must have its own time. Failure means two chapters at one time.
+    def test_two_rows_never_share_one_time(self):
+        # 60 s of pictures at 25 a second and a cut at picture 214 (8.56 s).
+        found = suggest.suggest(make(pictures=1500, scene={214: 0.9}),
+                                {'sources': ['scene', 'every'], 'gapSceneSeconds': 0, 'everyParts': 7, 'startRow': False})
+        # Every row's time is different.
+        stamps = times(found)
+        self.assertEqual(len(stamps), len(set(stamps)))
+        # The cut is still there, with both reasons kept.
+        row = next(row for row in found['rows'] if row['ns'] == 214 * FRAME)
+        self.assertGreaterEqual(len(row['reasons']), 1)
+
     # Scenario: a partial analysis that reached 41 minutes must produce a note containing 'first 41 min'. Failure means users
     # think a partial answer covers the whole file.
     def test_a_partial_result_is_named_in_the_notes(self):

@@ -169,6 +169,12 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn('guard !closed, canAdd', SHEET)
         self.assertIn('!self.closed', SHEET)
 
+    # Scenario: a refresh with two rows at one time. A failure means the model could trap on a duplicate key.
+    def test_the_model_does_not_trap_on_two_rows_at_one_time(self):
+        # The dictionary of earlier rows uses the forgiving form.
+        self.assertIn('Dictionary((reply?.rows ?? []).map { ($0.ns, $0) }, uniquingKeysWith:', SHEET)
+        self.assertNotIn('uniqueKeysWithValues', SHEET)
+
     # Scenario: sub-chapters. A failure means they could be suggested or ended outside their parent.
     def test_sub_chapters_use_the_parents_times(self):
         # The suggest job is limited to the parent's start and end.
@@ -263,8 +269,8 @@ class Credits(unittest.TestCase):
         # The page shows the line only inside that check.
         self.assertIn('if BundledTool.hasFDK() {\n                Text(BundledTool.fdkLine)', CREDITS)
         # The line is marked as the private Plus build and says it must not be shared.
-        self.assertIn('MeedyaMuxer Plus (private build)', CREDITS)
-        self.assertIn('must not be shared or published', CREDITS)
+        self.assertIn('This copy contains Fraunhofer FDK AAC for internal testing. It must not be distributed.', CREDITS)
+        self.assertNotIn('MeedyaMuxer Plus', CREDITS.split('static let fdkLine', 1)[1].split('\n', 1)[0])
         # The build script copies the same file name into the app.
         build = (Path(__file__).resolve().parents[1] / 'BuildApp.command').read_text(encoding='utf-8')
         self.assertIn('Contents/MacOS/ffmpeg-fdk', build)

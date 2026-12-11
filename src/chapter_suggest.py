@@ -520,8 +520,28 @@ def _merge(candidates, signals):
         rows.append({'ns': anchor.ns if anchor.source in ('scene', 'black') else _snap(signals, anchor.ns),
                      'sources': sorted({m.source for m in members}), 'reasons': reasons, 'rank': rank,
                      'strength': max(m.strength for m in members), 'weak': all(m.weak for m in members)})
+    # Rows whose final (snapped) times are equal become one row: combined reasons and sources, the higher confidence.
+    joined = {}
+    # Walk the rows; the first row at a time stays and later ones at that time are folded into it.
+    for row in rows:
+        # The earlier row at this time, if any.
+        first = joined.get(row['ns'])
+        # No earlier row: this one stands.
+        if first is None:
+            # Remember it by its time.
+            joined[row['ns']] = row
+            # Next row.
+            continue
+        # Same time: combine the kinds of evidence, the reasons (no repeats), the strength and the rank.
+        first['sources'] = sorted(set(first['sources']) | set(row['sources']))
+        # Reasons keep their order and drop repeats.
+        first['reasons'] += [reason for reason in row['reasons'] if reason not in first['reasons']]
+        # The higher confidence and strength win.
+        first['rank'], first['strength'] = max(first['rank'], row['rank']), max(first['strength'], row['strength'])
+        # Weak only when both were weak.
+        first['weak'] = first['weak'] and row['weak']
     # Rows come back unsorted; suggest() sorts them in time order later.
-    return rows
+    return list(joined.values())
 
 
 # Keep only the strongest `limit` candidates of one source and add a note if any were dropped. `what` names the source
@@ -613,7 +633,8 @@ def suggest(signals, settings=None, existing=()):
     # The part of the file that the signals cover and the person asked for.
     covered = header.get('pictureUntilNs'), header.get('soundUntilNs')
     # Drop candidates outside the chosen range.
-    candidates = [c for c in candidates if start <= c.ns <= end]
+    # A range end the person (or the sub-chapter parent) gave is not itself inside the range: a chapter there would start where the next one does.
+    candidates = [c for c in candidates if start <= c.ns and (c.ns < end if s['rangeEndNs'] is not None else c.ns <= end)]
     # If the analysis was stopped early, tell the person how much of the file the suggestions cover.
     if header.get('partial'):
         # Which of the two covered-until times exist.
@@ -788,6 +809,36 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     if mode == 'replace':
         # Empty the list in place.
         del target[:]
+    # Sub-chapters must start before their parent's end: rows at or after the limit are skipped.
+    cap = end_ns if end_ns is not None else (parent['end'] if parent and parent.get('end') is not None else None)
+    # Only for sub-chapters; a top-level row may sit anywhere the file has.
+    if parent is not None and cap is not None:
+        # Rows outside are counted as skipped.
+        if skipped is not None:
+            # One item per row left out.
+            skipped.extend(row for row in rows if row['ns'] >= cap)
+        # Keep only the rows before the end.
+        rows = [row for row in rows if row['ns'] < cap]
+    # Two rows at one time would make one chapter with no length: keep the first.
+    seen = set()
+    # The rows left after removing repeats.
+    unique = []
+    # Walk in the order given.
+    for row in rows:
+        # A repeat is skipped and counted.
+        if row['ns'] in seen:
+            # Count it.
+            if skipped is not None:
+                # One item for this repeat.
+                skipped.append(row)
+            # Next row.
+            continue
+        # First row at this time.
+        seen.add(row['ns'])
+        # Keep it.
+        unique.append(row)
+    # Carry on with the unique rows.
+    rows = unique
     # Rows at the exact time an existing chapter starts are skipped: a second chapter there would give the old one no length.
     taken = {chapter['start'] for chapter in target}
     # Keep the others; the skipped ones are counted for the caller.

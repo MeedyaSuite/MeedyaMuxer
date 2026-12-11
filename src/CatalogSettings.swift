@@ -533,7 +533,7 @@ enum BundledTool {
         Entry(name: "Auro-3D detection", use: "spots Auro-3D sound so it is never damaged", licence: "MIT (rewritten from MIT-licensed code)", notices: "Auro-3D Detection Notices"),
     ]
 
-    /// The private Plus build's encoder file inside the app (D-333). The standard build does not contain it.
+    /// The encoder file that local builds carry inside the app (D-333). The standard build does not contain it.
     static let fdkFile = "Contents/MacOS/ffmpeg-fdk"
 
     /// True only when the FDK AAC encoder file is really inside this app, so the standard build never shows the FDK line (D-339).
@@ -544,8 +544,8 @@ enum BundledTool {
         FileManager.default.fileExists(atPath: bundle.appendingPathComponent(fdkFile).path)
     }
 
-    /// The marked FDK line shown on the Plus build only.
-    static let fdkLine = "MeedyaMuxer Plus (private build): this copy contains the Fraunhofer FDK AAC encoder. It is not part of the published app, and this copy must not be shared or published. Its licence is in the FDK Licenses folder in the app's Resources folder."
+    /// The marked FDK line, shown only when the encoder file is in this copy.
+    static let fdkLine = "This copy contains Fraunhofer FDK AAC for internal testing. It must not be distributed."
 }
 
 /// The Credits page: the attribution the catalog providers require (TheTVDB, the complete TMDB notice, IMDb) and the MKVToolNix licence note.

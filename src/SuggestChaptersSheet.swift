@@ -573,7 +573,7 @@ final class SuggestChaptersModel: ObservableObject {
 
     /// Take a new list: rows whose time did not change keep their tick and the name the person typed.
     private func adopt(_ answer: SuggestReply) {
-        let before = Dictionary(uniqueKeysWithValues: (reply?.rows ?? []).map { ($0.ns, $0) })
+        let before = Dictionary((reply?.rows ?? []).map { ($0.ns, $0) }, uniquingKeysWith: { first, _ in first })
         var tick = Set<Int64>()
         var kept: [Int64: String] = [:]
         for row in answer.rows {
