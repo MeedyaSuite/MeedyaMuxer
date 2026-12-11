@@ -731,14 +731,16 @@ def check_target(edition):
 
 # Insert rows into one chapter set of `document` in place. Raises ValueError for a bad set, mode, path, row or size.
 # Side effect: modifies `document`. Returns the number of chapters removed by 'replace'.
-def add_to_document(document, edition_number, rows, mode='keep', language='und', parent_path=(), end_ns=None):
+def add_to_document(document, edition_number, rows, mode='keep', language='und', parent_path=(), end_ns=None, moved=None):
     """Put the chosen rows ([{'ns', 'name'}]) into one chapter set of a document, in place. Returns how many existing
     chapters were replaced.
 
     mode 'keep' leaves the chapters already there; 'replace' removes the chapters of that list first. `parent_path`
     names a chapter (positions from the top) to add the rows inside as sub-chapters. Each new chapter ends where the
     next one in its list starts, the last at `end_ns` (or the parent's end). Fresh UIDs avoid every UID in the document.
-    The set must be a plain one (check_target)."""
+    The set must be a plain one (check_target). An existing chapter whose explicit end would run past the start of a new
+    chapter right after it gets its end moved to that start (the check's own fix `end-at-next-start`); no other chapter is
+    touched. `moved`, when a list, receives one item per end moved, so the caller can say how many."""
     # The list of chapter sets (editions) in the document.
     editions = document.get('editions')
     # Reject a non-integer (or bool) set number, a missing list, or a number out of range.
@@ -797,21 +799,31 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     # End limit for the last new chapter: the explicit end, else the parent's end when it has one.
     limit = end_ns if end_ns is not None else (parent['end'] if parent and parent.get('end') is not None else None)
     # Give each new chapter an end (identified by id() because the list was re-sorted).
-    _set_ends(target, {id(chapter) for chapter in fresh}, limit)
+    _set_ends(target, {id(chapter) for chapter in fresh}, limit, moved)
     # Tell the caller how many existing chapters were replaced.
     return replaced
 
 
 # Set the end time of each newly added chapter: the start of the next chapter in the list, or `limit` for the last. No end
 # is set if that would not be later than the start.
-def _set_ends(target, fresh, limit):
+def _set_ends(target, fresh, limit, moved=None):
     """Give every chapter just added (`fresh` holds their `id()`s) an end: the next chapter's start, else `limit`
     when that is later than its start."""
     # Look at each chapter with its position.
     for place, chapter in enumerate(target):
-        # Only chapters that were just added get an end; existing ones keep theirs.
+        # Only chapters that were just added get an end; existing ones keep theirs, except for the overlap case below.
         if id(chapter) not in fresh:
-            # Skip chapters that already existed: they keep their own end.
+            # An existing chapter with an explicit end that runs past the start of a new chapter right after it: move
+            # only that end to the new chapter's start (the same result as the check's fix `end-at-next-start`).
+            if place + 1 < len(target) and id(target[place + 1]) in fresh and chapter.get('end') is not None \
+                    and chapter['end'] > target[place + 1]['start'] >= chapter['start']:
+                # Move the end.
+                chapter['end'] = target[place + 1]['start']
+                # Record it for the caller's count.
+                if moved is not None:
+                    # One item per end moved.
+                    moved.append(place)
+            # Existing chapters otherwise keep their own end.
             continue
         # The next chapter's start, or the limit when this is the last one.
         following = target[place + 1]['start'] if place + 1 < len(target) else limit
@@ -853,10 +865,13 @@ def suggest_job(job):
             # 'add' needs a document.
             raise ValueError('The chapter document is missing.')
         # All fields are optional with defaults; parentPath arrives as a list and is turned into a tuple.
+        moved = []
+        # Existing chapter ends that ran past a new chapter are moved to its start (counted in `moved`).
         replaced = add_to_document(document, job.get('edition', 0), job.get('rows') or [], job.get('mode', 'keep'),
-                                   job.get('language', 'und'), tuple(job.get('parentPath') or ()), job.get('endNs'))
-        # The edited document and the count of replaced chapters.
-        return {'document': document, 'replaced': replaced}
+                                   job.get('language', 'und'), tuple(job.get('parentPath') or ()), job.get('endNs'),
+                                   moved)
+        # The edited document, the count of replaced chapters and the count of existing ends moved.
+        return {'document': document, 'replaced': replaced, 'endsMoved': len(moved)}
     # Imported here, not at the top: only the suggesting path needs it, and it is not needed for 'add' jobs.
     import chapter_signals
     # `cache` is the folder holding stored analyses; `key` names one (letters and digits only).

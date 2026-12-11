@@ -248,44 +248,55 @@ class Answering(unittest.TestCase):
         # The plain prefix.
         self.assertTrue(done.stderr.startswith('Chapters: '))
 
-    # Scenario: Keep mode adds a new chapter inside an existing chapter that has an explicit end. The existing chapter
-    # then runs past the new one's start. The check reports "overlaps-next": a warning for MKV (saving is allowed) and
-    # an error for MP4-family outputs (saving is blocked until the end is fixed). Failure means this behaviour changed.
-    def test_keep_mode_overlap_level_by_output(self):
+    # Scenario: Keep mode adds a new chapter inside an existing chapter that has an explicit end. The owner's ruling:
+    # only that existing chapter's end moves to the new chapter's start, in every output format, and nothing else changes.
+    # Failure means an overlap is left behind (Save blocked for MP4) or another chapter was touched.
+    def test_keep_mode_moves_only_the_overlapping_end(self):
         # The 25 fps MKV clip is the source for the check.
         path, _ = self.clips['25-mkv']
-        # An edition with one chapter 0 to 20 s that has an explicit end.
+
+        # Helper building one existing chapter in the app's document shape.
+        def chapter(uid, start, end, text):
+            # The chapter dictionary.
+            return {'uid': uid, 'start': start, 'end': end, 'names': [{'name': text, 'language': 'en'}],
+                    'hidden': False, 'enabled': True}
+        # One edition: chapter One 0 to 20 s (explicit end) and chapter Three 30 s to 40 s that must stay as it is.
         document = {'editions': [{'uid': 1, 'default': True, 'hidden': False, 'ordered': False, 'names': [],
                                   'readOnly': False, 'readOnlyReason': None, 'raw': None, 'extra': [],
-                                  'chapters': [{'uid': 11, 'start': 0, 'end': 20_000_000_000,
-                                                'names': [{'text': 'One', 'language': 'en'}],
-                                                'hidden': False, 'enabled': True}]}]}
+                                  'chapters': [chapter(11, 0, 20_000_000_000, 'One'),
+                                               chapter(13, 30_000_000_000, 40_000_000_000, 'Three')]}]}
         # Keep mode adds a chapter at 10 s.
         done = run('--chapter-suggest', {'action': 'add', 'document': document, 'edition': 0, 'mode': 'keep',
                                          'rows': [{'ns': 10_000_000_000, 'name': 'Two'}], 'language': 'en',
                                          'endNs': 56_000_000_000})
         # Exit 0.
         self.assertEqual(done.returncode, 0, done.stderr)
+        # The reply.
+        reply = answer(done)
+        # One existing end was moved.
+        self.assertEqual(reply['endsMoved'], 1)
         # The edited document.
-        edited = answer(done)['document']
-        # The first chapter still ends at 20 s, past the new one's start.
-        self.assertEqual(edited['editions'][0]['chapters'][0]['end'], 20_000_000_000)
-        # The overlap levels and whether saving is blocked, per output.
-        found = {}
-        # MKV and MP4 outputs.
+        edited = reply['document']
+        # One, Two, Three in time order.
+        first, new, third = edited['editions'][0]['chapters']
+        # The overlapping end moved to the new chapter's start.
+        self.assertEqual(first['end'], 10_000_000_000)
+        # The new chapter ends where the next one starts.
+        self.assertEqual(new['end'], 30_000_000_000)
+        # The other existing chapter is untouched.
+        self.assertEqual((third['start'], third['end']), (30_000_000_000, 40_000_000_000))
+        # No output format reports an overlap or blocks saving.
         for output in ('mkv', 'mp4'):
             # Run --check-chapters through the real worker.
             done = run('--check-chapters', {'source': str(path), 'document': edited, 'output': output})
             # Exit 0.
             self.assertEqual(done.returncode, 0, done.stderr)
             # The reply.
-            reply = answer(done)
-            # The levels of the overlap problems, and whether any error blocks saving.
-            found[output] = ({p['level'] for p in reply['problems'] if p['code'] == 'overlaps-next'}, reply['hasErrors'])
-        # MKV: a warning only, nothing blocks.
-        self.assertEqual(found['mkv'], ({'warning'}, False))
-        # MP4: an error that blocks saving.
-        self.assertEqual(found['mp4'], ({'error'}, True))
+            checked = answer(done)
+            # No overlap problem, whatever the level.
+            self.assertFalse([p for p in checked['problems'] if p['code'] == 'overlaps-next'], output)
+            # Nothing blocks saving.
+            self.assertFalse(checked['hasErrors'], str(checked['problems']))
 
 
 # Lets the file be run directly with python3 as well as through unittest discovery.
