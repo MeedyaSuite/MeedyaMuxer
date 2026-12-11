@@ -27312,7 +27312,23 @@ def copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
 # Errors: RuntimeError when MKVToolNix reports an error (exit status other than a tolerated warning), or whatever run()
 # raises for FFmpeg. Side effects: writes the output file and, on the FFmpeg path, temporary clip copies that are
 # released after the append. No re-encoding happens: all packets are copied.
-def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None, passthrough=False):
+# Whether FFmpeg's append can read a staged part as it is, without first copying it (#519): an MKV this join itself
+# made with FFmpeg, in the attempt's folder, with every track on the 1 ms clock, nothing before time zero, no attached
+# file, and the tracks in their own order. The finished file is checked in full either way.
+def concat_can_read(part, movie, folder):
+    part = Path(part)
+    tags = movie.get('format', {}).get('tags') or {}
+    tracks = movie['streams']
+    return (part.suffix.lower() == '.mkv' and not part.is_symlink() and part.resolve().is_relative_to(folder.resolve())
+            and str(tags.get('encoder') or tags.get('ENCODER') or '').startswith('Lavf')
+            and Fraction(movie['format'].get('start_time') or 0) >= 0
+            and [track['index'] for track in tracks] == list(range(len(tracks)))
+            and all(track.get('time_base') == '1/1000' and track.get('codec_type') != 'attachment'
+                    and not track.get('disposition', {}).get('attached_pic') for track in tracks))
+
+
+def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None, passthrough=False,
+                      direct=False):
     """Write the clips one after another. `recorded` is the date the joined file should carry, if any.
     video_sync lists, for MKVToolNix, how many milliseconds later each clip's pictures are to be placed.
     passthrough tells MKVToolNix to copy every packet as it is: its own packet handling takes the delimiter and
@@ -27454,6 +27470,14 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
     filenames = [f'clip-{index}.mkv' for index in range(len(sources))]
     # Copy each clip to a temporary MKV so that FFmpeg's concat reads uniform files.
     for index, (source, filename, movie) in enumerate(zip(sources, filenames, movies), 1):
+        # A part FFmpeg itself wrote is read as it is, through a link with a plain name (concat accepts no other).
+        if direct and concat_can_read(source, movie, output.parent):
+            try:
+                (output.parent / filename).symlink_to(Path(source).resolve())
+                continue
+            except OSError:
+                # No link: copy it, as before.
+                pass
         # Tell the user which clip is being prepared.
         progress(f'Preparing clip {index} of {len(sources)} with FFmpeg stream copy…')
         # -map arguments for every track of the clip, to keep all of them in order.
@@ -27484,6 +27508,10 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
     # FFmpeg's own clip copies only feed the append. The joined file is checked against the parts they came from.
     # Remove each temporary clip copy now that the append is done.
     for filename in filenames:
+        # A link made above is taken away; the part it names stays, for the check.
+        if (output.parent / filename).is_symlink():
+            (output.parent / filename).unlink()
+            continue
         # Release it, never touching the sources.
         join_space.release_staged(output.parent / filename, output.parent, sources)
 
@@ -31160,21 +31188,37 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             # Tell the user which tool is appending.
             progress('Appending with FFmpeg stream copy…')
             # Append with FFmpeg's stream copy (no mkvmerge, no re-encoding).
-            append_join_clips(staged, output, None, movies, recorded)
-            # Show that the check has begun.
-            job_progress.step('check', 'Checking the joined file', 'read', 2 * file_bytes(output))
-            # An MKV with a plain chapter list has its chapters written in place by MKVToolNix, where it is installed,
-            # rather than by FFmpeg rewriting the whole file (twice) first (#519).
-            if tools:
-                verified = verify_ffmpeg_join_with_chapters(staged, output, movies, baseline, attempt_folder,
-                                                            sources, source_ids, tools, facts, lined_up)
-                chapters_written = True
-            else:
-                # Verify the output; chapters are restored from the sources unless a clip has a layered chapter
-                # structure.
-                verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
-                                              restore_chapters=0 if layered else 2, check_chapters=not layered,
-                                              facts=facts, lined_up=lined_up)
+            # Parts that FFmpeg wrote are read as they are; should the check then refuse the result, the join is made
+            # once more from prepared copies, as before.
+            direct = any(concat_can_read(part, movie, output.parent) for part, movie in zip(staged, movies))
+            while True:
+                try:
+                    append_join_clips(staged, output, None, movies, recorded,
+                                      **({'direct': True} if direct else {}))
+                    # Show that the check has begun.
+                    job_progress.step('check', 'Checking the joined file', 'read', 2 * file_bytes(output))
+                    # An MKV with a plain chapter list has its chapters written in place by MKVToolNix, where it is installed,
+                    # rather than by FFmpeg rewriting the whole file (twice) first (#519).
+                    if tools:
+                        verified = verify_ffmpeg_join_with_chapters(staged, output, movies, baseline, attempt_folder,
+                                                                    sources, source_ids, tools, facts, lined_up)
+                        chapters_written = True
+                    else:
+                        # Verify the output; chapters are restored from the sources unless a clip has a layered chapter
+                        # structure.
+                        verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
+                                                      restore_chapters=0 if layered else 2, check_chapters=not layered,
+                                                      facts=facts, lined_up=lined_up)
+                    break
+                except ValueError as error:
+                    if not direct:
+                        raise
+                    progress(f'The join read straight from the cut sections did not pass its check ({error}). It is '
+                             'made again from prepared copies.')
+                    output.unlink(missing_ok=True)
+                    if facts is not None:
+                        facts.clear()
+                    chapters_written, direct = False, False
     # Return everything the later stages need, in one dict.
     return {'output': output, 'verified': verified, 'staged': staged, 'movies': movies, 'templates': templates,
             'baseline': baseline, 'source_ids': source_ids, 'facts': facts, 'lined_up': lined_up,

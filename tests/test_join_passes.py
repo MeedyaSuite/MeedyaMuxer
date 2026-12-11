@@ -255,6 +255,46 @@ class RouteChapterTests(JoinCase):
 
 
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class DirectConcatTests(JoinCase):
+    """Item 6: parts FFmpeg wrote are appended as they are, and the result is checked as always."""
+
+    TRIMS = [{'unit': 'frames', 'start': '25', 'end': ''}, {'unit': 'frames', 'start': '25', 'end': ''}]
+
+    def test_cut_sections_are_not_copied_again(self):
+        out, printed, worked = self.join('direct.mkv', [ffmpeg_route()], trims=self.TRIMS)
+        self.assertTrue(worked, printed)
+        self.assertNotIn('Preparing clip', printed)
+        self.assertNotIn('made again from prepared copies', printed)
+
+    def test_uncut_sources_are_copied_as_before(self):
+        out, printed, worked = self.join('uncut.mkv', [ffmpeg_route()])
+        self.assertTrue(worked, printed)
+        self.assertIn('Preparing clip 2', printed)
+
+    def test_a_refused_direct_join_is_made_again_from_copies(self):
+        real = worker.verify_join_packets
+        calls = []
+
+        def verify(*args, **named):
+            calls.append(1)
+            if len(calls) == 1:
+                raise ValueError('Joining lost source packets.')
+            return real(*args, **named)
+
+        out, printed, worked = self.join('again.mkv', [ffmpeg_route(),
+                                                       patch.object(worker, 'verify_join_packets', verify)],
+                                         trims=self.TRIMS)
+        self.assertTrue(worked, printed)
+        self.assertIn('made again from prepared copies', printed)
+        self.assertIn('Preparing clip 2', printed)
+
+    def test_a_dropped_packet_is_still_refused(self):
+        out, printed, worked = self.join('lost.mkv', [damaged_append(37, 'ffmpeg')], trims=self.TRIMS)
+        self.assertFalse(worked, printed)
+        self.assertFalse(out.exists(), printed)
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
 class DroppedPacketTests(JoinCase):
     """The final check still refuses a joined file that lost one packet in the middle, on both routes."""
 
