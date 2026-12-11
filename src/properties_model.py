@@ -758,6 +758,19 @@ def mi_format(track):
     return None if not name else (name, track.get('Format_Commercial_IfAny') or track.get('Format_Commercial'))
 
 
+# FFprobe's names for the two MPEG video formats, and the words shown for them.
+MPEG_NAMES = {'mpeg1video': 'MPEG-1', 'mpeg2video': 'MPEG-2'}
+
+
+# MediaInfo's version of an 'MPEG Video' track as 'MPEG-1' or 'MPEG-2', or None for other formats or no version.
+# Input: a track dict, whose Format_Version reads '1', '2', 'Version 1' or 'Version 2'.
+def mi_mpeg_version(track):
+    if track.get('Format') != 'MPEG Video':
+        return None
+    version = str(track.get('Format_Version') or '').replace('Version', '').strip()
+    return f'MPEG-{version}' if version in ('1', '2') else None
+
+
 # MediaInfo's HDR description: the first non-empty of the commercial, string and plain HDR_Format fields. Input: a track dict. Output: text or None.
 def mi_hdr(track):
     # 'or' chains pick the first truthy value.
@@ -993,6 +1006,9 @@ VIDEO_FACTS = [
     # Format: FFprobe codec name as a one-item tuple (so codec_text() can add an extra), versus MediaInfo's (Format, commercial name) pair from mi_format().
     ('video.format', 'Format', 'Overview', K, 'codec', 'codec', (lambda s: s.get('codec_name') and (s['codec_name'],),
                                                                 'codec_name'), (mi_format, 'Format', 'Format_Commercial')),
+    # Which MPEG video it is (MPEG-1 or MPEG-2): FFprobe's codec name, or MediaInfo's version of 'MPEG Video'.
+    ('video.mpeg_version', 'MPEG version', 'Overview', S, 'text', 'codec',
+     (lambda s: MPEG_NAMES.get(s.get('codec_name')), 'codec_name'), (mi_mpeg_version, 'Format_Version', 'Format')),
     # Profile (for example Main 10) from either tool.
     ('video.profile', 'Profile', 'Overview', K, 'text', 'codec', 'profile', 'Format_Profile'),
     # Level: FFprobe's number converted by ff_level(); MediaInfo's Format_Level text.
@@ -1923,14 +1939,163 @@ def badge(text, kind, explain, sources):
             'sources': sources}
 
 
-# The badges for a video stream. Input: the stream's facts. Output: a list of badges: HDR kind (Dolby Vision, HDR10+, HLG,
-# HDR10), 8K or 4K by size, 10-bit or 12-bit depth, and Spatial video (two separate views, fact video.spatial) or 3D
+# Sound format badges (D-335): the codec_key() of the format the tools stated -> (badge text, one sentence). A codec that is
+# not listed earns no badge, so nothing is guessed. DTS is worked out from the DTS kind row (dts_variant), not from this table.
+SOUND_FORMAT_BADGES = {
+    'aac': ('AAC', 'The sound is stored as AAC.'),
+    'ac3': ('Dolby Digital', 'The sound is stored as Dolby Digital (AC-3).'),
+    'eac3': ('Dolby Digital Plus', 'The sound is stored as Dolby Digital Plus (E-AC-3).'),
+    'truehd': ('Dolby TrueHD', 'The sound is stored as Dolby TrueHD.'),
+    'mlpfba': ('Dolby TrueHD', 'The sound is stored as Dolby TrueHD.'),
+    'ac4': ('AC-4', 'The sound is stored as Dolby AC-4.'),
+    'flac': ('FLAC', 'The sound is stored as FLAC.'),
+    'alac': ('ALAC', 'The sound is stored as Apple Lossless (ALAC).'),
+    'opus': ('Opus', 'The sound is stored as Opus.'),
+    'vorbis': ('Vorbis', 'The sound is stored as Vorbis.'),
+    'mp3': ('MP3', 'The sound is stored as MP3.'),
+    'mp2': ('MP2', 'The sound is stored as MPEG Audio Layer II (MP2).'),
+    'pcm': ('PCM', 'The sound is stored uncompressed (PCM).'),
+}
+# Picture format badges (D-335), the same idea for the picture.
+PICTURE_FORMAT_BADGES = {
+    'hevc': ('HEVC', 'The picture is stored as HEVC (H.265).'),
+    'h264': ('H.264', 'The picture is stored as H.264 (AVC).'),
+    'av1': ('AV1', 'The picture is stored as AV1.'),
+    'vp9': ('VP9', 'The picture is stored as VP9.'),
+    'vp8': ('VP8', 'The picture is stored as VP8.'),
+    'mpeg1': ('MPEG-1', 'The picture is stored as MPEG-1 video.'),
+    'mpeg2': ('MPEG-2', 'The picture is stored as MPEG-2 video.'),
+    'vc1': ('VC-1', 'The picture is stored as VC-1.'),
+    'prores': ('ProRes', 'The picture is stored as Apple ProRes.'),
+}
+
+
+# The codec_key() of a shown format such as 'E-AC-3 (Dolby Digital Plus)': the part before the brackets decides.
+def _format_key(by_id, fact_id):
+    fact = by_id.get(fact_id)
+    return codec_key(fact['value'].split(' (')[0]) if fact else ''
+
+
+# The sound format badge of one audio stream, as a list of none or one. `spatial_found` are the stream's spatial badges, so a
+# DTS-UHD track that already has its own badge does not get a second one.
+def sound_format_badges(by_id, spatial_found):
+    kind = by_id.get('audio.dts_kind')
+    if kind:
+        text = kind['value']
+        if 'DTS-HD Master Audio' in text:
+            name, why = 'DTS-HD MA', 'The sound is stored as DTS-HD Master Audio.'
+        elif 'DTS-HD High Resolution' in text:
+            name, why = 'DTS-HD HR', 'The sound is stored as DTS-HD High Resolution Audio.'
+        elif 'DTS-UHD' in text:
+            if any(b['text'] in ('DTS:X P2', 'DTS-UHD') for b in spatial_found):
+                return []
+            name, why = 'DTS-UHD', 'The sound is stored as DTS-UHD.'
+        else:
+            name = next((n for n in ('DTS-ES', 'DTS 96/24', 'DTS Express') if text.startswith(n)), 'DTS')
+            why = f'The sound is stored as {name}.'
+        return [badge(name, 'format', why, kind['sources'])]
+    fact = by_id.get('audio.format')
+    if not fact:
+        return []
+    key = _format_key(by_id, 'audio.format')
+    # codec_key() files MLP with TrueHD (they compare as one codec); the badge keeps them apart.
+    if fact['value'].split(' (')[0].lower() == 'mlp':
+        return [badge('MLP', 'format', 'The sound is stored as Meridian Lossless Packing (MLP).', fact['sources'])]
+    # MediaInfo calls both MP2 and MP3 'MPEG Audio'; only the stated layer says which it is.
+    if fact['value'].split(' (')[0] == 'MPEG Audio':
+        layer = (by_id.get('audio.profile') or {}).get('value', '')
+        key = 'mp3' if 'Layer 3' in layer else 'mp2' if 'Layer 2' in layer else ''
+    if key == 'dts':
+        return [badge('DTS', 'format', 'The sound is stored as DTS.', fact['sources'])]
+    if key not in SOUND_FORMAT_BADGES:
+        return []
+    name, why = SOUND_FORMAT_BADGES[key]
+    return [badge(name, 'format', why, fact['sources'])]
+
+
+# The speaker badge of one audio stream: Mono, Stereo, 5.1 or 7.1, from the stated channel count. Six or eight channels are
+# called 5.1 or 7.1 only when the stated layout says so (or names a low-frequency channel), so 6.0 is never called 5.1.
+def speaker_badges(by_id):
+    channels = by_id.get('audio.channels')
+    if not channels:
+        return []
+    count = channels['value']
+    layout = (by_id.get('audio.layout') or {}).get('value', '')
+    low = re.search(r'\bLFE\b', layout)
+    name = {'1': 'Mono', '2': 'Stereo'}.get(count)
+    if count == '6' and (low or '5.1' in layout):
+        name = '5.1'
+    elif count == '8' and (low or '7.1' in layout):
+        name = '7.1'
+    # Two channels laid out as one speaker plus a low-frequency channel are not stereo.
+    if not name or (count == '2' and low):
+        return []
+    why = {'Mono': 'One sound channel.', 'Stereo': 'Two sound channels.',
+           '5.1': 'Five speakers and a low-frequency channel.', '7.1': 'Seven speakers and a low-frequency channel.'}[name]
+    return [badge(name, 'speakers', why, channels['sources'])]
+
+
+# The 1080, 720 or SD size badge (4K and 8K are made in video_badges()). 'p' or 'i' is added only when the file states how the
+# picture is scanned. Sizes between these classes (such as 2560 x 1440) get no badge. The longer side counts as the width, so
+# a portrait picture is classed like a landscape one.
+def size_badges(by_id, width, height):
+    long, short = max(width, height), min(width, height)
+    scan = (by_id.get('video.scan_type') or {}).get('value', '').lower()
+    letter = ''
+    if scan.startswith('progressive'):
+        letter = 'p'
+    elif scan.startswith(('interlace', 'mbaff')) or scan in ('tt', 'bb', 'tb', 'bt'):
+        letter = 'i'
+    sources = by_id['video.resolution']['sources']
+    if (1800 <= long <= 2048 and short <= 1088) or (1080 <= short <= 1088 and long <= 2048):
+        return [badge(f'1080{letter}', 'size', 'A Full HD size picture (about 1920 x 1080).', sources)]
+    if (long == 1280 and short <= 720) or (short == 720 and long <= 1280):
+        return [badge(f'720{letter}', 'size', 'An HD size picture (about 1280 x 720).', sources)]
+    if long <= 1024 and short <= 576:
+        return [badge('SD', 'size', 'A standard definition picture (576 lines or fewer).', sources)]
+    return []
+
+
+# A title such as 'Forced: No' or 'SDH=false' says the track is not that.
+NOT_DENIED = r'(?!\s*[:=]\s*(?:no|false|off|0)\b)'
+
+
+# The badges for a subtitle stream: Subtitles, plus SDH and Forced only when a flag or the track title says so.
+def subtitle_badges(facts):
+    by_id = {f['id']: f for f in facts}
+    base = by_id.get('subtitle.format') or (facts[0] if facts else None)
+    found = [badge('Subtitles', 'subtitle', 'The file has a subtitle track.', base['sources'] if base else [])]
+    flags = by_id.get('subtitle.flags')
+    title = by_id.get('subtitle.name')
+    for name, flag, pattern, meaning in (
+            ('SDH', 'hearing impaired', r'\b(?<!not )(?<!not-)(?<!non )(?<!non-)SDH\b' + NOT_DENIED,
+             'for deaf and hard-of-hearing viewers'),
+            ('Forced', 'forced', r'(?<![\w-])(?<!not )(?<!non )forced(?![\w-])' + NOT_DENIED,
+             'as forced (shown even with subtitles off)')):
+        if flags and flag in flags['value']:
+            found.append(badge(name, 'subtitle', f'A subtitle track is flagged {meaning}.', flags['sources']))
+        elif title and re.search(pattern, title['value'], re.I):
+            found.append(badge(name, 'subtitle', f'The title of a subtitle track says it is {name}.', title['sources']))
+    return found
+
+
+# The badges for a video stream. Input: the stream's facts. Output: a list of badges: picture format, size (SD, 720, 1080,
+# 4K, 8K), HDR kind (Dolby Vision, HDR10+, HLG,
+# HDR10), 10-bit or 12-bit depth, and Spatial video (two separate views, fact video.spatial) or 3D
 # (both eyes packed in one picture, fact video.stereo). Our stereoscopic check in properties_ours.py supplies both facts.
 def video_badges(facts):
     # Dict comprehension: fact id to fact, for quick lookups below.
     by_id = {f['id']: f for f in facts}
-    # The badges, in the order found.
+    # The badges, in the order found: the picture format first.
+    key = _format_key(by_id, 'video.format')
+    # MediaInfo calls MPEG-1 and MPEG-2 video both 'MPEG Video', so only the stated version says which it is; with
+    # no version there is no badge.
+    if key in ('mpeg2', 'mpeg1video'):
+        key = {'MPEG-1': 'mpeg1', 'MPEG-2': 'mpeg2'}.get((by_id.get('video.mpeg_version') or {}).get('value'))
     found = []
+    if key in PICTURE_FORMAT_BADGES:
+        name, why = PICTURE_FORMAT_BADGES[key]
+        found.append(badge(name, 'format', why, by_id['video.format']['sources']))
     # The merged HDR fact (None for SDR video).
     hdr = by_id.get('video.hdr')
     # Only look at HDR when there is an HDR fact.
@@ -1966,6 +2131,9 @@ def video_badges(facts):
             elif width >= 3840 or height >= 2160:
                 # The picture is at least 4K in one direction (Ultra HD).
                 found.append(badge('4K', 'size', 'The picture is 3840 wide or 2160 high, or more.', size['sources']))
+            # Below 4K: 1080, 720 or SD.
+            else:
+                found.extend(size_badges(by_id, width, height))
         # The text did not hold two numbers.
         except ValueError:
             # No size badge in that case.
@@ -2011,7 +2179,7 @@ def stereo_facts_of(ff, mi, ours_facts, ffprobe):
     return facts
 
 
-# The badges for an audio stream: spatial formats (Atmos, DTS:X, Apple APAC, IAMF, MPEG-H, Ambisonics), Auro-3D and Lossless. Input: the stream's facts. Output: a list of badges.
+# The badges for an audio stream: sound format, speakers, spatial formats (Atmos, DTS:X, Apple APAC, IAMF, MPEG-H, Ambisonics), Auro-3D and Lossless. Input: the stream's facts. Output: a list of badges.
 def audio_badges(facts):
     # Dict comprehension: fact id to fact, for quick lookups below.
     by_id = {f['id']: f for f in facts}
@@ -2070,8 +2238,8 @@ def audio_badges(facts):
     if compression and compression['value'].lower() == 'lossless':
         # A quality badge, credited to the compression fact's sources.
         found.append(badge('Lossless', 'quality', 'The audio is stored without losing detail.', compression['sources']))
-    # The list of audio badges.
-    return found
+    # The format and speaker badges come first (D-335).
+    return sound_format_badges(by_id, found) + speaker_badges(by_id) + found
 
 
 # The notices (short messages above the facts). Input: source records, sections, problems (counts per source), the checks
@@ -2447,8 +2615,9 @@ def build_model(file=None, ffprobe=None, mediainfo=None, ours=None, scan=None, s
         if entry['mi'] is not None and whole(entry['mi'].get('ID')) is not None:
             # MediaInfo's track ID lets the window match a track to its container ID.
             section['trackId'] = whole(entry['mi'].get('ID'))
-        # Badges only for video and audio.
-        section['badges'] = video_badges(facts) if kind == 'video' else audio_badges(facts) if kind == 'audio' else []
+        # Badges only for video, audio and subtitles.
+        make = {'video': video_badges, 'audio': audio_badges, 'subtitle': subtitle_badges}.get(kind)
+        section['badges'] = make(facts) if make else []
         # Add each badge to the summary badges.
         for item in section['badges']:
             # Only badges not already there.

@@ -6,7 +6,7 @@
 # the entire file, so it can report figures such as bit rate over time, timing gaps, Dolby dialogue level, loudness
 # and the brightest picture.
 # How it fits: the app starts this script as a child process with two arguments, the file path and a comma-separated
-# list of stages (scan, loudness, picture). The script prints lines of the form MEEDYA_ANALYSIS_STATUS=...,
+# list of stages (scan, loudness, picture). The script prints lines of the form MEEDYA_ANALYSIS_STATE=<json>,
 # MEEDYA_ANALYSIS=<json text> and MEEDYA_ANALYSIS_FACTS=<json facts> on standard output, which the app reads as they
 # arrive (see main and analyse at the bottom). It calls the ffprobe and ffmpeg programs
 # (https://ffmpeg.org/ffprobe.html, https://ffmpeg.org/ffmpeg.html) and never changes the file it measures.
@@ -17,7 +17,9 @@
 Three levels, each printed as soon as it is ready:
   scan      reads the packet table and Dolby frame headers. Nothing is decoded.
   loudness  decodes the audio.
-  picture   decodes the video.
+  picture   decodes the video: HEVC with the Mac's video decoder (VideoToolbox) where that gives a clean result,
+            everything else, and any doubtful result, in software.
+The stages asked for run at the same time; their reports are printed in the order above.
 """
 # array: typed arrays store raw numbers (8 bytes each) instead of one Python object per number, which matters for
 # millions of packets.
@@ -42,9 +44,9 @@ import subprocess
 import sys
 # tempfile: temporary files that hold a tool's error text (a pipe could fill up and block the tool).
 import tempfile
-# threading: runs the watcher that stops the work if the app disappears.
+# threading: runs the stages side by side, and the watcher that stops the work if the app disappears.
 import threading
-# time: sleep between checks of the parent process.
+# time: sleep between checks of the parent process, and the spacing of progress lines.
 import time
 
 # ffmpeg_choice: sibling module that decides which FFmpeg folder is used, so this helper and the remux worker agree.
@@ -61,8 +63,13 @@ HEADER_BYTES = 128
 # Exit status when a report was produced but part of it could not be measured.
 INCOMPLETE = 3
 # Every tool process started by start() is kept here so that stop() and stop_when_orphaned() can terminate them.
-# Global state, changed by start() and finish().
+# Global state, changed by start(), finish() and discard().
 children = []
+# Set when the analysis is being stopped: no new tool may start and nothing more is printed.
+stopping = threading.Event()
+# Held while a tool is started and while stopping begins, so a tool cannot start unseen between the two. Re-entrant
+# because the signal handler runs on the main thread, which may already hold it.
+children_lock = threading.RLock()
 
 
 # Recorder: collects the same figures that the text report prints, as structured 'facts' for the Properties view (#349
@@ -115,8 +122,14 @@ class Recorder:
                                               for (target, group), facts in self.sections.items()]}
 
 
-# The one shared Recorder used by every report function below. Global state; analyse() resets it after each stage.
-RECORD = Recorder()
+# The stages run at the same time, each in its own thread, so each thread needs facts of its own. threading.local
+# gives every thread a separate copy of the attributes and runs __init__ again the first time a thread uses it.
+class ThreadRecorder(Recorder, threading.local):
+    pass
+
+
+# The one shared name used by every report function below; what it holds is separate for each thread.
+RECORD = ThreadRecorder()
 
 
 # Format one line of the text report and, when fact_id is given, record the same figure as a fact. Returns the text
@@ -159,10 +172,15 @@ def find(name):
 # Start the tool as a child process and remember it in children. Extra keyword options (stdout, stderr, text) are
 # passed straight to subprocess.Popen. Returns the Popen object.
 def start(command, **options):
-    # Popen starts the program and returns at once without waiting for it to finish.
-    process = subprocess.Popen(command, **options)
-    # Remember the process so stop() can terminate it if the analysis is cancelled.
-    children.append(process)
+    # Held so that stopping cannot begin between the check and the new tool being listed.
+    with children_lock:
+        # A stage thread must not start another tool once Stop has been pressed.
+        if stopping.is_set():
+            raise SystemExit(130)
+        # Popen starts the program and returns at once without waiting for it to finish.
+        process = subprocess.Popen(command, **options)
+        # Remember the process so stop() can terminate it if the analysis is cancelled.
+        children.append(process)
     # Return the Popen object so the caller can read its output pipe and later pass it to finish().
     return process
 
@@ -188,13 +206,42 @@ def finish(process, errors):
         raise RuntimeError((text.strip().splitlines() or [f'The tool stopped with status {status}.'])[-1])
 
 
+# End a tool whose result is no longer wanted: ask it to stop, force it after a few seconds, and forget it.
+def discard(process):
+    # Still running.
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    # finish() may already have removed it.
+    if process in children:
+        children.remove(process)
+
+
+# Stop every running tool, and wait until each has really gone.
+def end_tools():
+    # After this no further tool can start, so the copied list is complete.
+    with children_lock:
+        stopping.set()
+        running = list(children)
+    # Ask them all first (SIGTERM), so none keeps decoding while another is waited for.
+    for process in running:
+        process.terminate()
+    for process in running:
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+
 # Signal handler for SIGTERM (the app asking us to stop): terminate every running tool and exit with status 130. The
 # *_ parameter accepts and ignores the signal number and frame that Python passes in.
 def stop(*_):
-    # Loop over the tool processes still running.
-    for process in children:
-        # terminate() sends SIGTERM to the tool so it does not keep decoding in the background.
-        process.terminate()
+    # Ask every tool to stop and wait for it.
+    end_tools()
     # SystemExit(130) ends the program; 130 is the usual status for 'stopped by a signal'.
     raise SystemExit(130)
 
@@ -207,10 +254,8 @@ def stop_when_orphaned(parent):
     while os.getppid() == parent:
         # Check again in 2 seconds; a short sleep keeps the cost of watching negligible.
         time.sleep(2)
-    # Parent is gone. Copy the list (list(children)) so it is safe to loop while other code may change it.
-    for process in list(children):
-        # Ask each tool still running to stop (SIGTERM), so no orphaned decode keeps using the processor.
-        process.terminate()
+    # Parent is gone: end every tool, so no orphaned decode keeps using the processor.
+    end_tools()
     # os._exit ends the process immediately without cleanup, which is right for a watcher thread; 130 matches the stop
     # status.
     os._exit(130)
@@ -1242,12 +1287,21 @@ def scan(path, movie, report_progress, status=None):
 
 
 # Run a tool to the end, ignoring its output, and return its error text (where FFmpeg prints its measurements). Raises
-# RuntimeError if it fails.
-def run_tool(command):
+# RuntimeError if it fails. With report_progress, the command must have '-progress pipe:1' (FFmpeg then writes lines
+# such as out_time_us=12000000 to standard output) and report_progress is given the seconds done.
+def run_tool(command, report_progress=None):
     # Temporary file for error text.
     with tempfile.TemporaryFile() as errors:
         # Start the tool, throwing away standard output.
-        process = start(command, stdout=subprocess.DEVNULL, stderr=errors)
+        process = start(command, stdout=subprocess.PIPE if report_progress else subprocess.DEVNULL, stderr=errors)
+        # Read the progress lines until the tool closes its output.
+        if report_progress:
+            for line in process.stdout:
+                name, _, value = line.partition(b'=')
+                # out_time_us is 'N/A' until the first sound or picture has come out.
+                if name == b'out_time_us' and value.strip().isdigit():
+                    report_progress(int(value) / 1_000_000)
+            process.stdout.close()
         # Wait and raise on failure.
         finish(process, errors)
         # Go back to the start of the error file so it can be read from the beginning.
@@ -1258,7 +1312,7 @@ def run_tool(command):
 
 # Stage 'loudness': decode each audio stream and measure loudness (EBU R 128 style), loudness range, true peak and
 # silences. failures collects errors. Returns the report text.
-def loudness(path, movie, failures):
+def loudness(path, movie, failures, status=None):
     # FFmpeg counts from the file's start; the other figures use the file's own times, so keep the start offset.
     # FFmpeg counts from the file's start. The other figures use the file's own times.
     # Start time of the file (ffprobe 'start_time'), 0 when absent.
@@ -1279,6 +1333,10 @@ def loudness(path, movie, failures):
         RECORD.target, RECORD.group = stream['index'], 'Loudness and peaks'
         # Add the heading line that names the track.
         lines.append(title(stream, number))
+        # The progress callback for this track. FFmpeg's progress counts from 0, the callback expects file time.
+        update = status(f'Measuring loudness, audio track {number}…') if status else None
+        extra = ('-progress', 'pipe:1') if update else ()
+        report = (lambda seconds: update(seconds + begins),) if update else ()
         # For Dolby streams, '-drc_scale 0' turns off Dolby dynamic range compression in the decoder, so loudness is
         # measured at the full original range.
         decoder = ('-drc_scale', '0') if stream.get('codec_name') in {'ac3', 'eac3'} else ()
@@ -1287,9 +1345,9 @@ def loudness(path, movie, failures):
             # -af applies the audio filters: ebur128 measures loudness (peak=true adds true peak, framelog=quiet hides
             # per-frame lines) and silencedetect marks silences below -60 dB lasting 2 seconds or more
             # (https://ffmpeg.org/ffmpeg-filters.html). '-f null -' decodes and discards.
-            text = run_tool((find('ffmpeg'), '-v', 'info', '-hide_banner', '-nostats', '-nostdin', *decoder, '-i', path,
-                             '-map', f'0:{stream["index"]}', '-af',
-                             'ebur128=peak=true:framelog=quiet,silencedetect=n=-60dB:d=2', '-f', 'null', '-'))
+            text = run_tool((find('ffmpeg'), '-v', 'info', '-hide_banner', '-nostats', '-nostdin', *extra, *decoder,
+                             '-i', path, '-map', f'0:{stream["index"]}', '-af',
+                             'ebur128=peak=true:framelog=quiet,silencedetect=n=-60dB:d=2', '-f', 'null', '-'), *report)
         # ffmpeg exited with an error, for example because the audio could not be decoded.
         except RuntimeError as error:
             # Remember it so the final status shows an incomplete report.
@@ -1362,9 +1420,131 @@ def pq_brightness(level):
     return 10000 * (max(power - c1, 0) / (c2 - c3 * power)) ** (1 / m1)
 
 
+# Decode one video stream in software and count its pictures. Returns (picture types, scan types, ffprobe's exit
+# status, decoder messages).
+def software_frames(path, stream, report_progress):
+    # ffprobe -show_frames decodes every frame; -threads 0 uses all processor cores; the entries are picture type,
+    # interlacing flags and a timestamp (https://ffmpeg.org/ffprobe.html).
+    command = (find('ffprobe'), '-v', 'error', '-threads', '0', '-select_streams', str(stream['index']),
+               '-show_frames', '-show_entries',
+               'frame=pict_type,interlaced_frame,top_field_first,best_effort_timestamp_time',
+               '-of', 'compact=p=0', path)
+    # Counters for picture types and scan types.
+    types, scans = Counter(), Counter()
+    # Temporary file for decoding messages.
+    with tempfile.TemporaryFile() as errors:
+        # Start ffprobe with its output as a pipe.
+        process = start(command, stdout=subprocess.PIPE, stderr=errors, text=True)
+        # Read each frame line; enumerate numbers them from 1.
+        for count, line in enumerate(process.stdout, 1):
+            # Split a 'name=value|...' line into fields.
+            fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+            # Skip lines that do not describe a frame (for example blank lines).
+            if 'pict_type' not in fields:
+                # Skip.
+                continue
+            # Count this picture type (I = key picture, P = predicted, B = bidirectionally predicted).
+            types[fields['pict_type']] += 1
+            # Progressive when interlaced_frame is 0, else interlaced with the field order.
+            scans['progressive' if fields.get('interlaced_frame') == '0' else
+                  'interlaced, top field first' if fields.get('top_field_first') == '1' else
+                  'interlaced, bottom field first'] += 1
+            # Every 200 frames report progress, when a timestamp exists.
+            if count % 200 == 0 and fields.get('best_effort_timestamp_time', 'N/A') != 'N/A':
+                # Tell the app how far into the file the decode has reached.
+                report_progress(float(fields['best_effort_timestamp_time']))
+        # Wait for ffprobe to end and keep its exit status (not raised here: a decoding failure is reported as
+        # 'stopped early' instead).
+        status = process.wait()
+        # Forget the finished process so stop() does not try to end it.
+        children.remove(process)
+        # Go back to the start of the error file so all decoder messages can be read.
+        errors.seek(0)
+        # Keep the non-blank lines of decoder messages; these are warnings about damaged data.
+        problems = [line for line in errors.read().decode(errors='replace').splitlines() if line.strip()]
+    return types, scans, status, problems
+
+
+# The line FFmpeg's showinfo filter prints for each picture: its time, where it is held, whether it is interlaced
+# (P no, T top field first, B bottom field first) and its picture type.
+SHOWN_FRAME = re.compile(r' n: *\d+ .*?pts_time:(\S+) .*?fmt:(\S+) .*? i:([PTB]) .*?type:(\S)')
+
+
+# The video formats, by FFprobe's name, whose picture check may use the Mac's video decoder.
+HARDWARE_CODECS = {'hevc'}
+
+
+# True for a line of FFmpeg's log that means the hardware result must not be used: any error, or a warning from the
+# video decoder or about the hardware. Warnings from elsewhere (for example about a subtitle track's header) are not
+# decoding failures, and the software check does not report warnings either.
+def hardware_trouble(line, codec):
+    if re.search(r'\[(error|fatal|panic)\]', line):
+        return True
+    return '[warning]' in line and bool(re.search(
+        rf'\[(dec:|vist#|{re.escape(codec)} @)|hwaccel|hardware|videotoolbox|\bvt\b', line, re.IGNORECASE))
+
+
+# Count the video packets of one stream without decoding: how many pictures a full decode should give.
+def start_packet_count(path, stream):
+    return start((find('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']), '-count_packets',
+                  '-show_entries', 'stream=nb_read_packets', '-of', 'csv=p=0', path),
+                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+
+# Decode one video stream with the Mac's video decoder. Returns the same as software_frames, or None when the result
+# cannot be trusted: FFmpeg failed or reported trouble, a picture did not come from the hardware, or the number of
+# pictures differs from the number of video packets. The caller then repeats the whole check in software, so nothing
+# is ever reported from a doubtful hardware run.
+def hardware_frames(path, stream, report_progress, begins=0.0):
+    # sidedata=mode=delete drops each picture's extra data, which showinfo would otherwise print at great length.
+    # -map_metadata -1 stops a warning about tags that cannot be copied to the (discarded) output.
+    command = (find('ffmpeg'), '-v', 'repeat+level+info', '-hide_banner', '-nostats', '-nostdin',
+               '-hwaccel', 'videotoolbox', '-hwaccel_output_format', 'videotoolbox_vld', '-noautorotate', '-i', path,
+               '-map', f'0:{stream["index"]}', '-vf', 'sidedata=mode=delete,showinfo=checksum=0',
+               '-fps_mode', 'passthrough', '-map_metadata', '-1', '-f', 'null', '-')
+    counter = process = None
+    try:
+        counter = start_packet_count(path, stream)
+        process = start(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors='replace')
+        types, scans, total = Counter(), Counter(), 0
+        codec = stream.get('codec_name', '')
+        for line in process.stderr:
+            if hardware_trouble(line, codec):
+                return None
+            if not line.startswith('[Parsed_showinfo'):
+                continue
+            found = SHOWN_FRAME.search(line)
+            if not found:
+                continue
+            when, held, field, kind = found.groups()
+            # FFmpeg quietly decodes in software where the hardware cannot; stop at once rather than do that twice.
+            if held != 'videotoolbox_vld':
+                return None
+            types[kind] += 1
+            scans['progressive' if field == 'P' else
+                  'interlaced, top field first' if field == 'T' else 'interlaced, bottom field first'] += 1
+            total += 1
+            if total % 100 == 0 and when != 'NOPTS':
+                report_progress(float(when) + begins)
+        if process.wait():
+            return None
+        counted = counter.communicate()[0].split()
+        if counter.returncode or not total or not counted or counted[0].rstrip(',') != str(total):
+            return None
+        return types, scans, 0, []
+    finally:
+        # End a tool that is still running when the hardware run was given up, and forget both.
+        for tool in (process, counter):
+            if tool:
+                discard(tool)
+                for pipe in (tool.stdout, tool.stderr):
+                    if pipe:
+                        pipe.close()
+
+
 # Stage 'picture': decode every video stream to count picture types, scan type and decoding problems, and estimate the
 # brightest point of PQ video. Returns the report text.
-def picture(path, movie, report_progress):
+def picture(path, movie, report_progress, status=None):
     # Report heading and a blank line.
     lines = ['PICTURE CHECK (video decoded)', '']
     # Counts video tracks so each gets a track number.
@@ -1381,45 +1561,20 @@ def picture(path, movie, report_progress):
         RECORD.target, RECORD.group = stream['index'], 'Picture check'
         # Add the heading line that names the track.
         lines.append(title(stream, number))
-        # ffprobe -show_frames decodes every frame; -threads 0 uses all processor cores; the entries are picture type,
-        # interlacing flags and a timestamp (https://ffmpeg.org/ffprobe.html).
-        command = (find('ffprobe'), '-v', 'error', '-threads', '0', '-select_streams', str(stream['index']),
-                   '-show_frames', '-show_entries',
-                   'frame=pict_type,interlaced_frame,top_field_first,best_effort_timestamp_time',
-                   '-of', 'compact=p=0', path)
-        # Counters for picture types and scan types.
-        types, scans = Counter(), Counter()
-        # Temporary file for decoding messages.
-        with tempfile.TemporaryFile() as errors:
-            # Start ffprobe with its output as a pipe.
-            process = start(command, stdout=subprocess.PIPE, stderr=errors, text=True)
-            # Read each frame line; enumerate numbers them from 1.
-            for count, line in enumerate(process.stdout, 1):
-                # Split a 'name=value|...' line into fields.
-                fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
-                # Skip lines that do not describe a frame (for example blank lines).
-                if 'pict_type' not in fields:
-                    # Skip.
-                    continue
-                # Count this picture type (I = key picture, P = predicted, B = bidirectionally predicted).
-                types[fields['pict_type']] += 1
-                # Progressive when interlaced_frame is 0, else interlaced with the field order.
-                scans['progressive' if fields.get('interlaced_frame') == '0' else
-                      'interlaced, top field first' if fields.get('top_field_first') == '1' else
-                      'interlaced, bottom field first'] += 1
-                # Every 2000 frames report progress, when a timestamp exists.
-                if count % 2000 == 0 and fields.get('best_effort_timestamp_time', 'N/A') != 'N/A':
-                    # Tell the app how far into the file the decode has reached.
-                    report_progress(float(fields['best_effort_timestamp_time']))
-            # Wait for ffprobe to end and keep its exit status (not raised here: a decoding failure is reported as
-            # 'stopped early' instead).
-            status = process.wait()
-            # Forget the finished process so stop() does not try to end it.
-            children.remove(process)
-            # Go back to the start of the error file so all decoder messages can be read.
-            errors.seek(0)
-            # Keep the non-blank lines of decoder messages; these are warnings about damaged data.
-            problems = [line for line in errors.read().decode(errors='replace').splitlines() if line.strip()]
+        # HEVC goes to the Mac's video decoder first; on any doubt, the whole check again in software. Every other
+        # format is checked in software only: damaged ProRes and AV1 get through the hardware without a message while
+        # software reports the damage, and 1080p H.264 is several times slower in hardware on the Mac this was
+        # measured on.
+        update = status(f'Checking the picture, video track {number}…') if status else report_progress
+        tried = stream.get('codec_name') in HARDWARE_CODECS
+        found = hardware_frames(path, stream, update, float(movie.get('format', {}).get('start_time') or 0)) \
+            if tried else None
+        if found is None:
+            # Only a hardware run that was given up makes this a repeat.
+            if status and tried:
+                update = status(f'Checking the picture again in software, video track {number}…', again=True)
+            found = software_frames(path, stream, update)
+        types, scans, exit_status, problems = found
         # Total number of decoded frames, summed over all picture types.
         total = sum(types.values())
         # Total frames decoded, recorded as a fact.
@@ -1434,7 +1589,7 @@ def picture(path, movie, report_progress):
             lines.append(report_line(f'Pictures marked {name}', f'{count * 100 / max(total, 1):.1f}%', 'picture.scan_' + name.split(',')[0],
                               count * 100 / max(total, 1)))
         # Decoder stopped early with an error.
-        if status:
+        if exit_status:
             # ffprobe exited with an error, so decoding stopped before the end of the video; say the file may be damaged.
             lines.append(report_line('Decoding stopped early', 'the file may be damaged', 'picture.stopped_early', 1))
         # How many warning or error lines the decoder printed ('none' when zero).
@@ -1444,10 +1599,14 @@ def picture(path, movie, report_progress):
         # SMPTE ST 2084 (smpte2084) is the PQ transfer function used by HDR10 and Dolby Vision, so only those videos get a brightness estimate.
         if stream.get('color_transfer') == 'smpte2084':
             # Decode again with signalstats to get the highest luma value per frame.
-            text = run_tool((find('ffmpeg'), '-v', 'info', '-hide_banner', '-nostats', '-nostdin', '-i', path,
+            light = status(f'Checking the picture, brightness of video track {number}…') if status else None
+            extra = ('-progress', 'pipe:1') if light else ()
+            begins = float(movie.get('format', {}).get('start_time') or 0)
+            report = (lambda seconds: light(seconds + begins),) if light else ()
+            text = run_tool((find('ffmpeg'), '-v', 'info', '-hide_banner', '-nostats', '-nostdin', *extra, '-i', path,
                              '-map', f'0:{stream["index"]}', '-vf',
                              'format=yuv420p10le,signalstats,metadata=print:key=lavfi.signalstats.YMAX',
-                             '-f', 'null', '-'))
+                             '-f', 'null', '-'), *report)
             # The highest luma value (YMAX) of every frame, from the signalstats lines in FFmpeg's output.
             peaks = [float(value) for value in re.findall(r'signalstats\.YMAX=([\d.]+)', text)]
             # Only when at least one frame reported a value.
@@ -1471,7 +1630,43 @@ def picture(path, movie, report_progress):
     return '\n'.join(lines)
 
 
-# Run the chosen stages and send results to emit (printed by default). Returns True when no stage failed.
+# How far one stage has got, printed as MEEDYA_ANALYSIS_STATE=<json> lines for the app:
+#   stage     'scan', 'loudness' or 'picture'
+#   state     'waiting', 'running', 'done' or 'failed'
+#   label     what is being done, in words
+#   fraction  how far the present pass is, 0 to 1, or null when it cannot be told
+#   pass, passes  which reading of the file this is and how many the stage expects; only during the last one can the
+#             time left be estimated, because the speed of a later pass is not known
+#   run       goes up whenever a pass starts (also when the picture check starts again in software), so that speeds
+#             measured before are not carried over
+class StageState:
+    def __init__(self, name, label, passes, duration, begins, say):
+        self.duration, self.begins, self.say = duration, begins, say
+        self.facts = {'stage': name, 'state': 'waiting', 'label': label, 'fraction': None, 'pass': 0,
+                      'passes': max(passes, 1), 'run': 0}
+        self.told = 0.0
+
+    def tell(self, **changes):
+        self.facts.update(changes)
+        self.told = time.monotonic()
+        self.say('MEEDYA_ANALYSIS_STATE=' + json.dumps(self.facts))
+
+    # A repeat keeps the pass number but gets a new run number.
+    def begin(self, label, again=False):
+        """Start the next pass (or the same one again) and return the function that is told its position."""
+        number = self.facts['pass'] + (0 if again and self.facts['pass'] else 1)
+        self.tell(state='running', label=label, fraction=None, run=self.facts['run'] + 1, **{'pass': number})
+
+        def update(seconds):
+            # At most two lines a second.
+            if self.duration and time.monotonic() - self.told >= 0.5:
+                self.tell(fraction=round(min(max((seconds - self.begins) / self.duration, 0), 1), 4))
+
+        return update
+
+
+# Run the chosen stages at the same time and send results to emit (printed by default), in the order scan, loudness,
+# picture. Returns True when no stage failed.
 def analyse(path, stages, emit=print):
     # Read stream and container information.
     movie = probe(path)
@@ -1479,61 +1674,89 @@ def analyse(path, stages, emit=print):
     duration = float(movie['format'].get('duration') or 0)
     # Start offset and the list of failures.
     begins, failures = float(movie['format'].get('start_time') or 0), []
+    streams = movie.get('streams', [])
+    videos = [stream for stream in streams if stream.get('codec_type') == 'video'
+              and not stream.get('disposition', {}).get('attached_pic')]
+    audios = [stream for stream in streams if stream.get('codec_type') == 'audio']
+    # One line at a time, whichever thread is speaking, and nothing once Stop has been pressed.
+    lock = threading.RLock()
 
-    # Nested function: make a progress callback bound to a label.
-    def progress(label):
-        # The callback takes the current time in seconds.
-        def update(seconds):
-            # Only with a known duration.
-            if duration:
-                # Send a status line with a percentage (clamped between 0 and 1).
-                emit(f'MEEDYA_ANALYSIS_STATUS={label} {min(max((seconds - begins) / duration, 0), 1):.0%}')
-        # Return the callback so callers can pass it as report_progress.
-        return update
+    # Prints lines together, so two stages cannot mix their output.
+    def say(*lines):
+        with lock:
+            if not stopping.is_set():
+                for line in lines:
+                    emit(line)
 
-    # Nested function: announce a new label and return its progress callback.
-    def status(label):
-        # Tell the app which step is starting, so it can show the label before any percentage is known.
-        emit(f'MEEDYA_ANALYSIS_STATUS={label}')
-        # Return a progress callback for the same label.
-        return progress(label)
+    scanning = 'Scanning the whole file…'
+    # Each stage: its label, how many passes it makes over the file, and the function that runs it.
+    work = {
+        'scan': (scanning, 1 + sum(stream.get('codec_name') in {'ac3', 'eac3'} for stream in audios),
+                 lambda state: scan(path, movie, state.begin(scanning), state.begin)),
+        'loudness': ('Measuring loudness…', len(audios),
+                     lambda state: loudness(path, movie, failures, state.begin)),
+        'picture': ('Checking the picture…',
+                    len(videos) + sum(stream.get('color_transfer') == 'smpte2084' for stream in videos),
+                    lambda state: picture(path, movie, None, state.begin))}
+    results, crashes, running = {}, [], []
 
-    # Table of stages: label and the function that runs it.
-    work = {'scan': ('Scanning the whole file…',
-                     lambda: scan(path, movie, progress('Scanning the whole file…'), status)),
-            'loudness': ('Measuring loudness…', lambda: loudness(path, movie, failures)),
-            'picture': ('Checking the picture…', lambda: picture(path, movie, progress('Checking the picture…')))}
-    # Run in the fixed order scan, loudness, picture.
-    for stage in work:
-        # Skip stages not asked for.
-        if stage not in stages:
-            # This stage was not asked for.
-            continue
-        # Unpack the label shown to the user and the function to run.
-        label, job = work[stage]
-        # Send the label.
-        emit(f'MEEDYA_ANALYSIS_STATUS={label}')
-        # Run the job, catching expected errors so one stage failing does not stop the others.
+    # The work of one stage's thread.
+    def run_stage(name, label, job, state):
         try:
-            # Run the stage; it returns the report as text.
-            text = job()
-        # Errors from files, tools, parsing, lookups, arithmetic and memory.
-        except (OSError, RuntimeError, ValueError, LookupError, ArithmeticError, MemoryError) as error:
-            # Keep the error so analyse() returns False and main exits with status 3.
-            failures.append(error)
-            # Report text names the failure.
-            text = f'{label.rstrip("…")} failed: {error}'
-        # Send the report text as a JSON string.
-        emit('MEEDYA_ANALYSIS=' + json.dumps(text))
-        # The same figures as the text, as facts the Properties view puts in each track (#349, package P3).
-        # Collect the facts recorded during this stage into one JSON-ready document.
-        document = RECORD.document(stage)
-        # Send facts only when some exist.
-        if document['sections']:
-            # allow_nan=False makes json.dumps raise on NaN rather than write invalid JSON.
-            emit('MEEDYA_ANALYSIS_FACTS=' + json.dumps(document, allow_nan=False))
-        # Clear the recorder for the next stage.
-        RECORD.reset()
+            state.tell(state='running')
+            failed_before = len(failures)
+            failed = False
+            # Run the job, catching expected errors so one stage failing does not stop the others.
+            try:
+                # Run the stage; it returns the report as text.
+                text = job(state)
+                # The loudness stage notes a track it could not measure and carries on.
+                failed = name == 'loudness' and len(failures) > failed_before
+            # Errors from files, tools, parsing, lookups, arithmetic and memory.
+            except (OSError, RuntimeError, ValueError, LookupError, ArithmeticError, MemoryError) as error:
+                # Keep the error so analyse() returns False and main exits with status 3.
+                failures.append(error)
+                failed = True
+                # Report text names the failure.
+                text = f'{label.rstrip("…")} failed: {error}'
+            # Send the report text as a JSON string.
+            lines = ['MEEDYA_ANALYSIS=' + json.dumps(text)]
+            # The same figures as the text, as facts the Properties view puts in each track (#349, package P3).
+            # These are this thread's own facts.
+            document = RECORD.document(name)
+            # Send facts only when some exist.
+            if document['sections']:
+                # allow_nan=False makes json.dumps raise on NaN rather than write invalid JSON.
+                lines.append('MEEDYA_ANALYSIS_FACTS=' + json.dumps(document, allow_nan=False))
+            results[name] = lines
+            state.tell(state='failed' if failed else 'done', fraction=None)
+        # Stop was pressed.
+        except SystemExit:
+            pass
+        # Anything unexpected is raised again on the main thread, as it would have been without threads.
+        except BaseException as error:
+            crashes.append(error)
+
+    # Tests call this function more than once in one program.
+    stopping.clear()
+    for name, (label, passes, job) in work.items():
+        if name in stages:
+            state = StageState(name, label, passes, duration, begins, say)
+            # Name every stage at once, so the app can list them.
+            state.tell()
+            # Daemon threads do not hold the program open after Stop.
+            running.append((name, threading.Thread(target=run_stage, args=(name, label, job, state), daemon=True)))
+    for _, thread in running:
+        thread.start()
+    # Print the reports in the fixed order, each as soon as it and those before it are ready. The wait is in short
+    # steps so that the Stop signal is handled promptly.
+    for name, thread in running:
+        while thread.is_alive():
+            thread.join(0.1)
+        if crashes:
+            end_tools()
+            raise crashes[0]
+        say(*results.get(name, ()))
     # True means no stage failed.
     return not failures
 

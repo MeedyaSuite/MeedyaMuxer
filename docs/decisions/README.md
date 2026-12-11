@@ -328,3 +328,18 @@ machine-detectable:
 | [D-320](320-save-leaves-old-tag-names-as-they-are-in-build-81-and-the-renaming-is-a-tracker-issue.md) | 2026-12-10 | Save leaves old tag names as they are in build 81; the renaming is a tracker issue | in force |
 | [D-321](321-how-the-metadata-editor-writes-sound-marks-and-meedyameta-fields.md) | 2026-12-10 | How the Metadata editor writes sound marks and MeedyaMeta fields | in force |
 | [D-322](322-the-owner-approved-merging-building-notarising-and-publishing-build-81.md) | 2026-12-10 | The owner approved merging, building, notarising and publishing build 81 | in force |
+| [D-323](323-oversized-audio-tracks-can-optionally-be-re-encoded-to-a-chosen-format-and-bitrate-and-keeping-the-source-stays-the-default.md) | 2026-12-10 | Oversized audio tracks can optionally be re-encoded to a chosen format and bitrate, and keeping the source stays the default | in force |
+| [D-324](324-more-than-one-separate-copy-of-meedyamuxer-can-be-open-and-running-at-a-time.md) | 2026-12-10 | More than one separate copy of MeedyaMuxer can be open and running at a time | in force |
+| [D-325](325-allowing-separate-copies-of-meedyamuxer-is-a-setting-that-is-off-by-default.md) | 2026-12-10 | Allowing separate copies of MeedyaMuxer is a setting that is off by default | in force |
+| [D-326](326-how-separate-copies-of-meedyamuxer-keep-out-of-each-other-s-way.md) | 2026-12-10 | How separate copies of MeedyaMuxer keep out of each other's way | in force |
+| [D-327](327-optional-re-encode-of-oversized-sound-tracks-the-rules.md) | 2026-12-10 | Optional re-encode of oversized sound tracks: the rules | in force |
+| [D-328](328-plain-dts-tracks-are-also-offered-for-re-encoding.md) | 2026-12-10 | Plain DTS tracks are also offered for re-encoding | in force |
+| [D-329](329-join-speed-fixes-and-the-lost-exact-start-fault-go-into-build-82.md) | 2026-12-10 | Join speed fixes and the lost exact-start fault go into build 82 | in force |
+| [D-330](330-an-optional-quick-check-of-a-join-off-by-default.md) | 2026-12-10 | An optional quick check of a join, off by default (supersedes D-093 in part) | in force |
+| [D-331](331-a-re-encode-never-replaces-the-original-and-changing-sound-settings-keep-the-source-track.md) | 2026-12-10 | A re-encode never replaces the original, and changing sound settings keep the source track | in force |
+| [D-332](332-old-unpublished-builds-are-published-where-allowed-and-the-local-copies-removed.md) | 2026-12-11 | Old builds are published where allowed, and published local copies removed | in force |
+| [D-333](333-every-build-also-makes-a-private-meedyamuxer-plus-copy-that-is-never-published.md) | 2026-12-11 | Every build also makes a private MeedyaMuxer Plus copy that is never published | in force |
+| [D-334](334-the-faster-properties-measurement-goes-into-build-82.md) | 2026-12-11 | The faster Properties measurement goes into build 82 | in force |
+| [D-335](335-properties-badges-also-name-the-sound-picture-and-subtitle-formats-after-the-summary-line.md) | 2026-12-11 | Properties badges also name the sound, picture and subtitle formats, after the summary line | in force |
+| [D-336](336-showing-badges-on-the-properties-tab-is-a-setting-on-by-default.md) | 2026-12-11 | Showing badges on the Properties tab is a setting, on by default | in force |
+| [D-337](337-build-82-may-be-built-and-published-once-the-full-test-run-passes.md) | 2026-12-11 | Build 82 may be built and published once the full test run passes | in force |

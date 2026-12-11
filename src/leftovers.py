@@ -88,7 +88,10 @@ def describe(path, now=None):
     return {'path': str(path), 'name': path.name, 'job': job_control.KINDS[kind], 'bytes': size_of(path),
             'modified': modified, 'marked': marker is not None,
             'holds': marker.get('holds') if marker else None,
-            'inUse': marker is not None and job_control.in_use(path, marker)}
+            # With another copy of the app open (MEEDYA_OTHER_COPIES=1, D-326), a folder with no marker may belong to
+            # that copy's running job (a drive can refuse the marker and lock), so it counts as in use.
+            'inUse': (job_control.in_use(path, marker) if marker is not None
+                      else os.environ.get('MEEDYA_OTHER_COPIES') == '1')}
 
 
 # Find the working folders sitting directly inside one folder (not deeper).

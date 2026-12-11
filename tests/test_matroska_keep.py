@@ -475,6 +475,15 @@ class MatroskaKeepTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, 'would not keep: the COMMENT tag about a track'):
             # Package.
             self.package()
+        # The loss is found from the headers, before either file's packets are read in full (#521).
+        read = []
+        tools = worker.matroska_package_tools()
+        counted = (*tools[:2], lambda path: read.append(path) or tools[2](path))
+        with patch.object(worker.library, 'write_matroska', damaged), \
+                patch.object(worker, 'matroska_package_tools', lambda: counted), \
+                self.assertRaisesRegex(ValueError, 'would not keep'):
+            self.package()
+        self.assertEqual(read, [])
 
 
 # Protects the choice of default sound track in an MKV copy: the best track of the default language and role is

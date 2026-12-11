@@ -307,6 +307,84 @@ class Rules(unittest.TestCase):
         self.assertEqual([n['severity'] for n in built['notices'] if 'clip' in n['text']], ['worth knowing'])
 
 
+# Protects the format, speaker, size and subtitle badges (D-335): only what the file states, and no duplicates.
+class FormatBadges(unittest.TestCase):
+    # Builds a model from made-up FFprobe streams and gives the badge texts of each stream and of the summary.
+    def badges(self, *streams):
+        listed = [dict(stream, index=number) for number, stream in enumerate(streams)]
+        built = model.build_model(file={'name': 'x.mkv'}, ffprobe={'format': {}, 'streams': listed})
+        for item in built['summary']['badges']:
+            self.assertTrue(item['text'] and item['explain'].endswith('.'), item)
+        return ([[b['text'] for b in section(built, f'stream:{n}')['badges']] for n in range(len(listed))],
+                [b['text'] for b in built['summary']['badges']])
+
+    def sound(self, codec, channels, layout, **more):
+        return self.badges(dict(codec_type='audio', codec_name=codec, channels=channels, channel_layout=layout, **more))[0][0]
+
+    def test_sound_format_and_speakers(self):
+        for codec, channels, layout, wanted in (
+                ('aac', 2, 'stereo', ['AAC', 'Stereo']), ('ac3', 6, '5.1(side)', ['Dolby Digital', '5.1']),
+                ('eac3', 8, '7.1', ['Dolby Digital Plus', '7.1']), ('opus', 1, 'mono', ['Opus', 'Mono']),
+                ('pcm_s24le', 6, '6.0', ['PCM']), ('cook', 3, '2.1', [])):
+            with self.subTest(codec=codec):
+                self.assertEqual([b for b in self.sound(codec, channels, layout) if b != 'Lossless'], wanted)
+        self.assertEqual(self.sound('truehd', 8, '7.1')[:2], ['Dolby TrueHD', '7.1'])
+        self.assertIn('FLAC', self.sound('flac', 2, 'stereo'))
+        self.assertEqual(self.sound('mlp', 2, 'stereo')[0], 'MLP')
+
+    def test_dts_kinds_use_the_dts_table_names(self):
+        for profile, wanted in (('DTS', 'DTS'), ('DTS-HD MA', 'DTS-HD MA'), ('DTS-HD HRA', 'DTS-HD HR'),
+                                ('DTS-ES', 'DTS-ES'), ('DTS-HD MA + DTS:X', 'DTS-HD MA')):
+            with self.subTest(profile=profile):
+                self.assertEqual(self.sound('dts', 6, '5.1(side)', profile=profile)[:2], [wanted, '5.1'])
+
+    def test_picture_format_and_size(self):
+        for codec, width, height, scan, wanted in (
+                ('hevc', 1920, 1080, 'progressive', ['HEVC', '1080p']), ('h264', 1440, 1080, 'tt', ['H.264', '1080i']),
+                ('h264', 1920, 800, None, ['H.264', '1080']), ('av1', 1280, 720, 'progressive', ['AV1', '720p']),
+                ('mpeg2video', 720, 576, 'bb', ['MPEG-2', 'SD']), ('hevc', 3840, 2160, 'progressive', ['HEVC', '4K']),
+                ('hevc', 2560, 1440, 'progressive', ['HEVC'])):
+            with self.subTest(width=width, height=height):
+                stream = dict(codec_type='video', codec_name=codec, width=width, height=height)
+                if scan:
+                    stream['field_order'] = scan
+                self.assertEqual(self.badges(stream)[0][0], wanted)
+
+    def test_subtitles_only_from_flags_and_titles_and_the_summary_collapses_repeats(self):
+        def sub(title=None, **flags):
+            return dict(codec_type='subtitle', codec_name='subrip', disposition=flags, tags={'title': title} if title else {})
+        each, summary = self.badges(sub(), sub(hearing_impaired=1), sub(forced=1), sub('English SDH'),
+                                    sub('Forced'), sub('Non-forced'), sub('Signs only'))
+        self.assertEqual(each, [['Subtitles'], ['Subtitles', 'SDH'], ['Subtitles', 'Forced'], ['Subtitles', 'SDH'],
+                                ['Subtitles', 'Forced'], ['Subtitles'], ['Subtitles']])
+        self.assertEqual(summary, ['Subtitles', 'SDH', 'Forced'])
+
+    def test_a_title_that_says_a_track_is_not_sdh_or_forced_earns_no_badge(self):
+        def titled(title):
+            return self.badges(dict(codec_type='subtitle', codec_name='subrip', tags={'title': title}))[0][0]
+        for title in ('Forced: No', 'forced=false', 'SDH: no', 'non-SDH', 'Non SDH', 'not SDH', 'English (not-SDH)'):
+            with self.subTest(title=title):
+                self.assertEqual(titled(title), ['Subtitles'])
+        self.assertEqual(titled('Forced: Yes'), ['Subtitles', 'Forced'])
+        self.assertEqual(titled('English-SDH'), ['Subtitles', 'SDH'])
+
+    def test_mpeg_1_and_mpeg_2_are_told_apart_by_the_version(self):
+        def shown(codec=None, mediainfo=None):
+            stream = dict(index=0, codec_type='video', width=352, height=288, **({'codec_name': codec} if codec else {}))
+            tracks = {'media': {'track': [{'@type': 'Video', 'StreamOrder': '0', 'Width': '352', 'Height': '288', **mediainfo}]}} \
+                if mediainfo else None
+            built = model.build_model(file={'name': 'x.mpg'}, ffprobe={'format': {}, 'streams': [stream]},
+                                      mediainfo=tracks)
+            return [b['text'] for b in section(built, 'stream:0')['badges'] if b['text'].startswith('MPEG')]
+        video = {'Format': 'MPEG Video'}
+        self.assertEqual(shown('mpeg1video'), ['MPEG-1'])
+        self.assertEqual(shown('mpeg2video'), ['MPEG-2'])
+        self.assertEqual(shown('mpeg1video', dict(video, Format_Version='1')), ['MPEG-1'])
+        self.assertEqual(shown('mpeg2video', dict(video, Format_Version='Version 2')), ['MPEG-2'])
+        self.assertEqual(shown(None, dict(video, Format_Version='1')), ['MPEG-1'])
+        self.assertEqual(shown(None, video), [])
+
+
 # Protects graceful behaviour when a tool is missing, fails, times out, or nothing ran: the model must still build and say so.
 class Partial(unittest.TestCase):
     # Scenario: MediaInfo reported as missing. A failure means the user gets no explanation, or facts from FFprobe disappear.
@@ -782,9 +860,9 @@ class ReviewFixes(unittest.TestCase):
         # The audio section.
         audio = next(s for s in built['sections'] if s['kind'] == 'audio')
         # No badge on the stream.
-        self.assertEqual([b['text'] for b in audio['badges']], [])
-        # No badge in the summary.
-        self.assertEqual([b['text'] for b in built['summary']['badges']], [])
+        self.assertEqual([b['text'] for b in audio['badges']], ['AAC', 'Stereo'])
+        # No Atmos badge in the summary either.
+        self.assertEqual([b['text'] for b in built['summary']['badges']], ['AAC', 'Stereo'])
         # The hint is still shown as an ordinary fact.
         self.assertIn('audio.title_hint', {f['id'] for g in audio['groups'] for f in g['facts']})
 

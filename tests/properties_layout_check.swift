@@ -81,7 +81,41 @@ final class Probe { var measure = PropertiesMeasure() }
 }
 
 /// Opens the real Properties body at three window sizes and in several states, and checks the measured widths.
+/// Reports the height the view under test takes.
+struct HeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// The height of a summary line and one badge in the app's FlowLayout at the given width.
+@MainActor func flowHeight(_ line: String, width: CGFloat) -> CGFloat {
+    var height: CGFloat = 0
+    let view = FlowLayout {
+        Text(verbatim: line).fixedSize(horizontal: false, vertical: true)
+        FormatBadge(text: "HDR10")
+    }
+    .background(GeometryReader { box in Color.clear.preference(key: HeightKey.self, value: box.size.height) })
+    .frame(width: width, alignment: .leading)
+    .onPreferenceChange(HeightKey.self) { height = $0 }
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView: view)
+    window.contentView?.layoutSubtreeIfNeeded()
+    spin(0.2)
+    window.contentView = nil
+    window.close()
+    return height
+}
+
 @MainActor func run() throws {
+    // The badges follow a short summary on its row, go below it when there is no room, and a long summary wraps (D-335).
+    let together = flowHeight("Matroska, 1.2 GB", width: 600)
+    let below = flowHeight("Matroska, 1.2 GB", width: 130)
+    let long = flowHeight(String(repeating: "a long summary of a file ", count: 12), width: 400)
+    print("MEASURED badges together \(Int(together)) below \(Int(below)) long \(Int(long))")
+    expect(together > 0 && together < 30, "a short summary and its badge share one row: \(together)")
+    expect(below > together + 10, "the badge wraps below when there is no room: \(below)")
+    expect(long > 50, "a long summary wraps its own text and the badge stays in view: \(long)")
     // Create the shared application object AppKit needs before windows can be made.
     _ = NSApplication.shared
     // "Prohibited" means no Dock icon and nothing is brought to the front.

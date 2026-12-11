@@ -14,6 +14,9 @@ sources="$repo/src"
 default_destination="$repo/build/MeedyaMuxer.app"
 # Where a release build is written before it is zipped and turned into a DMG.
 release_destination="$repo/build/release/MeedyaMuxer.app"
+# The private "plus" copy: a local build with the encoders that may not be distributed (FDK AAC). It is made after
+# every standard build, replaces the one before it, and is never published (D-333).
+plus_destination="$repo/build/release/MeedyaMuxerPlus/MeedyaMuxer.app"
 # Signing with the same certificate each time lets macOS keep Keychain permission across updates.
 # Without a Developer ID certificate the app is signed ad hoc. MEEDYA_SIGN_IDENTITY overrides the choice.
 # Use MEEDYA_SIGN_IDENTITY if set; otherwise ask the keychain for valid code-signing identities and let awk print the hash of the first 'Developer ID Application' one, then stop (exit).
@@ -99,6 +102,10 @@ else
     fi
     # Use the argument as the destination, or the default path.
     destination=${1:-"$default_destination"}
+    # The plus copy's folder is made on first use.
+    if [[ "${destination:a}" == "$plus_destination" ]]; then
+        mkdir -p "${destination:a:h}"
+    fi
 fi
 # Only the two conventional locations allow replacing an existing app.
 # Make the destination an absolute path (:a), so the checks below compare like with like.
@@ -107,7 +114,8 @@ destination=${destination:a}
 install_mode=new
 # The two standard paths may be replaced in place.
 if [[ "$destination" == "$default_destination" ||
-      ( "$release_build" == true && "$destination" == "$release_destination" ) ]]; then
+      ( "$release_build" == true && "$destination" == "$release_destination" ) ||
+      ( "$release_build" == false && "$destination" == "$plus_destination" ) ]]; then
     # Allow replacing an existing app at a standard path.
     install_mode=replace
 fi
@@ -469,6 +477,10 @@ if [[ "$release_build" == false ]]; then
         fdk_binary="$fdk_build/ffmpeg-fdk"
         # Its licences.
         fdk_licenses="$fdk_build/FDK Licenses"
+    # The copy of the FDK build kept for this purpose.
+    elif [[ -x "$repo/build/tool-builds/fdk/ffmpeg-fdk" ]]; then
+        fdk_binary="$repo/build/tool-builds/fdk/ffmpeg-fdk"
+        fdk_licenses="$repo/build/tool-builds/fdk/FDK Licenses"
     # Reuse the earlier local build.
     else
         # Current default app.
@@ -506,7 +518,7 @@ if [[ "$release_build" == false ]]; then
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
 # Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.
-cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 # Create the notices folder.
@@ -546,9 +558,10 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>81</string>
-    <key>CFBundleShortVersionString</key><string>0.30.0</string>
+    <key>CFBundleVersion</key><string>82</string>
+    <key>CFBundleShortVersionString</key><string>0.31.0</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
+    <key>MeedyaTakesCopySlot</key><true/>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -570,7 +583,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/CatalogQuestion.swift" "$sources/AppIdentity.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/TrimUnitSwitch.swift" "$sources/StereoChoice.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/QueueProgress.swift" "$sources/QueueJobs.swift" "$sources/MetadataMarks.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/CatalogQuestion.swift" "$sources/AppIdentity.swift" "$sources/InstanceSlots.swift" "$sources/FileClaims.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/TrimUnitSwitch.swift" "$sources/StereoChoice.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/AnalysisProgress.swift" "$sources/QueueProgress.swift" "$sources/QueueJobs.swift" "$sources/MetadataMarks.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" "$sources/AudioReencodeViews.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 # Compile TrashOriginal, the separate helper that moves a file to the Trash.
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
@@ -698,4 +711,12 @@ if [[ "$release_build" == true ]]; then
 else
     # Print the app path.
     print -r -- "$destination"
+fi
+# Every standard build also makes the private plus copy (D-333). A build to any other place does not.
+if [[ "$destination" == "$default_destination" || "$destination" == "$release_destination" ]]; then
+    print 'Making the private MeedyaMuxer Plus copy (never publish it)…'
+    # A failure here leaves the build above as it is, and the earlier plus copy in place.
+    if ! /bin/zsh "$repo/BuildApp.command" "$plus_destination"; then
+        print -u2 'WARNING: the MeedyaMuxer Plus copy was NOT made. Any copy in build/release/MeedyaMuxerPlus/ is older than this build.'
+    fi
 fi

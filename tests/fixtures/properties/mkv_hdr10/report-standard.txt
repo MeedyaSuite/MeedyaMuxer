@@ -10,7 +10,7 @@ FFprobe       : done
 Our scan      : not run
 
 Matroska, 0:00:06, 1.85 MB - HEVC 1280x720 23.976 fps - 1 video, 3 audio, 2 subtitle, 1 picture - 2 chapters
-Badges: HDR10, 10-bit, Lossless
+Badges: HEVC, HDR10, 720p, 10-bit, Dolby Digital Plus, 5.1, AAC, Mono, FLAC, Lossless, Subtitles, Forced
 
 File
 ====
