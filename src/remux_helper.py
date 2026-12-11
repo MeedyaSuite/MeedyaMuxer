@@ -22836,6 +22836,18 @@ def seek_window(packets, kept, skipped=()):
     return max(Fraction(0), min(times) - HASH_MARGIN_BEFORE), max(times) + HASH_MARGIN_AFTER
 
 
+# The part of the source a quick cut reads. No seek where the window begins at or before 0: FFmpeg, asked to seek
+# there, passes over sound stored before time zero and moves its start-up samples to the next packet (#520). The time
+# read is then counted from the file's first packet, which is before 0, so it is not too short.
+def quick_cut_range(window, fast):
+    if not fast:
+        return ()
+    low, high = window
+    if low <= 0:
+        return ('-t', f'{float(high - low) + 1:.6f}')
+    return ('-seek_timestamp', '1', '-ss', f'{float(low):.6f}', '-t', f'{float(high - low):.6f}')
+
+
 # Drop every packet of a track except those from the first to the last chosen, by their own times. FFmpeg's
 # noise filter reads them as whole numbers in the stream's clock.
 # time_drop_expression: FFmpeg expression that drops every packet outside the first to last kept timestamp.
@@ -23603,8 +23615,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                        # -seek_timestamp 1 makes -ss an absolute time, as the packet table's are; without it FFmpeg adds the file's
                        # own first time, which is not zero for television recordings and many camera files (#205).
                        # For a quick cut, seek to the start of the window and read only its length; otherwise add nothing.
-                       *(('-seek_timestamp', '1', '-ss', f'{float(window[0]):.6f}',
-                          '-t', f'{float(window[1] - window[0]):.6f}') if fast else ()),
+                       *quick_cut_range(window, fast),
                        # Then the main input and the text inputs.
                        '-i', str(source), *text_inputs]
             # Chapters are written in the same pass, unless Opus pre-roll rewrites the section afterwards; then
@@ -26025,7 +26036,7 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             # Priming or padding changed, other than in the allowed cases above.
             if (padding != kept_padding and not unpadded) or (kept_skip != skip and not dropped):
                 # Refuse.
-                raise ValueError(f'Joining changed audio priming or end padding in track {slot + 1}.')
+                raise JoinMismatch(f'Joining changed audio priming or end padding in track {slot + 1}.', segment)
             # When the skip was dropped, report it to the caller for that clip and track.
             if dropped and primed is not None:
                 # Note how many samples were dropped.
@@ -26040,7 +26051,8 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             # Within one clip every packet must move by the same amount (the first sets it), otherwise the sync changed.
             if abs(delta - offsets.setdefault(segment, delta)) > tolerance:
                 # Refuse.
-                raise ValueError(f'Joining changed timing or sync in {sources[segment].name}, track {slot + 1}.')
+                raise JoinMismatch(f'Joining changed timing or sync in {sources[segment].name}, track {slot + 1} '
+                                   f'(clip {segment + 1}, packet at {float(Fraction(pts)):.3f} s).', segment)
             # The duration the joined file gives the packet.
             written = packet.get('duration_time')
             # Track the span of the video and audio only.
@@ -26069,7 +26081,9 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
                     if added is None and not (last and same_played_length(segment, slot, Fraction(duration),
                                                                            Fraction(written), padding, kept_padding)):
                         # Refuse.
-                        raise ValueError(f'Joining changed a packet duration in track {slot + 1}.')
+                        raise JoinMismatch(f'Joining changed a packet duration in track {slot + 1} (clip '
+                                           f'{segment + 1}, {sources[segment].name}, packet at '
+                                           f'{float(Fraction(pts)):.3f} s).', segment)
                     # Stored another way but played the same (D-201): nothing was added or lost, so nothing is noted.
                     # Remember the samples added, for the caller to account for.
                     if added is not None and ended is not None:
@@ -27353,6 +27367,84 @@ def concat_can_read(part, movie, folder):
                     and not track.get('disposition', {}).get('attached_pic') for track in tracks))
 
 
+# The frame lengths video is made at, in seconds.
+FRAME_LENGTHS = tuple(Fraction(*pair) for pair in ((1001, 24000), (1, 24), (1, 25), (1001, 30000), (1, 30), (1, 48),
+                                                   (1, 50), (1001, 60000), (1, 60), (1001, 120000), (1, 120)))
+
+
+# The one frame length, in nanoseconds, that pictures shown at these times are spaced by, or None when they are not
+# evenly spaced. Every time must lie within a millisecond (Matroska's rounding) of its place.
+def even_frame_length(times):
+    shown = sorted(times)
+    if len(shown) < 2 or shown[-1] <= shown[0]:
+        return None
+
+    def worst(length):
+        return max(abs(time - shown[0] - number * length) for number, time in enumerate(shown))
+
+    length = min(FRAME_LENGTHS, key=worst)
+    if worst(length) > Fraction(1, 1000):
+        length = (shown[-1] - shown[0]) / (len(shown) - 1)
+        if worst(length) > Fraction(1, 1000):
+            return None
+    return round(length * 10 ** 9)
+
+
+# Whether an HEVC track states a frame rate of its own, in its video or sequence parameters. True when that cannot be
+# told, so that nothing is changed.
+def hevc_states_timing(path, index):
+    try:
+        done = subprocess.run([tool('ffmpeg'), '-nostdin', '-hide_banner', '-v', 'info', '-i', str(path), '-map',
+                               f'0:{index}', '-c', 'copy', '-bsf:v', 'trace_headers', '-frames:v', '1', '-f', 'null',
+                               '-'], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    flags = re.findall(rb'(?:vps|vui)_timing_info_present_flag +[01]+ = ([01])', done.stderr)
+    return done.returncode != 0 or not flags or b'1' in flags
+
+
+# The chosen files of the join now running, each with its video track's number. A section made from one starts with the
+# encoder's own parameters, which state a frame rate, while its copied pictures still do not: the chosen file is asked too.
+JOIN_ORIGINALS = []
+
+
+# MKVToolNix 104 gives HEVC that carries no timing information of its own twice the frame length on the picture before
+# each keyframe and on a file's last picture (#520). Told the frame length, it keeps every picture's. It then times the
+# whole joined track by that length, from the first file's option, so it is told only where some part lacks its own
+# timing and every part's pictures are evenly spaced by the same length. The result is checked as always.
+# Gives mkvmerge's options for each part.
+def frame_length_options(mkvmerge, sources, movies):
+    none = [[] for _ in sources]
+    videos = [next((track for track in movie['streams'] if is_motion_video(track)), None) for movie in movies]
+    if any(video is None or video.get('codec_name') != 'hevc' for video in videos):
+        return none
+    parts = [(source, video['index']) for source, video in zip(sources, videos)]
+    if all(hevc_states_timing(*file) for file in parts + JOIN_ORIGINALS):
+        return none
+    lengths = []
+    for source, video in zip(sources, videos):
+        times = []
+
+        def note(index, packet, wanted=video['index'], times=times):
+            if index == wanted:
+                times.append(Fraction(packet['pts_time']))
+
+        try:
+            # The check of the joined file reads these same packets: one read serves both.
+            scan_source_packets(source, note)
+        except ValueError:
+            return none
+        lengths.append(even_frame_length(times))
+    if None in lengths or max(lengths) - min(lengths) > 1000:
+        return none
+    options = []
+    for source in sources:
+        number = next(track['id'] for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']
+                      if track['type'] == 'video')
+        options.append(['--default-duration', f'{number}:{lengths[0]}ns'])
+    return options
+
+
 def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None, passthrough=False,
                       direct=False):
     """Write the clips one after another. `recorded` is the date the joined file should carry, if any.
@@ -27370,6 +27462,8 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
         inputs = []
         # Opus codec delay of each clip's audio tracks (nanoseconds), keyed by MKVToolNix track number.
         delays = [opus_delays(mkvmerge, source, movie) for source, movie in zip(sources, movies)]
+        # The frame length of the pictures, where MKVToolNix has to be told it (#520).
+        timed = frame_length_options(mkvmerge, sources, movies)
         # A cut first section's raised Opus codec delay makes MKVToolNix append each later clip that much after its sound
         # ends (#467): the raise in ms, or 0.
         lift = round(max(movies[0].get('opus_delay_raised', {}).values(), default=0) * 1000)
@@ -27415,6 +27509,8 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
                         moves[track] += round((delays[0][track] - delay) / 10 ** 6)
             # Make a --sync option 'track:milliseconds' for each track with a non-zero shift, in track order.
             options = [option for track, shift in sorted(moves.items()) if shift for option in ('--sync', f'{track}:{shift}')]
+            # And the frame length of its pictures, where they are evenly spaced (#520).
+            options += timed[number]
             # Any shifts to apply?
             if options:
                 # Later clips are introduced by '+' (append to the previous file), then the options, then the file name.
@@ -28765,6 +28861,14 @@ def verify_ffmpeg_join_with_chapters(parts, output, movies, baseline, scratch, o
 class ChapterMismatch(ValueError):
     # The class adds nothing to ValueError; it exists so code can catch this one case by type with except ChapterMismatch.
     pass
+
+
+class JoinMismatch(ValueError):
+    """The check refused the joined file at a packet of one clip; segment is that clip's place, from 0."""
+
+    def __init__(self, message, segment):
+        super().__init__(message)
+        self.segment = segment
 
 
 # MKVToolNix changed the packets of a track (segment is the clip, slot the track, both counted from 0).
@@ -30700,11 +30804,20 @@ def exact_start_notice(number, source, choice, error, method=exact_starts.KEYFRA
 
 
 # The same, where the whole join failed: the cause may be another clip, or nothing to do with exact starts.
-def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFRAME):
+def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFRAME, elsewhere=None):
     # Failure reason without a trailing full stop so the sentence reads well.
     reason = str(error).rstrip('.')
     # Frames between the chosen start and the keyframe the section started at instead.
     frames = choice["wanted"] - choice["first_key"]
+    # The check failed at a clip that starts no section exactly (elsewhere is its place, from 0): do not say that an
+    # exact start failed (#520). The join is still made another way, as that can cure it.
+    if elsewhere is not None:
+        started = (f'a hidden lead-in of {frames} frame(s) starts this section on the chosen frame' if method ==
+                   exact_starts.LEAD_IN else f'this section starts {frames} frame(s) early, at keyframe '
+                   f'{choice["first_key"] + 1}')
+        return (f'Clip {number + 1} ({source.name}): {started}. The join was checked and FAILED at clip '
+                f'{elsewhere + 1}, which has no exact start ({reason}), so it is made again another way.'
+                + ('' if method == exact_starts.LEAD_IN else early_frames_note(number, frames)))
     # A re-compressed start can fall back to a hidden lead-in.
     if method == exact_starts.LEAD_IN:
         # Return the notice for the lead-in case.
@@ -30719,7 +30832,7 @@ def joined_again_notice(number, source, choice, error, method=exact_starts.KEYFR
 
 
 # The line that ends a join in which an exact start failed, or None. asked are the methods the join began with.
-def failed_starts_summary(asked, methods, choices):
+def failed_starts_summary(asked, methods, choices, elsewhere=False):
     # One (clip number, frames early) pair for every section that began with an exact start method and now starts at
     # its keyframe.
     failed = [(number + 1, choices[number]['wanted'] - choices[number]['first_key'])
@@ -30731,7 +30844,10 @@ def failed_starts_summary(asked, methods, choices):
         return None
     # Build the single WARNING line; 'and they can repeat at the join before it' is added for every clip after the
     # first because its early frames also play at the end of the section before.
-    return ('WARNING: an exact start FAILED its checks, so the joined file does not start every section where you '
+    # elsewhere: the join failed only at clips that had no exact start (#520).
+    said = ('the join FAILED its checks at a clip with no exact start and was made again without the exact starts, so '
+            'the' if elsewhere else 'an exact start FAILED its checks, so the')
+    return (f'WARNING: {said} joined file does not start every section where you '
             'chose: ' + '; '.join(f'clip {number} starts {frames} frame(s) early' + (
                 f' and they can repeat at the join before it' if number > 1 else '') for number, frames in failed)
             + '. See the lines above for the reason.')
@@ -30917,6 +31033,9 @@ def say_what_is_ahead(steps):
 # movies are this attempt's own copies. methods says how each section starts and is changed where a clip falls
 # back, with the notice added to early.
 def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
+    JOIN_ORIGINALS[:] = [(source, track['index']) for source, movie in zip(sources, movies)
+                         for track in [next((t for t in movie['streams'] if is_motion_video(t)), None)]
+                         if track and track.get('codec_name') == 'hevc']
     # Unpack the output format, track layout and audio reference from the plan.
     extension, layout, reference = plan['extension'], plan['layout'], plan['reference']
     # The speaker-layout setting, and whether any clip's chapters have a layered structure (set from
@@ -31858,6 +31977,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at}
             # Notes that build_join adds to, for the final report.
             early = []
+            # For each time the join was made again: whether an exact start may have been at fault.
+            blamed = []
             # Holds the first staged file and its description from the latest attempt, for later use.
             joined_parts = []
             # A copy of the starting methods, so a retry can tell what was changed.
@@ -32055,6 +32176,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     cause = error.__cause__ if isinstance(error, ExactJoinFailed) and error.__cause__ else error
                     # If any section used a re-compressed start, only those give way.
                     giving = exact_starts.RECOMPRESS if exact_starts.RECOMPRESS in methods else None
+                    # The clip the check failed at, when it named one that starts no section exactly.
+                    failed_at = getattr(cause, 'segment', None)
+                    elsewhere = failed_at if failed_at is not None and methods[failed_at] not in EXACT_METHODS else None
+                    blamed.append(elsewhere is None)
                     # Go through each section by position; list() copies the methods because give_way changes them.
                     for i, method in enumerate(list(methods)):
                         # Sections to downgrade: the re-compressed ones, or when none, any exact start.
@@ -32065,7 +32190,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                             now = give_way(methods, choices, i)
                             # Make the notice that says the section was joined again, and why.
                             early.append(joined_again_notice(i, sources[i], tried, getattr(cause, 'reason', cause),
-                                                             now))
+                                                             now, elsewhere))
                             # Report it as a progress line, which the app and the run log both show.
                             progress(early[-1])
                     # Next attempt number, which also names the next scratch folder.
@@ -32147,7 +32272,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             # Report it as a progress line, which the app and the run log both show.
             progress(line)
         # Summarise any exact start that failed.
-        if summary := failed_starts_summary(asked, methods, plan['choices']):
+        if summary := failed_starts_summary(asked, methods, plan['choices'], bool(blamed) and not any(blamed)):
             # Report it as a progress line, which the app and the run log both show.
             progress(summary)
             # Tell the app too, as a machine-readable warning line.

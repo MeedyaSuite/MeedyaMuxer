@@ -157,6 +157,11 @@ def assemble_section(host, mkvmerge, source, movie, packets, planned, folder, ch
     wanted = key_time - first
     # No correction is applied on the first attempt.
     shift = None
+    # MKVToolNix is told the frame length where the section's pictures are evenly spaced, or it gives HEVC without
+    # timing information of its own two frame lengths before each keyframe and at the end (#520).
+    length = (None if host.hevc_states_timing(source, index) or video.get('codec_name') != 'hevc'
+              else host.even_frame_length([packets[index][i]['pts'] for i in kept] + list(times)))
+    timed = () if length is None else ('--default-duration', f'0:{length}ns')
     # MKVToolNix may place the copied pictures a picture late, so their place is measured and corrected once.
     # At most two attempts: the first measures, the second applies the correction.
     for attempt in range(2):
@@ -165,7 +170,8 @@ def assemble_section(host, mkvmerge, source, movie, packets, planned, folder, ch
         # The mkvmerge --sync option moves track 0 by `shift` ms; empty on the first attempt.
         sync = () if shift is None else ('--sync', f'0:{shift}')
         # Join head + run + tail: the + sign appends files, in this order.
-        host.run(mkvmerge, '-q', '-o', str(joined), str(head), '+', str(pictures), '+', *sync, str(tail))
+        host.run(mkvmerge, '-q', '-o', str(joined), *timed, str(head), '+', *timed, str(pictures), '+', *sync, *timed,
+                 str(tail))
         # Read the packets of the result.
         written = host.read_clip_packets(joined).get(0, [])
         # Count check: nothing lost or added.
@@ -314,6 +320,13 @@ def verify_section(host, source, movie, packets, planned, made):
         if abs(after['pts'] - (packets[index][number]['pts'] - first)) > 2 * TOLERANCE:
             # Raised for a copied picture that moved in time.
             raise ValueError('A copied picture moved while the section was put together.')
+
+    # Every copied picture keeps the length the source gives it (#520): a longer one pushes back what follows it.
+    for number, after in zip(planned['kept'][index], copied):
+        before = packets[index][number]['duration']
+        if before and after['duration'] and abs(after['duration'] - before) > 2 * TOLERANCE:
+            raise ValueError(f'A copied picture changed its length while the section was put together ({source.name}, '
+                             f'picture at {float(packets[index][number]["pts"]):.3f} s).')
 
     # Other tracks: the source's packets at the same distance from the chosen picture, with the marks that an
     # ordinary cut of them gives.

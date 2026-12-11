@@ -7,6 +7,7 @@
 """Fewer passes over the data in a join, with the same checks. Generated clips only."""
 # hashlib is not needed here; io and contextlib capture what a join prints.
 import contextlib
+from fractions import Fraction
 import io
 from pathlib import Path
 import shutil
@@ -475,6 +476,113 @@ class QuickCheckTests(unittest.TestCase):
         out, printed, worked, _ = self.counted('full.mp4', quickCheck=True)
         self.assertIn('every packet of this join is checked', printed)
         self.assertNotIn('PARTLY', printed)
+
+
+def untimed(path, number=0, seconds=4):
+    """HEVC that carries no timing information inside the video (as Topaz and VideoToolbox write it), no sound."""
+    media.run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
+              f'testsrc2=s=320x180:r=25:d={seconds},hue=h={number * 67 % 360}', '-c:v', 'libx265', '-preset',
+              'ultrafast', '-pix_fmt', 'yuv420p', '-x265-params',
+              'keyint=30:min-keyint=30:scenecut=0:vui-timing-info=0:log-level=error', path)
+    return path
+
+
+def picture_lengths(path):
+    return {packet['duration'] for packets in [worker.read_clip_packets(path, hashed=False)[0]] for packet in packets}
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class FrameLengthTests(unittest.TestCase):
+    """#520: MKVToolNix keeps every picture's length of HEVC without timing information."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.holder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls.holder.name).resolve()
+        cls.clips = [untimed(cls.folder / f'u{n}.mkv', n) for n in range(2)]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.holder.cleanup()
+
+    join = JoinCase.join
+
+    def test_only_video_without_its_own_timing_is_told_its_length(self):
+        self.assertFalse(worker.hevc_states_timing(self.clips[0], 0))
+        timed = make_hevc(self.folder / 'timed.mkv', seconds=2)
+        self.assertTrue(worker.hevc_states_timing(timed, 0))
+        movies = [worker.join_probe(timed)]
+        worker.JOIN_ORIGINALS.clear()
+        self.assertEqual(worker.frame_length_options(shutil.which('mkvmerge'), [timed], movies), [[]])
+
+    def test_even_spacing(self):
+        times = [Fraction(round(n * 1001 / 24), 1000) for n in range(500)]
+        self.assertEqual(worker.even_frame_length(times), 41708333)
+        self.assertEqual(worker.even_frame_length([Fraction(n, 25) for n in range(50)]), 40000000)
+        self.assertIsNone(worker.even_frame_length([Fraction(n, 25) for n in (0, 1, 2, 4, 5)]))
+
+    def test_the_join_is_made_by_mkvtoolnix_with_every_length_kept(self):
+        out, printed, worked = self.join('kept.mkv')
+        self.assertTrue(worked, printed)
+        self.assertNotIn('Trying FFmpeg', printed)
+        self.assertEqual(picture_lengths(out), {Fraction(1, 25)})
+
+    def test_without_the_frame_length_the_check_refuses_it_and_names_the_clip(self):
+        out, printed, worked = self.join('refused.mkv', [patch.object(worker, 'frame_length_options', lambda m, sources, movies: [[] for _ in sources])])
+        self.assertRegex(printed, r'changed a packet duration in track 1 \(clip 1, u0.mkv, packet at \d+\.\d{3} s\)')
+
+    def test_a_re_compressed_section_keeps_every_length(self):
+        trims = [{'unit': 'frames', 'start': '40', 'end': ''}, {'unit': 'frames', 'start': '40', 'end': ''}]
+        out, printed, worked = self.join('exact.mkv', trims=trims,
+                                         exactStarts={'mkv': 'automatic', 'mp4': 'automatic'})
+        self.assertTrue(worked, printed)
+        self.assertIn('re-compressed pictures match', printed)
+        self.assertNotIn('FAILED', printed)
+        self.assertEqual(picture_lengths(out), {Fraction(1, 25)})
+
+    def test_a_section_with_changed_lengths_is_refused(self):
+        trims = [{'unit': 'frames', 'start': '40', 'end': ''}, {'unit': 'frames', 'start': '40', 'end': ''}]
+        out, printed, worked = self.join('short.mkv', [patch.object(worker, 'even_frame_length', lambda times: None)],
+                                         trims=trims, exactStarts={'mkv': 'automatic', 'mp4': 'automatic'})
+        self.assertIn('A copied picture changed its length', printed)
+        self.assertTrue(worked, printed)
+        self.assertEqual(picture_lengths(out), {Fraction(1, 25)})
+
+    def test_with_aac_sound_mkvtoolnix_is_refused_and_ffmpeg_makes_the_join(self):
+        # Told the frame length, MKVToolNix puts a later clip's pictures before their place beside its AAC sound.
+        clips = []
+        for number, picture in enumerate(self.clips):
+            clip = self.folder / f'sound{number}.mkv'
+            media.run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', picture, '-f', 'lavfi', '-i',
+                      f'anoisesrc=r=48000:a=0.3:seed={number + 3}:d=4', '-c:v', 'copy', '-c:a', 'aac', clip)
+            clips.append(clip)
+        with patch.object(type(self), 'clips', clips):
+            out, printed, worked = self.join('sound.mkv')
+        self.assertTrue(worked, printed)
+        self.assertIn('Trying FFmpeg', printed)
+        self.assertEqual(picture_lengths(out), {Fraction(1, 25)})
+
+    def test_a_failure_at_a_clip_without_an_exact_start_is_not_blamed_on_one(self):
+        trims = [{'unit': 'frames', 'start': '', 'end': ''}, {'unit': 'frames', 'start': '40', 'end': ''}]
+        real = worker.verify_join_packets
+        calls = []
+
+        def verify(*args, **named):
+            calls.append(1)
+            if len(calls) == 1:
+                raise worker.JoinMismatch('Joining changed a packet duration in track 1 (clip 1).', 0)
+            return real(*args, **named)
+
+        out, printed, worked = self.join('elsewhere.mkv', [patch.object(worker, 'verify_join_packets', verify)],
+                                         trims=trims, exactStarts={'mkv': 'automatic', 'mp4': 'automatic'})
+        self.assertIn('FAILED at clip 1, which has no exact start', printed)
+        self.assertNotIn('an exact start FAILED', printed)
+
+    def test_a_quick_cut_keeps_the_sound_before_time_zero(self):
+        self.assertEqual(worker.quick_cut_range((Fraction(0), Fraction(5)), True), ('-t', '6.000000'))
+        self.assertEqual(worker.quick_cut_range((Fraction(2), Fraction(5)), True)[:4],
+                         ('-seek_timestamp', '1', '-ss', '2.000000'))
+        self.assertEqual(worker.quick_cut_range((Fraction(2), Fraction(5)), False), ())
 
 
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
