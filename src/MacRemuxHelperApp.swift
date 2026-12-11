@@ -501,6 +501,12 @@ private struct RemuxSettings: View {
     }
 }
 
+/// The quick check of a joined file (D-330): off unless the person turns it on.
+enum JoinQuickCheck {
+    // The UserDefaults key; a missing value reads as off, which keeps the full check.
+    static let key = "joinQuickCheck"
+}
+
 /// How sections that start between keyframes are started, for joins (docs/plans/exact-starts.md 4.11, D-050).
 private struct JoiningSettings: View {
     // How a join starts a section between keyframes in MP4 and MOV: automatic, hidden lead-in, re-compression or keyframe.
@@ -509,6 +515,8 @@ private struct JoiningSettings: View {
     @AppStorage(StartChoice.mkvKey) private var mkv = "automatic"
     // Whether a joined file is looked up in the catalogs; off by default.
     @AppStorage(JoinLookup.key) private var lookup = false
+    // Whether a joined MKV is only partly checked; off by default (D-330).
+    @AppStorage(JoinQuickCheck.key) private var quickCheck = false
 
     var body: some View {
         // Shared settings-page wrapper with the Joining title.
@@ -518,6 +526,15 @@ private struct JoiningSettings: View {
             // Says tags go into the joined file only and a failed lookup never stops the join.
             SettingNote(summary: "A joined file is looked up in the chosen catalogs; the tags go into the joined file only.",
                         detail: "When on, a joined file is looked up in the catalogs chosen under Catalogs and the tags are written into the joined file only (no sidecar files or artwork). A lookup that is not sure follows the Catalogs choice. A lookup that fails never stops the join.")
+            // The quick check (D-330), off by default.
+            Toggle("Quick check of joined MKV files (join points and end only)", isOn: $quickCheck)
+            // Says plainly what is given up.
+            SettingNote(summary: "Off: every packet of a joined file is checked. On: the file is only partly checked.",
+                        detail: "When on, a joined MKV is compared with its clips only around each join point and at the end, "
+                        + "and checked for keyframes missing from its index. This is faster for very large files, but a packet "
+                        + "lost or changed elsewhere would not be found. The Run Log says that the file was only partly "
+                        + "checked. Where the quick check cannot be made or does not agree, every packet is checked. MP4 and "
+                        + "MOV output are always checked in full.")
             // Start method for MP4/MOV; each tag is the string the worker expects.
             Picker("Exact starts in MP4 and MOV", selection: $mp4) {
                 // Automatic: re-compress the few frames in between where lossless, otherwise hide a lead-in.
@@ -7051,7 +7068,9 @@ final class Workflow: ObservableObject {
                                       // Whether the clip was never examined at all (true means the worker must check it itself).
                                       "auroUnexamined": clips.map { auroUnchecked.contains($0.url) },
                                       // Whether to look up catalogue details for the joined file; the saved Join setting.
-                                      "lookup": JoinLookup.isOn(in: UserDefaults.standard)]
+                                      "lookup": JoinLookup.isOn(in: UserDefaults.standard),
+                                      // Whether the joined file is only partly checked (D-330); off unless turned on.
+                                      "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key)]
         // Clear any stop request left over from an earlier job so this one is not stopped at once.
         clearStop()
         // Ask macOS for notification permission now, so the "Join finished" notice can appear later.

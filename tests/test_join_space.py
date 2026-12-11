@@ -651,9 +651,12 @@ class Measured(unittest.TestCase):
             # Run the real FFmpeg append.
             return real_append(sources, output, mkvmerge, *args, **kwargs)
 
-        # Run the join with the wrapper installed.
+        # Run the join with the wrapper installed. The estimate is for the worst case, in which FFmpeg's append copies
+        # every section first (a part it cannot read as it is, or a join made again from copies); since #519 item 6
+        # parts that qualify are read as they are, so the copies are forced here.
         peak, _, _, needed, text = self.join('again', self.clips_for(self.mkv), self.BETWEEN,
-                                             patches=[patch.object(worker, 'append_join_clips', append)])
+                                             patches=[patch.object(worker, 'append_join_clips', append),
+                                                      patch.object(worker, 'concat_can_read', lambda *a: False)])
         # The worker said it joined again.
         self.assertIn('Joining again', text)
         # And that it used FFmpeg's stream copy.
