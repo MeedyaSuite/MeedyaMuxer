@@ -342,3 +342,4 @@ machine-detectable:
 | [D-334](334-the-faster-properties-measurement-goes-into-build-82.md) | 2026-12-11 | The faster Properties measurement goes into build 82 | in force |
 | [D-335](335-properties-badges-also-name-the-sound-picture-and-subtitle-formats-after-the-summary-line.md) | 2026-12-11 | Properties badges also name the sound, picture and subtitle formats, after the summary line | in force |
 | [D-336](336-showing-badges-on-the-properties-tab-is-a-setting-on-by-default.md) | 2026-12-11 | Showing badges on the Properties tab is a setting, on by default | in force |
+| [D-337](337-build-82-may-be-built-and-published-once-the-full-test-run-passes.md) | 2026-12-11 | Build 82 may be built and published once the full test run passes | in force |
