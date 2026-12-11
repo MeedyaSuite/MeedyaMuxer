@@ -5644,8 +5644,8 @@ final class Workflow: ObservableObject {
         // A trim is applied.
         let trimmed = !plain && trimRange(source) != nil
         // Replacing the original in the same folder: not for trims, only when overwriting and the container matches.
-        let replaces = !plain && !trimmed && !chosen.reencodesSound(for: info) && chosen.overwrite
-            && info.container == chosen.format
+        let replaces = !plain && !trimmed && chosen.overwrite && info.container == chosen.format
+            && !chosen.reencodesSound(for: info)
         // Folder the source is in.
         let sourceFolder = source.deletingLastPathComponent()
         // Replacing and the "same folder" setting use the source's folder; otherwise the chosen output folder, falling back to the source's folder.
