@@ -219,7 +219,7 @@ class SinglePassStaging(unittest.TestCase):
 
             def record(command):
                 command = [str(part) for part in command]
-                if str(self.source) in command and Path(command[0]).name in ('ffmpeg', 'ffprobe'):
+                if any(part in (str(self.source), os.path.realpath(self.source)) for part in command) and Path(command[0]).name in ('ffmpeg', 'ffprobe'):
                     calls.append(command)
 
             class Recording(real_popen):
