@@ -73,6 +73,26 @@ class DeleteRules(unittest.TestCase):
         self.assertFalse([n for n in notes if 'gap' in n.lower()], notes)
 
 
+# Protects P15 (D-347): only cosmetic losses skip the box, through the rule that already existed.
+class CosmeticBox(unittest.TestCase):
+    # Scenario: read the session. A failure means the box shows for cosmetic-only items again, or the test of which items
+    # are cosmetic was changed instead of reused.
+    def test_the_box_is_skipped_only_through_the_existing_cosmetic_rule(self):
+        # The session source.
+        text = source('ChapterEditor.swift')
+        # The decision is one named function that reuses LossNotice.onlyCosmetic.
+        self.assertIn('static func needsLossBox(_ losses: [LossItem]) -> Bool { !losses.isEmpty && !LossNotice.onlyCosmetic(losses) }', text)
+        # The box is shown only when it says so.
+        self.assertIn('if Self.needsLossBox(reply.losses) {', text)
+        # The items stay in the checks area: the reply is returned whole.
+        self.assertNotIn('reply.losses = []', text)
+        # Which items count as cosmetic is untouched.
+        notice = source('LossNotice.swift')
+        self.assertIn('!items.isEmpty && items.allSatisfy { $0.severity == .cosmetic }', notice)
+        # An unknown severity word still becomes playback (so it is asked about).
+        self.assertIn('LossSeverity(rawValue: word) ?? .playback', notice)
+
+
 # Run the tests when the file is started directly.
 if __name__ == '__main__':
     # unittest.main discovers and runs the classes above.

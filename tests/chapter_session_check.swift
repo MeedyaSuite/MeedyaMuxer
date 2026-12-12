@@ -502,6 +502,22 @@ func running(_ word: String) -> Int {
     expect(shape(s) == "0|-|Chapter 1" && s.undoManager.undoActionName != "Remove Chapter", "a missing path changes nothing: \(shape(s)) \(s.undoManager.undoActionName)")
 }
 
+/// "Use These Chapters" shows the "Some chapter details would not be kept" box unless every lost item is cosmetic (D-347, P15).
+@MainActor func lossRules() {
+    // The item the worker lists for chapters read from Matroska: cosmetic.
+    let ids = LossItem(itemID: "chapter-ids", kind: "chapter-ids", detail: "Chapter IDs", severity: .cosmetic)
+    // A picture loss rated as more than cosmetic (the worker rates chapter pictures cosmetic today; this stands in for a picture loss that is not).
+    let picture = LossItem(itemID: "chapter-pictures", kind: "chapter-pictures", detail: "Chapter picture", severity: .playback)
+    // A loss with a severity word this app does not know: counted as playback, so it must ask.
+    let unknown = LossItem(itemID: "chapter-new", kind: "chapter-new", detail: "New kind", severity: LossSeverity(worker: "mystery"))
+    expect(!ChapterSession.needsLossBox([ids]), "only Chapter IDs not kept: no box")
+    expect(ChapterSession.needsLossBox([ids, picture]), "cosmetic plus a picture loss: the box shows")
+    expect(!ChapterSession.needsLossBox([]), "nothing lost: no box")
+    expect(ChapterSession.needsLossBox([unknown]), "unknown severity: the box shows")
+    expect(ChapterSession.needsLossBox([ids, unknown]), "cosmetic plus unknown severity: the box shows")
+    expect(!ChapterSession.needsLossBox([ids, ids]), "several cosmetic items: no box")
+}
+
 /// The sweep of old picture folders never removes the folder of a tab that is still open, however old it is.
 @MainActor func sweepRules() {
     // The file manager.
@@ -544,6 +560,7 @@ func running(_ word: String) -> Int {
     case "stop": stopRules()
     case "sweep": sweepRules()
     case "delete": deleteRules()
+    case "losses": lossRules()
     // An unknown word is itself a failure.
     default: expect(false, "unknown mode")
     }
