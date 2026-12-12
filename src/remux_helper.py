@@ -940,12 +940,18 @@ def attachment_not_kept(stream, extension):
 # The id of an item is the phrase without its last bracket, so the name has no round brackets and the details follow it.
 def attachment_losses(movie, extension):
     found = []
+    # How many attachments have used each name so far; the second and later get a counter so each has its own id (#546).
+    used = {}
     for stream in movie['streams']:
         if not attachment_not_kept(stream, extension):
             continue
         tags = {key.lower(): value for key, value in stream.get('tags', {}).items()}
         # The file's own name, one line, no round brackets, cut to 120 characters.
         name = ' '.join(str(tags.get('filename') or f'attachment {stream["index"] + 1}').split()).replace('(', '[').replace(')', ']')[:120]
+        # The same name again: ' [2]', ' [3]' ... so two attachments never share one loss id.
+        used[name] = used.get(name, 0) + 1
+        if used[name] > 1:
+            name = f'{name} [{used[name]}]'
         details = ' '.join(str(tags.get('mimetype') or 'unknown type').split()).replace('(', '[').replace(')', ']')[:60]
         # FFprobe states the size of an attached file as the size of its stored data.
         size = str(stream.get('extradata_size') or '')
