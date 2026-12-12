@@ -106,6 +106,12 @@ class Sessions(unittest.TestCase):
         # delete mode: the plain-list delete rules.
         self.run_mode('delete')
 
+    # Scenario: mode "rename" (build 84, P16). A failure means renaming from the list changes other names, takes more than one
+    # Undo step, or works on a locked list.
+    def test_renaming_a_chapter_from_the_list_changes_only_its_main_name(self):
+        # rename mode: the in-place rename rules.
+        self.run_mode('rename')
+
     # Scenario: mode "losses" (D-347). A failure means the loss box shows for cosmetic-only items, or is skipped for a
     # non-cosmetic or unknown-severity item.
     def test_the_loss_box_is_skipped_only_when_every_lost_item_is_cosmetic(self):

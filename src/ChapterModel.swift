@@ -2785,6 +2785,23 @@ enum ChapterListRules {
         return !rest.isEmpty && rest.allSatisfy { $0 >= "0" && $0 <= "9" }
     }
 
+    /// The names after the main name is renamed from the chapter list (build 84, P16). The main name is the one the list
+    /// shows: the first name that is not empty, or the first name when all are empty. Other names, and every language, stay
+    /// as they are. A row with no names gets one. The text is kept as typed, the same as the name boxes in the details pane.
+    /// - Parameters:
+    ///   - names: the row's names now.
+    ///   - text: the new main name.
+    /// - Returns: the new names.
+    static func renamed(_ names: [ChapterName], to text: String) -> [ChapterName] {
+        // No names yet: one new name in the first common language.
+        guard !names.isEmpty else { return [ChapterName(name: text, language: ChapterLanguages.common.first?.code ?? "und")] }
+        var result = names
+        // The name the list shows, else the first.
+        let index = result.firstIndex { !$0.name.isEmpty } ?? 0
+        result[index].name = text
+        return result
+    }
+
     /// True when the list is not a linked one: no chapter in it points at another file's segment.
     static func isPlain(_ list: [Chapter]) -> Bool { list.allSatisfy { $0.segmentUid == nil } }
 
