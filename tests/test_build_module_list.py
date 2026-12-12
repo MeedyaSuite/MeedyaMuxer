@@ -91,6 +91,8 @@ class BuildListTests(unittest.TestCase):
         self.assertIn('EditionFilterSheet.swift', listed)
         # The Suggest Chapters sheet is compiled with the app too.
         self.assertIn('SuggestChaptersSheet.swift', listed)
+        # The Time Machine drive rules are compiled with the app too (#537).
+        self.assertIn('TimeMachineDrive.swift', listed)
         # Every Swift file named in the compile line must exist in src/.
         self.assertEqual([name for name in listed if not (SRC / name).is_file()], [])
         # The worker side of the sheet is copied too (the sheet calls --generate-edition).

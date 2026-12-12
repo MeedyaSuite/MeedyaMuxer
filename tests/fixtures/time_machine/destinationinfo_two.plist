@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Destinations</key>
+	<array>
+		<dict>
+			<key>ID</key>
+			<string>00000000-0000-4000-8000-000000000002</string>
+			<key>Kind</key>
+			<string>Network</string>
+			<key>MountPoint</key>
+			<string>/Volumes/Test Network Backup</string>
+			<key>Name</key>
+			<string>Test Network Backup</string>
+		</dict>
+		<dict>
+			<key>ID</key>
+			<string>00000000-0000-4000-8000-000000000001</string>
+			<key>Kind</key>
+			<string>Local</string>
+			<key>LastDestination</key>
+			<integer>1</integer>
+			<key>MountPoint</key>
+			<string>/Volumes/Test Backup</string>
+			<key>Name</key>
+			<string>Test Backup</string>
+			<key>QuotaGB</key>
+			<integer>6000</integer>
+		</dict>
+	</array>
+</dict>
+</plist>

@@ -231,6 +231,8 @@ private struct GeneralSettings: View {
     @State private var place = InstallPlace.Where.development
     // Keep the Mac awake while jobs run; on by default.
     @AppStorage(AwakeKeeper.key) private var keepAwake = true
+    // Permission to stop a running Time Machine backup when a job saves to the Time Machine drive (D-342); off by default.
+    @AppStorage(TimeMachineRules.settingKey) private var stopTimeMachine = false
     // Whether more than one copy of the app may be open (D-325); off by default.
     @AppStorage(InstanceSlots.settingKey) private var allowMoreCopies = false
     // How many copies are open, read when the page appears.
@@ -280,6 +282,14 @@ private struct GeneralSettings: View {
                         + "finishes. The screen may still turn off and lock. An app cannot stop a shut down, restart or logout "
                         + "you ask for (MeedyaMuxer then stops the job and removes its working files first), a forced shut down, "
                         + "closing the lid of a Mac on battery, or a power cut. Keeping a Mac awake uses battery.")
+            // Standing permission to stop the backup that is running when a job saves to the Time Machine drive (D-342).
+            Toggle(TimeMachineText.settingTitle, isOn: $stopTimeMachine)
+                .help(TimeMachineText.settingHelp)
+            SettingNote(summary: TimeMachineText.settingHelp,
+                        detail: "Only a backup that is running when the job starts is stopped (macOS's own \"stop backup\"). Time Machine is never "
+                        + "switched off and its schedule is not changed, so macOS may start another backup later, and the Run Log says if it does. "
+                        + "Nothing is stopped when the app cannot tell whether the job saves to the same disk as your backups (a network share, "
+                        + "a disk image or a tool that did not answer).")
             // Finish action picker: nothing, sleep, restart or shut down.
             Picker("When all queued jobs finish", selection: $whenFinished) {
                 // One menu entry for every choice; Identifiable lets ForEach skip the id: argument.
@@ -2500,6 +2510,8 @@ private struct QueuedRemux: Identifiable {
     /// The name the job was queued with, and the one typed for it, if any.
     var outputName = ""
     var typedName: String? = nil
+    /// What the person said about stopping a running Time Machine backup for this job (D-342); nil until asked.
+    var timeMachineAnswer: TimeMachineAnswer? = nil
     /// What kind of work the job is (D-313): the queue holds every kind in one list.
     var jobKind = QueueJobKind.remux
     /// Every clip of a join, in order; `source` is the first one. Empty for the other kinds.
@@ -5282,7 +5294,7 @@ final class Workflow: ObservableObject {
         }
         reservedDestinations.insert(key)
         let changed = MetadataMarks.summary(fieldCount: custom.count, marks: marks)
-        pendingJobs.append(QueuedRemux(source: source, folder: folder, destinationKey: key, trashesSourceAfterExport: false,
+        pendingJobs.append(contentsOf: timeMachineAnswers(for: [QueuedRemux(source: source, folder: folder, destinationKey: key, trashesSourceAfterExport: false,
                                        settingsSummary: (replaceOriginal ? "Metadata · replaces the original (old file to Trash)"
                                                                          : "Metadata · tagged copy and sidecars")
                                            + (changed.isEmpty ? "" : " · " + changed),
@@ -5291,7 +5303,7 @@ final class Workflow: ObservableObject {
                                        metadataSetup: MetadataSetup(document: document, fields: fields, tracks: tracks,
                                                                     trackProperties: trackProperties, custom: custom,
                                                                     marks: marks, edits: request.edits,
-                                                                    protectsUnchecked: AudioSettings.protectsUnchecked)))
+                                                                    protectsUnchecked: AudioSettings.protectsUnchecked))]))
         // The changes are now with the job.
         metadataDraft.resetEdits()
         metadataStatus = "\(source.lastPathComponent): the changes were added to the queue."
@@ -6472,7 +6484,8 @@ final class Workflow: ObservableObject {
     /// Adds to the waiting jobs; if a queue already runs, its progress maths is updated.
     private func appendToQueue(_ ready: [URL]) {
         // Build the queue entries (may ask questions).
-        let jobs = prepareJobs(ready)
+        // A job that saves to the Time Machine drive asks about a running backup now, and keeps the answer (D-342).
+        let jobs = timeMachineAnswers(for: prepareJobs(ready))
         // Cancelled or nothing ready.
         guard !jobs.isEmpty else { return }
         // Add to the end.
@@ -7092,6 +7105,8 @@ final class Workflow: ObservableObject {
             return
         }
         reservedDestinations.insert(job.destinationKey)
+        // A join that saves to the Time Machine drive asks about a running backup now (D-342).
+        let job = timeMachineAnswers(for: [job]).first ?? job
         pendingJobs.append(job)
         // Clips, sections, Auro-3D ticks and the typed name go; format, folder, unit and lookup are settings and stay.
         clearJoinClips()
@@ -7752,12 +7767,120 @@ final class Workflow: ObservableObject {
         startRun(script, alone: jobs)
     }
 
+    // MARK: Time Machine drive (D-342, issue #537)
+
+    /// Asks the question about a running backup and returns the answer. "Always do this" switches the setting on, and only
+    /// for "Stop the Backup": a "Leave It Running" is never kept as a standing choice.
+    private func askAboutTimeMachine(jobNames: [String], assessment: TimeMachineAssessment) -> TimeMachineAnswer {
+        let alert = NSAlert()
+        alert.messageText = TimeMachineText.dialogTitle
+        alert.informativeText = TimeMachineText.dialogBody(jobNames: jobNames, volume: assessment.volumeName, backup: assessment.backupName)
+        // The first button is the default: leaving the backup alone is the safe choice.
+        alert.addButton(withTitle: TimeMachineText.leaveButton)
+        alert.addButton(withTitle: TimeMachineText.stopButton)
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = TimeMachineText.alwaysBox
+        let stop = alert.runModal() == .alertSecondButtonReturn
+        if stop && alert.suppressionButton?.state == .on {
+            UserDefaults.standard.set(true, forKey: TimeMachineRules.settingKey)
+        }
+        return stop ? .stop : .leave
+    }
+
+    /// Looks up one output folder against the Time Machine drive. This waits for `tmutil` and `diskutil` (each stopped
+    /// after five seconds), at the moment the person added a job or started the queue.
+    private func timeMachineAssessmentNow(_ folder: URL) -> TimeMachineAssessment {
+        TimeMachineCheck.assess(outputPath: folder.path, runner: .live(), volumes: .live)
+    }
+
+    /// Returns the jobs with the person's answer in each one that saves to the Time Machine drive. One question covers
+    /// all of them. With standing permission, or when the app cannot tell, nothing is asked.
+    private func timeMachineAnswers(for jobs: [QueuedRemux]) -> [QueuedRemux] {
+        guard !TimeMachineRules.permissionGiven(UserDefaults.standard) else { return jobs }
+        var jobs = jobs
+        var cache: [String: TimeMachineAssessment] = [:]
+        var asked: [Int] = []
+        var first: TimeMachineAssessment?
+        for index in jobs.indices where jobs[index].timeMachineAnswer == nil {
+            let folder = jobs[index].folder
+            let assessment = cache[folder.path] ?? timeMachineAssessmentNow(folder)
+            cache[folder.path] = assessment
+            if TimeMachineRules.asksWhenAdded(assessment.verdict, permission: false) {
+                asked.append(index)
+                first = first ?? assessment
+            }
+        }
+        guard let first, !asked.isEmpty else { return jobs }
+        let answer = askAboutTimeMachine(jobNames: asked.map { jobs[$0].name }, assessment: first)
+        for index in asked { jobs[index].timeMachineAnswer = answer }
+        return jobs
+    }
+
+    /// At the start of a queue: one question for the waiting jobs that now save to the Time Machine drive and were never asked.
+    private func askTimeMachineForWaitingJobs() {
+        let waiting = pendingJobs.filter { $0.timeMachineAnswer == nil }
+        guard !waiting.isEmpty else { return }
+        for job in timeMachineAnswers(for: waiting) where job.timeMachineAnswer != nil {
+            if let index = pendingJobs.firstIndex(where: { $0.id == job.id }) {
+                pendingJobs[index].timeMachineAnswer = job.timeMachineAnswer
+            }
+        }
+    }
+
+    /// Just before a job starts: stops a running backup when that is allowed and the job saves to the Time Machine drive.
+    /// Returns whether a backup was stopped, and the answer if the person was asked here (a job run straight away).
+    /// Never turns Time Machine off and never needs a password; a failure of either tool means nothing is stopped.
+    private func prepareTimeMachine(for job: QueuedRemux, answer: TimeMachineAnswer?, runNow: Bool)
+        async -> (stopped: Bool, asked: TimeMachineAnswer?) {
+        let folder = job.folder.path
+        let runner = TimeMachineRunner.live()
+        let assessment = await Task.detached { TimeMachineCheck.assess(outputPath: folder, runner: runner, volumes: .live) }.value
+        if assessment.verdict == .unknown {
+            appendToTranscript(TimeMachineRules.lineCannotTell + "\n")
+            return (false, nil)
+        }
+        guard assessment.verdict == .same else { return (false, nil) }
+        let running = await Task.detached { TimeMachineCheck.isBackupRunning(runner: runner) }.value ?? false
+        var action = TimeMachineRules.atJobStart(.same, backupRunning: running,
+                                                 permission: TimeMachineRules.permissionGiven(UserDefaults.standard),
+                                                 answer: answer ?? job.timeMachineAnswer, runNow: runNow)
+        var asked: TimeMachineAnswer?
+        if action == .ask {
+            asked = askAboutTimeMachine(jobNames: [job.name], assessment: assessment)
+            action = asked == .stop ? .stop : .nothing
+        }
+        switch action {
+        case .stop:
+            let stopped = await Task.detached {
+                TimeMachineCheck.stopRunningBackup(runner: runner, wait: { Thread.sleep(forTimeInterval: $0) })
+            }.value
+            appendToTranscript(TimeMachineRules.lineAfterStop(stopped: stopped) + "\n")
+            return (stopped, asked)
+        case .leaveAndSay:
+            appendToTranscript(TimeMachineRules.lineLeftRunning + "\n")
+            return (false, asked)
+        case .nothing, .ask:
+            return (false, asked)
+        }
+    }
+
+    /// When a job that had a backup stopped ends: says so in the Run Log if macOS started another one meanwhile.
+    private func noteTimeMachineAtJobEnd() async {
+        let runner = TimeMachineRunner.live()
+        let running = await Task.detached { TimeMachineCheck.isBackupRunning(runner: runner) }.value ?? false
+        if let line = TimeMachineRules.lineAtJobEnd(stoppedEarlier: true, backupRunningNow: running) {
+            appendToTranscript(line + "\n")
+        }
+    }
+
     /// Runs every waiting remux job one after another. Does nothing if a job is already running or the queue is empty.
     /// Public entry point used by the "Run Queue" button.
     /// Start a sequential run of the waiting remux jobs.
     func runQueue() {
         // Same guards as remuxNow: not busy, something waiting, and a worker script available.
         guard !running, !pendingJobs.isEmpty, let script = jobEngine() else { return }
+        // One question for every waiting job that now saves to the Time Machine drive and was never asked (D-342).
+        askTimeMachineForWaitingJobs()
         // No `first` job means startRun drains `pendingJobs` from the front.
         startRun(script)
     }
@@ -7808,6 +7931,8 @@ final class Workflow: ObservableObject {
             var next = alone
             // How many jobs of this run have started, for the job's place in the queue.
             var startedCount = 0
+            // What the person answered about a running backup when asked for a job run straight away (D-342).
+            var timeMachineNowAnswer: TimeMachineAnswer? = nil
             // Continue while a single job remains or, in a queue run, jobs are waiting.
             while !next.isEmpty || (includesWaiting && !pendingJobs.isEmpty) {
                 // Take the file's own jobs first, in order, then remove from the front of the waiting list.
@@ -7849,6 +7974,13 @@ final class Workflow: ObservableObject {
                     if includesWaiting { for line in setup.notes { appendToTranscript(line + "\n") } }
                 }
                 joinWarned = false
+                // Time Machine (D-342): a backup running on the disk this job saves to is stopped only with permission.
+                var stoppedBackup = false
+                if !stopRequested && problem == nil {
+                    let prepared = await prepareTimeMachine(for: job, answer: timeMachineNowAnswer, runNow: !includesWaiting)
+                    stoppedBackup = prepared.stopped
+                    if let asked = prepared.asked { timeMachineNowAnswer = asked }
+                }
                 // Run the worker; `stoppable` lets the Stop button end it. The statistics closure gets the worker's phase reports.
                 var success = false
                 if stopRequested {
@@ -7926,6 +8058,8 @@ final class Workflow: ObservableObject {
                     // Add a Failed entry pointing to the Run Log.
                     finishedJobs.append(FinishedJob(name: job.name, state: .failed, note: "Failed. See the Run Log."))
                 }
+                // A backup that macOS started again while the job ran is said, not stopped a second time.
+                if stoppedBackup { await noteTimeMachineAtJobEnd() }
                 // The closing line of this job's banner.
                 appendToTranscript(JobBanner.finish(number: jobNumber, of: jobTotal, outcome: outcome,
                                                     seconds: Date().timeIntervalSince(jobClock), logPath: workerLogPath))
