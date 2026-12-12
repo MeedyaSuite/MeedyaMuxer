@@ -308,8 +308,8 @@ enum SuggestRules {
     static let orderedRefusal = "An ordered set plays parts in a set order, so detected points do not fit it. Add them to a plain set, then use Generate Edition from Chapter Filter."
     /// The D-269 sentence for an output that keeps only one chapter list or no nesting.
     static let oneListSentence = "This kind of file keeps only one chapter list, so a new set or sub-chapters would be left out when you save. Add the chapters to the main list instead."
-    // File formats that keep one chapter list and no nesting (the worker's MP4 family).
-    static let oneListFormats: Set<String> = ["mp4", "m4a", "m4v", "mov"]
+    // File formats that keep one chapter list and no nesting (the worker's MP4 family, and MP3, FLAC and Ogg: #533).
+    static let oneListFormats: Set<String> = ["mp4", "m4a", "m4v", "mov", "mp3", "flac", "ogg"]
 
     /// Why new chapters cannot get a picture, or nil when they can (D-344, S10). Pure: every fact is passed in.
     /// - Parameters:
@@ -588,6 +588,10 @@ final class SuggestChaptersModel: ObservableObject {
     // Set by stop(): after it nothing more is started, added or shown.
     private var closed = false
     private var awake: AwakeKeeper.Hold?
+    // The owner of the list requests only, so a changed setting stops a list being worked out and not the picture preview (#533).
+    private let listOwner = NSObject()
+    // Counts analyses; an older analysis that finishes late must not touch the state or release the newer one's hold (#533).
+    private var analysisRun = 0
     private var previewTask: Task<Void, Never>?
     let previewFolder: URL
 
@@ -618,6 +622,9 @@ final class SuggestChaptersModel: ObservableObject {
 
     /// Check the list once, then read the file. Pressing Analyse Again calls this again.
     func start() async {
+        // This analysis's number; a newer one makes this one stale.
+        analysisRun += 1
+        let mine = analysisRun
         // The same first step the other sheets take: a checked list with exact times.
         phase = .analysing
         progress = 0
@@ -631,7 +638,8 @@ final class SuggestChaptersModel: ObservableObject {
         base = checked.document
         // Keep the Mac awake while the file is read (D-148); the hold is released when the analysis ends.
         awake = AwakeKeeper.shared.hold("looking for chapter points")
-        defer { awake = nil }
+        // Only the newest analysis lets go of the hold.
+        defer { if mine == analysisRun { awake = nil } }
         do {
             try? FileManager.default.createDirectory(at: Self.cacheFolder, withIntermediateDirectories: true)
             let job = SuggestAnalyseJob(source: session.source.path, cache: Self.cacheFolder.path, soundTrack: soundTrack)
@@ -642,19 +650,19 @@ final class SuggestChaptersModel: ObservableObject {
                 let lines = (progress: batch.progress, step: batch.step)
                 Task { @MainActor in self?.absorb(progress: lines.progress, step: lines.step) }
             }
-            // Closed while reading: the answer is thrown away.
-            guard !closed, !Task.isCancelled else { return }
+            // Closed while reading, or replaced by a newer analysis: the answer is thrown away.
+            guard !closed, !Task.isCancelled, mine == analysisRun else { return }
             let answer = try JSONDecoder().decode(SuggestAnalyseReply.self, from: data)
             analysis = answer
             // A track the file does not have falls back to the worker's choice.
             if soundTrack == nil { soundTrack = answer.summary.soundTrack }
             await checkPictures()
-            guard !closed, !Task.isCancelled else { return }
+            guard !closed, !Task.isCancelled, mine == analysisRun else { return }
             phase = .ready
             refresh(after: 0)
         } catch {
-            // A closed sheet shows nothing more.
-            guard !closed else { return }
+            // A closed sheet, or an analysis a newer one replaced, shows nothing more.
+            guard !closed, mine == analysisRun else { return }
             // A Stop with nothing read, or a failure: the plain reason, and Analyse Again is offered.
             phase = .failed(error.localizedDescription)
         }
@@ -686,6 +694,8 @@ final class SuggestChaptersModel: ObservableObject {
         // Nothing to do for the track already in use.
         guard track != soundTrack else { return }
         soundTrack = track
+        // An analysis still running is ended first, so two never run side by side.
+        if phase == .analysing { ChapterWorker.stop(owner: self) }
         // Read again; the first analysis stays in the cache.
         Task { await start() }
     }
@@ -706,8 +716,8 @@ final class SuggestChaptersModel: ObservableObject {
         // Only when there is an analysis to work from.
         guard !closed, phase == .ready, !addRunning, let key = analysis?.key else { return }
         waiting?.cancel()
-        // Stop a list still being worked out for the old settings.
-        ChapterWorker.stop(owner: self)
+        // Stop a list still being worked out for the old settings (not the picture preview).
+        ChapterWorker.stop(owner: listOwner)
         generation += 1
         let mine = generation
         waiting = Task { [weak self] in
@@ -730,7 +740,7 @@ final class SuggestChaptersModel: ObservableObject {
         }
         let job = SuggestJob(cache: Self.cacheFolder.path, key: key, settings: sent, existing: existing)
         do {
-            let answer = try await ChapterWorker.call(SuggestReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self)
+            let answer = try await ChapterWorker.call(SuggestReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: listOwner)
             // An answer for settings that have since changed is dropped.
             guard mine == generation else { return }
             adopt(answer)
@@ -769,7 +779,8 @@ final class SuggestChaptersModel: ObservableObject {
     var chosen: [SuggestRow] { (reply?.rows ?? []).filter { ticked.contains($0.ns) } }
 
     /// Tick every row, or none.
-    func selectAll(_ on: Bool) { ticked = on ? Set((reply?.rows ?? []).filter { !$0.alreadyChapter }.map { $0.ns }) : [] }
+    /// In Replace mode the old chapters are removed first, so a row on an existing chapter is a fresh one and is ticked too (#534).
+    func selectAll(_ on: Bool) { ticked = on ? Set((reply?.rows ?? []).filter { replaces || !$0.alreadyChapter }.map { $0.ns }) : [] }
 
     // MARK: What Add would do
 
@@ -898,6 +909,7 @@ final class SuggestChaptersModel: ObservableObject {
         waiting?.cancel()
         previewTask?.cancel()
         generation += 1
+        ChapterWorker.stop(owner: listOwner)
         ChapterWorker.stop(owner: self)
         try? FileManager.default.removeItem(at: previewFolder)
     }

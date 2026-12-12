@@ -237,6 +237,7 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(SuggestRules.refusal(.set(0), in: list, format: "mkv") == nil, "a plain set can take suggestions")
     expect(SuggestRules.refusal(.set(1), in: list, format: "mkv") == SuggestRules.orderedRefusal, "an ordered set is refused")
     expect(SuggestRules.refusal(.newSet, in: list, format: "mp4") == SuggestRules.oneListSentence, "a new set in an MP4 is refused")
+    for kind in ["mp3", "flac", "ogg"] { expect(SuggestRules.refusal(.newSet, in: list, format: kind) == SuggestRules.oneListSentence, "a new set in \(kind) is refused (#533)") }
     expect(SuggestRules.refusal(.set(0), in: list, format: "mp4") == nil, "the main list of an MP4 is fine")
     // The default settings round-trip through JSON and Reset to Defaults brings them back.
     let store = MemorySettings()
@@ -472,6 +473,11 @@ func running(_ word: String) -> Int {
     expect(s.document.editions[0].chapters.count == 4 && s.undoManager.undoActionName == "Set Up", "one Undo brings all four back")
     act(s) { s.remove(chapters: [path(1), path(2)]) }
     expect(shape(s) == "0|-|Chapter 1,10000000000|-|Chapter 2", "two neighbours deleted: the next takes the first one's start: \(shape(s))")
+    // Zero-padded generated names stay padded when they are counted again (#542 item 4).
+    s = session(with: [marker(0, nil, "Chapter 01"), marker(10, nil, "Chapter 02"), marker(20, nil, "Chapter 03")], name: "d4pad")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Chapter 01,20000000000|-|Chapter 02", "padding is kept: \(shape(s))")
+    expect(ChapterListRules.renumberedName("Chapter 007", to: 8) == "Chapter 008" && ChapterListRules.renumberedName("Intro", to: 2) == "Intro", "the pure renumbering keeps width and leaves other names")
     // Custom names are not touched.
     s = session(with: [marker(0, nil, "Intro"), marker(10, nil, "Verse"), marker(20, nil, "Outro")], name: "d5")
     act(s) { s.remove(path(0)) }

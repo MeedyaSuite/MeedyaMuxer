@@ -891,6 +891,33 @@ class EdgeRule(unittest.TestCase):
         # 250 pictures x 40 ms is exactly 10 s: kept.
         self.assertEqual(times(found, 'scene'), [250 * FRAME, 300 * FRAME])
 
+    # Scenario (#534): cuts on neighbouring pictures with the gap set to 0 give ONE row, so no chapter is shorter than a picture.
+    def test_cuts_on_neighbouring_pictures_become_one_row(self):
+        # Scene cuts at pictures 100 and 101.
+        signals = make(pictures=400, scene={100: 0.9, 101: 0.9})
+        # Real picture times are rounded: picture 101 is 1 ns less than one picture after picture 100 (41,666,666 against 41,666,667).
+        signals.times[101] -= 1
+        # Gap 0 lets both through the gap rule.
+        found = suggest.suggest(signals, {'sources': ['scene'], 'gapSceneSeconds': 0, 'edgeSeconds': 0})
+        # One row only.
+        self.assertEqual(len(times(found, 'scene')), 1)
+        # Two pictures apart is still fine and gives two rows.
+        signals = make(pictures=400, scene={100: 0.9, 102: 0.9})
+        found = suggest.suggest(signals, {'sources': ['scene'], 'gapSceneSeconds': 0, 'edgeSeconds': 0})
+        self.assertEqual(len(times(found, 'scene')), 2)
+
+    # Scenario (#542 item 5): the first picture is at 0.083 s. A cut at picture 249 is 9.96 s after the first picture but 10.043 s
+    # after the range start. The first chapter runs from the first picture, so it is under 10 s and the cut is dropped; picture 250
+    # (exactly 10 s) stays. Failure means the length is taken from the range start.
+    def test_the_first_chapter_is_measured_from_the_first_picture(self):
+        # The whole list is shifted by 83 ms as in the owner's file.
+        signals = make(pictures=2000, scene={249: 0.9, 250: 0.9})
+        signals.times[:] = [value + 83_000_000 for value in signals.times]
+        # Only the scene source, no gap.
+        found = suggest.suggest(signals, {'sources': ['scene'], 'gapSceneSeconds': 0})
+        # Picture 249 is too early, picture 250 is kept.
+        self.assertEqual(times(found, 'scene'), [250 * FRAME + 83_000_000])
+
     # Scenario: in sub-chapter mode the edges are the parent's, not the file's.
     def test_sub_chapter_mode_measures_from_the_parent(self):
         signals = make(pictures=3000, scene={1000: 0.9, 1100: 0.9, 1250: 0.9, 1480: 0.9})

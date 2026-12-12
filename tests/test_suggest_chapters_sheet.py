@@ -172,8 +172,8 @@ class AddingAndCancelling(unittest.TestCase):
 class ReviewFixes(unittest.TestCase):
     # Scenario: Select All. A failure means chapters that already exist would be ticked again.
     def test_select_all_leaves_chapters_that_already_exist_unticked(self):
-        # The filter on alreadyChapter is in selectAll.
-        self.assertIn('filter { !$0.alreadyChapter }', SHEET)
+        # The filter on alreadyChapter is in selectAll; in Replace mode (#534) those rows are ticked too, as Replace removes them.
+        self.assertIn('filter { replaces || !$0.alreadyChapter }', SHEET)
 
     # Scenario: typed numbers. A failure means "inf", "nan" or 1e19 could still crash a whole-number conversion.
     def test_typed_numbers_go_through_the_safe_rule(self):

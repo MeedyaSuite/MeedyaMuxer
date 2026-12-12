@@ -1313,7 +1313,7 @@ private struct QueueOptions {
         // How many tracks will really get Dolby Vision.
         let count = hdrJobs(for: info).filter { $0.generate_dolby_vision != nil }.count
         guard count >= 2 else { return nil }
-        return "Dolby Vision will be added to \(count) video tracks. Each is prepared separately, so the job takes longer. Each extra track adds time."
+        return "Dolby Vision will be added to \(count) video tracks. The video is read once for all of them, then each track is rewritten and checked on its own, so the job takes longer. Each extra track adds time."
     }
 
     /// Explain why a requested Dolby Vision generation will be skipped for this file.
@@ -1937,6 +1937,8 @@ private struct QueueOptionControls: View {
     var hdrVideos: [VideoHDRInspection] = []
     /// The "Add Dolby Vision to" picker of the Batch Defaults panel: nil hides it (no file has two video tracks).
     var addScopeOffer: BatchApplicability? = nil
+    // The Settings choice, read through the saved setting so this view redraws when Settings changes it (#546 item 5).
+    @AppStorage(HDRAddScope.key) private var settingScope = HDRAddScope.main
 
     /// True when a requested Dolby Vision conversion needs dovi_tool (and hdr10plus_tool for the HDR10+ route) and one is not installed; drives the missing-tools note.
     private var hdrToolsMissing: Bool {
@@ -2125,7 +2127,7 @@ private struct QueueOptionControls: View {
                         Picker("Add Dolby Vision to", selection: Binding(
                             get: { options.hdrAddScope ?? "setting" },
                             set: { options.hdrAddScope = $0 == "setting" ? nil : $0 })) {
-                            Text("Use setting (\(HDRAddScope.title(HDRAddScope.setting())))").tag("setting")
+                            Text("Use setting (\(HDRAddScope.title(HDRAddScope.all.contains(settingScope) ? settingScope : HDRAddScope.main)))").tag("setting")
                             ForEach(HDRAddScope.all, id: \.self) { Text(HDRAddScope.title($0)).tag($0) }
                         }
                         .disabled(!offer.enabled)
@@ -6251,7 +6253,14 @@ final class Workflow: ObservableObject {
         // queued yet: the person presses Add to Queue again, and is asked about the plan that is true now (#502).
         let staleIAMF = ready.filter { iamfSettingsAreStale(for: $0) }
         if !staleIAMF.isEmpty {
-            status = "The Eclipsa Audio settings changed, so the files are being checked again. Add them to the queue once that finishes."
+            // A running queue owns the status line: it is left alone then and the Run Log carries the words (#542 item 3).
+            let failedBefore = staleIAMF.filter { inspectionFailures.contains($0) }
+            if !running {
+                // A file whose last check failed would loop here for ever, so the words say what to do instead of "wait".
+                status = failedBefore.isEmpty
+                    ? "The Eclipsa Audio settings changed, so the files are being checked again. Add them to the queue once that finishes."
+                    : "The Eclipsa Audio settings changed and \(failedBefore[0].lastPathComponent) could not be checked again. Use Retry, or change the settings back, then add it."
+            }
             transcript.append("IAMF: the Eclipsa Audio settings changed after \(staleIAMF.count == 1 ? "1 file was" : "\(staleIAMF.count) files were") checked, so \(staleIAMF.count == 1 ? "it is" : "they are") being checked again. Nothing was queued.\n")
             inspect(staleIAMF)
             return []

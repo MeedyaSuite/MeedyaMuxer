@@ -43,7 +43,9 @@ class RenameWiring(unittest.TestCase):
         # The editor source.
         text = source('ChapterEditor.swift')
         # Double-click on the name starts it.
-        self.assertIn('.onTapGesture(count: 2) { session.beginRename(path) }', text)
+        self.assertIn('.simultaneousGesture(TapGesture(count: 2).onEnded { session.beginRename(path) })', text)
+        # VoiceOver can rename too (#542 item 6).
+        self.assertIn('.accessibilityAction(named: "Rename") { session.beginRename(path) }', text)
         # The Rename item is in the shared menu content (right-click and Edit menu).
         self.assertIn('Button("Rename") { if let path { session.beginRename(path) } }', text)
         # The box commits on Return and on losing the keyboard, and Escape cancels.

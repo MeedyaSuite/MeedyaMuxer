@@ -142,6 +142,20 @@ class AttachmentLeftOut(base.GeneratedFileTests):
         # MKV never has the item either.
         self.assertEqual(worker.attachment_losses(worker.probe(self.mkv()), '.mkv'), [])
 
+    # Scenario (#546 item 3): two attachments with one file name get different loss ids (the second gets a counter), so each is one row.
+    def test_two_attachments_with_one_name_have_different_ids(self):
+        # Two plain attachments, both named font.ttf.
+        movie = {'format': {'format_name': 'matroska'}, 'streams': [
+            {'index': 0, 'codec_type': 'attachment', 'codec_name': 'none', 'tags': {'filename': 'font.ttf', 'mimetype': 'font/ttf'}},
+            {'index': 1, 'codec_type': 'attachment', 'codec_name': 'none', 'tags': {'filename': 'font.ttf', 'mimetype': 'font/ttf'}}]}
+        found = worker.attachment_losses(movie, '.mp4')
+        # The id is the phrase without its last bracket.
+        ids = [item.rsplit(' (', 1)[0] for item in found]
+        # Two items and two different ids.
+        self.assertEqual(len(set(ids)), 2, found)
+        # The first keeps its plain name.
+        self.assertEqual(ids[0], 'attached file not kept: font.ttf')
+
     # Scenario: other refusals stay: a bitmap subtitle without sidecars still blocks MP4.
     def test_other_blockers_still_refuse(self):
         # A movie with a PGS subtitle and no sidecars.

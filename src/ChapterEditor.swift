@@ -2054,10 +2054,22 @@ extension ChapterSession {
     func setTimes(_ path: ChapterPath, start: ChapterTime? = nil, end: ChapterTime?? = nil, name: String) {
         // The UID, so the chapter can be found again after sorting.
         let uid = document.chapter(at: path)?.uid
+        // An automatic picture means "the frame where this chapter starts", so it is stale once the start moves (#541). With the
+        // automatic setting on, the save takes it again at the new start, so it is dropped here and the person is told. A picture
+        // the person chose (any other origin) is never touched, and with the setting off nothing is dropped (nothing would re-take it).
+        var droppedAutomatic = false
+        if let start, let old = document.chapter(at: path), old.picture?.origin == "automatic", ChapterPictureSettings.automatic,
+           hasVideo, holdsPictures {
+            // Moved only when the new start is a different time (both known), or the times cannot be compared.
+            let before = knownNs(old.start), after = knownNs(start)
+            droppedAutomatic = (before != nil && after != nil) ? before != after : old.start != start
+        }
         // Changes to the same chapter's time join.
         change(name, group: "time:\(path.id)") { document in
             // Change the chapter in place inside the copy of the list.
             document.update(path) { chapter in
+                // The stale automatic picture goes in the same undo step as the move.
+                if droppedAutomatic { chapter.picture = nil }
                 // Only change the start when a new one was given.
                 if let start { chapter.start = start }
                 // Set the end if given (the double optional lets `nil` clear it).
@@ -2067,7 +2079,14 @@ extension ChapterSession {
             document.sortByTime { self.knownNs($0) }
         }
         // Follow the chapter to its new place.
-        if let uid, let moved = document.path(ofChapter: uid) { selection = moved }
+        if let uid, let moved = document.path(ofChapter: uid) {
+            selection = moved
+            // Say plainly what happened to the picture, so the empty picture box is not a surprise.
+            if droppedAutomatic, document.chapter(at: moved)?.picture == nil {
+                message = "The automatic picture of this chapter was taken away because its start moved. A new one is taken at the new start when the file is saved."
+                messageIsError = false
+            }
+        }
     }
 
     /// Whether the chapter or set can be edited.
@@ -2965,8 +2984,9 @@ private struct ChapterRowView: View {
                     .foregroundStyle(session.displayName(path) == "(no name)" ? .secondary : .primary)
                     // A long name is cut to one line so every row has the same height.
                     .lineLimit(1)
-                    // Double-click the name to rename it in place.
-                    .onTapGesture(count: 2) { session.beginRename(path) }
+                    // Double-click the name to rename it in place. It runs beside the list's own click, so a single click selects at once
+                    // and is not held back while the list waits to see whether a second click follows (#542 item 6).
+                    .simultaneousGesture(TapGesture(count: 2).onEnded { session.beginRename(path) })
                 }
             }
             // The name column takes all the spare width.
@@ -3003,6 +3023,8 @@ private struct ChapterRowView: View {
         .accessibilityLabel(session.spoken(path) + (playsAt.map { path.isEdition ? ", plays \($0) in all" : ", plays at \($0)" } ?? ""))
         // A VoiceOver action to fold or unfold.
         .accessibilityAction(named: row.collapsed ? "Expand" : "Collapse") { if row.hasChildren { session.toggle(path) } }
+        // A VoiceOver action to rename, because the double-click is not reachable from VoiceOver.
+        .accessibilityAction(named: "Rename") { session.beginRename(path) }
         // Dropping a picture file on the row sets the chapter's picture.
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in session.dropPicture(providers, on: path) }
     }

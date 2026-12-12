@@ -940,12 +940,18 @@ def attachment_not_kept(stream, extension):
 # The id of an item is the phrase without its last bracket, so the name has no round brackets and the details follow it.
 def attachment_losses(movie, extension):
     found = []
+    # How many attachments have used each name so far; the second and later get a counter so each has its own id (#546).
+    used = {}
     for stream in movie['streams']:
         if not attachment_not_kept(stream, extension):
             continue
         tags = {key.lower(): value for key, value in stream.get('tags', {}).items()}
         # The file's own name, one line, no round brackets, cut to 120 characters.
         name = ' '.join(str(tags.get('filename') or f'attachment {stream["index"] + 1}').split()).replace('(', '[').replace(')', ']')[:120]
+        # The same name again: ' [2]', ' [3]' ... so two attachments never share one loss id.
+        used[name] = used.get(name, 0) + 1
+        if used[name] > 1:
+            name = f'{name} [{used[name]}]'
         details = ' '.join(str(tags.get('mimetype') or 'unknown type').split()).replace('(', '[').replace(')', ']')[:60]
         # FFprobe states the size of an attached file as the size of its stored data.
         size = str(stream.get('extradata_size') or '')
@@ -7860,15 +7866,18 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 if update_progress:
                     # Scale this HDR track's progress into its share of the first part of the bar.
                     update_progress(hdr_share * (position + value) / len(hdr_conversions))
-            # Name this track's stage, for example "Changing the HDR data of video track 2 (1 of 2)" (D-362).
-            if report_statistics:
-                report_statistics(f'Changing the HDR data of video track {index + 1} ({position + 1} of {len(hdr_conversions)})')
             # Keep the track with what staging needs.
             hdr_jobs.append((source_streams[index], hdr_analysis[index], ops, hdr_update))
         # Convert and stage every HDR video: the source is read twice in total, however many tracks there are (D-363).
         if hdr_jobs:
             # Stage them all; a failure on any track stops the job, and the staging folder is removed.
-            hdr_staged = stage_hdr_videos(source, hdr_jobs, Path(stage, 'hdr'), hdr_tools, report)
+            # Name each track's stage just before its own conversion, for example "Changing the HDR data of video track 2 (1 of 2)" (D-362, #546).
+            def announce(position, index):
+                # Only when the caller asked for statistics.
+                if report_statistics:
+                    report_statistics(f'Changing the HDR data of video track {index + 1} ({position + 1} of {len(hdr_conversions)})')
+            hdr_staged = stage_hdr_videos(source, hdr_jobs, Path(stage, 'hdr'), hdr_tools, report,
+                                          duration=float(before['format'].get('duration') or 0), before_each=announce)
         # Each staged video becomes a FFmpeg input, in track order.
         for position, index in enumerate(sorted(hdr_staged)):
             # Its FFmpeg input number.
@@ -19176,6 +19185,37 @@ def source_video_facts(source, indices):
     return facts
 
 
+# Runs an FFmpeg command and reports how far through `duration` seconds it has got (0 to 1) as it goes. The command must not
+# already ask for progress. Input: command (list), duration (seconds, 0 when unknown), on_fraction (callback or None). Errors:
+# command_failure with FFmpeg's own error text, as run() does. Side effects: starts FFmpeg; a stop passes straight through.
+def run_with_fraction(command, duration, on_fraction):
+    # Without a callback or a length there is nothing to report: the plain run is used.
+    if on_fraction is None or duration <= 0:
+        # Same as before.
+        return run(*command)
+    # FFmpeg's own errors go to a temporary file so a full pipe can never stall it.
+    with tempfile.TemporaryFile(mode='w+t') as errors:
+        # -progress goes to a pipe as key=value lines; -nostats keeps the usual status line out of the error text.
+        with subprocess.Popen((command[0], '-progress', 'pipe:1', '-nostats', *command[1:]), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            # Each line is key=value; out_time_us is how much has been written, in microseconds.
+            for line in process.stdout:
+                # Split at the first '='.
+                key, _, value = line.strip().partition('=')
+                # Only a whole (possibly negative) number counts.
+                if key == 'out_time_us' and value.lstrip('-').isdigit():
+                    # Fraction of the length, kept between 0 and 1.
+                    on_fraction(min(1.0, max(0.0, int(value) / 1_000_000 / duration)))
+            # Wait for FFmpeg; a failure carries its error text.
+            if status := process.wait():
+                # Back to the start of the error file.
+                errors.seek(0)
+                # Raise as run() does.
+                raise command_failure(command[0], status, errors.read())
+    # Nothing is read from standard output here.
+    return ''
+
+
 # Stages every HDR-converted video track of one source, reading the source twice in total however many tracks there are.
 # Input: source (file), jobs (list of (stream, analysis, ops, update), one per track, in track order), root (the 'hdr' staging
 # folder, which will hold the track-N folders), tools (paths of dovi_tool and hdr10plus_tool), report (message callback).
@@ -19183,8 +19223,10 @@ def source_video_facts(source, indices):
 # stops them all (the caller's staging folder is then removed, so nothing is saved).
 # Side effects: one FFmpeg run copies every chosen track out; one FFprobe run fingerprints and times them; then each track is
 # rewritten and verified one at a time, with every check stage_hdr_video makes for a single track.
-def stage_hdr_videos(source, jobs, root, tools, report):
-    """Stage several HDR-converted tracks: one copy run and one fingerprint-and-timing run over the source."""
+def stage_hdr_videos(source, jobs, root, tools, report, duration=0, before_each=None):
+    """Stage several HDR-converted tracks: one copy run and one fingerprint-and-timing run over the source. `duration` (seconds of
+    the source, 0 when unknown) lets the copy run move the progress bar; `before_each(position, index)` is called just before each
+    track is rewritten, so the stage line names the track being worked on."""
     # Each track's folder.
     folders = {stream['index']: Path(root, f'track-{stream["index"] + 1}') for stream, _, _, _ in jobs}
     # One FFmpeg run with one output per chosen track; -copyts is an input option, so it applies to every output.
@@ -19199,8 +19241,8 @@ def stage_hdr_videos(source, jobs, root, tools, report):
         command.extend(hdr_copy_arguments(stream['index'], folders[stream['index']] / 'split.mp4'))
     # Run the single copy pass.
     try:
-        # Copy every chosen track out in one read of the source.
-        run(*command)
+        # Copy every chosen track out in one read of the source; the bar moves through the first quarter of the first track's share.
+        run_with_fraction(command, duration, lambda fraction: jobs[0][3](0.25 * fraction))
     # Ordinary failures only: a stop (Cancelled) is not an Exception and passes straight through.
     except Exception as error:
         # A failure of the shared run cannot be pinned on one track, so name them all.
@@ -19210,9 +19252,17 @@ def stage_hdr_videos(source, jobs, root, tools, report):
     # One pass over the source for every converted track's packet fingerprint and timing.
     facts = source_video_facts(source, [stream['index'] for stream, _, _, _ in jobs])
     # Rewrite and verify each track in turn; the source is not read again (its failures name the track).
-    return {stream['index']: stage_hdr_video(source, stream, analysis, ops, folders[stream['index']], tools, report, update,
-                                             prepared=facts[stream['index']])
-            for stream, analysis, ops, update in jobs}
+    staged = {}
+    # In track order, each with its own stage line first.
+    for position, (stream, analysis, ops, update) in enumerate(jobs):
+        # Name this track as the one being worked on.
+        if before_each is not None:
+            before_each(position, stream['index'])
+        # Rewrite and verify it.
+        staged[stream['index']] = stage_hdr_video(source, stream, analysis, ops, folders[stream['index']], tools, report, update,
+                                                  prepared=facts[stream['index']])
+    # All tracks, by stream index.
+    return staged
 
 
 # Creates a video-only MP4 whose HEVC samples carry the requested HDR metadata (add, convert or remove Dolby Vision and HDR10+), then verifies it.
@@ -33822,6 +33872,8 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
             if not existed and output.is_dir():
                 # Let the final message name it.
                 job_control.note_saved(output)
+                # The app must know it is finished too, or the job is put back and run again fails with "already in that folder" (#542).
+                announce_saved(output)
             # The stop goes on.
             raise
     # The package folder is in place: a Stop after this line came after the job finished.
