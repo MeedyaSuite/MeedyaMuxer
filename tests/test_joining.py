@@ -3876,6 +3876,37 @@ class ChapterlessBesideChapteredTests(unittest.TestCase):
                                          Fraction(60, 1000), f'{label}: end')
 
 
+class ChapterlessBesideTrimmedChapteredTests(unittest.TestCase):
+    # Scenario: the chaptered clip is trimmed to its first 2 s, so only its first chapter is in the cut part. The guard
+    # against lost chapters compares the whole clip, so the join still goes through (#529).
+    def test_a_trimmed_chaptered_clip_joins_with_the_chapter_inside_the_cut(self):
+        for codec in ('aac', None):
+            for chaptered_first in (True, False):
+                label = f'{codec or "no sound"}, trimmed chaptered clip {"first" if chaptered_first else "second"}'
+                with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                    folder = Path(folder)
+                    plain = media.make_clip(folder / 'plain.mkv', media.H264, 1, sound=codec is not None,
+                                            codec=codec or 'aac')
+                    base = media.make_clip(folder / 'base.mkv', media.H264, 2, sound=codec is not None,
+                                           codec=codec or 'aac')
+                    chaptered = media.add_text(base, folder / 'chaptered.mkv',
+                                               chapters=((0, 2000, 'One'), (2000, 4000, 'Two')))
+                    clips = [chaptered, plain] if chaptered_first else [plain, chaptered]
+                    trims = [{}, {}]
+                    trims[clips.index(chaptered)] = {'end': '2'}
+                    output = folder / 'joined.mkv'
+                    job = {'sources': list(map(str, clips)), 'destination': str(output), 'trims': trims}
+                    with patch.object(worker, 'start_run_log', return_value=(folder / 'log', None)), \
+                            patch.object(worker, 'close_run_log'), \
+                            patch('sys.stdout', new_callable=io.StringIO) as printed:
+                        try:
+                            worker.run_join_job(job)
+                        except SystemExit:
+                            self.fail(f'{label}: refused. {printed.getvalue()[-1500:]}')
+                    titles = [chapter['tags']['title'] for chapter in worker.join_probe(output)['chapters']]
+                    self.assertEqual(titles, ['One', 'Closing'] if chaptered_first else ['Opening', 'One'], label)
+
+
 # Run the tests when the file is executed directly.
 if __name__ == '__main__':
     # unittest.main() finds and runs every test class above.
