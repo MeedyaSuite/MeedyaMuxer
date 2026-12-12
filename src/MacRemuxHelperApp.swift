@@ -432,6 +432,8 @@ private struct RemuxSettings: View {
     @AppStorage(Self.dataSidecarKey) private var dataSidecar = true
     // Whether a warning about only-cosmetic losses asks every time or just continues and lists them in the Run Log.
     @AppStorage(LossNotice.choiceKey) private var cosmeticChoice = LossNotice.askEveryTime
+    // Where a batch-wide "Add Dolby Vision" reaches (D-362): the main video only unless switched.
+    @AppStorage(HDRAddScope.key) private var hdrAddScope = HDRAddScope.main
 
     var body: some View {
         // Shared settings-page wrapper with the Remuxing title.
@@ -458,6 +460,19 @@ private struct RemuxSettings: View {
             // Says it applies only after a verified export.
             SettingNote(summary: "Applies to new batches. The source goes to the Trash after a verified export.",
                         detail: "Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
+            // Where the batch-wide "Add Dolby Vision" reaches (D-362); a Binding guards against an unknown stored value.
+            Picker("Add Dolby Vision to", selection: Binding(
+                // Read: only a known value is shown; anything else is the main video only.
+                get: { HDRAddScope.all.contains(hdrAddScope) ? hdrAddScope : HDRAddScope.main },
+                // Write: store the user's pick.
+                set: { hdrAddScope = $0 })) {
+                // One entry per choice, titled by HDRAddScope.title.
+                ForEach(HDRAddScope.all, id: \.self) { Text(HDRAddScope.title($0)).tag($0) }
+            }
+            // What the choice means, and what it does not change.
+            SettingNote(summary: "The main video is the first video track, the one players show. A file's own options can still tick any track.",
+                        detail: "The main video is the first video track, the one players show. A file's own options can still tick any track. "
+                        + "It never re-encodes the picture. Removals are not affected. Each extra track makes the job longer.")
             // Web-optimised switch (moov atom before the media data, the "fast start" layout).
             Toggle("Make MP4 and MOV files web-optimised", isOn: $webOptimised)
             // Explains the extra pass, the free space needed and that edits follow the setting.
@@ -1037,17 +1052,7 @@ private struct HDRStreamJob: Encodable {
     let strip_hdr10plus: Bool
 }
 
-/// Holds editable HDR selections independently from the inspection that validates them.
-private struct HDRChoices: Equatable {
-    // Make Dolby Vision from HDR10+ metadata.
-    var dolbyVisionFromHDR10Plus = false
-    // Make Dolby Vision from plain HDR10.
-    var dolbyVisionFromHDR10 = false
-    // Strip Dolby Vision.
-    var removeDolbyVision = false
-    // Strip HDR10+.
-    var removeHDR10Plus = false
-}
+// HDRChoices (the editable HDR selections) now lives in OptionApplicability.swift with the rule that resolves them (D-362).
 
 /// Carries the worker’s per-video HDR summary, supported actions and blockers.
 private struct VideoHDRInspection: Decodable {
@@ -1168,6 +1173,18 @@ private struct QueueOptions {
     var hdr = HDRChoices()
     // Per-video-stream HDR choices keyed by stream index; take precedence over `hdr`.
     var hdrByStream: [Int: HDRChoices] = [:]
+    /// Where the file-wide "Add Dolby Vision" reaches: "main" or "every" (HDRAddScope). Nil follows the Settings choice;
+    /// a file's own options copy this value (D-362).
+    var hdrAddScope: String? = nil
+    /// The scope in force: this one's own, or the Settings choice.
+    var effectiveHDRAddScope: String { hdrAddScope ?? HDRAddScope.setting() }
+
+    /// The HDR choices one video track really gets: the single rule (OptionRules.resolvedHDR) for the job, the row note and
+    /// the per-track display. `videos` is the file's video list; the main video is the first.
+    func resolvedHDR(for video: VideoHDRInspection, among videos: [VideoHDRInspection]) -> HDRChoices {
+        OptionRules.resolvedHDR(fileWide: hdr, perTrack: hdrByStream[video.stream],
+                                isMain: videos.first?.stream == video.stream, scope: effectiveHDRAddScope)
+    }
     /// Chosen sound re-encodes by stream index (#512). Set per file only; a track not listed is kept.
     var reencodeByStream: [Int: ReencodeChoice] = [:]
     /// The channels of a recording that holds several, by number. Nil saves them all. Set per file only.
@@ -1193,7 +1210,8 @@ private struct QueueOptions {
                      aac: aac, audioChanges: audioChanges, addALAC: addALAC, addFLAC: addFLAC, iamf: iamf, iamfInMovie: iamfInMovie,
                      speakerFallback: effectiveSpeakerFallback, overwrite: overwrite,
                      trashSource: trashSourceAfterExport, package: package, lookup: lookup,
-                     catalogArtwork: catalogArtwork, musicLookup: musicLookup, trickplay: trickplay)
+                     catalogArtwork: catalogArtwork, musicLookup: musicLookup, trickplay: trickplay,
+                     hdrAddScope: effectiveHDRAddScope)
     }
 
     /// A copy of these options with every on/off choice switched off that the rules say cannot change anything for this
@@ -1234,8 +1252,8 @@ private struct QueueOptions {
     func hdrJobs(for info: QueueInspection) -> [HDRStreamJob] {
         // Walk each inspected video stream; compactMap drops the streams that need no HDR change (nil).
         info.videoHdr.compactMap { video in
-            // Use this stream's own choices if set, otherwise the file-wide choices.
-            let choices = hdrByStream[video.stream] ?? hdr
+            // This stream's own choices if set, otherwise the file-wide ones, with "add" reaching the main video only unless the scope says every.
+            let choices = resolvedHDR(for: video, among: info.videoHdr)
             // Generate Dolby Vision only if requested AND the worker says this stream is eligible; HDR10+ source wins over plain HDR10.
             let generate: String? = choices.dolbyVisionFromHDR10Plus && video.eligible.contains("dv-from-hdr10plus")
                 ? "hdr10plus"
@@ -1260,10 +1278,15 @@ private struct QueueOptions {
         for job in hdrJobs(for: info) {
             // Labels for this stream.
             var parts: [String] = []
+            // With more than one video track the label names the track, for example "DV 8.1 from HDR10 (track 2)".
+            let trackName: String = {
+                guard info.videoHdr.count > 1, let video = info.videoHdr.first(where: { $0.stream == job.stream }) else { return "" }
+                return " (track \(video.track))"
+            }()
             // Dolby Vision profile 8.1 built from HDR10+ dynamic metadata.
-            if job.generate_dolby_vision == "hdr10plus" { parts.append("DV 8.1 from HDR10+") }
+            if job.generate_dolby_vision == "hdr10plus" { parts.append("DV 8.1 from HDR10+" + trackName) }
             // Dolby Vision profile 8.1 built from plain HDR10.
-            if job.generate_dolby_vision == "hdr10" { parts.append("DV 8.1 from HDR10") }
+            if job.generate_dolby_vision == "hdr10" { parts.append("DV 8.1 from HDR10" + trackName) }
             // Both removed: only the HDR10 base layer remains.
             if job.strip_dolby_vision && job.strip_hdr10plus {
                 // Combined label.
@@ -1285,6 +1308,14 @@ private struct QueueOptions {
         return labels
     }
 
+    /// The sheet's note when Dolby Vision will be added to two or more video tracks of this file (D-362), or nil.
+    func dolbyVisionManyTracksNote(for info: QueueInspection) -> String? {
+        // How many tracks will really get Dolby Vision.
+        let count = hdrJobs(for: info).filter { $0.generate_dolby_vision != nil }.count
+        guard count >= 2 else { return nil }
+        return "Dolby Vision will be added to \(count) video tracks. Each is prepared separately, so the job takes longer. Each extra track adds time."
+    }
+
     /// Explain why a requested Dolby Vision generation will be skipped for this file.
     func skippedDolbyVisionNote(for info: QueueInspection) -> String? {
         // Judged by the rules, so a CEA choice that does not apply to this file no longer clashes with HDR (#388).
@@ -1294,8 +1325,8 @@ private struct QueueOptions {
         let embeddedCEA = format == "MKV" && applied.includeSubtitles && (applied.cea608 || applied.cea708)
         // One reason string per video stream whose requested conversion will not happen.
         let skipped = info.videoHdr.compactMap { video -> String? in
-            // This stream's choices, or the file-wide ones.
-            let choices = hdrByStream[video.stream] ?? hdr
+            // This stream's choices, resolved by the same rule as the job.
+            let choices = resolvedHDR(for: video, among: info.videoHdr)
             // The Dolby Vision conversions asked for, as (is-ticked, worker-name) pairs.
             let requested = [
                 (choices.dolbyVisionFromHDR10Plus, "dv-from-hdr10plus"),
@@ -1904,6 +1935,8 @@ private struct QueueOptionControls: View {
     var showsHDR = true
     // Videos for the HDR toggles.
     var hdrVideos: [VideoHDRInspection] = []
+    /// The "Add Dolby Vision to" picker of the Batch Defaults panel: nil hides it (no file has two video tracks).
+    var addScopeOffer: BatchApplicability? = nil
 
     /// True when a requested Dolby Vision conversion needs dovi_tool (and hdr10plus_tool for the HDR10+ route) and one is not installed; drives the missing-tools note.
     private var hdrToolsMissing: Bool {
@@ -2086,6 +2119,22 @@ private struct QueueOptionControls: View {
                                reason: { judge(.hdr($0)).tooltip }, videos: hdrVideos,
                                showsApplicableChecksOnly: true,
                                caption: { judge(.hdr($0)).caption })
+                    // Where "Add Dolby Vision" reaches; shown only when some file has two or more video tracks (D-362).
+                    if let offer = addScopeOffer {
+                        // Empty follows the Settings choice; a file's own options copy what is chosen here.
+                        Picker("Add Dolby Vision to", selection: Binding(
+                            get: { options.hdrAddScope ?? "setting" },
+                            set: { options.hdrAddScope = $0 == "setting" ? nil : $0 })) {
+                            Text("Use setting (\(HDRAddScope.title(HDRAddScope.setting())))").tag("setting")
+                            ForEach(HDRAddScope.all, id: \.self) { Text(HDRAddScope.title($0)).tag($0) }
+                        }
+                        .disabled(!offer.enabled)
+                        .help(offer.tooltip ?? "The main video is the first video track, the one players show. Removals are not affected. Each extra track makes the job longer.")
+                        // The reason when it is greyed.
+                        if let why = offer.caption {
+                            Text(why).font(.caption).foregroundStyle(.secondary).padding(.leading, 16)
+                        }
+                    }
                     // Warn when a requested conversion needs a helper program that is not installed.
                     if hdrToolsMissing {
                         // Says the tools are offered for install on a single job and skipped in queued runs.
@@ -3282,6 +3331,15 @@ final class Workflow: ObservableObject {
         // Each option is judged when the panel asks for it, with the files and choices captured above.
         // $0 is the option being asked about; the rules say whether it applies to none, some or all of the files.
         return { OptionRules.batchApplicability(of: $0, files: files, choice: choice) }
+    }
+    /// Whether the batch panel offers "Add Dolby Vision to" and whether it is enabled (OptionRules.addScopeOffer, D-362).
+    fileprivate func batchAddScopeOffer() -> BatchApplicability? {
+        // Same file list as batchJudge: what each file says about its video tracks.
+        let files = sources.map { source in
+            BatchFile(name: source.lastPathComponent, usesDefaults: overrides[source] == nil,
+                      facts: inspections[source].map { $0.optionFacts(trimmed: trimRange(source) != nil) })
+        }
+        return OptionRules.addScopeOffer(files: files)
     }
     /// Formats at least one listed file can have.
     /// Output formats that at least one listed file can have, in the order of MediaTypes.outputs; all formats when no file is inspected yet.
@@ -10106,7 +10164,7 @@ private struct QueueFileEditor: View {
                                         // A choice per stream, falling back to the file-wide choice when none was made for this stream.
                                         choices: Binding(
                                             // Get: this stream's choice, otherwise the file-wide HDR choice.
-                                            get: { options.hdrByStream[video.stream] ?? options.hdr },
+                                            get: { options.resolvedHDR(for: video, among: inspection.videoHdr) },
                                             // Set: store the choice for this stream only.
                                             set: { options.hdrByStream[video.stream] = $0 }),
                                         // Which choices this stream's format allows.
@@ -10118,6 +10176,10 @@ private struct QueueFileEditor: View {
                                         // Indent the toggles under their heading.
                                         .padding(.leading, 16)
                                 }
+                            }
+                            // A note when Dolby Vision will be added to two or more tracks (each extra track adds time).
+                            if let many = options.dolbyVisionManyTracksNote(for: inspection) {
+                                Text(many).font(.caption).foregroundStyle(.secondary)
                             }
                             // A note when a Dolby Vision conversion is skipped for this file, if any.
                             if let note = options.skippedDolbyVisionNote(for: inspection) {
@@ -10956,7 +11018,9 @@ struct MacRemuxHelperApp: App {
                                         // Collect the HDR video tracks of every file that uses the batch defaults (files with overrides are skipped)...
                                         hdrVideos: workflow.sources.filter { workflow.overrides[$0] == nil }
                                             // ...flatMap joins the per-file arrays into one list; '?? []' treats a file with no inspection as having none.
-                                            .flatMap { workflow.inspections[$0]?.videoHdr ?? [] })
+                                            .flatMap { workflow.inspections[$0]?.videoHdr ?? [] },
+                                        // The "Add Dolby Vision to" picker: shown only when a file using the defaults has two or more video tracks.
+                                        addScopeOffer: workflow.batchAddScopeOffer())
                 }
                 // Stretch to the full width, left aligned.
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -7858,6 +7858,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 if update_progress:
                     # Scale this HDR track's progress into its share of the first part of the bar.
                     update_progress(hdr_share * (position + value) / len(hdr_conversions))
+            # Name this track's stage, for example "Changing the HDR data of video track 2 (1 of 2)" (D-362).
+            if report_statistics:
+                report_statistics(f'Changing the HDR data of video track {index + 1} ({position + 1} of {len(hdr_conversions)})')
             # Convert and stage the HDR video.
             hdr_staged[index] = stage_hdr_video(source, source_streams[index], hdr_analysis[index], ops,
                                                 Path(stage, 'hdr', f'track-{index + 1}'), hdr_tools, report, hdr_update)

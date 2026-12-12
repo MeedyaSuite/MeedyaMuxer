@@ -216,6 +216,18 @@ struct HDRFacts: Decodable, Equatable {
     var track: Int?
 }
 
+/// Holds editable HDR selections independently from the inspection that validates them.
+struct HDRChoices: Equatable {
+    /// Make Dolby Vision from HDR10+ metadata.
+    var dolbyVisionFromHDR10Plus = false
+    /// Make Dolby Vision from plain HDR10.
+    var dolbyVisionFromHDR10 = false
+    /// Strip Dolby Vision.
+    var removeDolbyVision = false
+    /// Strip HDR10+.
+    var removeHDR10Plus = false
+}
+
 /// Everything the rules need to know about one inspected file. Decodes straight from a worker inspection.
 struct OptionFacts: Decodable {
     /// The worker's capability words (see the file header).
@@ -350,6 +362,8 @@ struct OptionChoice: Equatable {
     var musicLookup = true // default on; see the doc comment above for who owns the global switch
     /// Generate Jellyfin Trickplay.
     var trickplay = true // default on; only effective when the package is saved
+    /// Where a batch-wide "Add Dolby Vision" reaches (HDRAddScope): "main" or "every" (the effective value for this file).
+    var hdrAddScope = HDRAddScope.main // default: the main video only (D-362)
 }
 
 // MARK: - The answers
@@ -691,7 +705,8 @@ enum OptionRules {
         // file whose main video already has Dolby Vision is never offered "add Dolby Vision" because a second,
         // plainer video track could take it. Removing a layer is judged on every track: a track that has it can lose it.
         let adds = action.hasPrefix("dv-from-") // the two "add Dolby Vision" operations
-        let judged = adds ? Array(facts.videoHdr.prefix(1)) : facts.videoHdr // the tracks that decide this operation
+        // Under the setting "every video track" the add is judged on all of them (D-362).
+        let judged = adds && choice.hdrAddScope != HDRAddScope.every ? Array(facts.videoHdr.prefix(1)) : facts.videoHdr // the tracks that decide this operation
         // the file qualifies if any one judged track can take the operation
         if judged.contains(where: { $0.eligible.contains(action) }) {
             // Eligible. The existing clash with embedded MKV captions still applies.
@@ -708,7 +723,7 @@ enum OptionRules {
         let silent = judged.contains { $0.reasons[action] == nil } // a track gave no reason
         if reasons.count == 1 && !silent, let only = reasons.first {
             // With several video tracks, say which one the reason is about.
-            if adds && facts.videoHdr.count > 1, let number = judged.first?.track {
+            if adds && judged.count == 1 && facts.videoHdr.count > 1, let number = judged.first?.track {
                 return .doesNotApply("Main video (track \(number)): \(only)")
             }
             return .doesNotApply(only) // everyone agrees
@@ -822,6 +837,36 @@ enum OptionRules {
         let following = inspected.filter(\.usesDefaults) // those that follow the batch defaults
         return following.isEmpty ? inspected : following // fall back to all inspected files
     }
+
+    /// The HDR choices one video track really gets (D-362, D-113): the ONE rule used by the job, the row note and the
+    /// per-track display. A tick made on the track itself always wins. Otherwise the batch-wide choices apply, except
+    /// that "add Dolby Vision" reaches the main video only unless the scope is "every". Removals reach every track.
+    /// The worker's own checks still decide whether a track can really take a change.
+    static func resolvedHDR(fileWide: HDRChoices, perTrack: HDRChoices?, isMain: Bool, scope: String) -> HDRChoices {
+        if let own = perTrack { return own } // a tick made on this track wins
+        var choices = fileWide
+        if !isMain && scope != HDRAddScope.every { // a later track under "main video only": no add
+            choices.dolbyVisionFromHDR10Plus = false
+            choices.dolbyVisionFromHDR10 = false
+        }
+        return choices
+    }
+
+    /// Whether the "Add Dolby Vision to" picker is shown in the Batch Defaults panel, and whether it is enabled.
+    /// Nil: no counted file has two or more video tracks (nothing to choose). Otherwise enabled when some such file has a
+    /// later video track that can take either add, else greyed with the reason.
+    static func addScopeOffer(files: [BatchFile]) -> BatchApplicability? {
+        let multi = counted(files).compactMap(\.facts).filter { $0.videoHdr.count >= 2 } // files with a second video track
+        if multi.isEmpty { return nil } // nothing to choose
+        let usable = multi.contains { facts in // a later track that can take an add
+            facts.videoHdr.dropFirst().contains { $0.eligible.contains("dv-from-hdr10plus") || $0.eligible.contains("dv-from-hdr10") }
+        }
+        return usable ? BatchApplicability(enabled: true, caption: nil, tooltip: nil)
+            : BatchApplicability(enabled: false, caption: noSecondVideoForDV, tooltip: noSecondVideoForDV)
+    }
+
+    /// The picker's reason when no later video track can take Dolby Vision.
+    static let noSecondVideoForDV = "No second video track in these files can take Dolby Vision."
 
     /// Judges an option for the batch panel: every counted file is judged with the batch choice (its format included).
     static func batchApplicability(of option: RemuxOption, files: [BatchFile], choice: OptionChoice) -> BatchApplicability {

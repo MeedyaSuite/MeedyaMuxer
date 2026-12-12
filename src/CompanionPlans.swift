@@ -118,6 +118,29 @@ enum SpeakerFallback {
     }
 }
 
+/// Settings, Remuxing: "Add Dolby Vision to" (build 84, D-362). Whether a batch-wide "Add Dolby Vision" reaches the main
+/// video only (the first video track, the one players show) or every video track that can take it. A tick made on one
+/// track in a file's own options always wins. Missing or unknown means the main video only.
+enum HDRAddScope {
+    /// The UserDefaults key the setting is saved under.
+    static let key = "hdrAddScope"
+    /// The main video only (the default).
+    static let main = "main"
+    /// Every video track that can take it.
+    static let every = "every"
+    /// Every value the setting can have, in the order shown.
+    static let all = [main, every]
+    /// The words shown for a stored value.
+    static func title(_ value: String) -> String {
+        value == every ? "Every video track that can take it" : "The main video only (default)"
+    }
+    /// The stored setting; a missing or unknown value is the main video only.
+    static func setting(_ defaults: SettingsStore = UserDefaults.standard) -> String {
+        let stored = defaults.object(forKey: key) as? String ?? main // missing: the default
+        return all.contains(stored) ? stored : main // damaged or newer value: the default
+    }
+}
+
 /// The words about companions on the file row and in Edit Options.
 ///
 /// A case-less enum is used as a namespace: only static functions, nothing to create.
