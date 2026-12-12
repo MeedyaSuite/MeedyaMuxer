@@ -678,10 +678,10 @@ private struct ChapterSettings: View {
 /// Settings, Pictures (D-129, D-131, D-133): the picture sizes can only be LOWERED from the owner's numbers (5000 and 2160
 /// pixels on the longest side), the offer to remove black bars, and whether the place a picture was taken is kept.
 private struct PictureLimitSettings: View {
-    // Largest cover picture side in pixels; starts at the ceiling (5000) and can only be lowered.
-    @AppStorage(PictureSettings.coverKey) private var cover = PictureSettings.coverCeiling
-    // Largest chapter picture side in pixels; starts at 2160.
-    @AppStorage(PictureSettings.chapterKey) private var chapter = PictureSettings.chapterCeiling
+    // Largest cover picture side in pixels; starts at 5000 and can be raised to 10000 (D-377).
+    @AppStorage(PictureSettings.coverKey) private var cover = PictureSettings.coverDefault
+    // Largest chapter picture side in pixels; starts at 2160 and can be raised to 4320 (D-377).
+    @AppStorage(PictureSettings.chapterKey) private var chapter = PictureSettings.chapterDefault
     // Whether to offer black-bar removal in a chapter's menu; on by default.
     @AppStorage(PictureSettings.barsKey) private var bars = true
     // Whether to keep GPS location in a picture; off by default for privacy.
@@ -698,12 +698,14 @@ private struct PictureLimitSettings: View {
             Stepper(value: $chapter, in: PictureSettings.chapterFloor...PictureSettings.chapterCeiling, step: 80) {
                 Text("Largest chapter picture: \(chapter) pixels")
             }
-            // Explains that the limits only go down and exist to keep memory use bounded.
-            SettingNote(summary: "The longest side of a picture the app makes is at most this many pixels. The numbers can only be made smaller.",
+            // Explains the defaults, how far they can be raised and why there is a ceiling.
+            SettingNote(summary: "The longest side of a picture the app makes is at most this many pixels. You can raise the numbers up to the ceiling or lower them.",
                         detail: "The longest side of a picture the app makes is at most this many pixels, and its shape is kept. The numbers "
-                        + "start at their largest, \(PictureSettings.coverCeiling) for cover art and \(PictureSettings.chapterCeiling) for "
-                        + "chapter pictures, and can only be made smaller: they keep reading a picture from running the Mac short of "
-                        + "memory. Pictures that are already inside a file are copied as they are.")
+                        + "start at \(PictureSettings.coverDefault) for cover art and \(PictureSettings.chapterDefault) for chapter pictures. "
+                        + "You can raise them to \(PictureSettings.coverCeiling) and \(PictureSettings.chapterCeiling) (8K) or lower them. "
+                        + "The ceilings keep reading a picture from running the Mac short of memory. Pictures taken from the film follow the "
+                        + "chapter picture number. A file format that cannot hold a picture this large has the picture made smaller only as far "
+                        + "as that format needs, and the app lists it before you agree. Pictures that are already inside a file are copied as they are.")
             // Black-bar removal switch.
             Toggle("Offer to remove black bars from chapter pictures", isOn: $bars)
             // Says nothing is cropped unless the user confirms.

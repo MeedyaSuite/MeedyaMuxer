@@ -192,16 +192,22 @@ class FrameGrabs(unittest.TestCase):
         self.assertEqual((picture['width'], picture['height']), (180, 320))
 
     # Scenario: a 2560x1440 clip and the small 320x180 clip.
-    # A failure means large grabs are not limited to 1280 or small ones are enlarged.
-    def test_a_large_frame_is_scaled_down_to_1280_and_never_enlarged(self):
+    # A failure means large grabs do not follow the chapter picture size setting (2160 by default, D-377) or small ones are enlarged.
+    def test_a_large_frame_follows_the_chapter_picture_size_and_is_never_enlarged(self):
         # Where the large clip goes.
         big = self.root / 'big.mp4'
         # A one-second 2560x1440 clip at 5 fps.
         ffmpeg('-f', 'lavfi', '-i', 'color=c=gray:s=2560x1440:r=5:d=1', '-c:v', 'libx264', big)
         # Grab a frame.
         picture = pictures.grab_frame(big, 1, self.folder, TOOLS)
-        # Scaled to 1280 on the longest side.
-        self.assertEqual((picture['width'], picture['height']), (1280, 720))
+        # Scaled to 2160 on the longest side (the setting's default).
+        self.assertEqual((picture['width'], picture['height']), (2160, 1215))
+        # With the setting at 1280 the grab follows it.
+        with unittest.mock.patch.dict('os.environ', {'MEEDYA_CHAPTER_SIDE': '1280'}):
+            # Grab again.
+            lower = pictures.grab_frame(big, 1, self.folder, TOOLS)
+        # Scaled to 1280.
+        self.assertEqual((lower['width'], lower['height']), (1280, 720))
         # Grab from the small clip.
         small = pictures.grab_frame(self.h264, 1, self.folder, TOOLS)
         # Not enlarged.

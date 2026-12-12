@@ -13,7 +13,7 @@ Everything is one format: JPEG, baseline, sRGB, no transparency (D-126). A JPEG 
 for byte as given (minus the place it was taken and the camera's serial number, D-131); anything else is read by the picture
 helper in its own process (`image_rules.prepare`, D-129 to D-132), which shrinks it WHILE decoding it, so that a huge picture
 never needs a huge amount of memory, turns it, flattens transparency onto black and writes one JPEG at quality 90. A larger
-picture is scaled down to at most 2160 pixels on the longest side (the person's setting may lower that), never cropped,
+picture is scaled down to at most 2160 pixels on the longest side (the person's setting may lower or raise that, up to 4320), never cropped,
 stretched or enlarged. Refuses plainly (D-092); runs only the fixed programs `ffmpeg` and `ffprobe`, with an argument list,
 and the picture helper.
 
@@ -52,7 +52,6 @@ import image_rules
 MAX_SOURCE_BYTES = image_rules.MAX_FILE_BYTES   # a picture file larger than this is refused (D-129)
 MAX_BYTES = 2_000_000             # each stored picture
 CHAPTER_SIDE = image_rules.CHAPTER_SIDE   # longest side of a chapter picture: 2160 for every file (D-129; D-127's 1920 and 3000 are replaced)
-GRAB_SIDE = 1280                  # a grabbed frame is scaled down to this (or to the person's lower setting)
 # The only values a picture's 'origin' field may hold; check_picture refuses anything else.
 ORIGINS = ('kept', 'file', 'frame', 'automatic')
 # Seconds a run of ffmpeg or ffprobe may take before it is stopped (see _run).
@@ -281,7 +280,7 @@ def to_png(data, tools):
         source, out = Path(scratch) / 'in.jpg', Path(scratch) / 'out.png'
         # Write the picture bytes for FFmpeg to read.
         source.write_bytes(data)
-        # The chapter picture size limit: 2160 pixels on the longest side unless the person set it lower (D-129).
+        # The chapter picture size limit: 2160 pixels on the longest side unless the person set it otherwise, up to 4320 (D-129, D-377).
         cap = image_rules.side_limit('chapter')
         # Run FFmpeg: -frames:v 1 takes one frame; -vf scales down only (min with the original size) keeping the aspect ratio, and format=rgb24 gives plain RGB; -y overwrites the output. See https://ffmpeg.org/ffmpeg-filters.html
         done = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-y', '-i', str(source), '-frames:v', '1', '-vf',
@@ -791,7 +790,7 @@ def automatic_approximate(path, tools, info=None):
 
 def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
     """Store picture number `frame` (counting from 0) of the file as a chapter picture. The frame is found by its exact
-    presentation time, made square, turned as the file says, and scaled to at most 1280 pixels, or the person's lower chapter picture size (D-126). Refuses HDR
+    presentation time, made square, turned as the file says, and scaled to at most the chapter picture size setting (2160 by default, D-377). Refuses HDR
     pictures unless this FFmpeg can tone-map them, and Dolby Vision profile 5."""
     # chapter_files is imported here.
     import chapter_files
@@ -837,12 +836,10 @@ def _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximat
     # after this time; the first one is then checked against the time asked for, so a wrong picture is never stored.
     # The seek is the picture's time minus the start, and a little earlier (0.4 ms) so the wanted picture is not skipped.
     seek = max(at - start - 0.0004, 0.0)
-    # The size limit is the smaller of the grab size and the person's setting.
-    grab_side = min(GRAB_SIDE, image_rules.side_limit('chapter'))
+    # A grabbed frame follows the person's chapter picture size (2160 by default, up to 4320; D-377).
+    grab_side = image_rules.side_limit('chapter')
     # Make pixels square: widen by the sample aspect ratio, rounded to an even width, then set the ratio to 1.
     square = "scale=w='trunc(iw*sar/2)*2':h=ih,setsar=1"
-    # Join the non-empty filters with commas.
-    filters = ','.join(filter(None, [tone, square]))
     # Scratch folder.
     with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
         # PNG or JPEG.
@@ -851,41 +848,57 @@ def _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximat
         out = Path(scratch) / ('frame.png' if png else 'frame.jpg')
         # Result bytes.
         data = None
-        # A JPEG is tried at increasing quality numbers (-q:v: larger is smaller file) until it is small enough; a PNG is tried once.
-        for quality in ((None,) if png else (3, 5, 8, 12, 16)):
-            # One FFmpeg run: -copyts keeps file times, -ss seeks, select passes only a picture at or after the time, showinfo prints its time, then scale (never enlarging) and the pixel format (yuvj420p, full-range JPEG colour, or rgb24 for PNG). See https://ffmpeg.org/ffmpeg-filters.html
-            command = [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
-                       '-i', str(path), '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
-                       f"select='gte(t\\,{at - 0.0004:.6f})',showinfo,{filters},"
-                       f"scale=w='min({grab_side},iw)':h='min({grab_side},ih)':force_original_aspect_ratio=decrease,"
-                       + ('format=rgb24' if png else 'format=yuvj420p'), *(() if png else ('-q:v', str(quality))), str(out)]
-            # Run it.
-            done = _run(command, 'FFmpeg')
-            # Its message text (showinfo writes to stderr).
-            text = done.stderr.decode(errors='replace')
-            # FFmpeg failed or wrote nothing.
-            if done.returncode or not out.exists():
-                # Keep error lines, not showinfo lines.
-                lines = [line for line in text.splitlines() if 'showinfo' not in line and line.strip()]
-                # Refuse with the end of the message.
-                raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken from the file: '
-                                 + (' '.join(lines)[-200:] or 'FFmpeg found no picture at that time.'))
-            # The time FFmpeg reports for the picture it gave.
-            shown = re.search(r'pts_time:(-?[0-9.]+)', text)
-            # It must match the time asked for within 0.6 ms, so a neighbouring picture is never stored.
-            if not shown or abs(float(shown.group(1)) - at) > 0.0006:
-                # Refuse with the times.
-                raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken exactly: FFmpeg gave the '
-                                 f'picture at {shown.group(1) if shown else "an unknown time"} seconds instead, so none '
-                                 'was stored. Choose an image file instead.')
-            # Read the picture.
-            data = out.read_bytes()
-            # Small enough: stop.
-            if len(data) <= (MAX_NEW_PNG_BYTES if png else MAX_BYTES):
+        # The most bytes the picture may have.
+        most = MAX_NEW_PNG_BYTES if png else MAX_BYTES
+        # The picture is shrunk to 80 percent of the side, up to six times, when even the lowest quality is too large.
+        for shrink in range(7):
+            # The longest side for this round.
+            side = max(round(grab_side * 0.8 ** shrink), 1)
+            # The picture is made small BEFORE the colour conversion, so the HDR chain works on few pixels.
+            filters = ','.join(filter(None, [
+                square, f"scale=w='min({side},iw)':h='min({side},ih)':force_original_aspect_ratio=decrease", tone]))
+            # A JPEG is tried at increasing quality numbers (-q:v: larger is smaller file) until it is small enough; a PNG is tried once.
+            for quality in ((None,) if png else (3, 5, 8, 12, 16)):
+                # One FFmpeg run: -copyts keeps file times, -ss seeks, select passes only a picture at or after the time, showinfo prints its time, then the pixel format (yuvj420p, full-range JPEG colour, or rgb24 for PNG). See https://ffmpeg.org/ffmpeg-filters.html
+                command = [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
+                           '-i', str(path), '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
+                           f"select='gte(t\\,{at - 0.0004:.6f})',showinfo,{filters},"
+                           + ('format=rgb24' if png else 'format=yuvj420p'), *(() if png else ('-q:v', str(quality))), str(out)]
+                # Run it.
+                done = _run(command, 'FFmpeg')
+                # Its message text (showinfo writes to stderr).
+                text = done.stderr.decode(errors='replace')
+                # FFmpeg failed or wrote nothing.
+                if done.returncode or not out.exists():
+                    # Keep error lines, not showinfo lines.
+                    lines = [line for line in text.splitlines() if 'showinfo' not in line and line.strip()]
+                    # Refuse with the end of the message.
+                    raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken from the file: '
+                                     + (' '.join(lines)[-200:] or 'FFmpeg found no picture at that time.'))
+                # The time FFmpeg reports for the picture it gave.
+                shown = re.search(r'pts_time:(-?[0-9.]+)', text)
+                # It must match the time asked for within 0.6 ms, so a neighbouring picture is never stored.
+                if not shown or abs(float(shown.group(1)) - at) > 0.0006:
+                    # Refuse with the times.
+                    raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken exactly: FFmpeg gave the '
+                                     f'picture at {shown.group(1) if shown else "an unknown time"} seconds instead, so none '
+                                     'was stored. Choose an image file instead.')
+                # Read the picture.
+                data = out.read_bytes()
+                # Small enough: stop trying qualities.
+                if len(data) <= most:
+                    # Done with this round.
+                    break
+                # Too large: remove it and try the next quality.
+                out.unlink()
+            # Small enough: no more shrinking.
+            if data is not None and len(data) <= most:
                 # Done.
                 break
-            # Too large: remove it and try the next quality.
-            out.unlink()
+        # Even six shrinks were not enough (a picture this noisy is unusual): refuse in plain words.
+        if data is None or len(data) > most:
+            # Say so.
+            raise ValueError(f'Picture {frame} (at {at:.3f} seconds) cannot be made small enough to be a chapter picture.')
         # Store the picture.
         picture = store(folder, data, 'frame', f'picture {frame}', kind)
         # Mark approximate colours (HDR without zscale), so the editor can say so.

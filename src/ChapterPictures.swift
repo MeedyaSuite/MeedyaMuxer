@@ -242,8 +242,8 @@ enum GeneratePicturesRule {
     }
 }
 
-/// Settings, Pictures (D-129, D-131, D-133). The picture sizes can only be lowered from the owner's numbers; the worker clamps
-/// whatever it is sent, so a hand-edited preference cannot raise them.
+/// Settings, Pictures (D-129, D-131, D-133, D-377). The picture sizes start at 5000 (cover art) and 2160 (chapter pictures) and can be
+/// raised to 10000 and 4320 or lowered to the floors; the worker clamps whatever it is sent, so a hand-edited preference cannot pass a ceiling.
 /// Role: the saved sizes and options of Settings, Pictures, and the text sent to the worker.
 enum PictureSettings {
     // Storage key of the longest side of a cover picture.
@@ -254,25 +254,26 @@ enum PictureSettings {
     static let barsKey = "pictureOfferBlackBars"
     // Storage key of "keep the location data in pictures".
     static let locationKey = "pictureKeepLocation"
-    // Lowest and highest allowed cover side, in pixels.
-    static let coverCeiling = 5000, coverFloor = 600
-    // Lowest and highest allowed chapter-picture side, in pixels.
-    static let chapterCeiling = 2160, chapterFloor = 640
+    // Default, lowest and highest allowed cover side, in pixels (D-377).
+    static let coverDefault = 5000, coverCeiling = 10000, coverFloor = 600
+    // Default, lowest and highest allowed chapter-picture side, in pixels (D-377).
+    static let chapterDefault = 2160, chapterCeiling = 4320, chapterFloor = 640
 
     /// - Parameter key: the stored setting's name.
     /// - Parameter floor: the smallest accepted value.
-    /// - Parameter ceiling: the largest accepted value, also used when nothing was stored.
+    /// - Parameter ceiling: the largest accepted value.
+    /// - Parameter fallback: the value used when nothing was stored (the default).
     /// - Returns: the stored number held between floor and ceiling, so a hand-edited preference stays in range.
-    private static func side(_ key: String, floor: Int, ceiling: Int) -> Int {
-        // The stored whole number; a missing or non-integer value uses the ceiling.
-        let stored = UserDefaults.standard.object(forKey: key) as? Int ?? ceiling
+    private static func side(_ key: String, floor: Int, ceiling: Int, fallback: Int) -> Int {
+        // The stored whole number; a missing or non-integer value uses the default.
+        let stored = UserDefaults.standard.object(forKey: key) as? Int ?? fallback
         // Clamp: max raises it to the floor at least, min lowers it to the ceiling at most.
         return min(max(stored, floor), ceiling)
     }
     // The cover side now in force, in pixels.
-    static var coverSide: Int { side(coverKey, floor: coverFloor, ceiling: coverCeiling) }
+    static var coverSide: Int { side(coverKey, floor: coverFloor, ceiling: coverCeiling, fallback: coverDefault) }
     // The chapter-picture side now in force, in pixels.
-    static var chapterSide: Int { side(chapterKey, floor: chapterFloor, ceiling: chapterCeiling) }
+    static var chapterSide: Int { side(chapterKey, floor: chapterFloor, ceiling: chapterCeiling, fallback: chapterDefault) }
     // Whether to offer black-bar removal; a missing setting counts as on.
     static var offerBars: Bool { UserDefaults.standard.object(forKey: barsKey) as? Bool ?? true }
     // Whether pictures keep their location data; off unless set.

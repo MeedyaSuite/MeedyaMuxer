@@ -41,10 +41,12 @@ import tempfile
 import time
 
 # ---------------------------------------------------------------- limits (IR-1, IR-4, IR-9)
-# The longest side, in pixels, that a cover picture may have in the result; a person's setting can only lower it (IR-1).
-COVER_SIDE = 5000                 # cover art: longest side (owner, 3 December 2026)
+# The longest side, in pixels, that a cover picture has by default; a person's setting can raise it up to COVER_CEILING (D-377).
+COVER_SIDE = 5000                 # cover art: default longest side (owner, 3 December 2026)
 # The same for chapter pictures.
-CHAPTER_SIDE = 2160               # chapter pictures: longest side
+CHAPTER_SIDE = 2160               # chapter pictures: default longest side
+# The hard ceilings no setting can pass (D-377, owner, 12 December 2026): twice the defaults, so 8K chapter pictures fit.
+COVER_CEILING, CHAPTER_CEILING = 10000, 4320
 # The lowest values a person's setting may choose, so a setting can never make pictures uselessly small.
 COVER_FLOOR, CHAPTER_FLOOR = 600, 640   # the lowest a setting may be
 # The biggest picture FILE accepted, in bytes (50 MB); a larger file is refused before it is read.
@@ -100,16 +102,17 @@ class PictureRefused(ValueError):
 
 # ---------------------------------------------------------------- settings (S2): only ever lowered
 def side_limit(role, environ=None):
-    """The longest side allowed for `role`: the owner's number, or lower when the person's setting says so. The setting
-    arrives as MEEDYA_COVER_SIDE or MEEDYA_CHAPTER_SIDE; a higher or unreadable value gives the owner's number.
+    """The longest side allowed for `role`: the default (5000 for covers, 2160 for chapter pictures) unless the person's setting
+    says otherwise, which may raise it up to the ceiling (10000 and 4320, D-377) or lower it to the floor. The setting arrives as
+    MEEDYA_COVER_SIDE or MEEDYA_CHAPTER_SIDE; an unreadable value gives the default and a value past the ceiling gives the ceiling.
 
     `environ` is the environment to read (a dict; None means the real one, so tests can pass their own). Returns a whole
-    number of pixels between the role's floor and the owner's ceiling. Anything that is not the cover role is treated as a chapter."""
+    number of pixels between the role's floor and ceiling. Anything that is not the cover role is treated as a chapter."""
     # Use the real environment unless a test passed its own.
     environ = os.environ if environ is None else environ
-    # Pick the ceiling, the floor and the setting name for this role (a conditional expression).
-    ceiling, floor, name = ((COVER_SIDE, COVER_FLOOR, 'MEEDYA_COVER_SIDE') if role == 'cover'
-                            else (CHAPTER_SIDE, CHAPTER_FLOOR, 'MEEDYA_CHAPTER_SIDE'))
+    # Pick the default, the ceiling, the floor and the setting name for this role (a conditional expression).
+    default, ceiling, floor, name = ((COVER_SIDE, COVER_CEILING, COVER_FLOOR, 'MEEDYA_COVER_SIDE') if role == 'cover'
+                                     else (CHAPTER_SIDE, CHAPTER_CEILING, CHAPTER_FLOOR, 'MEEDYA_CHAPTER_SIDE'))
     # A sidecar picture file is never scaled down (D-375): only the safety limit on the longest side applies, and no setting changes it.
     if role == 'sidecar':
         # The safety limit (16384 pixels).
@@ -117,12 +120,12 @@ def side_limit(role, environ=None):
     # Read the setting, default to the ceiling, trim spaces and turn it into a whole number.
     try:
         # int() raises ValueError for text that is not a whole number; the setting arrives as text.
-        value = int(str(environ.get(name, ceiling)).strip())
-    # Not a number: ignore the setting and use the owner's ceiling.
+        value = int(str(environ.get(name, default)).strip())
+    # Not a number: ignore the setting and use the default.
     except ValueError:
-        # Fall back to the owner's number.
-        return ceiling
-    # Clamp: never above the ceiling (only lowering is allowed) and never below the floor.
+        # Fall back to the default.
+        return default
+    # Clamp: never above the ceiling and never below the floor.
     return max(floor, min(ceiling, value))
 
 
@@ -1152,7 +1155,7 @@ def jpeg_end(data):
 
 def front_cover(data):
     """(bytes, [plain lines]) for the picture to EMBED as a front cover (D-129, D-131). A JPEG or PNG within the cover limits (at
-    most 5000 pixels on the longest side, or the person's lower setting; JPEG at most 8 MB, PNG at most 16 MB; a JPEG with no
+    most 5000 pixels on the longest side (or the person's own setting, up to 10000); JPEG at most 8 MB, PNG at most 16 MB; a JPEG with no
     turn) is used as it is, after the place it was taken and the camera's serial number are taken out of it (a setting keeps
     them). Anything else is converted once to a JPEG by the picture helper. PictureRefused for what must not be read.
     Nothing here is decoded for a picture that is kept: only its header is read.
@@ -1170,7 +1173,7 @@ def front_cover(data):
         kind = sniff(path)
         # Size checks.
         check_file(path, kind)
-        # The cover side limit (the person's setting, never above 5000).
+        # The cover side limit (the person's setting, 5000 by default and never above the ceiling of 10000).
         side = side_limit('cover')
         # A malformed picture raises ValueError below; it is turned into a refusal.
         try:

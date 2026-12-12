@@ -234,10 +234,10 @@ func encode(_ image: CGImage, format: String, quality: Int) -> Data? {
     return CGImageDestinationFinalize(destination) ? data as Data : nil
 }
 
-/// Encode with the quality steps, then scale the (already small) picture down by 0.8 up to six times, as IR-9 says.
+/// Encode with the quality steps, then scale the picture down by 0.8, up to ten times (D-377: a raised ceiling can start from a very large picture), as IR-9 says.
 /// - Parameters: qualities are the JPEG qualities tried in order (a PNG is tried once); maxBytes is the size limit.
 /// - Returns: the bytes, the picture that was encoded, the quality used, and a note for each shrink.
-/// - Throws: Refusal when even six shrinks are not small enough.
+/// - Throws: Refusal when even ten shrinks are not small enough.
 func encodeWithin(_ start: CGImage, format: String, qualities: [Int], maxBytes: Int) throws -> (Data, CGImage, Int, [String]) {
     // The current picture, which may be replaced by a smaller one.
     var image = start
@@ -256,8 +256,8 @@ func encodeWithin(_ start: CGImage, format: String, qualities: [Int], maxBytes: 
         }
         // Nothing fitted: another shrink.
         shrinks += 1
-        // A sixth shrink is the limit.
-        if shrinks > 6 {
+        // An eleventh shrink is over the limit.
+        if shrinks > 10 {
             // Refuse and say the size limit that could not be met.
             throw Refusal(message: "This picture cannot be made small enough (\(maxBytes / 1_000_000) MB) without becoming very small. Nothing was changed.")
         }

@@ -181,6 +181,17 @@ class GuideCoverageTests(unittest.TestCase):
         self.assertNotIn('Use First Frame for the Others', GUIDE)
         self.assertNotIn('Use First Frame for the Others', SWIFT)
 
+    # Scenario: the raised picture ceilings, the grab size and the format-limit rule (D-377) are described in the guide.
+    def test_picture_ceilings_are_described(self):
+        for phrase in ('up to 10000 pixels for cover art and 4320 (8K) for chapter pictures', 'follow the chapter picture number',
+                       'only as far as that file needs and no further', 'raised to 10000 and 4320'):
+            self.assertIn(phrase, GUIDE, phrase)
+        # The old statements are gone.
+        for old in ('it cannot be raised', 'at most 1280 pixels wide', 'can only be made smaller'):
+            self.assertNotIn(old, GUIDE, old)
+        # The Settings text says the same.
+        self.assertIn('You can raise them to', SWIFT)
+
 
 # Allows running this file directly.
 if __name__ == '__main__':
