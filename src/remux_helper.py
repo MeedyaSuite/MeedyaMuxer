@@ -29287,6 +29287,28 @@ def write_joined_chapters(output, movies, timeline, sources, source_ids, tools, 
     return True
 
 
+# True when any MKV clip stores chapters that FFmpeg's list of that clip does not show (stored out of order, at the same
+# time, or more than FFmpeg lists). The clips' chapter lists the join plans from are FFmpeg's, so a chapter lost there is
+# lost from the plan too and the plan alone cannot show it (#529). Where the stored chapters cannot be read the answer is
+# also True: nothing then says that none are lost.
+def clips_lose_chapters(sources, movies):
+    try:
+        tools = matroska_chapter_tools()
+        for source, movie in zip(sources, movies):
+            if source.suffix.lower() != '.mkv':
+                continue
+            if not tools:
+                if movie.get('chapters'):
+                    return True
+                continue
+            tree = read_matroska_chapters(source, tools[0])
+            if matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
+                return True
+    except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError):
+        return True
+    return False
+
+
 # Write the final chapters on MKVToolNix's route before its check, so that the check need not run a second time after
 # them (#519). Only when MKVToolNix's own chapters are the clips' chapters, by name and in order: anything else is left
 # alone, so that the check refuses it as before. The clips' own chapters keep MKVToolNix's times. The chapters the join
@@ -29301,6 +29323,10 @@ def write_route_chapters(output, movies, parts, originals, source_ids, tools, sc
     carried = [pair for pair in plan if not pair[0].get('added')]
     if not plan or len(found) != len(carried) or any(
             user_tags(old) != user_tags(new) for (old, _), new in zip(carried, found)):
+        return False
+    # A clip that stores a chapter FFmpeg does not list has lost it already: the plan cannot show that, so the chapters
+    # are left alone and the check refuses the join as before (#197).
+    if clips_lose_chapters(originals, movies):
         return False
     progress('Keeping each source’s chapter languages, identifiers and flags…')
     # MKVToolNix's times for its own chapters, in plan order; the plan's times for the made-up ones.
@@ -31810,7 +31836,9 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                             # elsewhere (for example AAC's start-up samples). They are written again where each clip
                             # landed and the file is checked again; the check itself is not loosened (#529).
                             except ChapterMismatch as mismatch:
-                                if not chapters_written:
+                                # Never a rewrite when a clip's own chapters were lost before the plan was made (#197): the
+                                # plan would then agree with the file and the loss would pass.
+                                if not chapters_written or clips_lose_chapters(sources, part_movies):
                                     raise
                                 progress('The chapter times are corrected to where each clip landed, and the file is '
                                          'checked again…')
