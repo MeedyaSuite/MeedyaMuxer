@@ -320,6 +320,40 @@ def frame_times(path, tools, index=None, max_pictures=None):
                   (None, 'N/A'))
 
 
+# The presentation times of the pictures near some moments only (D-373): a chapter's picture needs only the picture at or
+# just before its start, so the file is read in short windows instead of packet by packet from end to end.
+# Inputs: the file, the tools, the stream number and the moments in seconds. Output: a sorted list of Fractions, the pictures found
+# in the windows; None when a window holds no picture at or before its moment (the caller then reads the whole file).
+def frame_times_near(path, tools, index, moments, before=2, after=1):
+    """The picture times near each moment (a window of `before` seconds before it to `after` seconds after), as sorted
+    Fractions, or None when any window has no picture at or before its moment, so the caller must read every picture."""
+    # No moments, nothing to read.
+    if not moments:
+        # An empty list: nothing was asked for.
+        return []
+    # One window for each moment, as ffprobe's start%end, never before 0.
+    windows = ','.join(f'{max(float(m) - before, 0):.3f}%{float(m) + after:.3f}' for m in moments)
+    # A failed read means the caller falls back to the full read.
+    try:
+        # Only that stream's time base and the packets' pts, inside the windows.
+        data = json.loads(_run([tools['ffprobe'], '-v', 'error', '-select_streams', str(index), '-read_intervals', windows,
+                                '-show_entries', 'stream=time_base:packet=pts', '-of', 'json=compact=1', path]))
+        # The time base, as a fraction of a second per tick.
+        base = Fraction(data['streams'][0]['time_base'])
+    # Anything unreadable: no answer.
+    except (ValueError, KeyError, IndexError):
+        # The caller reads everything.
+        return None
+    # Seconds of every packet seen, once each (windows can overlap), skipping packets with no pts.
+    found = sorted({Fraction(packet['pts']) * base for packet in data.get('packets', []) if packet.get('pts') not in (None, 'N/A')})
+    # Every moment needs a picture at or before it (half a millisecond of slack, as the choice uses).
+    if not found or any(not any(float(t) <= float(m) + 0.0005 for t in found) for m in moments):
+        # Not enough: read everything.
+        return None
+    # The pictures found.
+    return found
+
+
 # Reading MP4 files: a chapter track is a text track whose samples are the chapter names.
 # ---------------------------------------------------------------- MP4, M4A, M4V and MOV
 
@@ -1119,7 +1153,7 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
         and output != 'm4a'
     # When the setting applies, work out whether the save can really add pictures.
     if automatic:
-        # automatic_unavailable returns the reason frames cannot be taken (for example HDR video), or an empty value when they can.
+        # automatic_unavailable returns the reason frames cannot be taken (Dolby Vision profile 5), or an empty value when they can.
         cannot = chapter_pictures.automatic_unavailable(job['source'], tools, info)
         # Count the chapters that have no picture yet.
         missing = sum(1 for chapter in chapters.plain_chapters(document) if not chapter.get('picture'))
@@ -1129,80 +1163,29 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
             # Only say so when some chapters would have had one.
             if missing:
                 # A warning, with the reason, that the pictures will not be added.
-                problems = problems + [chapters._problem('warning', 'automatic-pictures-hdr', cannot)]
+                problems = problems + [chapters._problem('warning', 'automatic-pictures-unavailable', cannot)]
                 # Also put it in the Run Log notes.
                 notes = notes + [cannot]
-        # Frames can be taken.
+        # Frames can be taken. The check decodes no frame (D-373): it promises only the count and the size, so an edit
+        # is never slowed down by it. A frame that then cannot be taken is named in the Run Log when the save runs.
         else:
-            # Try to find frames that cannot be taken exactly, unless there is nothing to add.
-            failed = _predict_automatic(job, document, tools) if missing else []
-            # For a very long list the trial is skipped; tell the person the save will list any failures.
-            if missing > PREDICT_LIMIT and not failed:
-                # Say so, with the limit.
-                notes = notes + [f'With more than {PREDICT_LIMIT} chapters without a picture, this check does not try every '
-                                 'frame. Any frame the save cannot take is listed when it saves, and the save carries on '
-                                 'without that picture.']
-            # Some frames cannot be taken exactly.
-            if failed:
-                # The save asks the same function and saves without these pictures, listing them.
-                # Local import of the saver, for its message text.
-                import chapter_save
-                # The standard sentence, then the failed chapters.
-                text = chapter_save.AUTOMATIC_SKIPPED + ' ' + ' '.join(failed)
-                # Chapters that already have pictures need one for every chapter in Apple's players.
-                if chapter_pictures.pictured(document):
-                    # So the document cannot be saved as it is: an error.
-                    problems = problems + [chapters._problem('error', 'automatic-pictures-partial', text + ' The chapters '
-                                           'that have pictures need one for every chapter, so this cannot be saved.')]
-                # No chapter has a picture yet.
-                else:
-                    # Drop the 'mixed pictures' error (it will not apply) and add a warning that these will be skipped.
-                    problems = [p for p in problems if p['code'] != 'mixed-pictures'] + [
-                        chapters._problem('warning', 'automatic-pictures-skipped', text)]
-                    # Keep the new notes together with the older ones.
-                    notes = notes + [text]
-                # Return early: nothing more to check for these pictures.
-                return problems, notes
-            # Every frame can be taken: the 'mixed pictures' error will not apply, so remove it.
+            # The 'mixed pictures' error will not apply (the save adds the missing ones), so remove it.
             problems = [problem for problem in problems if problem['code'] != 'mixed-pictures']
             # Some chapters would get a picture.
             if missing:
                 # Tell the person how many and roughly how much space they add (about 0.3 MB each).
-                notes = notes + [f'{missing} chapter picture(s) will be added (the frame at the start of each chapter '
-                                 f'without one), about {missing * 0.3:.0f} MB.'
+                notes = notes + [f'{missing} chapter picture(s) will be made (the frame at the start of each chapter '
+                                 f'without one), about {missing * 0.3:.1f} MB.'
                          + (' They are PNG, like the pictures the file keeps.'
                             if chapter_pictures.document_format(document) == 'png' else '')]
+                # HDR video without the exact filter: say the colours are approximate (D-368), as a warning and in the notes.
+                if chapter_pictures.automatic_approximate(job['source'], tools, info):
+                    # The warning (nothing is left out).
+                    problems = problems + [chapters._problem('warning', 'pictures-approximate', f'{missing} chapter picture(s) will have approximate colours (HDR).')]
+                    # The note, in the shared sentence.
+                    notes = notes + [chapter_pictures.APPROXIMATE_NOTE]
     # Return the extended problems and notes.
     return problems, notes
-
-
-# The most chapters whose frames the check will try to take. Each takes a moment, so a longer list is not tried.
-PREDICT_LIMIT = 40   # the most chapters whose frames the check takes to be sure (each takes a moment); more are not tried
-
-
-# List the chapters whose first frame the save could not take, by really taking them into a scratch folder using a copy of the document (the real document is not changed). Returns a list of failures, [] when none or when skipped.
-def _predict_automatic(job, document, tools):
-    """The frames the save could not take, found by taking them into a scratch folder for a copy of the document."""
-    # Local import for deepcopy.
-    import copy
-    # NOTE: tempfile is already imported at the top of this file, so this second import changes nothing.
-    import tempfile
-    # Local import of the picture helpers.
-    import chapter_pictures
-    # Count chapters with no picture; above the limit the trial is skipped.
-    if sum(1 for c in chapters.plain_chapters(document) if not c.get('picture')) > PREDICT_LIMIT:
-        # Nothing predicted.
-        return []
-    # A temporary folder that is deleted when the block ends, so no trial pictures are left behind.
-    with tempfile.TemporaryDirectory(prefix='.chapter-check-') as scratch:
-        # Taking frames may refuse (for example the tool fails).
-        try:
-            # Run the same code the save runs, on a deep copy; item 1 of its result is the list of failures.
-            return chapter_pictures.automatic_first_frames(copy.deepcopy(document), job['source'], scratch, tools)[1]
-        # A refusal predicts nothing.
-        except ValueError:
-            # Return no failures.
-            return []
 
 
 # Check a UID. Raises ValueError unless it is an int (a bool does not count) from 0 to 2^64 - 1.
@@ -1663,6 +1646,32 @@ def modify_job(job):
             raise ValueError('There are no chapters to take pictures for.')
         # Take the frames; this needs the tools and writes picture files into the folder.
         chapter_pictures.first_frames(document, source, job['pictureFolder'], _tools(job), origin='frame')
+    # Give each chapter without a picture the frame at its start, saying how far it has got (D-370, D-373): the editor's
+    # "Generate Chapter Pictures" button. All or none: when a frame cannot be taken, or a refusal applies, no picture is added
+    # and the sentences say why. Only the document and the sentences come back; nothing else is written.
+    elif action == 'generate-pictures':
+        # Local import of the picture helpers.
+        import chapter_pictures
+        # The media file to take frames from.
+        source = Path(job.get('source') or '').expanduser().absolute()
+        # The file and a folder to store pictures in are both needed.
+        if not source.is_file() or not job.get('pictureFolder'):
+            # Refuse in plain words.
+            raise ValueError('The file and the picture folder are needed to make chapter pictures.')
+        # The sentences the picture step wants the person to read, in order.
+        said = []
+
+        # One step line and one fraction for each picture, flushed so the app shows them now.
+        def going(done, total):
+            # The step in plain words.
+            print('MEEDYA_STEP=' + (f'Making the picture for chapter {min(done + 1, total)} of {total}' if done < total else 'Pictures made'), flush=True)
+            # The fraction.
+            print(f'MEEDYA_PROGRESS={done / max(total, 1):.3f}', flush=True)
+        # Take the frames from the file itself, from time zero.
+        added = chapter_pictures.fill_missing(chapters.plain_chapters(document), [(0, None, source, 0)], job['pictureFolder'],
+                                              _tools(job), said.append, chapter_pictures.document_format(document), going)
+        # The document with the new pictures and the sentences.
+        return {'document': document, 'pictures': added, 'pictureMessages': said}
     # Copy a whole chapter set.
     elif action == 'duplicate-edition':
         # Insert a deep copy just after the original; new UIDs are chosen so they do not clash with the UIDs in the file's tag targets.

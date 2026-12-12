@@ -231,7 +231,7 @@ struct SuggestPicturesJob: Encodable {
 }
 
 /// The reply to the pictures check: the plain reason none can be made (Dolby Vision profile 5, HDR that cannot be converted, no pictures), or nil.
-struct SuggestPicturesReply: Decodable { var reason: String? }
+struct SuggestPicturesReply: Decodable { var reason: String?; var pictureNote: String? }
 
 /// The reply to the add action.
 struct SuggestAddReply: Decodable {
@@ -246,6 +246,8 @@ struct SuggestAddReply: Decodable {
     var pictures: Int?
     var pictureProblems: [String]?
     var pictureReason: String?
+    // The worker's sentence when the new pictures have approximate colours (HDR without the exact filter), or nil (D-368).
+    var pictureNote: String?
 }
 
 /// `--chapter-suggest` with `action` "clear": empty the analysis cache.
@@ -315,24 +317,48 @@ enum SuggestRules {
     /// - Parameters:
     ///   - output: the worker's output name (`mkv`, `webm`, `mp4`, `m4a`, `mov`, `mp3`, `flac`, `ogg`).
     ///   - hasVideo: whether the file has pictures to take frames from.
-    ///   - fileReason: the worker's reason for this file (Dolby Vision profile 5, HDR that cannot be converted), or nil.
+    ///   - fileReason: the worker's reason for this file (Dolby Vision profile 5), or nil.
     ///   - existing: the chapters the target list already has.
     ///   - replaces: whether Replace removes them first.
     ///   - firstFrameSetting: the setting "give chapters without a picture the first frame" (it fills the gaps when saving).
     static func picturesRefusal(output: String, hasVideo: Bool, fileReason: String?, existing: [Chapter], replaces: Bool, firstFrameSetting: Bool) -> String? {
         let name = output.lowercased()
-        // Matroska can keep pictures only through the attachment setting, which is not built yet (D-251, #419).
-        if name == "mkv" { return "Matroska keeps chapter pictures only through a setting that is not built yet, so new chapters get no picture." }
-        // These formats keep no chapter pictures at all.
-        if ["webm", "flac", "ogg"].contains(name) { return "This kind of file keeps no chapter pictures." }
+        // These formats cannot show a picture for a chapter at all. (MKV and WebM do not refuse: the frames are taken and shown, and `picturesNote` says they are not kept, D-367.)
+        if ["flac", "ogg"].contains(name) { return "This kind of file keeps no chapter pictures." }
         // Sound only: there is no frame to take.
         if !hasVideo { return "This file has no pictures, so there is no frame to use as a chapter picture." }
-        // Dolby Vision profile 5, or HDR that cannot be shown in normal colours (D-127).
+        // Dolby Vision profile 5 (HDR in general is not refused: its pictures have approximate colours, D-368).
         if let fileReason, !fileReason.isEmpty { return fileReason }
         // MP4, M4V and MOV (the worker's video MP4 family; M4A has no video, so it is refused above) keep pictures for all chapters or none (S10): a new chapter with a picture next to old ones without would not save.
         if ["mp4", "m4v", "mov"].contains(name), !replaces, !firstFrameSetting, existing.contains(where: { $0.picture == nil }) {
-            return "In this kind of file every chapter has a picture or none does. Some chapters already there have none, so new pictures would stop the save. Turn on \"Give chapters without a picture the first frame of the chapter\" in Settings, or choose Replace."
+            return "In this kind of file every chapter has a picture or none does. Some chapters already there have none, so new pictures would stop the save. Turn on \"Make chapter pictures automatically\" in Settings, or choose Replace."
         }
+        return nil
+    }
+
+    /// The sentence shown beside the pictures when they are made but not kept, or approximate (D-367, D-368), or nil when neither applies. Not a refusal: the pictures are still taken and shown.
+    /// - Parameters:
+    ///   - output: the worker's output name.
+    ///   - approximateNote: the worker's sentence for HDR with approximate colours, or nil.
+    static func picturesNote(output: String, approximateNote: String?) -> String? {
+        var parts: [String] = []
+        // MKV and WebM have no place for chapter pictures: they are shown here and listed as left out when saving.
+        if ["mkv", "webm"].contains(output.lowercased()) { parts.append("Not kept in MKV files; they are shown in the editor and listed as left out when you save.") }
+        // HDR pictures made without the exact filter.
+        if let approximateNote, !approximateNote.isEmpty { parts.append(approximateNote) }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// The editor message after Add (D-367): what the pictures are like, or why none were added. Nil when there is nothing to say.
+    /// - Parameters:
+    ///   - added: how many pictures were added.
+    ///   - refusal: why the toggle was greyed (nil when it was available).
+    ///   - note: the sentence from `picturesNote` for this file.
+    static func addMessage(added: Int, refusal: String?, note: String?) -> String? {
+        // The toggle was greyed: say plainly that none were added and why.
+        if let refusal { return "No pictures were added: " + refusal }
+        // Pictures were added: say whether they are not kept and/or approximate.
+        if added > 0, let note { return "The chapters were added with pictures. " + note }
         return nil
     }
 
@@ -573,8 +599,10 @@ final class SuggestChaptersModel: ObservableObject {
     @Published private(set) var message = ""
     // "Add a picture to each new chapter" (D-344): the person's wish. It counts only while `picturesRefusal` is nil.
     @Published var addPictures = true
-    // The worker's reason this file cannot give chapters a picture (Dolby Vision profile 5, HDR that cannot be converted), found once when the list is ready.
+    // The worker's reason this file cannot give chapters a picture (Dolby Vision profile 5), found once when the list is ready.
     @Published private(set) var pictureFileReason: String?
+    // The worker's sentence when this file's pictures would have approximate colours (HDR), found with the reason.
+    @Published private(set) var pictureFileNote: String?
     // While Add is taking pictures: the words and the fraction shown beside the buttons, and whether Add is running at all.
     @Published private(set) var addStatus = ""
     @Published private(set) var addFraction = 0.0
@@ -672,11 +700,13 @@ final class SuggestChaptersModel: ObservableObject {
     /// question changes nothing: the save still checks, and a failed grab is reported when Add runs.
     private func checkPictures() async {
         pictureFileReason = nil
-        // Only a file with pictures, in a format that keeps chapter pictures, is worth asking about.
-        guard session.hasVideo, !["mkv", "webm", "flac", "ogg"].contains(session.output) else { return }
+        pictureFileNote = nil
+        // Only a file with pictures, in a format that can show chapter pictures, is worth asking about (MKV and WebM are asked: their frames are taken and shown, D-367).
+        guard session.hasVideo, !["flac", "ogg"].contains(session.output) else { return }
         let job = SuggestPicturesJob(source: session.source.path)
         if let answer = try? await ChapterWorker.call(SuggestPicturesReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self) {
             pictureFileReason = answer.reason
+            pictureFileNote = answer.pictureNote
         }
     }
 
@@ -797,6 +827,11 @@ final class SuggestChaptersModel: ObservableObject {
                                      firstFrameSetting: ChapterPictureSettings.automatic)
     }
 
+    /// What to say beside the tick box when pictures are taken but not kept, or approximate (shown as a caption, D-367), or nil.
+    var picturesNote: String? {
+        picturesRefusal == nil ? SuggestRules.picturesNote(output: session.output, approximateNote: pictureFileNote) : nil
+    }
+
     /// True when Add will give each new chapter a picture.
     var picturesOn: Bool { addPictures && picturesRefusal == nil }
 
@@ -836,6 +871,8 @@ final class SuggestChaptersModel: ObservableObject {
         if case .inside(let path) = target { endNs = document.chapter(at: path)?.end?.knownNanoseconds }
         let rows = chosen.map { SuggestAddRow(ns: $0.ns, name: name(of: $0)) }
         let withPictures = picturesOn
+        // Why the tick box was greyed, so the editor can say none were added and why.
+        let refusalAtAdd = picturesRefusal
         let job = SuggestAddJob(document: document, edition: edition, rows: rows, mode: replaces ? "replace" : "keep",
                                 language: session.mainLanguage, parentPath: parent, endNs: endNs, frameNs: session.info?.frameNs,
                                 pictures: withPictures, source: withPictures ? session.source.path : nil,
@@ -867,6 +904,11 @@ final class SuggestChaptersModel: ObservableObject {
             } else if let sentence = SuggestRules.pictureProblemsSentence(done.pictureProblems ?? []) {
                 session.messageIsError = false
                 session.message = sentence
+            } else if let said = SuggestRules.addMessage(added: done.pictures ?? 0, refusal: withPictures ? nil : refusalAtAdd,
+                                                         note: SuggestRules.picturesNote(output: session.output, approximateNote: done.pictureNote ?? pictureFileNote)) {
+                // The editor always says what happened to the pictures (D-367).
+                session.messageIsError = false
+                session.message = said
             }
             return true
         } catch {
@@ -1091,6 +1133,11 @@ struct SuggestChaptersSheet: View {
                         .help(model.picturesRefusal ?? "Each new chapter gets the first picture of its part of the film. Chapters already there are not changed. The pictures are taken when you press Add.")
                     if let reason = model.picturesRefusal {
                         Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    // Pictures that are shown but not kept (MKV, WebM), or approximate (HDR): a visible caption, not only a tooltip (D-367, D-368).
+                    if let note = model.picturesNote {
+                        Text(note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel("Chapter pictures: " + note)
                     }
                 }
                 .padding(4)

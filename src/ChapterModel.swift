@@ -498,6 +498,8 @@ struct ChapterPicture: Codable, Equatable {
     var label: String
     /// "jpeg" or "png": a picture already in a file is kept in the form it has (a PNG in a MOV stays a PNG).
     var format: String // the file format of the picture
+    /// True when the colours were converted from HDR without the exact filter, so they are close but not exact (D-368). Written only when true.
+    var approximate: Bool = false // false for every other picture
 
     /// Makes a picture description in code.
     ///
@@ -509,10 +511,12 @@ struct ChapterPicture: Codable, Equatable {
     ///   - origin: where it came from (see `origin`).
     ///   - label: a short note on its source.
     ///   - format: "jpeg" unless it is a PNG.
-    init(sha256: String, width: Int, height: Int, bytes: Int, origin: String, label: String, format: String = "jpeg") {
+    ///   - approximate: true when the colours are an HDR approximation.
+    init(sha256: String, width: Int, height: Int, bytes: Int, origin: String, label: String, format: String = "jpeg", approximate: Bool = false) {
         // Semicolons keep these one-line assignments together; each stores one argument.
         self.sha256 = sha256; self.width = width; self.height = height; self.bytes = bytes
         self.origin = origin; self.label = label; self.format = format // then the origin, label and format
+        self.approximate = approximate // and the colour flag
     }
 
     /// Reads a picture description with defaults for anything missing.
@@ -534,6 +538,8 @@ struct ChapterPicture: Codable, Equatable {
         label = try c.value("label", "")
         // Older workers sent only JPEGs, so "jpeg" is the default.
         format = try c.value("format", "jpeg")
+        // Pictures from older workers, and every picture that is not an HDR approximation, have no flag.
+        approximate = try c.value("approximate", false)
     }
 
     /// Writes the picture description (there is no `rest` here: unknown picture fields are not kept).
@@ -556,6 +562,8 @@ struct ChapterPicture: Codable, Equatable {
         try c.encode(origin, forKey: AnyKey("origin"))
         // The source note.
         try c.encode(label, forKey: AnyKey("label"))
+        // The colour flag, only when true (so other pictures are written exactly as before).
+        if approximate { try c.encode(true, forKey: AnyKey("approximate")) }
     }
 
     /// What VoiceOver reads for the picture.
@@ -565,7 +573,9 @@ struct ChapterPicture: Codable, Equatable {
         // Chained ternary: a chosen file with a label says where it was chosen from; a player frame says it came from the video; otherwise nothing is added.
         let from = origin == "file" && !label.isEmpty ? ", chosen from \(label)" : origin == "frame" ? ", taken from the video" : ""
         // Put the size and the optional source together.
-        return "Chapter picture, \(width) by \(height)\(from)"
+        let colours = approximate ? ", colours approximate" : "" // HDR pictures say so
+        // Put the size, the optional source and the colour note together.
+        return "Chapter picture, \(width) by \(height)\(from)\(colours)"
     }
 
     /// "1280 by 720, 154 KB" for the details.
@@ -2814,6 +2824,49 @@ enum ChapterListRules {
         // The name the list shows, else the first.
         let index = result.firstIndex { !$0.name.isEmpty } ?? 0
         result[index].name = text
+        return result
+    }
+
+    /// The list with each missing end set to the next chapter's start (D-369), so the chapters meet with no gap and no overlap.
+    ///
+    /// The rule, in one place: a chapter with no end, followed by a chapter whose start is later, ends where that next
+    /// chapter starts. The same is done inside each chapter's sub-chapters, among the sub-chapters only (a sub-chapter never
+    /// borrows from outside its parent). The last chapter of a list, and the last sub-chapter of a parent, are left alone.
+    /// A chapter that already has an end keeps it, whether it leaves a gap or overlaps. A chapter whose start or whose next
+    /// start is a picture number the app cannot turn into a time yet is left alone. A list with a link to another file's
+    /// segment is returned unchanged (an ordered set is skipped by `filledEnds(in:)`).
+    /// - Parameter list: one list of sibling chapters.
+    /// - Returns: the new list.
+    static func fillingEnds(_ list: [Chapter]) -> [Chapter] {
+        // A linked list is not a plain one: leave it exactly as it is.
+        guard isPlain(list) else { return list }
+        // Work on a copy.
+        var result = list
+        // Visit every chapter.
+        for position in result.indices {
+            // Sub-chapters are matched among themselves.
+            result[position].children = fillingEnds(result[position].children)
+            // Only a chapter with no end, and a chapter after it, can be filled.
+            guard result[position].end == nil, position + 1 < result.count else { continue }
+            // Both starts must be exact times, and the next must come later, or the new end would be before the start.
+            guard let mine = result[position].start.knownNanoseconds, let next = result[position + 1].start.knownNanoseconds, next > mine else { continue }
+            // The end is exactly the next start, in nanoseconds.
+            result[position].end = .nanoseconds(next)
+        }
+        return result
+    }
+
+    /// The document with the missing ends filled in every plain, editable, not-ordered set (D-369). Ordered, linked and
+    /// read-only sets are untouched.
+    /// - Parameter document: the document as the file holds it.
+    /// - Returns: the new document.
+    static func filledEnds(in document: ChapterDocument) -> ChapterDocument {
+        // Work on a copy.
+        var result = document
+        // Visit each set; only a plain editable set is changed.
+        for number in result.editions.indices where !result.editions[number].ordered && !result.editions[number].readOnly {
+            result.editions[number].chapters = fillingEnds(result.editions[number].chapters)
+        }
         return result
     }
 

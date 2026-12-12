@@ -101,6 +101,7 @@ import auro_detect
 import caption_tracks
 # chapter_files: reads the chapters of a file and saves changed chapters.
 import chapter_files
+import chapter_pictures as chapter_picture_store
 # chapter_mp4: writes the chapters of an MP4, M4A, M4V or MOV file by rewriting only its movie index.
 import chapter_mp4
 # chapter_signals: reads a file once for the numbers that suggest chapters (scene changes, black pictures, loudness) (#294).
@@ -6975,7 +6976,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
-          audio_reencode=None, iamf_in_movie=None):
+          audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -9685,16 +9686,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Write the manifest as JSON.
             (sidecars / 'manifest.json').write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        # Edited chapters replace the source's chapters in the output.
-        if edited_chapters is not None:
-            # Remuxing, Chapters…: the output carries the edited chapters in place of the source's (plan section 6.4).
-            written = chapter_save.apply_to_output(partial, edited_chapters, chapter_tools(), report)
-            # Tell the user how many edited chapters were written and checked.
-            report(f'Wrote {written} edited chapters into the new file and checked them.')
-        # MP4 and MOV from a source with chapter pictures: carry them over.
-        elif extension in QUICKTIME_EXTENSIONS and source.suffix.lower() in CHAPTER_PICTURE_SOURCES:
-            # Carry the chapter pictures across into the new file.
-            carry_chapter_pictures(source, partial, report)
+        # Edited chapters, or the source's chapter pictures, or pictures made for chapters without one (D-370, D-373).
+        if edited_chapters is not None or extension in QUICKTIME_EXTENSIONS:
+            # One step does all three; the pictures always come from the source file, never from the new output.
+            chapter_picture_step(source, partial, extension, report, edited_chapters, picture_source, make_chapter_pictures,
+                                 update_progress, report_statistics)
         # Other outputs cannot hold chapter pictures: say how many are lost.
         elif source.suffix.lower() in CHAPTER_PICTURE_SOURCES and (kept := chapter_picture_losses(source)):
             # Say how many chapter pictures the chosen format cannot hold.
@@ -19687,13 +19683,10 @@ def track_note_losses(movie):
 CHAPTER_PICTURE_SOURCES = ('.mp4', '.m4v', '.mov', '.m4a', '.m4b')
 
 
-# Starts the step that carries chapter pictures from the source into the remuxed file.
-# Input: source, partial, report. See the function body for the rest.
 # Carries chapter pictures (the small images some MP4/M4A/MOV chapters hold) from the source into a freshly remuxed file, because FFmpeg's copy leaves the hidden picture track out (D-125).
 # Input: source (original file), partial (the new file, edited in place), report (message callback). Output: none; problems are reported as messages, not raised for unreadable chapters.
 # Side effects: creates and then always deletes a temporary folder; may rewrite the chapters of partial.
 def carry_chapter_pictures(source, partial, report):
-    # A fresh working folder name starting "meedya-chapter-pictures-".
     # A private temporary folder to hold the extracted pictures.
     folder = tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
     # try/finally: the folder is removed even if carrying fails.
@@ -19705,9 +19698,9 @@ def carry_chapter_pictures(source, partial, report):
         shutil.rmtree(folder, ignore_errors=True)   # the pictures are in the new file now (or were not carried)
 
 
-# Does the work for carry_chapter_pictures: reads the source chapters, and if they hold pictures and the new file has the same chapters, writes the pictures into the new file.
-# Input: as above plus folder, the working folder. Output: none. Unreadable source chapters are logged and reported, not raised.
-def _carry_chapter_pictures(source, partial, report, folder):
+# Reads the source's chapter pictures and gives them to the output's own chapters, when both have the same chapters.
+# Input: source, partial, report, folder (the working folder). Output: (the output's chapter document with the pictures, the number of pictures carried), or (None, 0) when there is nothing to carry or the chapters differ. Nothing is written.
+def _carried_document(source, partial, report, folder):
     # try: the source may not hold readable chapters.
     try:
         # Read the MP4 chapters and extract their pictures into folder; the second value is not needed.
@@ -19720,13 +19713,13 @@ def _carry_chapter_pictures(source, partial, report, folder):
         report('The chapters of the source could not be read again, so any chapter pictures it holds were not carried '
                'into the new file.')
         # Nothing more to do.
-        return
+        return None, 0
     # Chapters of the source that have a picture.
     held = [chapter for chapter in chapters.plain_chapters(document) if chapter.get('picture')]
     # No pictures means nothing to carry.
     if not held:
         # Return early: nothing to do.
-        return
+        return None, 0
     # Find the chapter writing tools.
     tools = chapter_tools()
     # Read the chapters of the new file.
@@ -19740,7 +19733,7 @@ def _carry_chapter_pictures(source, partial, report, folder):
         # Tell the user why nothing was carried.
         report(f'{len(held)} chapter picture(s) of the source were not carried: the new file has other chapters.')
         # Return early after telling the user why nothing was carried.
-        return
+        return None, 0
     # Pair each new chapter with its source chapter.
     for new, old in zip(got, wanted):
         # If the source chapter had a picture...
@@ -19749,10 +19742,128 @@ def _carry_chapter_pictures(source, partial, report, folder):
             new['picture'] = old['picture']
     # Tell the writer where the picture files are.
     output['pictureFolder'] = folder
+    # The document and how many pictures it carries.
+    return output, len(held)
+
+
+# Does the work for carry_chapter_pictures (kept for the audio path and the tests): carries the source's pictures, writes them.
+def _carry_chapter_pictures(source, partial, report, folder):
+    # The output's chapters with the source's pictures.
+    output, held = _carried_document(source, partial, report, folder)
+    # Nothing to carry.
+    if output is None:
+        # Done.
+        return
     # Write the chapters with pictures into the new file; returns the number of chapters checked.
-    written = chapter_save.apply_to_output(partial, output, tools, report)
+    written = chapter_save.apply_to_output(partial, output, chapter_tools(), report)
     # Tell the user it worked.
-    report(f'Carried {len(held)} chapter picture(s) into the new file ({written} chapters checked).')
+    report(f'Carried {held} chapter picture(s) into the new file ({written} chapters checked).')
+
+
+# The one chapter step of a remux (D-370, D-373): choose the chapter document, make the pictures it lacks, write it once.
+# Input: source (what the remux read), partial (the new file), extension, report, edited_chapters (the person's, or None), picture_source (a list of (output start, output end or None, file, shift) in seconds saying where each stretch of the output's pictures come from; None means the source from time 0), make_pictures (the job's choice), update_progress and report_statistics (or None).
+# Output: none. Frames come from the source files, never from the new output; the document written never carries `automaticPictures`.
+def chapter_picture_step(source, partial, extension, report, edited_chapters, picture_source, make_pictures,
+                         update_progress=None, report_statistics=None):
+    # The working folder for pictures read from the source or taken from it.
+    folder = tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
+    # try/finally: the folder is removed even if the step fails.
+    try:
+        # The tools the chapter code needs.
+        tools = chapter_tools()
+        # How many source pictures were carried (none until the carrying case sets it).
+        carried = 0
+        # How many pictures were made from the source.
+        added = 0
+        # 1. The document: the person's edited chapters, or the output's own chapters with the source's pictures.
+        if edited_chapters is not None:
+            # A private copy, so a second run of the same job starts from the same chapters.
+            document = deepcopy(edited_chapters)
+            # The pictures are never taken from the output: a stray setting must not reach the writer.
+            document.pop('automaticPictures', None)
+            # Where its pictures are (none when the person added none).
+            folder_in_use = document.get('pictureFolder') or folder
+            # Tell the writer.
+            document['pictureFolder'] = folder_in_use
+        # Not edited: the source's own pictures, carried (MP4 family sources only).
+        elif source.suffix.lower() in CHAPTER_PICTURE_SOURCES:
+            # The carried document, or none.
+            document, carried = _carried_document(source, partial, report, folder)
+            # The folder the document uses.
+            folder_in_use = folder
+        # Neither: nothing yet.
+        else:
+            # No document yet.
+            document, folder_in_use = None, folder
+        # 2. Pictures for chapters without one: the job asks, the output is MP4, M4V or MOV and has a picture track.
+        if make_pictures and extension in ('.mp4', '.m4v', '.mov') and \
+                chapter_files.probe_summary(partial, tools).get('hasVideo'):
+            # No document yet: the output's own chapters, which FFmpeg wrote from the source's.
+            if document is None:
+                # Read them.
+                document, _ = chapter_files.read_document(partial, tools)
+                # The folder.
+                document['pictureFolder'] = folder_in_use
+                # Only a document that was just read (not the person's) needs to be written when it gets pictures.
+                fresh = True
+            # Already a document.
+            else:
+                # It is written anyway.
+                fresh = False
+            # The chapters that hold pictures in the file.
+            top = chapters.plain_chapters(document)
+            # Only when some chapter lacks a picture.
+            if any(not chapter.get('picture') for chapter in top):
+                # Show the stage in the app.
+                if report_statistics:
+                    # The stage name.
+                    report_statistics('Making chapter pictures')
+                # One line for each picture and a bar that moves in the last slice of the bar.
+                def counted(done, total):
+                    # A plain line, shown in the Run Log (the number the person sees is 1-based).
+                    if done < total:
+                        # The line.
+                        report(f'Chapter picture {done + 1} of {total}')
+                    # The bar moves inside its small share, never backwards.
+                    if update_progress:
+                        # From 0.99 to 0.999.
+                        update_progress(0.99 + 0.009 * done / max(total, 1))
+                # Where the frames come from: the source from its start unless the job says otherwise.
+                places = picture_source if picture_source is not None else [(0, None, source, 0)]
+                # Take them; all or none, and it says why when none.
+                added = chapter_picture_store.fill_missing(top, places, folder_in_use, tools, report,
+                                                           chapter_picture_store.document_format(document), counted)
+                # Say what was added.
+                if added:
+                    # The count.
+                    report(f'Made {added} chapter picture(s) from the source.')
+            # A document that was only read, and got no new picture, is not written again.
+            if fresh and not any(chapter.get('picture') for chapter in top):
+                # Nothing to write.
+                return
+        # Nothing to write: no edited chapters and no pictures carried.
+        if document is None:
+            # Done.
+            return
+        # 3. Write once.
+        written = chapter_save.apply_to_output(partial, document, tools, report)
+        # Tell the user how many chapters were written and checked.
+        if edited_chapters is not None:
+            # Edited chapters.
+            report(f'Wrote {written} edited chapters into the new file and checked them.')
+        # Only the source's own pictures were carried.
+        elif not added:
+            # The message the carrying step has always given.
+            report(f'Carried {carried} chapter picture(s) into the new file ({written} chapters checked).')
+        # Pictures were made (and maybe carried too).
+        else:
+            # The count of the pictures now held.
+            held_now = sum(1 for chapter in chapters.plain_chapters(document) if chapter.get('picture'))
+            # The message.
+            report(f'Wrote {held_now} chapter picture(s) into the new file ({written} chapters checked).')
+    finally:
+        # Delete the working folder; ignore_errors avoids a second failure hiding the first.
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 # Output types whose chapter times FFmpeg rounds to a coarser unit than a Matroska file keeps (#390, D-235).
@@ -21895,6 +22006,8 @@ def run_native_job(job, batch=False):
         # ordinary remux of that file. A job with no trim, or a blank Start and End, takes none of these steps.
         # No cut yet.
         cut = None
+        # Where the chapter pictures come from: the source itself unless a trim cuts a copy first.
+        picture_source = None
         # A trim was asked for.
         if trim_request(job) is not None:
             # New stage.
@@ -21907,6 +22020,9 @@ def run_native_job(job, batch=False):
             staged, staged_movie, cut = cut_for_trim(job, source, movie, destination, extension, conversion)
             # Note Auro detection for the staged file.
             note_shown_auro(staged, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
+            # The chapter pictures are taken from the original file, not the cut copy: output time t is original time
+            # t + seen, so a chapter in force at the cut gets the frame at the cut start (D-373).
+            picture_source = [(0, None, source, -float(cut['sections'][0]['seen']))]
             # From here on the staged file is the source.
             source, movie = staged, staged_movie
             # Back to the normal stage name.
@@ -22402,7 +22518,9 @@ def run_native_job(job, batch=False):
                             replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice,
                             # With a package the working copy goes to the package and is never published itself (B81-b).
                             package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes,
-                            iamf_in_movie=iamf_in_movie)
+                            iamf_in_movie=iamf_in_movie,
+                            # Pictures for chapters without one, unless the job says no (a missing value is on, D-370).
+                            make_chapter_pictures=job.get('chapterPictures') is not False, picture_source=picture_source)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
@@ -32766,6 +32884,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             blamed = []
             # Holds the first staged file and its description from the latest attempt, for later use.
             joined_parts = []
+            # Where each stretch of the joined file gets its chapter pictures from (D-373), worked out when the MP4 or MOV is
+            # exported and used once the finished file is ready: pictures go in last, because the steps between the export and
+            # the end of the join expect a file with one picture track only.
+            picture_places = []
             # A copy of the starting methods, so a retry can tell what was changed.
             asked = list(methods)
 
@@ -32877,8 +32999,23 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                             progress('The keyframes keep a copy of the messages (SEI) from the video\'s setup data, '
                                      'because this video also carries messages of its own and the two cannot be told '
                                      'apart. Pictures are unchanged.')
+                        # Where each stretch of the joined file gets its chapter pictures from: the staged clips, never the new
+                        # file (D-373). Each entry is (start, end, clip, shift); a chapter at time t of the join is at time
+                        # t - shift of its clip, and the chapters the join made up take the clip they fall in.
+                        try:
+                            # The shifts and bounds the join was checked against, or the first guess when chapters were plain.
+                            spans = verified if layered else predicted_join_timeline(staged, output, movies)
+                            # One entry for each clip.
+                            places = [(float(spans[1][n][0]), float(spans[1][n][1]), staged[n], float(spans[0][n]))
+                                      for n in range(len(staged))]
+                        # Not worked out: no picture is made rather than one from the wrong place.
+                        except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError):
+                            # Nothing to take pictures from.
+                            places = []
+                        # Kept for the last step of the join.
+                        picture_places[:] = places
                         # Write the MP4 or MOV, with Apple-compatible HEVC and the options worked out above.
-                        remux(output, exported, progress, apple_hevc=True, remove_added_setup=remove_setup,
+                        remux(output, exported, progress, apple_hevc=True, make_chapter_pictures=False, remove_added_setup=remove_setup,
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
                               stream_hdr=False if hdr_skip else None,
                               update_progress=lambda fraction: job_progress.inner(fraction) or print(
@@ -33027,6 +33164,13 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             if not staged:
                 # Make the file start-playable (index at the front for MP4 and MOV).
                 optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            # Pictures for the joined file's chapters, from the staged clips, as the last change to the file (D-373). A file that
+            # is only a step in a larger job gets none: the larger job does it.
+            if extension in ('.mp4', '.m4v', '.mov') and not staged and picture_places and job.get('chapterPictures') is not False:
+                # Record the step name, so a failure message can say where the join stopped.
+                at('Making chapter pictures')
+                # The same step a plain remux takes; the joined file's chapters are read and the missing pictures made.
+                chapter_picture_step(output, output, extension, progress, None, picture_places, True, None, None)
             # What a caller needs from the cut: where each section really began and ended.
             cut_facts = {'sections': [{'seen': joined_parts[1].get('cut_seen'), 'until': joined_parts[1].get('cut_until')}],
                          'methods': list(methods), 'notes': list(early), 'destination': destination}

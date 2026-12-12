@@ -118,6 +118,12 @@ class Sessions(unittest.TestCase):
         # losses mode: the box decision.
         self.run_mode('losses')
 
+    # Scenario: mode "ends" (D-369). A failure means the remux editor stops filling a missing chapter end from the next start,
+    # fills an in-place edit or an ordered set, makes the filled list look changed, or lets Undo remove it.
+    def test_remux_editor_fills_missing_chapter_ends_and_in_place_does_not(self):
+        # ends mode: the rule and the two purposes.
+        self.run_mode('ends')
+
 
 # Run the tests when the file is started directly.
 if __name__ == '__main__':

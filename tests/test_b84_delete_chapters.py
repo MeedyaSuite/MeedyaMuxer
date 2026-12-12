@@ -97,3 +97,19 @@ class CosmeticBox(unittest.TestCase):
 if __name__ == '__main__':
     # unittest.main discovers and runs the classes above.
     unittest.main()
+
+
+# Protects D-369: the remux editor fills missing chapter ends once, when the list loads, and an in-place edit never does.
+class FilledEndsSource(unittest.TestCase):
+    # Scenario: read the editor source. A failure means the fill was moved or now also runs for an in-place edit.
+    def test_only_a_new_output_is_filled_and_not_as_an_edit(self):
+        # The editor source.
+        text = source('ChapterEditor.swift')
+        # The fill is chosen by the purpose: only .newOutput.
+        self.assertIn('if case .newOutput = purpose { fresh = ChapterListRules.filledEnds(in: reply.document) } else { fresh = reply.document }', text)
+        # The file's own list is the filled one, so the window is not "changed".
+        self.assertIn('fileDocument = fresh', text)
+        # The working list starts from it, with chapters chosen earlier winning.
+        self.assertIn('document = starting ?? fresh', text)
+        # The rule itself is pure and lives in the model.
+        self.assertIn('static func fillingEnds(', source('ChapterModel.swift'))

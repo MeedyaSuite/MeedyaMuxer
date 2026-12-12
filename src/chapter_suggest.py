@@ -994,8 +994,8 @@ def _set_ends(target, fresh, limit, moved=None):
 # The plain reason new chapters cannot get a picture from this file, or None when they can. Looks at the file only: whether the
 # format keeps pictures is the app's rule. `pictures` is the chapter_pictures module (passed so it is imported only when needed).
 def picture_reason(source, tools, pictures):
-    """The sentence saying why no chapter picture can be taken from `source` (sound only, Dolby Vision profile 5, HDR that this
-    FFmpeg cannot convert), else None."""
+    """The sentence saying why no chapter picture can be taken from `source` (sound only, Dolby Vision profile 5), else None.
+    HDR is not a refusal (D-368): its pictures are made with approximate colours and carry a note instead."""
     # chapter_files is imported here, as chapter_pictures does.
     import chapter_files
     # One probe.
@@ -1004,7 +1004,7 @@ def picture_reason(source, tools, pictures):
     if not info.get('hasVideo') or info.get('videoIndex') is None:
         # The plain reason.
         return 'This file has no pictures, so no frame can be used as a chapter picture.'
-    # Dolby Vision profile 5 and HDR the FFmpeg cannot convert, from the same check the save uses.
+    # Dolby Vision profile 5, from the same check the save uses.
     return pictures.automatic_unavailable(source, tools, info)
 
 
@@ -1018,8 +1018,9 @@ def suggest_job(job):
     {'removed': n}. With 'action': 'add' it instead puts chosen rows into a document:
     {'document', 'edition', 'rows', 'mode', 'language', 'parentPath', 'endNs'} returns {'document', 'replaced'}; with
     'pictures': true (and 'source', 'pictureFolder') the NEW chapters also get a first-frame picture and the reply adds
-    'pictures', 'pictureProblems' and 'pictureReason'. With 'action': 'pictures' ({'source'}) it returns {'reason'}: why new
-    chapters could not get a picture from this file, or None."""
+    'pictures', 'pictureProblems', 'pictureReason' and, when HDR colours are approximate, 'pictureNote'. With 'action': 'pictures'
+    ({'source'}) it returns {'reason', 'pictureNote'}: why new chapters could not get a picture from this file, or None, and the
+    approximate-colours sentence for HDR."""
     # The job must be a dict decoded from JSON.
     if not isinstance(job, dict):
         # A job that is not a dict is refused.
@@ -1072,6 +1073,10 @@ def suggest_job(job):
                                                                  chapter_pictures.document_format(document), say)
             # How many pictures were added, which chapters got none, and why none could be made at all.
             result.update({'pictures': added, 'pictureProblems': failed, 'pictureReason': reason})
+            # Say so when any new picture has approximate colours (HDR without the exact filter), D-368.
+            if any((chapter.get('picture') or {}).get('approximate') for chapter in created):
+                # The same sentence the editor shows beside the pictures.
+                result['pictureNote'] = chapter_pictures.APPROXIMATE_NOTE
         # The reply.
         return result
     # 'pictures' mode: can this file give new chapters a picture at all? One probe and one colour check (D-344).
@@ -1083,7 +1088,12 @@ def suggest_job(job):
         # Imported here, like the other picture path.
         import chapter_pictures
         # The reason none can be made (sound only, Dolby Vision profile 5, HDR that cannot be converted), or None.
-        return {'reason': picture_reason(job['source'], job['tools'], chapter_pictures)}
+        reason = picture_reason(job['source'], job['tools'], chapter_pictures)
+        # An HDR film still gets pictures, with approximate colours: say so (D-368).
+        note = None if reason else (chapter_pictures.APPROXIMATE_NOTE
+                                    if chapter_pictures.automatic_approximate(job['source'], job['tools']) else None)
+        # The reason (none when pictures can be made) and the note.
+        return {'reason': reason, 'pictureNote': note}
     # Imported here, not at the top: only the suggesting path needs it, and it is not needed for 'add' jobs.
     import chapter_signals
     # `cache` is the folder holding stored analyses; `key` names one (letters and digits only).

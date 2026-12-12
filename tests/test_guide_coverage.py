@@ -104,6 +104,9 @@ class GuideCoverageTests(unittest.TestCase):
             'renumbered',                        # D-346 renumbering rule
             'Some chapter details would not be kept',  # D-347 box title
             'cancels the whole Add',             # S9
+            'Colours approximate',               # D-368 note beside HDR pictures
+            'Not kept in MKV files',             # D-367 note beside pictures an MKV cannot keep
+            'no gap and no overlap',             # D-369 missing chapter ends filled in the remux editor
         ]
         for phrase in phrases:
             self.assertIn(phrase, CHAPTER_EDITOR, phrase)
@@ -152,6 +155,18 @@ class GuideCoverageTests(unittest.TestCase):
     def test_no_internal_names_in_the_guide(self):
         for raw in ['iamfInMovie', 'timeMachineAnswer', 'stopTimeMachine']:
             self.assertNotIn(raw, GUIDE, raw)
+
+
+    # Scenario: the guide names the automatic chapter pictures setting, the per-file switch and the Generate button as the app words them.
+    def test_automatic_chapter_pictures_are_described(self):
+        # Each label is in the Swift source as written, and in the guide.
+        for label in ('Make chapter pictures automatically', 'Generate Chapter Pictures',
+                      'Make pictures for chapters without one (this file)'):
+            self.assertIn(label, SWIFT, label)
+            self.assertIn(label, GUIDE, label)
+        # The old wording is gone from both.
+        self.assertNotIn('Give chapters without a picture the first frame of the chapter', GUIDE)
+        self.assertNotIn('Give chapters without a picture the first frame of the chapter', SWIFT)
 
 
 # Allows running this file directly.

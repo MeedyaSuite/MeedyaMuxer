@@ -613,6 +613,10 @@ def add_automatic_pictures(source, document, kind, tools, say):
             # Refuse.
             raise ValueError('Some chapters have pictures and others cannot be given one, and a file keeps pictures for all '
                              'its chapters or none. ' + ' '.join(failed) + ' Nothing was changed.')
+    # Say so when the colours of the new pictures are approximate (D-368); nothing is left out, so it is a note.
+    if added and chapter_pictures.automatic_approximate(source, tools, info):
+        # The shared sentence.
+        say(chapter_pictures.APPROXIMATE_NOTE)
     # How many pictures were added.
     return added
 

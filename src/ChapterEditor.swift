@@ -375,6 +375,9 @@ struct ChapterModifyReply: Decodable {
     var document: ChapterDocument
     // A plain sentence when part of the change was done a simpler way (for example sub-chapter times rounded instead of lined up with pictures); absent otherwise.
     var notice: String?
+    // For "Generate Chapter Pictures": how many pictures were made, and the worker's sentences (why none were, the approximate-colours note).
+    var pictures: Int?
+    var pictureMessages: [String]?
 }
 // What `--import-chapters` prints: the imported list and the kind of file it came from. `private` because
 // only this file uses it.
@@ -597,6 +600,8 @@ struct ChapterTarget: Identifiable {
     let script: URL
     /// Chapters chosen earlier for this remux, shown again when the editor is reopened.
     var existing: ChapterDocument? // optional: nil when no earlier choice exists and the file's own list is used
+    /// This file's earlier choice about making pictures for chapters without one (D-370); nil: the setting applies.
+    var pictureChoice: Bool? = nil
     /// Asked at Save time for an in-place save: given the file, the sentence to show when a job in the queue needs that
     /// file (so the save would replace it under the job), or nil when the way is clear. nil closure: no queue to ask (D-315, #506).
     var queueClash: ((URL) -> String?)?
@@ -611,7 +616,8 @@ enum ChapterOutcome {
     case saved([URL])
     /// The chapters a remux should write, or nil for the file's own.
     // The associated value is the chosen list.
-    case use(ChapterDocument?)
+    /// The second value is this file's choice about making pictures for chapters without one (D-370): nil means the setting applies.
+    case use(ChapterDocument?, pictures: Bool? = nil)
 }
 
 // MARK: - One file's chapter list
@@ -717,6 +723,29 @@ final class ChapterSession: ObservableObject, Identifiable {
     let pictureFolder: URL
     // True while a chapter picture is being made; also holds the Mac awake.
     @Published var picturesWorking = false { didSet { refreshAwake() } }
+    /// This file's choice about making a picture for each chapter that has none (D-370): nil means the Settings choice applies.
+    /// It belongs to this file and is not remembered for others.
+    @Published var pictureChoice: Bool?
+    /// How far "Generate Chapter Pictures" has got (0 to 1), or nil when it is not running.
+    @Published var pictureFraction: Double?
+    /// The worker's reason this file can give no chapter picture at all (Dolby Vision profile 5), or nil; asked once after the file is read.
+    @Published private(set) var pictureFileReason: String?
+    /// Asks the worker once whether this file can give chapters a picture (one probe and one colour check).
+    func askPictureReason() {
+        // Only a file with pictures can be refused for its colours.
+        guard hasVideo, pictureFileReason == nil else { return }
+        // The same question the Suggest Chapters sheet asks.
+        let job = SuggestPicturesJob(source: source.path)
+        // Asked in the background; a failed question changes nothing, because the worker refuses at the run too.
+        Task { [weak self] in
+            guard let self else { return }
+            if let answer = try? await ChapterWorker.call(SuggestPicturesReply.self, script: self.script, mode: "--chapter-suggest", job: job, owner: self) {
+                self.pictureFileReason = answer.reason
+            }
+        }
+    }
+    /// Whether pictures are made for chapters without one: the per-file choice, else the setting.
+    var makesPictures: Bool { pictureChoice ?? ChapterPictureSettings.automatic }
     // Held while a save, a check or a chapter picture is being made, so that the Mac does not sleep in the middle (D-148).
     // The "stay awake" request, held only while busy.
     private var awakeHold: AwakeKeeper.Hold?
@@ -921,12 +950,19 @@ final class ChapterSession: ObservableObject, Identifiable {
     func adopt(_ reply: ChapterReadReply, keepingEdits: Bool = false) {
         // Store the facts about the file (format, duration and so on).
         info = reply.info
+        // For a new output file, a chapter with a start and no end ends where the next one starts (D-369). This is the starting
+        // point, not an edit: it is applied to the file's own list too, so the window is not "changed" and Undo cannot remove it.
+        // An in-place edit (`.replaceFile`) is never filled: saving would write ends the file never had.
+        let fresh: ChapterDocument
+        if case .newOutput = purpose { fresh = ChapterListRules.filledEnds(in: reply.document) } else { fresh = reply.document }
         // Store the list as the file holds it, for the "changed" test and for Revert.
-        fileDocument = reply.document
+        fileDocument = fresh
         // Only replace the working copy when the person has no edits to protect.
         if !keepingEdits {
+            // Chapters chosen earlier bring their pictures in their own folder; copy them here so the thumbnails show and a new Use can keep them.
+            ChapterPictureFolder.restore(starting, into: pictureFolder)
             // Start from the chapters chosen earlier for a remux if there are any, otherwise from the file's own list.
-            document = starting ?? reply.document
+            document = starting ?? fresh
             // A new list was loaded: no name box may stay open on a path that now means another chapter.
             renaming = nil
             // Take the helper's complaints that came with the read.
@@ -940,6 +976,8 @@ final class ChapterSession: ObservableObject, Identifiable {
         notes = reply.info.notes
         // The list can now be shown.
         loaded = true
+        // Ask once whether this file can give pictures at all, for the Generate Chapter Pictures tooltip.
+        askPictureReason()
         // Clear any older message: a fresh read has made it out of date.
         message = ""
         // A check is needed when chapters were chosen earlier, when this is not an in-place edit, or when edits were kept.
@@ -1047,7 +1085,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         // The job: file, list, output format, whether picture numbers can be checked (only with video), and the picture settings.
         let job = ChapterCheckJob(source: source.path, document: sent, output: output, checkFrames: hasVideo,
                                   // The picture folder and the automatic-pictures setting, which the helper needs for picture checks.
-                                  pictureFolder: pictureFolder.path, automaticPictures: ChapterPictureSettings.automatic)
+                                  pictureFolder: pictureFolder.path, automaticPictures: makesPictures)
         do {
             // Hand the helper the job and wait for the checked list; call() decodes the JSON reply into ChapterCheckReply.
             let reply: ChapterCheckReply = try await ChapterWorker.call(ChapterCheckReply.self, script: script,
@@ -1973,7 +2011,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         do {
             // The job: file, checked list, file identity, and the settings.
             let job = ChapterSaveJob(source: source.path, document: reply.document, revision: info.revision, replaceOriginal: true,
-                                     pictureFolder: pictureFolder.path, automaticPictures: ChapterPictureSettings.automatic,
+                                     pictureFolder: pictureFolder.path, automaticPictures: makesPictures,
                                      agreedTagLoss: reply.tagLost)
             // Ask the helper to save; the reply is not needed.
             let _: ChapterSaveReply = try await ChapterWorker.call(ChapterSaveReply.self, script: script,
@@ -2224,6 +2262,8 @@ final class ChapterEditorModel: ObservableObject {
         Self.open.append(WeakEditor(self))
         // The first tab is the file the editor was opened for.
         let first = ChapterSession(source: target.source, purpose: target.purpose, script: target.script, starting: target.existing)
+        // The per-file picture choice made earlier for this file.
+        first.pictureChoice = target.pictureChoice
         // Save asks the queue (see `queueClash`).
         first.queueClash = target.queueClash
         // Start with only that tab.
@@ -2530,6 +2570,9 @@ struct ChapterActions {
     var canSuggest = false
     // Opens the "Suggest Chapters" sheet.
     var suggestChapters: () -> Void = {}
+    // True when "Generate Chapter Pictures" can run now, and runs it.
+    var canGeneratePictures = false
+    var generatePictures: () -> Void = {}
     // Menu command closures: each one does nothing until the window supplies the real action.
     var addAtPlayer: () -> Void = {}
     // Add a chapter at the very start of the file.
@@ -2665,6 +2708,8 @@ struct ChapterCommands: Commands {
         CommandGroup(after: .undoRedo) {
             // Opens the sheet in the editor in front; disabled when no editor is in front or it holds no chapter set.
             Button("Generate Edition from Chapter Filter…") { actions?.generateEdition() }.disabled(actions?.canGenerateEdition != true)
+            // Makes the missing chapter pictures of the editor in front (D-370).
+            Button("Generate Chapter Pictures") { actions?.generatePictures() }.disabled(actions?.canGeneratePictures != true)
         }
         // A new "Chapters" menu in the menu bar.
         CommandMenu("Chapters") {
@@ -2819,6 +2864,10 @@ private struct ChapterMenuContent: View {
         Button("Suggest Chapters…") { session.suggest = SuggestOpening(selection: path) }
             // Needs a loaded file that is not busy.
             .disabled(!session.canSuggest)
+        // Make the missing chapter pictures (D-370).
+        Button("Generate Chapter Pictures") { Task { await session.generateChapterPictures() } }
+            .disabled(!session.generatePictures.enabled)
+            .help(session.generatePictures.reason ?? "Make a picture for each chapter that has none, from the frame at its start")
         // Move the chapter up or down: only in an ordered set, where the order is the play order.
         Button("Move Chapter Up") { if let path { session.moveChapter(path, by: -1) } }
             .disabled(path.map { !session.canMoveChapter($0, by: -1) } ?? true) // greyed with no row, or when the chapter cannot move that way (first or last, or not in an ordered set)
@@ -4038,6 +4087,19 @@ private struct ChapterChecksView: View {
             }
             // The summary line.
             Text(summary).font(.caption).foregroundStyle(.secondary)
+            // The per-file choice about pictures for chapters without one, for a video file that can keep them (D-370, D-373).
+            if ChapterPictureSettings.offersChoice(output: session.output, hasVideo: session.hasVideo) {
+                // On or off for this file only; matching the setting clears the choice, so nothing is remembered for other files.
+                Toggle("Make pictures for chapters without one (this file)", isOn: Binding(
+                    get: { session.makesPictures },
+                    set: { value in
+                        session.pictureChoice = value == ChapterPictureSettings.automatic ? nil : value
+                        // The check promises the count and the size, so it is asked again.
+                        Task { await session.check() }
+                    }))
+                    .controlSize(.small).font(.caption)
+                    .help("Applies to this file only. Pictures already there are kept. About 0.3 MB each.")
+            }
             // A scrolling area, because there can be many problems.
             ScrollView {
                 // One column of rows.
@@ -4472,13 +4534,20 @@ struct ChapterEditorBody: View {
     private func use(own: Bool) {
         Task { // run without blocking the screen
             if own { // the person chose the file's own chapters
-                finish(.use(nil)) // report that no list is chosen (nil)
+                finish(.use(nil, pictures: session.pictureChoice)) // report that no list is chosen (nil)
                 return // nothing more to do
             }
             // Run the check that is needed before using the list; nil means it failed or was refused.
             guard let reply = await session.approve(goOnTitle: "Use These Chapters") else { return }
             // Chapters equal to the file's own are not sent: the remux then copies them as it always did.
-            finish(.use(reply.document == session.fileDocument ? nil : reply.document))
+            if reply.document == session.fileDocument { finish(.use(nil, pictures: session.pictureChoice)); return }
+            // The pictures are copied into a folder that outlives this editor (its own folder is deleted when it closes), or the remux would find none.
+            guard let kept = ChapterPictureFolder.preserve(reply.document, from: session.pictureFolder) else {
+                session.messageIsError = true
+                session.message = "The chapter pictures could not be kept for the remux, so the chapters were not used. Try again."
+                return
+            }
+            finish(.use(kept, pictures: session.pictureChoice))
         }
     }
 
@@ -4600,6 +4669,10 @@ struct ChapterEditorBody: View {
         actions.canGenerateEdition = session.loaded && !session.busy && !session.locked && !session.document.editions.isEmpty
         // Open the filter sheet with the current selection.
         actions.generateEdition = { session.editionFilter = EditionFilterOpening(selection: session.selection) }
+        // Generate Chapter Pictures follows its own rule (the button's tooltip says why not).
+        actions.canGeneratePictures = session.generatePictures.enabled
+        // Make the missing pictures.
+        actions.generatePictures = { Task { await session.generateChapterPictures() } }
         // Suggest Chapters needs a loaded, idle file.
         actions.canSuggest = session.canSuggest
         // Open the suggest sheet with the current selection.
@@ -4691,6 +4764,11 @@ struct ChapterEditorBody: View {
                 .disabled(!session.loaded || session.locked || session.busy).help("Add Chapter at Player Position: Option-Command-N, or N in the player") // greyed until the file is read, and while a job runs
             Button("Suggest Chapters…") { session.suggest = SuggestOpening(selection: session.selection) } // opens the Suggest Chapters sheet
                 .disabled(!session.canSuggest).help("Look through the file for good places to start chapters") // greyed until the file is read, and while a job runs
+            Button(compact ? "Pictures" : "Generate Chapter Pictures") { Task { await session.generateChapterPictures() } } // makes the frame at the start of each chapter that has no picture
+                .disabled(!session.generatePictures.enabled)
+                .help(session.generatePictures.reason ?? "Make a picture for each chapter that has none, from the frame at its start") // the reason it is greyed, when it is
+            // While the pictures are being made, Stop ends the work and nothing is added.
+            if session.picturesWorking { Button("Stop") { session.stopReading() }.help("Stop making pictures; none are added") }
             Menu("Edit") { ChapterMenuContent(session: session, model: model, path: session.selection) } // the Edit menu with the same items as the right-click menu
                 .menuStyle(.borderlessButton).fixedSize().disabled(!session.loaded || session.locked || session.busy) // borderless, natural size, greyed like the add button
                 .accessibilityLabel("Edit the chapter list: add, duplicate, remove and more") // VoiceOver label

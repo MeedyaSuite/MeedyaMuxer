@@ -41,14 +41,40 @@ expect(refusal("m4a", video: false)?.contains("no pictures") == true, "m4a with 
 // MP3 never needs the all-or-none rule.
 expect(refusal("mp3", existing: [chapter(picture: false)]) == nil, "mp3 keeps pictures per chapter")
 
-// Matroska shows the reason (the attachment setting is not built, #419); WebM, FLAC and Ogg keep none.
-expect(refusal("mkv")?.contains("not built yet") == true, "mkv says the setting is not built")
-for name in ["webm", "flac", "ogg"] { expect(refusal(name)?.contains("keeps no chapter pictures") == true, "\(name) keeps none") }
+// MKV and WebM are no longer refused (D-367): the frames are taken and shown, and the note says they are not kept. FLAC and Ogg keep none.
+expect(refusal("mkv") == nil, "mkv is offered, not refused")
+expect(refusal("webm") == nil, "webm is offered, not refused")
+for name in ["flac", "ogg"] { expect(refusal(name)?.contains("keeps no chapter pictures") == true, "\(name) keeps none") }
+
+// The note beside the pictures: MKV and WebM say "Not kept in MKV files"; HDR says the colours are approximate; MP4 with neither says nothing.
+expect(SuggestRules.picturesNote(output: "mkv", approximateNote: nil)?.contains("Not kept in MKV files") == true, "mkv note says not kept")
+expect(SuggestRules.picturesNote(output: "webm", approximateNote: nil)?.contains("Not kept in MKV files") == true, "webm note says not kept")
+expect(SuggestRules.picturesNote(output: "mp4", approximateNote: nil) == nil, "mp4 with normal colours has no note")
+expect(SuggestRules.picturesNote(output: "mp4", approximateNote: "Colours approximate: x")?.contains("Colours approximate") == true, "HDR note is shown")
+let both = SuggestRules.picturesNote(output: "mkv", approximateNote: "Colours approximate: x") ?? ""
+expect(both.contains("Not kept in MKV files") && both.contains("Colours approximate"), "mkv and HDR say both")
+
+// The editor message after Add: a refusal says none were added and why; pictures with a note say it; nothing special says nothing.
+expect(SuggestRules.addMessage(added: 0, refusal: "Because.", note: nil) == "No pictures were added: Because.", "a greyed toggle is explained")
+expect(SuggestRules.addMessage(added: 2, refusal: nil, note: "Not kept in MKV files; x")?.contains("Not kept in MKV files") == true, "pictures not kept are said")
+expect(SuggestRules.addMessage(added: 2, refusal: nil, note: nil) == nil, "plain pictures need no message")
+
+// ChapterPicture carries the approximate flag: written only when true, read back, default false, and spoken.
+let plain = ChapterPicture(sha256: String(repeating: "b", count: 64), width: 10, height: 10, bytes: 100, origin: "automatic", label: "")
+let plainJSON = String(decoding: (try? JSONEncoder().encode(plain)) ?? Data(), as: UTF8.self)
+expect(!plainJSON.contains("approximate"), "a normal picture writes no flag: \(plainJSON)")
+var approx = plain
+approx.approximate = true
+let approxData = (try? JSONEncoder().encode(approx)) ?? Data()
+expect(String(decoding: approxData, as: UTF8.self).contains("\"approximate\":true"), "an approximate picture writes the flag")
+expect((try? JSONDecoder().decode(ChapterPicture.self, from: approxData))?.approximate == true, "the flag is read back")
+expect((try? JSONDecoder().decode(ChapterPicture.self, from: Data(plainJSON.utf8)))?.approximate == false, "no flag reads as false")
+expect(approx.spoken.contains("colours approximate") && !plain.spoken.contains("approximate"), "VoiceOver says approximate only when it is")
 
 // Sound only.
 expect(refusal("mp4", video: false)?.contains("no pictures") == true, "sound only is refused")
 
-// The file's own reason (Dolby Vision profile 5, HDR that cannot be converted) is shown as the worker wrote it.
+// The file's own reason (Dolby Vision profile 5) is shown as the worker wrote it.
 expect(refusal("mp4", file: "Dolby Vision profile 5 reason") == "Dolby Vision profile 5 reason", "the file's reason is passed through")
 expect(refusal("mp4", file: "") == nil, "an empty reason is no reason")
 
@@ -60,7 +86,7 @@ expect(refusal("m4v", existing: [chapter(picture: true), chapter(picture: false)
 expect(refusal("m4v", existing: [chapter(picture: true)]) == nil, "m4v with all old chapters having pictures: offered")
 expect(refusal("mp4", existing: [chapter(picture: false)], replace: true) == nil, "Replace removes the old ones: offered")
 expect(refusal("mp4", existing: [chapter(picture: false)], firstFrame: true) == nil, "the first-frame setting fills the gaps: offered")
-expect(refusal("mp4", existing: [chapter(picture: false)])?.contains("Give chapters without a picture the first frame of the chapter") == true, "the reason names the setting")
+expect(refusal("mp4", existing: [chapter(picture: false)])?.contains("Make chapter pictures automatically") == true, "the reason names the setting")
 
 // S11's sentence names each chapter and is empty when nothing failed.
 expect(SuggestRules.pictureProblemsSentence([]) == nil, "no problems, no sentence")

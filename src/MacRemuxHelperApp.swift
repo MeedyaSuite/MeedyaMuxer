@@ -633,8 +633,8 @@ private struct TrackTitleSettings: View {
 
 /// Settings, Chapters: the one setting of the chapter editor so far (D-127).
 private struct ChapterSettings: View {
-    // Automatically give pictureless chapters the first frame; off by default because it adds data and needs a video pass.
-    @AppStorage(ChapterPictureSettings.automaticKey) private var automatic = false
+    // Automatically make a picture for each chapter that has none; on by default (D-370).
+    @AppStorage(ChapterPictureSettings.automaticKey) private var automatic = ChapterPictureSettings.automaticDefault
     // Show pictures in the chapter list; on by default.
     @AppStorage(ChapterPictureSettings.showKey) private var show = true
     // Apply a typed time when the box loses the keyboard (D-237, #393).
@@ -651,8 +651,8 @@ private struct ChapterSettings: View {
             SettingNote(summary: "A typed time is applied when you leave the box, not only on Return.",
                         detail: "When on, a time typed in the chapter editor is applied when you click or tab to another box, or choose another chapter, as well as when you press Return. A time that is not valid is not applied and shows the same message as Return does. Escape cancels the edit and puts the old time back. When off, only Return applies it and moving away puts the old time back. The Start and End boxes of a join apply what you type as you type, so they do not need this.")
             // Automatic chapter pictures switch.
-            Toggle("Give chapters without a picture the first frame of the chapter", isOn: $automatic)
-                .help("When you save an MP4, MOV or M4V, each chapter with no picture gets the frame at its start. Off by default: it adds data to the file and needs a pass through the video.")
+            Toggle("Make chapter pictures automatically", isOn: $automatic)
+                .help("When a file with chapters becomes an MP4, M4V or MOV, each chapter without a picture gets the frame at its start. Pictures already there are kept. About 0.3 MB each.")
             // Whether the chapter list shows the thumbnails.
             Toggle("Show chapter pictures in the chapter list", isOn: $show)
             // Lists the formats that can and cannot hold chapter pictures.
@@ -987,6 +987,9 @@ private struct RemuxJob: Encodable {
     /// The IAMF sound to put inside the movie as an extra track (D-309, #345). Nil, and so absent from the job, adds none. A worker
     /// without the key ignores it.
     let iamfInMovie: IAMFJobOptions?
+    /// Whether to make a picture for each chapter that has none when the output is an MP4, M4V or MOV (D-370): the per-file choice
+    /// in the chapter editor, else the setting, resolved when the job is queued. A worker without the key treats a missing value as on.
+    let chapterPictures: Bool
 }
 
 /// The job for an Eclipsa Audio (IAMF) copy (D-309). It is its own worker job: the worker sees the `iamf` key and makes the
@@ -2583,6 +2586,8 @@ private struct QueuedRemux: Identifiable {
     var joinSetup: JoinSetup? = nil
     /// The chapters edited for this remux, given back with the file if the job returns to the list.
     var chapters: ChapterDocument? = nil
+    /// The per-file choice about chapter pictures made in the chapter editor (nil: none made, the setting applies), given back with the file.
+    var chapterPictures: Bool? = nil
     /// A queued metadata save: what the editor held, and the edits as the worker reads them.
     var metadataSetup: MetadataSetup? = nil
     /// The word for the kind in the Run Log banner.
@@ -2972,6 +2977,8 @@ final class Workflow: ObservableObject {
     // The chapter editor, and the chapters edited for a remux (by source file), written into its new output.
     @Published fileprivate var chapterTarget: ChapterTarget? { didSet { syncClaims() } }
     @Published fileprivate var editedChapters: [URL: ChapterDocument] = [:]
+    // The per-file choice "make pictures for chapters without one" from the chapter editor (D-370); absent means the setting. Not remembered for other files.
+    @Published fileprivate var chapterPictureChoice: [URL: Bool] = [:]
     // The file whose metadata is shown on the Metadata tab.
     @Published fileprivate var metadataSource: URL?
     // Status line under the Metadata tab.
@@ -4298,8 +4305,12 @@ final class Workflow: ObservableObject {
         overrides.removeAll()
         // Forget per-file ALAC choices.
         alacOverrides.removeAll()
-        // Forget chapter edits.
+        // Forget chapter edits; their picture folders go unless a queued job uses them.
+        let forgotten = Array(editedChapters.values)
         editedChapters.removeAll()
+        // Forget the per-file picture choices too.
+        chapterPictureChoice.removeAll()
+        for old in forgotten { releaseChapterFolder(of: old) }
         // Forget failures.
         inspectionFailures.removeAll()
         // Do not overwrite a running job's status.
@@ -4817,6 +4828,20 @@ final class Workflow: ObservableObject {
         tab = .properties
     }
 
+    /// True when an edit or a queued or running job still refers to this picture folder.
+    private func chapterFolderInUse(_ folder: URL) -> Bool {
+        func uses(_ document: ChapterDocument?) -> Bool { ChapterPictureFolder.folder(of: document)?.path == folder.path }
+        return editedChapters.values.contains { uses($0) } || pendingJobs.contains { uses($0.chapters) } || uses(activeJob?.chapters)
+            // A job stopped for review is held only in this list until Run Again puts it back in the queue, so its pictures must stay.
+            || stoppedReviews.contains { uses($0.job.chapters) }
+    }
+
+    /// Removes the picture folder a chapter list carried, unless an edit or a job still uses it (a queued job is never left without its pictures).
+    fileprivate func releaseChapterFolder(of document: ChapterDocument?) {
+        guard let folder = ChapterPictureFolder.folder(of: document), !chapterFolderInUse(folder) else { return }
+        ChapterPictureFolder.release(folder)
+    }
+
     /// Open a listed file on the Metadata tab.
     /// Open the chapter editor on a file: to edit its own chapters (Metadata) or the chapters its remux will write.
     /// NOTE: the doc line above ("Open a listed file on the Metadata tab.") is stale or misplaced; it belongs to showMetadata(of:) below.
@@ -4838,7 +4863,7 @@ final class Workflow: ObservableObject {
             // Setting this value opens the editor sheet; existing carries chapters edited earlier for this file.
             chapterTarget = ChapterTarget(source: source, purpose: .newOutput(format), script: script,
                                           // earlier edits, if any.
-                                          existing: editedChapters[source])
+                                          existing: editedChapters[source], pictureChoice: chapterPictureChoice[source])
         } else {
             // In-place mode: saving rewrites the file itself (the original goes to Trash).
             var target = ChapterTarget(source: source, purpose: .replaceFile, script: script, existing: nil)
@@ -4871,9 +4896,16 @@ final class Workflow: ObservableObject {
             // Re-read the file on screen if it was one of those changed.
             if let shown = metadataSource, files.contains(shown) { viewMetadata(afterSave: "Chapters saved. The previous file is in Trash.") }
         // The person chose to use these chapters for a remux.
-        case .use(let document):
+        case .use(let document, let pictures):
             // Pattern match on the enum; store only for remux editing.
-            if case .newOutput = target.purpose { editedChapters[target.source] = document }
+            if case .newOutput = target.purpose {
+                // The per-file picture choice goes with this file only (nil: the setting applies again).
+                chapterPictureChoice[target.source] = pictures
+                // The list the file had before: its picture folder goes when nothing else uses it (a queued job may).
+                let old = editedChapters[target.source]
+                editedChapters[target.source] = document
+                releaseChapterFolder(of: old)
+            }
         }
     }
 
@@ -5661,6 +5693,10 @@ final class Workflow: ObservableObject {
         customNames[job.source] = job.typedName
         // Chapters edited for it, unless newer ones are there.
         if editedChapters[job.source] == nil { editedChapters[job.source] = job.chapters }
+        // The per-file picture choice comes back with it, unless a newer one is there.
+        if chapterPictureChoice[job.source] == nil { chapterPictureChoice[job.source] = job.chapterPictures }
+        // Its pictures folder is still in use (the sweep must keep it).
+        if let folder = ChapterPictureFolder.folder(of: job.chapters) { ChapterPictureFolder.markOpen(named: folder.lastPathComponent) }
         // The trim comes back too: without it the file would be queued whole, and a replace option could then replace the original.
         // The section comes back only in the unit it was typed in (#440): the shared rule decides.
         switch TrimUnitSwitch.restore(jobUnit: job.trimUnit, currentUnit: joinUnit, hasSection: job.trimRange != nil,
@@ -6445,7 +6481,9 @@ final class Workflow: ObservableObject {
                                // The Stereoscopic choice, only when the worker allows it for this output; else Auto.
                                stereoscopic: stereo.send,
                                // The IAMF sound inside the movie, only when ticked, possible and (for a loss) agreed to above.
-                               iamfInMovie: iamfMovieOptions(selected: selected, plan: iamfCopies[source]))
+                               iamfInMovie: iamfMovieOptions(selected: selected, plan: iamfCopies[source]),
+                               // This file's choice in the chapter editor, else the setting, fixed now so a stopped job keeps it.
+                               chapterPictures: chapterPictureChoice[source] ?? ChapterPictureSettings.automatic)
             // Encode the job as JSON text; failure drops the file.
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 // Not queued.
@@ -6485,7 +6523,8 @@ final class Workflow: ObservableObject {
                                arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
                                replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
                                alacOverride: alacOverrides[source], trimRange: self.trimRange(source), trimUnit: joinUnit, outputName: filename,
-                               typedName: customNames[source], chapters: editedChapters[source])
+                               typedName: customNames[source], chapters: editedChapters[source],
+                               chapterPictures: chapterPictureChoice[source])
         }
         // Each IAMF copy goes BEFORE its file's normal job, so it reads the original even when that job replaces or trashes it.
         let withCopies = jobs.flatMap { main -> [QueuedRemux] in
@@ -7329,6 +7368,8 @@ final class Workflow: ObservableObject {
         // exact-start settings and the Auro-3D bookkeeping (what the user ticked, what was detected, what could not
         // be checked, what was never examined) so the worker never treats an Auro-3D track as less protected.
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
+                                      // Make a picture for each chapter without one when the output is an MP4 or MOV (D-370, Settings, Chapters).
+                                      "chapterPictures": ChapterPictureSettings.automatic,
                                       // Whether starts must be frame-exact for each container, taken from the saved Start setting for that extension.
                                       "exactStarts": ["mp4": StartChoice.setting(forExtension: "mp4"),
                                                       "mkv": StartChoice.setting(forExtension: "mkv")],
@@ -10677,7 +10718,12 @@ struct MacRemuxHelperApp: App {
         // Offer a way back only if the user has edited the chapters.
         if workflow.editedChapters[source] != nil {
             // Removing the stored edit makes the remux use the file's own chapters again.
-            Button("Use the File's Own Chapters Again") { workflow.editedChapters[source] = nil }
+            Button("Use the File's Own Chapters Again") {
+                let old = workflow.editedChapters[source]
+                workflow.editedChapters[source] = nil
+                workflow.chapterPictureChoice[source] = nil
+                workflow.releaseChapterFolder(of: old)
+            }
         }
         // Label gains '(set)' once a trim range exists for this file.
         Button(workflow.trimRange(source) == nil ? "Trim…" : "Trim… (set)") {
@@ -10864,6 +10910,12 @@ struct MacRemuxHelperApp: App {
                                 .foregroundStyle(.secondary)
                                 // Single line.
                                 .lineLimit(1)
+                            // The same promise the editor's checks make: how many pictures will be made and about how much space they take.
+                            if let promise = ChapterPictureSettings.promise(document: edited, output: (workflow.overrides[source] ?? workflow.options).format,
+                                                                            makes: workflow.chapterPictureChoice[source] ?? ChapterPictureSettings.automatic) {
+                                // Caption size, grey, one line.
+                                Text(promise).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                         // hdrApplicability returns a note when an HDR option in the batch settings does or does not apply to this file (e.g. no HDR video), else nil.
                         if let note = workflow.hdrApplicability(for: source) {
