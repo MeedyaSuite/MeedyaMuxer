@@ -938,6 +938,8 @@ def attachment_not_kept(stream, extension):
 
 # The loss phrases for the attached files an MP4 or MOV copy leaves out: 'attached file not kept: name (mime type, size)'.
 # The id of an item is the phrase without its last bracket, so the name has no round brackets and the details follow it.
+# The phrase is only the id: where the file is kept (the .meedyameta entry, D-371) is said by the item's text in loss_items.make_item, so the
+# agreed ids do not change with the sidecar setting.
 def attachment_losses(movie, extension):
     found = []
     # How many attachments have used each name so far; the second and later get a counter so each has its own id (#546).

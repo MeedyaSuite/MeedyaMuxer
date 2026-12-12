@@ -427,6 +427,28 @@ def _value(kind, rest, stream):
 # Kinds whose detail the .meedyameta file beside the saved file keeps when the sidecar is on (D-256, #410).
 # Table: kind -> sentence added to the effect text when the sidecar is on. Chapter pictures are the only entry so far.
 SIDECAR_KEPT = {'chapter-pictures': ' Kept in a .meedyameta file beside the saved file, not inside it.'}
+# An attached file the .meedyameta file keeps (D-371, D-256): the whole effect text replaces the one in KINDS, because the original
+# says that only the original keeps it. The file's own name is not known when the list is shown, so it says "the .meedyameta file".
+SIDECAR_ATTACHMENT_EFFECT = ('Not kept inside {c}: MP4 and MOV have no place for attached files. Kept in the .meedyameta file beside '
+                             'the saved file, not inside it. Your original is not changed.')
+
+
+def attachment_fits_sidecar(rest):
+    """False when the attached file's size, read from the phrase's last bracket ('type, N bytes'), is above the default size limit
+    of the .meedyameta file for its kind (a PDF booklet or any other item, spec 15.1), so it would be left out and only the original
+    keeps it. True when the size is below the limit or not stated. Pure."""
+    # The bracket at the end of the phrase: 'name (type, 1,234 bytes)'.
+    found = re.search(r'\(([^()]*?)(?:, ([\d,]+) bytes)?\)\s*$', rest)
+    # No bracket: assume it fits.
+    if not found or not found.group(2):
+        # Unknown size.
+        return True
+    # Imported here: the reader module does not import this one, but loading it at start would slow the list for nothing.
+    import meedyameta
+    # The class of the type: a PDF has its own limit.
+    limit = meedyameta.DEFAULT_LIMITS.pdf if found.group(1).strip().lower() == 'application/pdf' else meedyameta.DEFAULT_LIMITS.other
+    # Over it: left out.
+    return int(found.group(2).replace(',', '')) <= limit
 
 
 def make_item(phrase, movie=None, container='', file='', value=None, kind=None, sidecar=False):
@@ -480,6 +502,10 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None, 
              if number is not None else 'Whole file')
     # Fill the container name into the effect text and, with the sidecar on, add where the detail is kept.
     effect = effect.format(c=container or 'this format') + (SIDECAR_KEPT.get(kind, '') if sidecar else '')
+    # An attached file the .meedyameta file keeps says so; one over its size limit (or with the sidecar off) reads as before.
+    if kind == 'attachment-left-out' and sidecar and attachment_fits_sidecar(rest):
+        # The replacement text.
+        effect = SIDECAR_ATTACHMENT_EFFECT.format(c=container or 'this format')
     # The item: id for matching against approvals, then what the person sees and the severity used for sorting.
     item = {'id': predicted_name(phrase), 'file': file, 'scope': scope, 'track': number, 'trackLabel': label,
             'kind': kind, 'detail': detail, 'value': shown, 'effect': effect, 'severity': severity}
