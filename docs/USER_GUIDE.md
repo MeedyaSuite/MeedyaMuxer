@@ -295,7 +295,7 @@ Every new file shows its name before the job starts, and you can change it.
 
 **Checking the joined file.** Every packet of a joined file is compared with the clips before it is saved. For very large files you can turn on **Settings**, **Joining**, **Quick check of joined MKV files (join points and end only)**. It is off by default. With it on, an MKV is compared only around each join point and at the end, and its index is checked for missing keyframes: a packet lost or changed anywhere else would not be found, and the Run Log says that the file was only partly checked. Where the quick check cannot be made or does not agree, every packet is checked. MP4 and MOV output are always checked in full.
 
-Before it starts, a join says in the Run Log about how much data it goes through, and warns when a Time Machine backup is running.
+Before it starts, a join says in the Run Log about how much data it goes through, and, when a Time Machine backup is running on the same disk, asks about it (see **Time Machine drive** under Stopping, notifications and logs).
 
 The Run Log shows what was joined and the result of the checks. **Add Output to Remuxing** passes the new file on for further work. **Show in Finder** reveals it.
 
@@ -500,7 +500,7 @@ Beside each waiting job:
 - **Move up** and **Move down** change the order. A move that would put a job that moves a file to the Trash, or replaces it, before a job that still needs that file is greyed out.
 - **Remove** (the minus button) takes the job out of the list. Your files are not changed.
 
-These are greyed out while the queue is running.
+While the queue is running, **Edit** is greyed out. **Move up**, **Move down** and **Remove** still work on waiting jobs (see below).
 
 A job is not accepted when it would move to the Trash or replace a file that a waiting job needs, or needs a file that a waiting job will move or replace. The app says which file. Remove the other job, or run the queue first.
 
@@ -565,6 +565,15 @@ If a tool fails, runs out of time or is missing, the notices say which, and the 
 In the **MediaInfo**, **FFprobe** and **Measurements** views a line longer than the window **wraps**: it breaks at spaces (and at " / " in encoder settings), and the next part starts under the value, never under the label, so nothing is cut off. A long word with no break is split at the window's edge. Choose **Scroll sideways** instead to keep every line whole with a scroll bar. The choice is beside **View** when a text view is shown, and in **Settings** under **General** (**Long lines in the Properties text views**); both change the same setting. Wrapping is the default. **Copy Report**, **Save Report…** and **Find** always use the tool's own lines, so wrapping never changes what is copied or saved. In the grouped view a long value wraps in its row and is shown in full.
 
 **Find** (**Command-F**) searches the view and counts the matches. **Copy Report** copies the report as text at the level shown. **Save Report…** (**Command-S**) writes a text file or a JSON file; choose which in the save window. The JSON format is described in docs/properties-json.md. In a MediaInfo or FFprobe view, Save writes that tool's own output. Right-click a fact to copy its value, or every tool's value for it, and right-click a group or section to copy it. **Expand All** and **Collapse All** are in the **Show** menu.
+
+### Sound labels
+
+The name shown for a sound track follows what the file really holds:
+
+- **DTS-HD Master Audio** is lossless. **DTS-HD High Resolution Audio** is lossy, like ordinary DTS. A copy made from it is compressed, and an AAC fallback follows the lossy DTS rule.
+- **DTS-UHD** is named DTS-UHD. It is never shown as unknown, even when the tools do not give its codec name.
+- A DTS track whose profile is not stated shows its compression as **Not known**, not **Lossy**.
+- A two-channel track whose title says **Headphone mix** or **Headphone X** is headphone-processed. It is not binaural, so it is kept out of the binaural group.
 
 ### 3D and two-view video
 
@@ -823,6 +832,12 @@ Copy to Another File works between files open in the editor: use **Open Another 
 
 To have MeedyaMuxer propose where chapters could start, see **Suggesting chapters** just below.
 
+### Deleting a chapter
+
+**Remove Selected Edition or Chapter** (Edit menu, or right-click) deletes the chosen chapter, and its sub-chapters with it. In a plain chapter list (one that is neither ordered nor linked), the next chapter's start moves back to the deleted chapter's start, so no gap is left. If the last chapter is deleted, the one before it runs on to the end of the file.
+
+Chapters named exactly "Chapter" and a number (Chapter 1, Chapter 2 and so on) are renumbered 1, 2, 3 in order so the names stay in order. This happens only when every chapter in that list has such a name. A name you typed is never changed, and if any name is your own, no name in the list changes. The whole delete is one Undo step, and Undo brings back the starts and names. Ordered and linked chapter sets are only cut: no gap is closed and no name is changed.
+
 ### Suggesting chapters
 
 MeedyaMuxer can look through a file and propose chapters where a new part often starts: where the picture changes to a new scene, where the picture goes black, and where the sound goes quiet. It only proposes them. The chapter list does not change until you add the ones you want, and nothing reaches the file until you save.
@@ -840,21 +855,24 @@ The whole file is read once, on your Mac. Nothing is sent over the internet, and
 
 The sheet opens and starts reading the file straight away:
 
-- A bar shows how far the reading has got, in words as well, with a **Stop** button. Stop keeps what has been read so far as a partial list, and says that it covers only part of the file. **Analyse Again** reads the whole file again. Cancel also stops the reading.
+- A bar shows how far the reading has got, with a **Stop** button. The words above it are plain, for example "Looking at the pictures · 24% · about 2 minutes left"; the time is left out until the app can estimate it. Raw program text is never shown. Stop keeps what has been read so far as a partial list, and says that it covers only part of the file. **Analyse Again** reads the whole file again. Cancel also stops the reading.
 - If the file has more than one sound track, a picker lets you choose the one to listen to for silences. Choosing another track reads the file again.
 - The list on the right has one row for each suggestion, with a tick box, the time, the name, the reasons for it, and a confidence word (high, medium or low). **Select All** and **Select None** are above the list. Select a row to see the exact picture at its time in the preview. The preview is only for looking: it is never added to a chapter. A row that is already a chapter starts unticked, and **Select All** leaves it unticked too.
-- Settings are on the left. Each one starts at a safe value, so that a poor list is short and easy to discard. Changing a setting reads the list again after a short pause, and the ticks and names stay on rows whose time has not changed. The settings are remembered, and **Reset to Defaults** puts them all back.
+- The settings are on the left, in a simple view. **Where the chapters go** and **What to look for** are always shown, with **How many chapters** underneath. Each setting starts at a safe value, so that a poor list is short and easy to discard. Changing a setting reads the list again after a short pause, and the ticks and names stay on rows whose time has not changed. The settings are remembered, and **Reset to Defaults** puts them all back to Normal.
+- **How many chapters** has three steps. **Normal** is the starting choice. **Fewer** asks for a clearer change before a scene counts, and leaves longer gaps between chapters; **More** does the opposite. The step sets the scene-change sensitivity and the two minimum gaps listed below. If you change one of those values by hand, the step shows **Custom**, and choosing a step sets all of them again.
+- **Advanced** (a button under the simple view) shows the exact values and the rest of the tuning. Its settings are listed below.
 
-The settings and their starting values are:
+The exact values and their starting values (Normal) are:
 
 - **Sources**: Scene changes, Black pictures and Silences, all on.
 - **Every N minutes** or **Split into N equal parts**: off. Type a number in either box to add chapters at regular places; they appear in the list along with the other suggestions. An empty box is off, and a number outside what the helper accepts is pulled back to the nearest allowed one.
-- **Scene change sensitivity**: 0.40. A higher value finds fewer changes.
-- **Picture chapters**: at least 120 seconds apart.
-- **Sound chapters**: at least 30 seconds apart.
+- **Scene change sensitivity**: 0.40 on Normal (0.55 on Fewer, 0.30 on More). A higher value finds fewer changes.
+- **At least 120 seconds between picture chapters**: 300 seconds on Fewer, 60 on More.
+- **At least 30 seconds between sound chapters**: 60 seconds on Fewer, 15 on More.
 - **Silence**: quieter than -50 dB, and lasting at least 2.0 seconds.
 - **Black**: lasting at least 0.3 seconds, with the picture at least 98 per cent black.
 - **Lead-in**: a chapter starts 0.25 seconds before the sound returns.
+- **Shortest first and last chapter**: 10 seconds. A suggestion that would leave the first chapter or the last chapter shorter than this is not offered. So a fade-in from black at the start, or a fade-out at the end, is joined to the chapter next to it instead of getting a chapter of its own. The start of the file still has its chapter. Chapters already there are never changed by this. Set it to 0 to switch the rule off. In sub-chapter mode it is measured from the start and end of the chapter the sub-chapters go in.
 - **About how many chapters**: off. When you set a number, only the strongest suggestions are kept, about that many.
 - **Show weaker suggestions**: off. Turn it on to see low-confidence suggestions as well.
 
@@ -870,7 +888,21 @@ Two kinds of chapter set cannot be added to. An ordered set plays its parts in a
 
 If an existing chapter's end runs past the start of a new chapter placed right after it, that end moves back to the start of the new chapter. The sheet says how many ends will move before you press **Add**. No other existing chapter is changed. A suggestion at exactly the same time as a chapter that is already there is not added a second time, even if you tick it.
 
-Press **Add**, which shows the number of chapters, such as **Add 12 Chapters**. Adding them is one step, so one Undo takes all of them away again. The step is named Add 12 Suggested Chapters. Cancel or Escape stops the reading and changes nothing. Nothing reaches the file until you press **Save**, which runs the usual checks before it writes anything.
+Press **Add**, which shows the number of chapters, such as **Add 12 Chapters**. Adding them is one step, so one Undo takes all of them away again. The step is named Add 12 Suggested Chapters. Cancel or Escape stops the reading and changes nothing. Stop, while pictures are being taken, cancels the whole Add: no chapter is added. Pictures already taken stay unused in the sheet's picture folder for this session. Nothing reaches the file until you press **Save**, which runs the usual checks before it writes anything.
+
+### Chapter pictures for new chapters
+
+The sheet's tick box **Add a picture to each new chapter** gives each chapter it adds a picture: the first picture of its part of the film, taken at the chapter's start time. Chapters already there keep their pictures exactly as they are. The pictures are taken when you press **Add**, and Stop cancels them as described above. If the picture for one chapter cannot be taken, that chapter is still added without one, and the sheet names it.
+
+The box is ticked when the file can keep chapter pictures. It is greyed out, with the reason shown when you hover over it, when:
+
+- the output is **MKV**: Matroska keeps chapter pictures only through a setting that is not built yet;
+- the output is **WebM**, **FLAC** or **Ogg**, which keep no chapter pictures;
+- the file has no picture, such as a sound-only file;
+- the picture would be HDR that cannot be shown in normal colours, or Dolby Vision profile 5 (the reason is shown; see **Chapter pictures** under Chapter editor);
+- the output is **MP4** or **MOV** and some chapters already there have no picture. Those formats keep a picture for every chapter or for none, so new pictures would stop the save. Either choose **Replace** under **Chapters already there**, or turn on **Give chapters without a picture the first frame of the chapter** in **Settings**, under **Chapters**.
+
+The output formats that keep chapter pictures are MP4, M4A, M4B, MOV and MP3.
 
 In **Settings**, under **Chapters**, the **Suggest Chapters** group has an advanced **flash distance**, which sets how different two pictures must be before a brief bright flash is ignored as a scene change. It also has **Reset to Defaults** and **Clear Analysis Cache**, which removes the stored results of earlier readings. They are made again when needed.
 
@@ -921,6 +953,12 @@ Rows the chosen output cannot keep carry a warning mark, and the checks list say
 ### Saving without remuxing
 
 **Save…** checks the chapters, shows anything the format would leave out, and asks before replacing the file. The new chapters are written into a copy beside the file, the copy is checked (the chapters, the tracks, every picture and sound packet and, for MP3 and FLAC, every other tag), and only then does it replace the original, which goes to the Trash. MKV and WebM are edited in place on the copy. MP4, M4A and MOV get their movie index rewritten. MP3 and FLAC change only their chapter frames or comments and copy every other tag and every sound byte exactly; a file whose tag the app cannot rewrite safely is refused with the reason. Ogg is rewritten whole with the sound copied. If the drive has no room for a copy, the save is refused with the amounts, and nothing is written.
+
+If a waiting job in the queue will move to the Trash or replace the same file, Save is refused with the queue's message and nothing is written. The queue can change while the editor is open, so this is checked when you press Save.
+
+### Using chapters for a remux
+
+On **Remuxing**, **Use These Chapters** takes the chapters you edited for a new file. If something the output cannot keep would be lost, the box **Some chapter details would not be kept** lists those items and asks you to agree. If every item is cosmetic, the box is skipped and the chapters are used at once. A cosmetic item is one the app has marked as cosmetic: for example **Chapter IDs not kept**, a hidden number that nothing visible uses. Those items stay listed in the Checks area, so you can still see them. The box still appears when any item is not cosmetic, such as chapter pictures, hidden or disabled chapters, nested chapters, or a changed first-chapter start.
 
 ### Importing and exporting
 
@@ -980,6 +1018,20 @@ The **Run Log** records each choice and check. **Open Logs** shows saved logs.
 
 The Run Log holds every job of a run, one after the other. Each job starts with a banner such as "Job 1 of 3: Holiday.mkv  (Remux)  started 09:05:07", with three blank lines between jobs, and ends with a line such as "Job 1 of 3 finished: Done  (took 02:14)" that also names the job's own log file. An IAMF copy counts as a job of its own. Only the newest part of a very long Run Log is kept in the window; the log files have everything. Each job's own log file starts with the version line, then the job's name and its place in the queue.
 
+### Stop after a save
+
+A queued metadata save that has already written its file when **Stop** is pressed counts as finished, not stopped. The job is marked Done, its note says "Saved as" the file name and "Stop came after it finished", and it is not put back in the queue, because running it again would fail. The queue still stops after it.
+
+### Time Machine drive
+
+When a job's output is on the same physical disk as your Time Machine backups, a backup that is running can slow the job and the job can slow the backup. The app then asks, in a dialog titled **Time Machine backs up to the drive this job saves to**, whether to stop the backup that is running. The question comes before the job starts. A job you have already answered for is not asked again. When the queue starts, one question covers all the waiting jobs on that disk.
+
+The buttons are **Leave It Running** (the default) and **Stop the Backup**. Tick **Always do this (Settings, General)** to make the answer standing; the setting is in **Settings**, under **General**, and is off by default.
+
+What stopping does: it ends only the backup that is running now, using macOS's own stop command. Time Machine stays on, your backups are not changed or deleted, and no administrator password is asked for. macOS may start another backup later, and the Run Log says so when one starts while the job runs. The app never switches Time Machine off.
+
+When the app cannot tell whether the output is on the backup disk (a network share, a disk image, or a tool that did not answer in time), it does not stop anything and does not ask. The Run Log then says that it could not tell. In a queue run nobody is asked, so a backup that is running on the same disk is left running, and the Run Log says so.
+
 ## Keyboard shortcuts
 
 - **Command-O**: open or add files
@@ -1000,13 +1052,13 @@ The Run Log holds every job of a run, one after the other. Each job starts with 
 
 The Settings window lists every section in a sidebar on the left, so none is hidden behind a menu. Each section's page scrolls inside the window, and the window keeps its size when you change section. Drag its edge to make it larger or smaller (it stays within your screen and never gets so small that a page is cut off); MeedyaMuxer remembers the size. Under each setting is a short line; where there is more to say, click the small **i** button beside it to read the rest. The question-mark button under the sidebar opens this topic, and every window of the app that has features of its own (the chapter editor, the trim player and a file's options) has one that opens its topic.
 
-- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Allow more than one copy of MeedyaMuxer to be open at a time** (off by default; see **More than one copy of MeedyaMuxer** under Windows and layout); **Keep the Mac awake while processing** (on by default); **Long lines in the Properties text views** (**Wrap** by default, or **Scroll sideways**; see **Long lines** under Properties); **Show format badges on the Properties tab** (on by default; see **Badges** under Properties); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
+- **General**: where the app is kept (**Move into Applications/MeedyaSuite…**, **Install into Applications/MeedyaSuite…** or **Look for Other Copies…**, see **Installing**); **Allow more than one copy of MeedyaMuxer to be open at a time** (off by default; see **More than one copy of MeedyaMuxer** under Windows and layout); **Keep the Mac awake while processing** (on by default); **Stop a running Time Machine backup when a job saves to the Time Machine drive** (off by default; see **Time Machine drive** under Stopping, notifications and logs); **Long lines in the Properties text views** (**Wrap** by default, or **Scroll sideways**; see **Long lines** under Properties); **Show format badges on the Properties tab** (on by default; see **Badges** under Properties); **When all queued jobs finish** (**Do nothing** by default) and **Also if some jobs failed** (off by default). See **Keeping the Mac awake, and what happens when the queue finishes** under Joining.
 - **Output Names**: the pattern of the default file name for a join, a remux in the same format, a change of format, an audio export and a trimmed file (`{name}_trimmed` unless you change it). They affect only jobs added afterwards (see **Output names** under Remuxing).
 - **Remuxing**: **Clean up music notes and punctuation read from picture subtitles** (on by default), whether new batches move sources to the Trash after export, **When only cosmetic details would be lost** (ask every time, or continue and list them in the Run Log), and which picture shape an MKV states for a recording that changes shape (see **Recordings that change picture shape** under File types and what is kept), and whether data a copy cannot hold is kept in a file beside it (see **Data a copy cannot hold**), and **Make MP4 and MOV files web-optimised** (on by default; see **Web-optimised MP4 and MOV files** under Remuxing).
 - **Trimming and Joining**: how sections that start between keyframes are started, in MP4 and MOV and in MKV, for both a join and a trim in Remuxing (see **Starting a section on any frame** under Joining and **Trimming a file** under Remuxing).
 - **Track Titles**: which kinds of track are renamed by default.
 - **Pictures**: the largest cover picture and the largest chapter picture (they start at 5000 and 2160 pixels and can only be made smaller), whether chapters offer **Remove Black Bars…**, and whether a picture keeps the place it was taken (off by default; see **Pictures**).
-- **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only). The **Suggest Chapters** group holds the advanced flash distance, **Reset to Defaults** for the suggestion settings, and **Clear Analysis Cache** (see **Suggesting chapters** under Chapter editor).
+- **Chapters**: whether the chapter list shows pictures, and whether a save gives chapters without a picture the first frame of the chapter (off by default; video files only). The **Suggest Chapters** group holds **How many chapters** (**Fewer**, **Normal** or **More**), an **Advanced** part with the flash distance and **Shortest first and last chapter** (10 seconds by default), **Reset to Defaults** for the suggestion settings, and **Clear Analysis Cache** (see **Suggesting chapters** under Chapter editor).
 - **Subtitles**: whether subtitles are kept, and whether captions are created.
 - **Audio**: the preferred AAC encoder and its quality, **When ALAC cannot hold the speakers** (see **Lossless copies of 7.1 sound** under Remuxing), and **Protect tracks that can't be checked** for Auro-3D, which is on unless you switch it off (see Remuxing), and **Replace stereo Dolby Digital with AAC automatically**, which is off unless you switch it on (see Remuxing), and **Suggest sound tracks that may be larger than needed**, which is on and only hints (see Remuxing).
 - **Catalogs**: keys for online catalogs, the IMDb data folder, and **Automatic Lookup** (when a lookup runs, which catalogs, and what happens when it is not sure).
