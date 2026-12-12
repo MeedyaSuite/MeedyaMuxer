@@ -897,7 +897,7 @@ def is_lossless(codec, profile=''):
     return key in LOSSLESS_CODECS or key == 'pcm'
 
 
-# Compression label for an audio stream: 'Lossless', 'Lossy' or None when the codec is in neither list. Input: an FFprobe stream dict (codec_name and profile are read). Output: text or None.
+# Compression label for an audio stream: 'Lossless', 'Lossy', 'Not known' (DTS with no profile) or None when the codec is in neither list. Input: an FFprobe stream dict (codec_name and profile are read). Output: text or None.
 def ff_compression(stream):
     # FFprobe's short codec name.
     codec = stream.get('codec_name')
@@ -905,6 +905,10 @@ def ff_compression(stream):
     if not codec:
         # Without a codec there is no compression label.
         return None
+    # A DTS stream with no profile could be core (lossy) or Master Audio (lossless): say so (#499).
+    if codec_key(codec) == 'dts' and not str(stream.get('profile') or '').strip():
+        # Not known.
+        return 'Not known'
     # is_lossless() knows the DTS MA exception; otherwise the lossy list decides.
     return 'Lossless' if is_lossless(codec, stream.get('profile')) else 'Lossy' if codec_key(codec) in LOSSY_CODECS else None
 

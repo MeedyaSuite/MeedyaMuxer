@@ -62,7 +62,8 @@ class CompanionTests(unittest.TestCase):
 
     # Scenario: five AC-3/DTS tracks across roles. Expect the lossless DTS-HD MA
     # track to beat AC-3 at equal channels, while the commentary, the Spanish
-    # track and the 'Headphone mix' title each get their own companion.
+    # track and the 'Headphone mix' title each get their own companion. (Build 84 P4, D-318: that title is now
+    # "headphone processed", not "binaural"; the expected set is unchanged because either label keeps it separate.)
     # A failure means roles/languages are merged (lost companions) or lossy wins over lossless.
     def test_prefers_lossless_at_equal_channels_and_separates_roles(self):
         # Same stream as audio() but with the profile ffprobe gives for DTS-HD Master Audio.
