@@ -425,12 +425,10 @@ class FramesThatCannotBeTaken(unittest.TestCase):
                                              'pictureFolder': str(saver.pictures), 'automaticPictures': True}, fx.TOOLS)
             # The problem codes it reported.
             codes = [p['code'] for p in check['problems']]
-            # The check reports that automatic pictures will be skipped.
-            self.assertIn('automatic-pictures-skipped', codes)
-            # It is a warning, not an error.
+            # The check no longer decodes frames (D-373), so it cannot know a frame will fail; it promises the count only.
+            self.assertNotIn('automatic-pictures-skipped', codes)
+            # It is not an error.
             self.assertFalse(check['hasErrors'])
-            # No note promises added pictures.
-            self.assertFalse(any('will be added' in note for note in check['notes']), check['notes'])
 
             # An edit that renames chapter 1.
             def rename(doc):

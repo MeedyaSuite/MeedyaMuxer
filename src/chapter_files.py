@@ -1166,38 +1166,10 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
                 problems = problems + [chapters._problem('warning', 'automatic-pictures-unavailable', cannot)]
                 # Also put it in the Run Log notes.
                 notes = notes + [cannot]
-        # Frames can be taken.
+        # Frames can be taken. The check decodes no frame (D-373): it promises only the count and the size, so an edit
+        # is never slowed down by it. A frame that then cannot be taken is named in the Run Log when the save runs.
         else:
-            # Try to find frames that cannot be taken exactly, unless there is nothing to add.
-            failed = _predict_automatic(job, document, tools) if missing else []
-            # For a very long list the trial is skipped; tell the person the save will list any failures.
-            if missing > PREDICT_LIMIT and not failed:
-                # Say so, with the limit.
-                notes = notes + [f'With more than {PREDICT_LIMIT} chapters without a picture, this check does not try every '
-                                 'frame. Any frame the save cannot take is listed when it saves, and the save carries on '
-                                 'without that picture.']
-            # Some frames cannot be taken exactly.
-            if failed:
-                # The save asks the same function and saves without these pictures, listing them.
-                # Local import of the saver, for its message text.
-                import chapter_save
-                # The standard sentence, then the failed chapters.
-                text = chapter_save.AUTOMATIC_SKIPPED + ' ' + ' '.join(failed)
-                # Chapters that already have pictures need one for every chapter in Apple's players.
-                if chapter_pictures.pictured(document):
-                    # So the document cannot be saved as it is: an error.
-                    problems = problems + [chapters._problem('error', 'automatic-pictures-partial', text + ' The chapters '
-                                           'that have pictures need one for every chapter, so this cannot be saved.')]
-                # No chapter has a picture yet.
-                else:
-                    # Drop the 'mixed pictures' error (it will not apply) and add a warning that these will be skipped.
-                    problems = [p for p in problems if p['code'] != 'mixed-pictures'] + [
-                        chapters._problem('warning', 'automatic-pictures-skipped', text)]
-                    # Keep the new notes together with the older ones.
-                    notes = notes + [text]
-                # Return early: nothing more to check for these pictures.
-                return problems, notes
-            # Every frame can be taken: the 'mixed pictures' error will not apply, so remove it.
+            # The 'mixed pictures' error will not apply (the save adds the missing ones), so remove it.
             problems = [problem for problem in problems if problem['code'] != 'mixed-pictures']
             # Some chapters would get a picture.
             if missing:
@@ -1214,35 +1186,6 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
                     notes = notes + [chapter_pictures.APPROXIMATE_NOTE]
     # Return the extended problems and notes.
     return problems, notes
-
-
-# The most chapters whose frames the check will try to take. Each takes a moment, so a longer list is not tried.
-PREDICT_LIMIT = 40   # the most chapters whose frames the check takes to be sure (each takes a moment); more are not tried
-
-
-# List the chapters whose first frame the save could not take, by really taking them into a scratch folder using a copy of the document (the real document is not changed). Returns a list of failures, [] when none or when skipped.
-def _predict_automatic(job, document, tools):
-    """The frames the save could not take, found by taking them into a scratch folder for a copy of the document."""
-    # Local import for deepcopy.
-    import copy
-    # NOTE: tempfile is already imported at the top of this file, so this second import changes nothing.
-    import tempfile
-    # Local import of the picture helpers.
-    import chapter_pictures
-    # Count chapters with no picture; above the limit the trial is skipped.
-    if sum(1 for c in chapters.plain_chapters(document) if not c.get('picture')) > PREDICT_LIMIT:
-        # Nothing predicted.
-        return []
-    # A temporary folder that is deleted when the block ends, so no trial pictures are left behind.
-    with tempfile.TemporaryDirectory(prefix='.chapter-check-') as scratch:
-        # Taking frames may refuse (for example the tool fails).
-        try:
-            # Run the same code the save runs, on a deep copy; item 1 of its result is the list of failures.
-            return chapter_pictures.automatic_first_frames(copy.deepcopy(document), job['source'], scratch, tools)[1]
-        # A refusal predicts nothing.
-        except ValueError:
-            # Return no failures.
-            return []
 
 
 # Check a UID. Raises ValueError unless it is an int (a bool does not count) from 0 to 2^64 - 1.
