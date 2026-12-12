@@ -29291,18 +29291,20 @@ def write_joined_chapters(output, movies, timeline, sources, source_ids, tools, 
 # time, or more than FFmpeg lists). The clips' chapter lists the join plans from are FFmpeg's, so a chapter lost there is
 # lost from the plan too and the plan alone cannot show it (#529). Where the stored chapters cannot be read the answer is
 # also True: nothing then says that none are lost.
-def clips_lose_chapters(sources, movies):
+# counts is how many chapters FFmpeg lists for each WHOLE clip, taken before any trim: a cut part keeps only the chapters
+# inside its section, so its own list is never compared with what the whole file stores.
+def clips_lose_chapters(sources, counts):
     try:
         tools = matroska_chapter_tools()
-        for source, movie in zip(sources, movies):
+        for source, count in zip(sources, counts):
             if source.suffix.lower() != '.mkv':
                 continue
             if not tools:
-                if movie.get('chapters'):
+                if count:
                     return True
                 continue
             tree = read_matroska_chapters(source, tools[0])
-            if matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
+            if matroska_chapter_loss(source.name, tree, count):
                 return True
     except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError):
         return True
@@ -29315,7 +29317,7 @@ def clips_lose_chapters(sources, movies):
 # makes up (Opening, Part n, Closing) are not in MKVToolNix's file, so they are added here at the times they are expected
 # to have (#529); the check then compares every time with where it finds each clip, and the caller writes them again
 # from that finding when the guess was a little off.
-def write_route_chapters(output, movies, parts, originals, source_ids, tools, scratch):
+def write_route_chapters(output, movies, parts, originals, source_ids, tools, scratch, whole=None):
     found = join_probe(output).get('chapters', [])
     timeline = predicted_join_timeline(parts, output, movies)
     plan = join_chapter_plan(movies, *timeline)
@@ -29326,7 +29328,7 @@ def write_route_chapters(output, movies, parts, originals, source_ids, tools, sc
         return False
     # A clip that stores a chapter FFmpeg does not list has lost it already: the plan cannot show that, so the chapters
     # are left alone and the check refuses the join as before (#197).
-    if clips_lose_chapters(originals, movies):
+    if clips_lose_chapters(originals, whole if whole is not None else [len(m.get('chapters', [])) for m in movies]):
         return False
     progress('Keeping each source’s chapter languages, identifiers and flags…')
     # MKVToolNix's times for its own chapters, in plan order; the plan's times for the made-up ones.
@@ -31565,6 +31567,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     recorded, at = plan['recorded'], plan['at']
     # Chapter ids kept from each clip, so chapters can be matched later.
     source_ids = [[chapter.get('id', 0) for chapter in movie.get('chapters', [])] for movie in movies]
+    # How many chapters FFmpeg lists for each whole clip, before any trim (the lost-chapter guard compares with this).
+    whole = [len(movie.get('chapters', [])) for movie in movies]
     # The source track each output track takes its description from.
     templates = [(0, track['index']) for track in movies[0]['streams']]
     # Files fed to the later stages, starting as the sources themselves and replaced by cut or converted copies.
@@ -31821,7 +31825,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         # for the later report.
                         # The chapters go in before the check, which then covers them too.
                         chapters_written = bool(tools) and write_route_chapters(
-                            output, part_movies, parts, sources, source_ids, tools, attempt_folder)
+                            output, part_movies, parts, sources, source_ids, tools, attempt_folder, whole)
                         primed, ended = {}, {}
                         # Show that the checking step has begun, sized as twice the output (it is read twice).
                         job_progress.step('check', size=2 * file_bytes(output))
@@ -31838,7 +31842,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                             except ChapterMismatch as mismatch:
                                 # Never a rewrite when a clip's own chapters were lost before the plan was made (#197): the
                                 # plan would then agree with the file and the loss would pass.
-                                if not chapters_written or clips_lose_chapters(sources, part_movies):
+                                if not chapters_written or clips_lose_chapters(sources, whole):
                                     raise
                                 progress('The chapter times are corrected to where each clip landed, and the file is '
                                          'checked again…')
@@ -31914,12 +31918,12 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     # Remove the output; nothing may be published with chapters missing.
                     output.unlink(missing_ok=True)
                     # Look at each clip to say which one loses chapters.
-                    for source, movie in zip(sources, movies):
+                    for source, count in zip(sources, whole):
                         # Read the clip's own chapters with mkvextract (only for MKV clips and only when the tools exist).
                         tree = read_matroska_chapters(source, matroska_chapter_tools()[0]) \
                             if source.suffix.lower() == '.mkv' and matroska_chapter_tools() else None
                         # Walrus: reason is the plain-words description of the loss, None when this clip loses nothing.
-                        if reason := matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
+                        if reason := matroska_chapter_loss(source.name, tree, count):
                             # Stop with the reason and say nothing was written.
                             raise ValueError(reason + ' Nothing was written.') from error
                     # No clip explains it: report the original message.
