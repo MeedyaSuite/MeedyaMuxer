@@ -908,6 +908,7 @@ QUICKTIME_PICTURES = {'mjpeg', 'png', 'bmp'}
 # carried as covers after conversion to JPEG (D-131).
 CONVERTIBLE_COVER_MIMES = {'image/webp', 'image/tiff', 'image/avif', 'image/heic', 'image/jxl'}
 # The advice shown with a cover loss: either agree to the conversion or choose MKV.
+ATTACHMENT_ADVICE = 'Agree to the attached files being left out, or choose MKV, which keeps them.'
 COVER_ADVICE = 'Agree to the cover picture being converted, or choose MKV, which keeps it as it is.'
 
 
@@ -925,6 +926,33 @@ def converts_cover(stream, extension):
     # An attachment (MKV stores some pictures as attachments) counts when its MIME type is on the convertible list.
     return (stream.get('codec_type') == 'attachment'
             and str(stream.get('tags', {}).get('mimetype', '')).lower() in CONVERTIBLE_COVER_MIMES)
+
+
+# True when `stream` is an attached file (for example an XML note, a font or a text file) that MP4 and MOV have no place for and that is
+# not a picture they convert. It is not kept in the new file, and the person agrees to that first like any other lost detail (D-113, #543).
+def attachment_not_kept(stream, extension):
+    # Only MP4 and MOV leave attached files out; MKV keeps them.
+    return (extension in QUICKTIME_EXTENSIONS and stream.get('codec_type') == 'attachment'
+            and not stream.get('disposition', {}).get('attached_pic') and not converts_cover(stream, extension))
+
+
+# The loss phrases for the attached files an MP4 or MOV copy leaves out: 'attached file not kept: name (mime type, size)'.
+# The id of an item is the phrase without its last bracket, so the name has no round brackets and the details follow it.
+def attachment_losses(movie, extension):
+    found = []
+    for stream in movie['streams']:
+        if not attachment_not_kept(stream, extension):
+            continue
+        tags = {key.lower(): value for key, value in stream.get('tags', {}).items()}
+        # The file's own name, one line, no round brackets, cut to 120 characters.
+        name = ' '.join(str(tags.get('filename') or f'attachment {stream["index"] + 1}').split()).replace('(', '[').replace(')', ']')[:120]
+        details = ' '.join(str(tags.get('mimetype') or 'unknown type').split()).replace('(', '[').replace(')', ']')[:60]
+        # FFprobe states the size of an attached file as the size of its stored data.
+        size = str(stream.get('extradata_size') or '')
+        if size.isdigit():
+            details += f', {int(size):,} bytes'
+        found.append(f'attached file not kept: {name} ({details})')
+    return found
 
 
 def cover_bytes(source, stream):
@@ -2676,6 +2704,8 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=
             or (s['codec_type'] == 'attachment' or (s.get('disposition', {}).get('attached_pic')
                                                     and s.get('codec_name') not in QUICKTIME_PICTURES))
             and not converts_cover(s, extension)]
+        # An attached file that is not a picture is not a blocker: it is left out and listed as a loss to agree to (#543).
+        blockers = [s for s in blockers if not attachment_not_kept(s, extension)]
         # Anything found blocks the output.
         if blockers:
             # Describe each as 'number (codec)', counting from 1.
@@ -7165,6 +7195,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     # a tag and MP4 and MOV turn back into the track (F3, #77, P26).
     # Add them to the excluded set.
     excluded |= timecode_track_indices(before)
+    # Attached files that MP4 and MOV have no place for are left out of the new file, once the person has agreed (#543).
+    # The source is never changed.
+    excluded |= {stream['index'] for stream in before['streams'] if attachment_not_kept(stream, extension)}
+    agree_to_losses(attachment_losses(before, extension), report, ATTACHMENT_ADVICE, inventory=True)
     # Reel names to write back.
     reels = timecode_reels(before)
     # Ask the user to agree to anything lost from time codes (D-032).
@@ -19420,6 +19454,8 @@ def predicted_inventory_loss(path, errors, for_join=False):
             found += track_note_losses(movie)
         # Add timecode losses for this container.
         found += timecode_losses(movie, extension)
+        # Attached files that MP4 and MOV leave out (#543).
+        found += attachment_losses(movie, extension)
         # MKV target.
         if extension == '.mkv':
             # Add the phrases for chapter pictures a Matroska file cannot keep.
