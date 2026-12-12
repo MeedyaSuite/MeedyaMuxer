@@ -35,6 +35,17 @@ struct QueueJobsCheck {
         check(QueueJobRules.canMove([join, trashC], from: 1, by: -1), "unrelated jobs change places")
         check(!QueueJobRules.canMove([join, trashC], from: 0, by: -1), "the first cannot go up")
         check(!QueueJobRules.canMove([join, trashC], from: 1, by: 1), "the last cannot go down")
+        // While a queue runs the list starts with the running job, which stays first (D-315 point 7).
+        check(!QueueJobRules.canMove([join, readA, trashC], from: 1, by: -1, running: true), "a waiting job cannot pass the running one")
+        check(QueueJobRules.canMove([join, readA, trashC], from: 1, by: -1), "the same move is fine when nothing runs")
+        check(!QueueJobRules.canMove([join, readA, trashC], from: 0, by: 1, running: true), "the running job cannot be moved down")
+        check(QueueJobRules.canMove([join, readA, trashC], from: 2, by: -1, running: true), "waiting jobs still change places")
+        check(!QueueJobRules.canMove([join, readA, trashC], from: 2, by: 1, running: true), "the last cannot go down")
+        // The running job's own files still count: a running remover cannot be put ahead of a waiting reader by a move.
+        check(!QueueJobRules.canMove([trashA, trashC, readA], from: 2, by: -1, running: true), "a reader cannot pass a waiting remover of its file")
+        // Removing a waiting job frees its files and its name: the clash it caused is gone.
+        check(QueueJobRules.clash(new: trashA, existing: [join]) == a, "a waiting join blocks a remover")
+        check(QueueJobRules.clash(new: trashA, existing: []) == nil, "after the join is removed the remover is accepted")
         check(QueueJobRules.moved([1, 2, 3], from: 0, by: 1) == [2, 1, 3], "move down")
         check(QueueJobRules.moved([1, 2, 3], from: 2, by: -1) == [1, 3, 2], "move up")
 

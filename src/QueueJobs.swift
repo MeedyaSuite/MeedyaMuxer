@@ -92,7 +92,10 @@ enum QueueJobRules {
     }
 
     /// Whether the item may be moved: it stays in the list, and no file is taken away before a job that still needs it.
-    static func canMove(_ jobs: [QueueFiles], from index: Int, by offset: Int) -> Bool {
+    /// `running` is true while a queue works and `jobs` starts with the job that is running (D-315 point 7): that job is
+    /// fixed in first place, so it cannot be moved, and nothing can be moved past it.
+    static func canMove(_ jobs: [QueueFiles], from index: Int, by offset: Int, running: Bool = false) -> Bool {
+        if running && (index < 1 || index + offset < 1) { return false }
         guard let changed = moved(jobs, from: index, by: offset) else { return false }
         return orderProblem(changed) == nil
     }

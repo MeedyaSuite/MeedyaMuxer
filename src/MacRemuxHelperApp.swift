@@ -3035,6 +3035,13 @@ final class Workflow: ObservableObject {
     @Published fileprivate var joiningName: String? = nil
     // Reserved output path of the running join.
     private var joinReservation: String?
+    // A join is being checked for "Add to Queue" while a queue runs (D-315 point 7). The check runs in its own process
+    // and touches neither the busy flags nor the running job's Run Log; the Joining tab is locked until it ends.
+    @Published fileprivate var joinChecking = false
+    // What that check said, for its dialogs and for the notes the queued join replays when it runs.
+    private var joinCheckLines: [String] = []
+    // The Metadata tab is reading a file in its own process while a queue runs.
+    @Published fileprivate var metadataReading = false
     // The join said that an exact start failed.
     private var joinWarned = false
     // Something to know about the current join that needs no approval.
@@ -3310,6 +3317,13 @@ final class Workflow: ObservableObject {
 
     /// The bytes a job reads, for its weight in the overall progress bar.
     private func jobSize(_ job: QueuedRemux) -> Double { job.inputs.reduce(0) { $0 + sourceSize($1) } }
+
+    /// Whether a waiting or running job reads, moves or replaces this file (D-326).
+    private func queueFilesUse(_ file: URL) -> Bool {
+        let key = QueueJobRules.key(file)
+        return queuedFiles.contains { $0.inputs.contains { QueueJobRules.key($0) == key }
+            || $0.removes.contains { QueueJobRules.key($0) == key } }
+    }
 
     /// The files of the waiting jobs and of the running one, for the clash rule.
     private var queuedFiles: [QueueFiles] { (pendingJobs + (activeJob.map { [$0] } ?? [])).map(\.files) }
@@ -3720,7 +3734,7 @@ final class Workflow: ObservableObject {
         // One drop at a time.
         guard !loadingDrop else { return false }
         // Refuse when the target tab is busy: Properties reads one file, Joining must not be mid-join, other tabs must not be inspecting.
-        guard target == .properties || (target == .joining ? !joining : !inspecting) else { return false }
+        guard target == .properties || (target == .joining ? !joinTabLocked : !inspecting) else { return false }
         // Properties tab takes exactly one file.
         if target == .properties {
             // Already reading a file.
@@ -3735,8 +3749,8 @@ final class Workflow: ObservableObject {
         }
         // Metadata tab also takes exactly one file, and not while editing or running.
         if target == .metadata {
-            // Editing a file's tags while jobs run could conflict.
-            guard !running, !joining, !metadataDraft.editing else { return false }
+            // Editing a file's tags while a job runs could conflict; beside a queue, only a file no job uses (D-326).
+            guard !metadataLocked, !joining, !metadataDraft.editing else { return false }
             // Same single-file rule.
             guard providers.count == 1 else {
                 // Message on the Metadata tab.
@@ -3798,7 +3812,7 @@ final class Workflow: ObservableObject {
             // Metadata tab route.
             } else if target == .metadata {
                 // State may have changed while loading; check again.
-                guard !self.running, !self.inspecting, !self.joining, !self.metadataDraft.editing else { return }
+                guard !self.metadataLocked, !self.inspecting, !self.joining, !self.metadataDraft.editing else { return }
                 // One supported media file is needed.
                 guard let source = dropped.first, self.isSupportedMedia(source) else {
                     // Explain what is accepted.
@@ -3810,7 +3824,7 @@ final class Workflow: ObservableObject {
             // Joining tab route.
             } else if target == .joining {
                 // A join already running cannot take more clips.
-                guard !self.joining else { return }
+                guard !self.joinTabLocked else { return }
                 // Add the clips in dropped order.
                 self.appendJoinClips(dropped)
             } else {
@@ -3832,7 +3846,7 @@ final class Workflow: ObservableObject {
         // True when every file is video (the Metadata tab handles video only).
         let allVideo = files.allSatisfy { isSupportedMedia($0) }
         // Joining tab in view and idle: add as clips, but only if every file is a joinable type.
-        if tab == .joining && !joining && files.allSatisfy({ isSupportedMedia($0, MediaTypes.joinTypes) }) {
+        if tab == .joining && !joinTabLocked && files.allSatisfy({ isSupportedMedia($0, MediaTypes.joinTypes) }) {
             // Add as clips.
             appendJoinClips(files)
         // Properties tab shows one file.
@@ -3886,7 +3900,7 @@ final class Workflow: ObservableObject {
     /// - Parameter offsets: positions of the dragged rows. - Parameter destination: the row they are dropped before (SwiftUI onMove semantics).
     func moveJoinClips(from offsets: IndexSet, to destination: Int) {
         // The order is fixed once a join runs; moving rows then would not change what is joined.
-        guard !joining else { return }
+        guard !joinTabLocked else { return }
         // Array.move(fromOffsets:toOffset:) is the standard SwiftUI helper for onMove; it handles the index shift when moving downward.
         joinList.move(fromOffsets: offsets, toOffset: destination)
     }
@@ -4323,23 +4337,43 @@ final class Workflow: ObservableObject {
     }
 
     /// Remove a waiting job and release the reserved destination path.
-    /// - Parameter id: the job's identifier. Ignored while a queue runs, because the queue then owns the list.
+    /// - Parameter id: the job's identifier. While a queue runs, a waiting job may still be removed (D-315); the running
+    ///   job is not in the waiting list, so it cannot be removed here.
     func removePendingJob(_ id: UUID) {
-        // No edits to the list while it runs.
-        guard !running else { return }
+        // Nothing that needs the worker to be idle may be changed under it.
+        guard canChangeWaitingJobs else { return }
         // Find the job; ignore if gone.
         guard let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return }
         // remove(at:) returns the job; its destination key is freed so another job may use that output name.
         reservedDestinations.remove(pendingJobs.remove(at: index).destinationKey)
-        // Nothing left to do: reset the hint.
-        if pendingJobs.isEmpty && sources.isEmpty { status = "Add video or audio files to begin." }
+        // A queue is running: the bar and the "n of m" line count the jobs that are left.
+        if queueRunning { updateQueueProgress() }
+        // Nothing left to do: reset the hint (never over the running job's own line).
+        else if pendingJobs.isEmpty && sources.isEmpty { status = "Add video or audio files to begin." }
     }
 
-    /// Whether a waiting job may move one place up (-1) or down (1): never while the queue runs, and never so that a file
-    /// is moved to the Trash or replaced before a job that still reads it.
+    /// A queue (or a single job started from a tab) is running. Waiting jobs may then be added, moved and removed, because
+    /// the loop takes the next one live. Everything else that needs the worker to be idle stays locked.
+    fileprivate var queueRunning: Bool { running && queueProgress != nil }
+
+    /// The waiting jobs may be removed and moved: nothing runs, or a queue does (D-315 point 7).
+    fileprivate var canChangeWaitingJobs: Bool { !running || queueRunning }
+
+    /// The Joining tab's clip list, folder and name cannot be changed: a join runs from the tab, or its check is being made.
+    fileprivate var joinTabLocked: Bool { joining || joinChecking }
+
+    /// The Metadata tab cannot be used. It can when nothing runs, or when a queue runs beside it. A join run from its tab,
+    /// a metadata save or look-up that runs at once, and tool setup keep it locked, as before.
+    fileprivate var metadataLocked: Bool { running ? !(queueRunning && !joining) || metadataReading : metadataReading }
+
+    /// Whether a waiting job may move one place up (-1) or down (1): never past the job that is running, and never so
+    /// that a file is moved to the Trash or replaced before a job that still reads it.
     func canMovePendingJob(_ id: UUID, by offset: Int) -> Bool {
-        guard !running, let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return false }
-        return QueueJobRules.canMove(pendingJobs.map(\.files), from: index, by: offset)
+        guard canChangeWaitingJobs, let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return false }
+        // The running job stands first in the list the rules look at, so nothing can be moved in front of it.
+        let first = activeJob.map { [$0.files] } ?? []
+        return QueueJobRules.canMove(first + pendingJobs.map(\.files), from: index + first.count, by: offset,
+                                     running: !first.isEmpty)
     }
 
     /// Moves a waiting job one place.
@@ -5062,7 +5096,7 @@ final class Workflow: ObservableObject {
     /// Opens the file chooser for the Metadata tab; not while busy.
     func chooseMetadataSource() {
         // Busy or cancelled: stop. The first selected file is used.
-        guard !running, !inspecting, !joining, !loadingDrop,
+        guard !metadataLocked, !inspecting, !joining, !loadingDrop,
               let source = selectMedia(multiple: false).first else { return }
         // Load it.
         setMetadataSource(source)
@@ -5071,6 +5105,12 @@ final class Workflow: ObservableObject {
     /// Set the selected file and immediately start reading its embedded metadata.
     /// keepingLog true leaves the Run Log text as it is.
     private func setMetadataSource(_ source: URL, keepingLog: Bool = false) {
+        // Beside a running queue only a file that no waiting or running job uses may be opened (D-315, D-326).
+        if running, queueFilesUse(source) {
+            metadataStatus = "\(source.lastPathComponent) is used by a job in the queue. Open it here when that job has finished, "
+                + "or remove the job from the queue."
+            return
+        }
         // Clear any waiting file.
         pendingMetadata = nil
         // This is the file.
@@ -5082,14 +5122,34 @@ final class Workflow: ObservableObject {
     /// Read local file and track tags without loading catalog credentials.
     /// - Parameters: message text to show on success (for example after a save); keepingLog true keeps the Run Log. Runs the worker with --metadata-inspect, which reads tags only and does not use catalog credentials.
     func viewMetadata(afterSave message: String = "", keepingLog: Bool = false) {
-        // Only when idle and a file is chosen.
-        guard !running, !inspecting, !joining, !loadingDrop, let source = metadataSource else { return }
+        // Only when idle (or while a queue runs, see below) and a file is chosen.
+        guard !metadataLocked, !inspecting, !joining, !loadingDrop, let source = metadataSource else { return }
         // Clear the old tags so stale values are not shown.
         metadataDocument = nil
         // The worker is needed.
         guard let script = engine else {
             // Say it is missing.
             metadataStatus = "Could not read metadata. The app bundle is missing its worker."
+            return
+        }
+        // A queue is running: the tags are read in their own process, which shares nothing with the running job (the busy
+        // flag, the Run Log, the estimator and the Stop button stay the running job's own).
+        if queueRunning {
+            metadataReading = true
+            metadataStatus = "Reading metadata…"
+            Task {
+                let result = await runSeparately(script, arguments: ["--metadata-inspect", source.path],
+                                                 name: source.lastPathComponent)
+                let document = result.lines.last { $0.hasPrefix("MEEDYA_METADATA=") }.flatMap {
+                    try? JSONDecoder().decode(MetadataDocument.self,
+                                              from: Data($0.dropFirst("MEEDYA_METADATA=".count).utf8))
+                }
+                let success = result.succeeded && document != nil
+                metadataStatus = success ? message : "Could not read metadata. The tags could not be read."
+                metadataDraft = MetadataDraft()
+                metadataDocument = success ? document : nil
+                metadataReading = false
+            }
             return
         }
         // Lock the interface while reading.
@@ -5188,8 +5248,8 @@ final class Workflow: ObservableObject {
     fileprivate func queueMetadataSave(_ document: MetadataDocument, fields: [String: String], tracks: [String: String],
                                        trackProperties: [String: [String: String]], custom: [String: String],
                                        marks: [String: String], replaceOriginal: Bool) {
-        // Metadata jobs are added before the queue runs (D-315).
-        guard !running, !inspecting, !joining, let source = metadataSource else { return }
+        // Metadata jobs may be added while a queue runs (D-315 point 7); the running job is not disturbed.
+        guard canChangeWaitingJobs, !metadataReading, !inspecting, !joining, let source = metadataSource else { return }
         if replaceOriginal && !document.replaceAllowed { return }
         let files = QueueFiles(inputs: [source], removes: replaceOriginal ? [source] : [])
         // Said before any question.
@@ -5200,7 +5260,7 @@ final class Workflow: ObservableObject {
         guard let request = askMetadataSave(document, source: source, fields: fields, tracks: tracks,
                                             trackProperties: trackProperties, custom: custom, marks: marks,
                                             replaceOriginal: replaceOriginal),
-              !running else { return }
+              canChangeWaitingJobs else { return }
         // The new copy is a folder named after the file, the name the worker uses.
         let folder = request.destination.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? source.deletingLastPathComponent()
         let name = replaceOriginal ? source.lastPathComponent
@@ -5235,7 +5295,8 @@ final class Workflow: ObservableObject {
         // The changes are now with the job.
         metadataDraft.resetEdits()
         metadataStatus = "\(source.lastPathComponent): the changes were added to the queue."
-        status = metadataStatus
+        // While a queue runs the status line is the running job's; its bar and "n of m" line count the longer queue.
+        if queueRunning { updateQueueProgress() } else { status = metadataStatus }
     }
 
     /// Confirm same-path replacement or choose a package destination before invoking the verified editor.
@@ -6514,7 +6575,7 @@ final class Workflow: ObservableObject {
     /// Add Clips button on the Joining tab.
     func addJoinClips() {
         // Not mid-join or mid-drop.
-        guard !joining, !loadingDrop else { return }
+        guard !joinTabLocked, !loadingDrop else { return }
         // Choose files of the joinable kinds and add them.
         appendJoinClips(selectMedia(multiple: true, types: MediaTypes.joinTypes))
     }
@@ -6558,7 +6619,7 @@ final class Workflow: ObservableObject {
     /// Gives the new clip its own start and end (a new identity) but copies the Auro-3D facts.
     fileprivate func repeatJoinClip(_ id: UUID) {
         // Not mid-join; the clip must exist.
-        guard !joining, let clip = joinList.first(where: { $0.id == id }) else { return }
+        guard !joinTabLocked, let clip = joinList.first(where: { $0.id == id }) else { return }
         // New clip for the same file.
         let copy = JoinClip(url: clip.url)
         // At the end.
@@ -6611,7 +6672,7 @@ final class Workflow: ObservableObject {
     /// Does nothing while a join runs. The joined file already saved is not touched.
     func clearJoinClips() {
         // The list is locked during a join.
-        guard !joining else { return }
+        guard !joinTabLocked else { return }
         // Remember the files so their related state can be released.
         let removed = Set(joinSources)
         // Remove them from the other tabs' waiting hand-offs.
@@ -6661,7 +6722,7 @@ final class Workflow: ObservableObject {
     /// - Parameters: chosen whether the track is now treated as Auro-3D; track which one; clip the clip's identity. The choice is per clip, keyed by track index, with the label kept to detect later changes (see auroChoiceProblem).
     fileprivate func setAuro(_ chosen: Bool, track: AuroTrack, clip: UUID) {
         // No changes during a join.
-        guard !joining else { return }
+        guard !joinTabLocked else { return }
         // The clip's current choices (index to label).
         var tracks = joinAuro[clip] ?? [:]
         // Setting a dictionary value to nil removes the key.
@@ -6924,7 +6985,7 @@ final class Workflow: ObservableObject {
     /// Opens a folder chooser for the joined file; cancelling leaves the folder as it was.
     func chooseJoinFolder() {
         // Locked during a join.
-        guard !joining else { return }
+        guard !joinTabLocked else { return }
         // Folder chooser.
         let picker = NSOpenPanel()
         // Title.
@@ -6998,31 +7059,36 @@ final class Workflow: ObservableObject {
     /// "Add to Queue" on the Joining tab (D-313, D-315). It asks exactly what "Join Clips" asks, keeps the answers in a
     /// queued job with its name reserved, and clears the tab for the next join. A cancel queues nothing.
     func addJoinToQueue() {
-        // Joins are added before the queue runs (D-315); the check would otherwise run beside the working job.
-        guard !running else { return }
+        // While a queue runs the check goes to its own process (D-315 point 7), so the running job is not disturbed.
+        guard canChangeWaitingJobs, !joinChecking else { return }
         // Said before any question: a waiting job would take one of these clips away.
         if let file = QueueJobRules.clash(new: QueueFiles(inputs: joinSources), existing: queuedFiles) {
-            status = QueueJobRules.clashMessage(file)
+            tellAboutQueueAdd(QueueJobRules.clashMessage(file))
             return
         }
-        checkJoin { _, job in self.keepJoinForQueue(job) }
+        checkJoin(besideQueue: true) { _, job in self.keepJoinForQueue(job) }
     }
 
     /// Takes a checked join into the waiting list and lets go of the tab.
     private func keepJoinForQueue(_ job: QueuedRemux) {
-        // The check is over: nothing is running.
+        // The check is over. One made beside a running queue never set the busy flags, so it must not clear them.
+        let beside = joinChecking
         joinReservation = nil
-        joiningName = nil
-        clearStop()
-        joining = false
-        running = false
+        if beside {
+            joinChecking = false
+        } else {
+            joiningName = nil
+            clearStop()
+            joining = false
+            running = false
+        }
         // Looked at again: a job may have been added while the questions were open.
         if let file = QueueJobRules.clash(new: job.files, existing: queuedFiles) {
-            status = QueueJobRules.clashMessage(file)
+            tellAboutQueueAdd(QueueJobRules.clashMessage(file), beside: beside)
             return
         }
         if let words = claimRefusal(claimWants(job)) {
-            status = words
+            tellAboutQueueAdd(words, beside: beside)
             return
         }
         reservedDestinations.insert(job.destinationKey)
@@ -7030,23 +7096,48 @@ final class Workflow: ObservableObject {
         // Clips, sections, Auro-3D ticks and the typed name go; format, folder, unit and lookup are settings and stay.
         clearJoinClips()
         joinInformation = []
-        progressValue = 0
-        status = "\(job.outputName) was added to the queue."
+        // A queue is still running: its own line and bar count the longer queue; the job's Run Log is left alone.
+        if beside && queueRunning {
+            updateQueueProgress()
+        } else {
+            progressValue = 0
+            status = "\(job.outputName) was added to the queue."
+        }
+    }
+
+    /// Says why something could not be added to the queue. While a queue runs the status line belongs to the running job,
+    /// so the sentence is shown in a window instead.
+    private func tellAboutQueueAdd(_ words: String, beside: Bool? = nil, detail: [String] = []) {
+        if beside ?? queueRunning {
+            let alert = NSAlert()
+            alert.messageText = words
+            alert.informativeText = detail.joined(separator: "\n")
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        } else {
+            status = words
+        }
     }
 
     /// The one way into a join: every check, the `--join-check` dry run and every join question. Nothing else may ask
     /// them or start a join, so no way of starting one can skip a protection. `proceed` is called only when everything
     /// passed, with a job holding the frozen options; the output name is still reserved and the busy flags are still set,
     /// and `proceed` must deal with both. On a cancel or a failure `stopJoin` lets them go here and `proceed` is not called.
-    private func checkJoin(then proceed: @escaping @MainActor (_ script: URL, _ job: QueuedRemux) -> Void) {
+    private func checkJoin(besideQueue: Bool = false,
+                           then proceed: @escaping @MainActor (_ script: URL, _ job: QueuedRemux) -> Void) {
+        // "Add to Queue" while a queue runs (D-315 point 7): the same check, in its own process, leaving the busy flags,
+        // the Stop request, the progress and the running job's Run Log alone. Only a queue can run beside it; a join
+        // that runs from its tab cannot.
+        let beside = besideQueue && queueRunning && !joining
         // Refuse to start while another job runs, while clips are still being inspected, with no clips, or with a
         // bad order; also need a usable plan (listing: true reads the whole folder so case-insensitive drives are covered).
-        guard !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil, let planned = plannedJoin(listing: true)
+        guard !joinChecking, beside || !running, !inspecting, !joinList.isEmpty, joinOrderProblem == nil,
+              let planned = plannedJoin(listing: true)
         else { return }
         // A name that clashes or is invalid: tell the user why and stop before any work.
         guard planned.plan.canUse else {
             // Show the plan's own error texts after a fixed lead-in so the user knows what to change.
-            status = "Choose another file name. " + planned.plan.errors.joined(separator: " ")
+            tellAboutQueueAdd("Choose another file name. " + planned.plan.errors.joined(separator: " "), beside: beside)
             // Leave the function; nothing has been reserved yet.
             return
         }
@@ -7054,7 +7145,7 @@ final class Workflow: ObservableObject {
         let wants = joinList.map { FileClaims.Want(path: $0.url.path, role: .source, what: "a join") }
             + [.init(path: planned.folder.appendingPathComponent(planned.plan.name).path, role: .output, what: "a join")]
         if let words = claimRefusal(wants) {
-            status = words
+            tellAboutQueueAdd(words, beside: beside)
             return
         }
         // Locate the Python worker script; jobEngine() reports its own failure to the user, so just stop on nil.
@@ -7067,8 +7158,8 @@ final class Workflow: ObservableObject {
         // No queued job can take the name while the join runs.
         // Remember the reservation key so it can be released on every exit path.
         joinReservation = OutputNamer.reservationKey(folder: planned.folder, name: planned.plan.name)
-        // Name shown in the progress area while the join runs.
-        joiningName = planned.plan.name
+        // Name shown in the progress area while the join runs (a check beside a queue shows none).
+        if !beside { joiningName = planned.plan.name }
         // Snapshot the clip list; later edits to the list must not affect this run.
         let clips = joinList
         // Snapshot of everything else the tab holds, for the job.
@@ -7109,48 +7200,56 @@ final class Workflow: ObservableObject {
                                       "lookup": JoinLookup.isOn(in: UserDefaults.standard),
                                       // Whether the joined file is only partly checked (D-330); off unless turned on.
                                       "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key)]
-        // Clear any stop request left over from an earlier job so this one is not stopped at once.
-        clearStop()
-        // Ask macOS for notification permission now, so the "Join finished" notice can appear later.
-        prepareNotifications()
-        // Mark the app busy so other actions are disabled and a second job cannot start.
-        running = true
-        // Mark that this particular busy job is a join (the progress view shows join-specific text).
-        joining = true
-        // Forget any earlier joined file so the "show in Finder" button does not point at stale output.
-        joinedFile = nil
-        // Clear information lines from the previous join.
-        joinInformation = []
-        // Clear the warning flag the worker callback sets when a start is not frame-exact.
-        joinWarned = false
-        // Reset the progress bar to empty.
-        progressValue = 0
-        // First status text shown to the user.
-        status = "Joining clips…"
-        // Empty the Run Log for this job.
-        transcript = ""
+        joinCheckLines = []
+        if beside {
+            // Only the Joining tab is locked, until the check ends. The running job's flags, Stop request, progress, status
+            // and Run Log are not touched.
+            joinChecking = true
+            joinInformation = []
+        } else {
+            // Clear any stop request left over from an earlier job so this one is not stopped at once.
+            clearStop()
+            // Ask macOS for notification permission now, so the "Join finished" notice can appear later.
+            prepareNotifications()
+            // Mark the app busy so other actions are disabled and a second job cannot start.
+            running = true
+            // Mark that this particular busy job is a join (the progress view shows join-specific text).
+            joining = true
+            // Forget any earlier joined file so the "show in Finder" button does not point at stale output.
+            joinedFile = nil
+            // Clear information lines from the previous join.
+            joinInformation = []
+            // Clear the warning flag the worker callback sets when a start is not frame-exact.
+            joinWarned = false
+            // Reset the progress bar to empty.
+            progressValue = 0
+            // First status text shown to the user.
+            status = "Joining clips…"
+            // Empty the Run Log for this job.
+            transcript = ""
+        }
         // The worker calls are asynchronous; run them in a Task so the main thread (and the UI) stays responsive.
         Task {
             // Make sure the Python tools (ffmpeg, mkvmerge and so on) are installed and usable; stop if setup failed.
-            guard await checkTools(script) else {
+            guard beside ? await checkToolsSeparately(script) : await checkTools(script) else {
                 // stopJoin releases the reservation and the busy flags, then the Task ends with `return`.
                 return stopJoin("Tool setup did not complete. See the Run Log.")
             }
             // Refuse the join if an Auro-3D choice would break protection (for example a track that cannot be examined).
             if let problem = await auroChoiceProblem(clips, chosen: auro, script: script) {
                 // Put the reason in the Run Log as well as the status line.
-                transcript.append(problem + "\n")
+                joinLog(problem)
                 // End the join with the same text.
                 return stopJoin(problem)
             }
             // Dry run phase: the worker only compares the clips and writes nothing.
-            status = "Comparing clips…"
+            if !beside { status = "Comparing clips…" }
             // Message shown when the comparison process itself fails.
             let failed = "The clips could not be compared. See the Run Log."
             // Message shown when the user declines a dialog; nothing has been written at that point.
-            let cancelled = "Joining cancelled. Nothing was written."
+            let cancelled = Self.joinCancelledWords
             // `var` because the result is replaced after the user answers pairing or speaker questions.
-            guard var check = await compareClips(script, options, name: output.lastPathComponent) else {
+            guard var check = await compareClips(script, options, name: output.lastPathComponent, separately: beside) else {
                 return stopJoin(failed)
             }
             // Free-space result comes first: if there is not enough room, asking further questions would be pointless.
@@ -7163,7 +7262,7 @@ final class Workflow: ObservableObject {
                 // Send the chosen pairing back so the worker re-checks with it.
                 options["layout"] = layout
                 // Compare again with the layout in place.
-                guard let next = await compareClips(script, options, name: output.lastPathComponent) else {
+                guard let next = await compareClips(script, options, name: output.lastPathComponent, separately: beside) else {
                     return stopJoin(failed)
                 }
                 // Use the newer answer from now on.
@@ -7178,7 +7277,7 @@ final class Workflow: ObservableObject {
                 // Send the answer ("keep" or "mix") back to the worker.
                 options["speakers"] = speakers
                 // Compare again with the speaker choice applied.
-                guard let next = await compareClips(script, options, name: output.lastPathComponent) else {
+                guard let next = await compareClips(script, options, name: output.lastPathComponent, separately: beside) else {
                     return stopJoin(failed)
                 }
                 // Use the newer answer.
@@ -7193,18 +7292,18 @@ final class Workflow: ObservableObject {
             // Information lines from the worker plus the space message (compactMap drops the nil when there is none).
             joinInformation = (check.information ?? []) + [check.space?.message].compactMap { $0 }
             // Copy each information line into the Run Log.
-            for line in joinInformation { transcript.append(line + "\n") }
+            for line in joinInformation { joinLog(line) }
             // For each clip whose start cannot be exact, keep the message (guarding against an out-of-range index).
             for start in check.starts ?? [] where clips.indices.contains(start.clip) && !start.message.isEmpty {
                 // Store the note against the clip's id so the list row can show it.
                 joinStartNotes[clips[start.clip].id] = start.message
                 // Also write it to the Run Log with the file name so the user knows which clip it is about.
-                transcript.append("\(clips[start.clip].url.lastPathComponent): \(start.message)\n")
+                joinLog("\(clips[start.clip].url.lastPathComponent): \(start.message)")
             }
             // Not ready and no way to fix it by converting: list the differences and stop.
             if !check.ready && check.options.isEmpty {
                 // Show the exact differences in the Run Log, one per line.
-                transcript.append("These clips cannot be joined:\n" + check.differences.joined(separator: "\n") + "\n")
+                joinLog("These clips cannot be joined:\n" + check.differences.joined(separator: "\n"))
                 // Short status line; details are in the Run Log.
                 return stopJoin("These clips cannot be joined. See the Run Log.")
             }
@@ -7270,7 +7369,8 @@ final class Workflow: ObservableObject {
                 options["convertAudioTo"] = reference
             }
             // Stop if the user pressed Stop meanwhile, and make sure the options can be turned into JSON text.
-            guard !stopRequested, let json = jsonString(options) else {
+            // (The Stop button belongs to the running job, so a check made beside a queue ignores it.)
+            guard beside || !stopRequested, let json = jsonString(options) else {
                 // Short failure text; nothing has been written.
                 return stopJoin("The join could not be started.")
             }
@@ -7282,7 +7382,9 @@ final class Workflow: ObservableObject {
                            options["lookup"] as? Bool == true ? "catalog lookup" : nil,
                            agreed == 0 ? nil : LossNotice.agreedLine(agreed)].compactMap { $0 }.joined(separator: " · ")
             let setup = JoinSetup(clips: clips, ranges: ranges, unit: unit, auro: auro, format: format,
-                                  folder: chosenFolder, typedName: typedName, notes: joinInformation,
+                                  folder: chosenFolder, typedName: typedName,
+                                  // Said again when the join runs; a check made beside a queue could not use the Run Log.
+                                  notes: beside ? joinCheckLines : joinInformation,
                                   protectsUnchecked: AudioSettings.protectsUnchecked)
             proceed(script, QueuedRemux(source: sources[0], folder: planned.folder,
                                         destinationKey: OutputNamer.reservationKey(folder: planned.folder, name: planned.plan.name),
@@ -7298,7 +7400,7 @@ final class Workflow: ObservableObject {
         // Show the message in the join information area.
         joinInformation = [message]
         // Also add it to the Run Log.
-        transcript.append(message + "\n")
+        joinLog(message)
         // End the join (releases the reservation and the busy flags).
         stopJoin("Not enough free space to join. Nothing was written.")
     }
@@ -7307,6 +7409,14 @@ final class Workflow: ObservableObject {
     /// reservation, clears the stop flag and the busy flags so the app can accept new work.
     /// Stop a join before anything is written and say why.
     private func stopJoin(_ message: String) {
+        // A check made beside a running queue: let go of the name and the tab, and tell the person in a window, because the
+        // status line and Run Log belong to the running job. A cancel needs no window.
+        if joinChecking {
+            joinReservation = nil
+            joinChecking = false
+            if message != Self.joinCancelledWords { tellAboutQueueAdd(message, beside: true, detail: joinCheckLines) }
+            return
+        }
         // Nothing has been written at this point, so a requested stop is simply honoured.
         // If the user pressed Stop, the status says so; otherwise show the given reason.
         status = stopRequested ? "Joining stopped. Nothing was saved." : message
@@ -7322,21 +7432,96 @@ final class Workflow: ObservableObject {
         running = false
     }
 
+    /// The sentence for a join check the person cancelled.
+    private static let joinCancelledWords = "Joining cancelled. Nothing was written."
+
+    /// A line of a join check: in the Run Log, or, for a check made beside a running queue, kept for the queued join and
+    /// for the window that reports a failure.
+    private func joinLog(_ line: String) {
+        if joinChecking { joinCheckLines.append(line) } else { transcript.append(line + "\n") }
+    }
+
     /// Ask the worker how clips differ. Inputs: worker script, options dictionary, and a display name for the
     /// log. Output: the parsed JoinCheck, or nil if the options cannot be encoded or the worker failed.
     /// Ask the worker how these clips differ. It writes no output file. Television recordings are copied first, as
     /// temporary files in a staging folder beside the output, and the worker removes them afterwards.
-    private func compareClips(_ script: URL, _ options: [String: Any], name: String) async -> JoinCheck? {
+    /// `separately` is for a check made beside a running queue: it runs in its own process that the Stop button does not
+    /// touch, and its output goes to the check's own lines, not the Run Log.
+    private func compareClips(_ script: URL, _ options: [String: Any], name: String, separately: Bool = false) async -> JoinCheck? {
         // Options become a JSON string passed as one argument; nil when JSON cannot represent the options.
         guard let json = jsonString(options) else { return nil }
+        // `--join-check` is the dry-run mode: nothing is written and the result arrives as a MEEDYA_JOIN_CHECK line.
+        let arguments = ["--join-check", json]
+        if separately {
+            let result = await runSeparately(script, arguments: arguments, name: name)
+            for line in result.lines where !line.hasPrefix("MEEDYA_") { joinCheckLines.append(line) }
+            guard result.succeeded else { return nil }
+            // The last comparison line wins, as in a normal run.
+            return result.lines.last { $0.hasPrefix("MEEDYA_JOIN_CHECK=") }.flatMap {
+                try? JSONDecoder().decode(JoinCheck.self, from: Data($0.dropFirst("MEEDYA_JOIN_CHECK=".count).utf8))
+            }
+        }
         // Filled in by the callback below when the worker prints its result.
         var check: JoinCheck?
-        // `--join-check` is the dry-run mode: nothing is written and the result arrives through the joinCheck callback.
-        let checked = await run(script, arguments: ["--join-check", json], name: name, stoppable: true,
+        let checked = await run(script, arguments: arguments, name: name, stoppable: true,
                                 // Progress is ignored for a comparison; the closure is required but empty.
                                 joinCheck: { check = $0 }) { _ in }
         // Only trust the result if the worker exited successfully.
         return checked ? check : nil
+    }
+
+    /// Tool setup for a check made beside a running queue: already done once this session, else run in its own process.
+    private func checkToolsSeparately(_ script: URL) async -> Bool {
+        if toolsChecked { return true }
+        let result = await runSeparately(script, arguments: ["--setup-tools"], name: "Tool setup")
+        for line in result.lines where !line.hasPrefix("MEEDYA_") { joinCheckLines.append(line) }
+        toolsChecked = result.succeeded
+        return result.succeeded
+    }
+
+    /// Runs the worker once in its own process, for a check made while a queue is running (D-315 point 7). Unlike `run`,
+    /// it shares nothing with the running job: not the Stop handle, the estimator, the Run Log, the saved-file note or the
+    /// progress. The worker's lines come back to the caller (the most it keeps is 4,000), and nothing is shown. It sends
+    /// no catalogue keys, so it is for checks that read files only (the join check, the tag read, tool setup).
+    private func runSeparately(_ script: URL, arguments: [String], name: String) async -> (succeeded: Bool, lines: [String]) {
+        ThisCopy.exportEnvironment()
+        let worker = Process()
+        let pipe = Pipe()
+        let settingsPipe = Pipe()
+        worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, "--settings-input"] + arguments
+        worker.environment = workerEnvironment(protectUnchecked: nil)
+        worker.currentDirectoryURL = script.deletingLastPathComponent()
+        worker.standardInput = settingsPipe
+        worker.standardOutput = pipe
+        worker.standardError = pipe
+        do {
+            // The same first line of settings a normal run sends, without catalogue keys; the name is for the worker's log.
+            let settings = try JSONEncoder().encode(["key": "", "pin": "", "runToken": UUID().uuidString, "jobName": name])
+            try worker.run()
+            try? pipe.fileHandleForWriting.close()
+            try? settingsPipe.fileHandleForReading.close()
+            let input = settingsPipe.fileHandleForWriting
+            _ = fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1)
+            try input.write(contentsOf: settings + Data("\n".utf8))
+            try? input.close()
+        } catch {
+            return (false, ["The check could not be started: \(WorkerDiagnostics.reason(error))"])
+        }
+        // Read away from the main thread; the lines are handed back when the worker ends.
+        let lines = await Task.detached(priority: .userInitiated) { () -> [String] in
+            var kept: [String] = []
+            do {
+                for try await line in pipe.fileHandleForReading.bytes.lines {
+                    // Result lines are always kept; ordinary text stops at a limit so a flood cannot grow without end.
+                    if line.hasPrefix("MEEDYA_") || kept.count < 4_000 { kept.append(line) }
+                }
+            } catch {}
+            return kept
+        }.value
+        worker.waitUntilExit()
+        try? pipe.fileHandleForReading.close()
+        return (worker.terminationStatus == 0, lines)
     }
 
     /// Merge detected and unchecked Auro-3D tracks from a comparison into the options for later calls.
@@ -7842,34 +8027,9 @@ final class Workflow: ObservableObject {
     /// The format of a join run alone, for its status line.
     private func joinSetupFormat(_ jobs: [QueuedRemux]) -> String { jobs.first?.joinSetup?.format.uppercased() ?? "file" }
 
-    /// Runs the Python worker once and reports whether it succeeded. Inputs: the worker script, its arguments, a
-    /// display name for the log, a flag allowing Stop, and optional callbacks for statistics, metadata, join checks
-    /// and unagreed details; `update` receives progress fractions (0 to 1). Output: true when the worker exited 0.
-    /// Side effects: starts /usr/bin/python3, sends settings (including catalogue keys from the Keychain) down a
-    /// pipe, not on the command line, so they stay out of process listings; reads output lines concurrently and
-    /// writes them to the Run Log. Errors: any thrown error is written to the log with the stage it happened in.
-    /// Start the Python worker, pass credentials through a pipe and parse structured results separately from log output.
-    private func run(_ script: URL, arguments: [String], name: String, stoppable: Bool = false,
-                     statistics: ((JobStatistics) -> Void)? = nil,
-                     metadata: ((MetadataDocument) -> Void)? = nil, metadataEdits: String? = nil,
-                     joinCheck: ((JoinCheck) -> Void)? = nil,
-                     unagreed: (([LossItem]) -> Void)? = nil,
-                     jobPosition: (number: Int, of: Int)? = nil,
-                     protectUnchecked: Bool? = nil,
-                     update: (Double) -> Void) async -> Bool {
-        // The worker is told this copy's number, launch ID and whether another copy is open (D-326).
-        ThisCopy.exportEnvironment()
-        // Process is Foundation's way to launch a child program.
-        let worker = Process()
-        // One pipe carries both standard output and error, so lines arrive in order.
-        let pipe = Pipe()
-        // The worker is run with the system Python.
-        worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        // Flags: -B no .pyc files, -u unbuffered output so progress arrives at once, -X faulthandler prints a
-        // traceback on a crash, then the script, then --settings-input (read settings from stdin), then the job arguments.
-        worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, "--settings-input"] + arguments
-        // A second pipe feeds the settings to the worker's standard input.
-        let settingsPipe = Pipe()
+    /// The environment every worker process gets: this app's, plus the worker's switches. `protectUnchecked` is the value a
+    /// queued job froze when it was added; nil reads the setting now.
+    private func workerEnvironment(protectUnchecked: Bool?) -> [String: String] {
         // Start from the app's environment and add the worker's switches.
         var environment = ProcessInfo.processInfo.environment
         // AAC encoder chosen in Settings, defaulting to the fdk-aac library.
@@ -7898,8 +8058,39 @@ final class Workflow: ObservableObject {
         environment.merge(PictureSettings.environment) { _, new in new }
         // The two IAMF choices from Settings, Audio (D-309).
         environment.merge(AudioSettings.iamfEnvironment) { _, new in new }
-        // Apply the environment to the worker.
-        worker.environment = environment
+        return environment
+    }
+
+    /// Runs the Python worker once and reports whether it succeeded. Inputs: the worker script, its arguments, a
+    /// display name for the log, a flag allowing Stop, and optional callbacks for statistics, metadata, join checks
+    /// and unagreed details; `update` receives progress fractions (0 to 1). Output: true when the worker exited 0.
+    /// Side effects: starts /usr/bin/python3, sends settings (including catalogue keys from the Keychain) down a
+    /// pipe, not on the command line, so they stay out of process listings; reads output lines concurrently and
+    /// writes them to the Run Log. Errors: any thrown error is written to the log with the stage it happened in.
+    /// Start the Python worker, pass credentials through a pipe and parse structured results separately from log output.
+    private func run(_ script: URL, arguments: [String], name: String, stoppable: Bool = false,
+                     statistics: ((JobStatistics) -> Void)? = nil,
+                     metadata: ((MetadataDocument) -> Void)? = nil, metadataEdits: String? = nil,
+                     joinCheck: ((JoinCheck) -> Void)? = nil,
+                     unagreed: (([LossItem]) -> Void)? = nil,
+                     jobPosition: (number: Int, of: Int)? = nil,
+                     protectUnchecked: Bool? = nil,
+                     update: (Double) -> Void) async -> Bool {
+        // The worker is told this copy's number, launch ID and whether another copy is open (D-326).
+        ThisCopy.exportEnvironment()
+        // Process is Foundation's way to launch a child program.
+        let worker = Process()
+        // One pipe carries both standard output and error, so lines arrive in order.
+        let pipe = Pipe()
+        // The worker is run with the system Python.
+        worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        // Flags: -B no .pyc files, -u unbuffered output so progress arrives at once, -X faulthandler prints a
+        // traceback on a crash, then the script, then --settings-input (read settings from stdin), then the job arguments.
+        worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, "--settings-input"] + arguments
+        // A second pipe feeds the settings to the worker's standard input.
+        let settingsPipe = Pipe()
+        // The environment the worker gets: this app's, plus the worker's switches (also used by checks made beside a queue).
+        worker.environment = workerEnvironment(protectUnchecked: protectUnchecked)
         // Run from the worker's own folder so relative imports work.
         worker.currentDirectoryURL = script.deletingLastPathComponent()
         // The settings pipe is the worker's standard input.
@@ -9387,8 +9578,8 @@ private struct MetadataEditor: View {
             }
             // Fill the available space.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // While a job runs, nothing in the list or details can be changed.
-            .disabled(workflow.running)
+            // While a job runs at once (not a queue), nothing in the list or details can be changed.
+            .disabled(workflow.metadataLocked)
             // Hint shown only while editing.
             if draft.editing {
                 // Explains the one-item-per-line rule for genres and credits, and the file title.
@@ -9399,7 +9590,7 @@ private struct MetadataEditor: View {
             // A status line from the last metadata action.
             if !workflow.metadataStatus.isEmpty {
                 // Show progress for a metadata job that is running on this tab.
-                if workflow.running && workflow.tab == .metadata {
+                if workflow.running && !workflow.queueRunning && workflow.tab == .metadata {
                     // Fraction from the estimator, or 0 before it exists.
                     JobProgressView(title: "Metadata progress", fraction: workflow.estimator?.fraction ?? 0,
                                     estimator: workflow.estimator)
@@ -9432,8 +9623,8 @@ private struct MetadataEditor: View {
                                               trackProperties: draft.trackProperties,
                                               custom: draft.custom, marks: draft.marks, replaceOriginal: false)
                     }
-                    // Nothing to export until something changed.
-                    .disabled(!draft.hasEdits)
+                    // Nothing to export until something changed, and no saving at once beside a running queue.
+                    .disabled(!draft.hasEdits || workflow.running)
                     // The same two ways of saving, kept in the queue (D-313).
                     Menu("Add to Queue") {
                         Button("Export Library Package…") {
@@ -9449,8 +9640,8 @@ private struct MetadataEditor: View {
                         .disabled(!document.replaceAllowed)
                     }
                     .fixedSize()
-                    .disabled(!draft.hasEdits || workflow.running)
-                    .help(workflow.running ? "Changes can be added to the queue only while nothing is running."
+                    .disabled(!draft.hasEdits || !workflow.canChangeWaitingJobs)
+                    .help(!workflow.canChangeWaitingJobs ? "Changes can be added to the queue while a queue runs, but not while another task works."
                           : "Keep these changes in the Queue tab to save later")
                     // Saves over the original file.
                     Button("Save Changes…") {
@@ -9462,9 +9653,10 @@ private struct MetadataEditor: View {
                     // Return key presses this button.
                     .keyboardShortcut(.defaultAction)
                     // Needs edits, and the file must be one the worker allows to be replaced.
-                    .disabled(!draft.hasEdits || !document.replaceAllowed)
+                    .disabled(!draft.hasEdits || !document.replaceAllowed || workflow.running)
                     // Tooltip tells what will happen, or why it cannot.
-                    .help(document.replaceAllowed ? "Save at the original path and move the old version to Trash."
+                    .help(workflow.running ? "Saving at once waits until the queue has finished. Use Add to Queue to keep the changes."
+                          : document.replaceAllowed ? "Save at the original path and move the old version to Trash."
                           : "This file cannot be replaced. Export a library package instead.")
                 // Not editing: viewing mode buttons.
                 } else {
@@ -9472,12 +9664,12 @@ private struct MetadataEditor: View {
                     Button("Choose File…", action: workflow.chooseMetadataSource)
                     // Search catalogues and tag this file with what is found.
                     Button("Look Up & Tag…", action: workflow.searchAndTag)
-                        // Not for files the worker says are read-only.
-                        .disabled(document.readOnlyReason != nil)
+                        // Not for files the worker says are read-only, and not while a queue runs (it works at once).
+                        .disabled(document.readOnlyReason != nil || workflow.running)
                     // Open the chapter editor for this file, not for a remux.
                     Button("Chapters…") { if let source = workflow.metadataSource { workflow.showChapters(of: source, forRemux: false) } }
-                        // Only for file types the chapter editor supports; disabled when no file is chosen.
-                        .disabled(workflow.metadataSource.map { !ChapterTarget.canEdit($0) } ?? true)
+                        // Only for file types the chapter editor supports; disabled when no file is chosen or a queue runs.
+                        .disabled(workflow.running || (workflow.metadataSource.map { !ChapterTarget.canEdit($0) } ?? true))
                         // The tooltip lists the formats.
                         .help("Edit this file's chapters without remuxing. Works for MKV, WebM, MP4, M4A, M4V, MOV, MP3, FLAC and Ogg files.")
                     // Space between the left and right button groups.
@@ -9495,8 +9687,8 @@ private struct MetadataEditor: View {
                         .disabled(document.readOnlyReason != nil)
                 }
             }
-            // All buttons are disabled while a job runs.
-            .disabled(workflow.running)
+            // All buttons are disabled while a job runs at once; beside a queue, only the ones that start work are.
+            .disabled(workflow.metadataLocked)
         }
         // Space around the whole sheet.
         .padding(16)
@@ -10924,7 +11116,7 @@ struct MacRemuxHelperApp: App {
                             .help(job.inputs.map(\.path).joined(separator: "\n") + "\nSaved as " + job.outputName + "\n" + job.settingsSummary)
                             // Gap.
                             Spacer()
-                            // Back to its tab, up and down. All locked while a run is active.
+                            // Back to its tab (locked while a run is active), up and down (the running job stays first).
                             if job.jobKind != .iamfCopy {
                                 Button { workflow.editPendingJob(job.id) } label: { Image(systemName: "pencil") }
                                     .buttonStyle(.borderless)
@@ -10952,8 +11144,8 @@ struct MacRemuxHelperApp: App {
                             .buttonStyle(.borderless)
                             // VoiceOver label naming the job.
                             .accessibilityLabel("Remove \(job.name) from queue")
-                            // Locked while a run is active so the queue cannot change under it.
-                            .disabled(workflow.running)
+                            // A waiting job may be removed while a queue runs; only the job that is running cannot.
+                            .disabled(!workflow.canChangeWaitingJobs)
                         }
                     }
                 }
@@ -11103,7 +11295,7 @@ struct MacRemuxHelperApp: App {
                     .disabled(workflow.running || workflow.inspecting)
             }
             // The toolbar is locked while a join is running.
-            .disabled(workflow.joining)
+            .disabled(workflow.joinTabLocked)
             // The clip list; selection is bound to the selected clip id.
             List(selection: $workflow.joinSelection) {
                 // One row per clip with its position; enumerated() supplies the index and id: \.element.id uses the clip's id for identity.
@@ -11195,7 +11387,7 @@ struct MacRemuxHelperApp: App {
                             .accessibilityLabel("End for \(clip.lastPathComponent)")
                     }
                     // Row locked during a join.
-                    .disabled(workflow.joining)
+                    .disabled(workflow.joinTabLocked)
                     // Right-click menu for this clip.
                     .contextMenu {
                         // Appends another copy of this clip at the end of the list.
@@ -11213,11 +11405,11 @@ struct MacRemuxHelperApp: App {
                 // Dragging rows reorders clips; $0 is the source offsets and $1 the destination.
                 .onMove { workflow.moveJoinClips(from: $0, to: $1) }
                 // Reordering is off during a join.
-                .moveDisabled(workflow.joining)
+                .moveDisabled(workflow.joinTabLocked)
             }
             // List never shrinks below 120 points; the Delete key (next modifier) removes the selected clip unless a join is running.
             .frame(minHeight: 120)
-            .onDeleteCommand { if !workflow.joining { workflow.removeJoinClip() } }
+            .onDeleteCommand { if !workflow.joinTabLocked { workflow.removeJoinClip() } }
             // Presents the trim player as a sheet when a clip is being trimmed.
             .sheet(item: $workflow.trimming) { target in
                 // The same player as Remuxing, but with all clips.
@@ -11264,7 +11456,7 @@ struct MacRemuxHelperApp: App {
             // Second overlay for drag feedback.
             .overlay {
                 // Only while a drag hovers and no join runs...
-                if workflow.dropTargeted && !workflow.joining {
+                if workflow.dropTargeted && !workflow.joinTabLocked {
                     // ...draw an accent-colour outline around the list.
                     RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2)
                         // Lets clicks pass through.
@@ -11285,7 +11477,7 @@ struct MacRemuxHelperApp: App {
                 // Keeps the control compact.
                 .frame(maxWidth: 260)
                 // Locked during a join.
-                .disabled(workflow.joining)
+                .disabled(workflow.joinTabLocked)
                 // Flexible empty space that pushes later items to the far edge.
                 Spacer()
                 // Opens the trim player on the selected clip.
@@ -11296,7 +11488,7 @@ struct MacRemuxHelperApp: App {
                 // Command-T shortcut (the tooltip says so).
                 .keyboardShortcut("t")
                 // Needs a selected clip and no join running.
-                .disabled(workflow.joinSelection == nil || workflow.joining)
+                .disabled(workflow.joinSelection == nil || workflow.joinTabLocked)
                 // Tooltip shown when the pointer rests on the control.
                 .help("Play the selected clip and set its start and end (Command-T)")
                 // Appends a second copy of the selected clip, so another section of the same file can be used.
@@ -11309,7 +11501,7 @@ struct MacRemuxHelperApp: App {
                 // Tooltip shown when the pointer rests on the control.
                 .help("Add the selected clip's file again at the end, to use another section of it")
                 // Also locked during a join (a second .disabled modifier: the button is disabled if either condition holds).
-                .disabled(workflow.joining)
+                .disabled(workflow.joinTabLocked)
             }
             // Help text under the clip list; its wording switches on the unit (frames are counted from 1 and the end frame is included; times accept seconds, mm:ss or hh:mm:ss to the nanosecond). It also explains the start rules: video is copied; in MKV an HEVC start between keyframes can be exact by re-encoding only up to the next keyframe, in MP4/MOV many such starts are exact with earlier pictures hidden (edit list), otherwise a start moves back to a keyframe.
             Text("Blank uses the very start and very end of a clip. "
@@ -11338,11 +11530,11 @@ struct MacRemuxHelperApp: App {
                 // Shrink-wraps the control to its natural size instead of stretching.
                 .fixedSize()
                 // Locked during a join.
-                .disabled(workflow.joining)
+                .disabled(workflow.joinTabLocked)
                 // Switch: tag the joined file from online catalogs; the value is kept in joinLookup (a stored property of this view).
                 Toggle("Look Up Catalog Metadata", isOn: $joinLookup)
                     // Locked during a join.
-                    .disabled(workflow.joining)
+                    .disabled(workflow.joinTabLocked)
                     // Tooltip: tags go only into the joined file, never into the sources.
                     .help("Tag the joined file from the catalogs chosen in Settings, under Catalogs. Tags go into the joined file only.")
                 // Flexible empty space that pushes later items to the far edge.
@@ -11352,7 +11544,8 @@ struct MacRemuxHelperApp: App {
                     stopButton
                 } else {
                     Button("Add to Queue", action: workflow.addJoinToQueue)
-                        .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty
+                        .disabled(!workflow.canChangeWaitingJobs || workflow.joinChecking || workflow.inspecting
+                                  || workflow.joinSources.isEmpty
                                   || workflow.joinOrderProblem != nil || !workflow.joinNameUsable)
                         .help("Ask the same questions as Join Clips, then keep the join in the Queue tab to run later")
                 }
@@ -11389,10 +11582,10 @@ struct MacRemuxHelperApp: App {
                 }
             }
             // Folder choice locked during a join.
-            .disabled(workflow.joining)
+            .disabled(workflow.joinTabLocked)
             // Why "Add to Queue" is greyed while something else runs.
-            if workflow.running && !workflow.joining {
-                Text("A join can be added to the queue only while nothing is running.")
+            if !workflow.canChangeWaitingJobs && !workflow.joining {
+                Text("A join can be added to the queue while a queue runs, but not while another task works.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             // While joining, show a job progress view.
@@ -11693,7 +11886,7 @@ struct MacRemuxHelperApp: App {
                 // Opens the chooser.
                 Button("Choose File…", action: workflow.chooseMetadataSource)
                     // Not while another task is busy.
-                    .disabled(workflow.running || workflow.inspecting || workflow.joining)
+                    .disabled(workflow.metadataLocked || workflow.inspecting || workflow.joining)
                 // If a file is chosen...
                 if let source = workflow.metadataSource {
                     // ...show its name and folder.
@@ -11713,7 +11906,7 @@ struct MacRemuxHelperApp: App {
                 // Flexible empty space that pushes later items to the far edge.
                 Spacer()
                 // Offer a retry once a file is chosen and nothing is running.
-                if workflow.metadataSource != nil && !workflow.running {
+                if workflow.metadataSource != nil && !workflow.metadataLocked {
                     // Reads the metadata again.
                     Button("Retry Metadata") { workflow.viewMetadata() }
                         // Not while busy.
@@ -11723,7 +11916,7 @@ struct MacRemuxHelperApp: App {
             // Show a status area when there is a message.
             if !workflow.metadataStatus.isEmpty {
                 // Show a progress bar while metadata work runs.
-                if workflow.running && workflow.tab == .metadata {
+                if workflow.running && !workflow.queueRunning && workflow.tab == .metadata {
                     // Fraction from the estimator, or 0.
                     JobProgressView(title: "Metadata progress", fraction: workflow.estimator?.fraction ?? 0,
                                     estimator: workflow.estimator)

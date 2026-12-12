@@ -34,8 +34,8 @@ class SharedJoinCheck(unittest.TestCase):
             self.assertGreater(len(uses), 0, call)
             self.assertEqual(len(uses), len(re.findall(r'(?<![A-Za-z])' + re.escape(call), shared)), call)
         # The dry run is started in one place only.
-        self.assertEqual(APP.count('arguments: ["--join-check", json]'), 1)
-        self.assertIn('arguments: ["--join-check", json]', function('private func compareClips('))
+        self.assertEqual(APP.count('["--join-check", json]'), 1)
+        self.assertIn('["--join-check", json]', function('private func compareClips('))
         # The tool check and the Auro-3D check come first.
         self.assertIn('checkTools(script)', shared)
         self.assertIn('auroChoiceProblem(', shared)
@@ -101,8 +101,8 @@ class AddJoinToQueue(unittest.TestCase):
     # and clears the tab. Cancel never reaches the code that queues.
     def test_add_to_queue_uses_the_shared_check_and_reserves_the_name(self):
         add = function('func addJoinToQueue()')
-        self.assertIn('guard !running else { return }', add)
-        self.assertIn('checkJoin { _, job in self.keepJoinForQueue(job) }', add)
+        self.assertIn('guard canChangeWaitingJobs, !joinChecking else { return }', add)
+        self.assertIn('checkJoin(besideQueue: true) { _, job in self.keepJoinForQueue(job) }', add)
         self.assertIn('QueueJobRules.clash(', add)
         keep = function('private func keepJoinForQueue(')
         self.assertLess(keep.index('QueueJobRules.clash('), keep.index('pendingJobs.append(job)'))
@@ -124,7 +124,7 @@ class QueueRows(unittest.TestCase):
                        'workflow.movePendingJob(job.id, by: -1)', 'workflow.movePendingJob(job.id, by: 1)',
                        'workflow.removePendingJob(job.id)'):
             self.assertIn(needed, rows)
-        self.assertIn('!running', function('func canMovePendingJob('))
+        self.assertIn('canChangeWaitingJobs', function('func canMovePendingJob('))
         self.assertIn('guard !running', function('func editPendingJob('))
         # D-231, D-247: the Queue tab and the Remuxing tab still use this list.
         self.assertIn('pendingQueue(expanded: true)', APP)
@@ -160,7 +160,7 @@ class QueuedMetadataSave(unittest.TestCase):
         ask = function('private func askMetadataSave(')
         self.assertIn('"Replace the original file?"', ask)
         self.assertIn('metadataEdits: job.metadataSetup?.edits', function('private func startRun('))
-        self.assertIn('guard !running', function('fileprivate func queueMetadataSave('))
+        self.assertIn('guard canChangeWaitingJobs', function('fileprivate func queueMetadataSave('))
 
     # Scenario: a queued package export shows no completion dialog, which would hold the queue up; one run by hand does.
     def test_a_queued_package_shows_no_dialog(self):
@@ -216,3 +216,66 @@ class BatchJoin(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ChangesDuringARun(unittest.TestCase):
+    # Scenario (D-315 point 7, #503, #506): while a queue runs, waiting jobs can be added, moved and removed. The running
+    # job stays first. The app is not launched here; these are source rules, and the pure ordering rule is run above.
+    def test_the_guards_are_lifted_for_a_queue_but_not_for_other_tasks(self):
+        self.assertIn('fileprivate var queueRunning: Bool { running && queueProgress != nil }', APP)
+        self.assertIn('fileprivate var canChangeWaitingJobs: Bool { !running || queueRunning }', APP)
+        self.assertIn('guard canChangeWaitingJobs', function('func removePendingJob('))
+        self.assertIn('guard canChangeWaitingJobs', function('func canMovePendingJob('))
+        # Edit stays locked during a run, in the rule and on the button.
+        self.assertIn('guard !running, !inspecting', function('func editPendingJob('))
+        self.assertRegex(APP, r'Image\(systemName: "pencil"\) \}[^}]*?\.disabled\(workflow\.running \|\| workflow\.inspecting\)')
+
+    def test_the_running_job_is_fixed_first_and_the_totals_follow(self):
+        can = function('func canMovePendingJob(')
+        self.assertIn('running: !first.isEmpty', can)
+        self.assertIn('activeJob.map', can)
+        self.assertIn('static func canMove(_ jobs: [QueueFiles], from index: Int, by offset: Int, running: Bool = false)',
+                      (ROOT / 'src' / 'QueueJobs.swift').read_text(encoding='utf-8'))
+        self.assertIn('updateQueueProgress()', function('func removePendingJob('))
+        # Removing frees the name.
+        self.assertIn('reservedDestinations.remove(', function('func removePendingJob('))
+        self.assertIn('updateQueueProgress()', function('private func keepJoinForQueue('))
+        self.assertIn('updateQueueProgress()', function('fileprivate func queueMetadataSave('))
+
+    # Scenario: a join check made beside a running queue shares nothing with the running job.
+    def test_a_join_check_beside_a_queue_runs_in_its_own_process_and_keeps_its_lines_for_the_job(self):
+        shared = function('private func checkJoin(')
+        self.assertIn('let beside = besideQueue && queueRunning && !joining', shared)
+        # The busy flags, the stop request and the Run Log are set only for a check that is not beside a queue.
+        after = shared[shared.index('if beside {'):]
+        beside_part, other_part = after.split('} else {', 1)
+        for name in ('running = true', 'joining = true', 'clearStop()', 'transcript = ""', 'progressValue = 0'):
+            self.assertNotIn(name, beside_part)
+            self.assertIn(name, other_part)
+        self.assertIn('notes: beside ? joinCheckLines : joinInformation', shared)
+        self.assertIn('guard beside || !stopRequested', shared)
+        self.assertIn('beside ? await checkToolsSeparately(script) : await checkTools(script)', shared)
+        compare = function('private func compareClips(')
+        self.assertIn('runSeparately(script, arguments: arguments, name: name)', compare)
+        # The separate process does not touch the running job's state.
+        separate = function('private func runSeparately(')
+        for shared_state in ('stoppableWorker', 'estimator', 'savedByWorker', 'transcript', 'progressValue', 'status ='):
+            self.assertNotIn(shared_state, separate)
+        # A failure beside a queue is a window, not the running job's status line.
+        stop = function('private func stopJoin(')
+        self.assertLess(stop.index('if joinChecking {'), stop.index('running = false'))
+        self.assertIn('tellAboutQueueAdd(', stop)
+        # The notes are replayed when the queued join runs.
+        self.assertIn('for line in setup.notes { appendToTranscript(line + "\\n") }', function('private func startRun('))
+
+    # Scenario: the Metadata tab opens only a file no queued job uses while a queue runs, and reads it in its own process.
+    def test_the_metadata_tab_beside_a_queue(self):
+        self.assertIn('queueFilesUse(source)', function('private func setMetadataSource('))
+        view = function('func viewMetadata(')
+        self.assertIn('if queueRunning {', view)
+        self.assertIn('runSeparately(script, arguments: ["--metadata-inspect", source.path]', view)
+        queue = function('fileprivate func queueMetadataSave(')
+        self.assertIn('guard canChangeWaitingJobs', queue)
+        # Saving, looking up and the chapter editor still need an idle app.
+        self.assertIn('guard !running, !inspecting, !joining, let script = engine', function('fileprivate func saveMetadata('))
+        self.assertIn('guard !running, !inspecting, !joining, !loadingDrop, let script = engine', function('func searchAndTag('))

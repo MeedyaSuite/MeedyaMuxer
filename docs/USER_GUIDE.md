@@ -503,7 +503,7 @@ These are greyed out while the queue is running.
 
 A job is not accepted when it would move to the Trash or replace a file that a waiting job needs, or needs a file that a waiting job will move or replace. The app says which file. Remove the other job, or run the queue first.
 
-Joins and metadata changes can be added only while nothing is running. Remuxes can also be added while the queue runs.
+Joins, metadata changes and remuxes can all be added while the queue runs. While it runs you can also move and remove waiting jobs; the job that is running always stays first, and Edit is available again when it has finished. A join added during a run is checked in its own process, and what the check said is shown again when the join runs. On the Metadata tab, a file is opened during a run only if no job in the queue uses it.
 
 The queue is not saved when the app closes. If jobs are waiting when you quit, the app asks first. A shut down, restart or log out is not held up by this question.
 
