@@ -6253,7 +6253,14 @@ final class Workflow: ObservableObject {
         // queued yet: the person presses Add to Queue again, and is asked about the plan that is true now (#502).
         let staleIAMF = ready.filter { iamfSettingsAreStale(for: $0) }
         if !staleIAMF.isEmpty {
-            status = "The Eclipsa Audio settings changed, so the files are being checked again. Add them to the queue once that finishes."
+            // A running queue owns the status line: it is left alone then and the Run Log carries the words (#542 item 3).
+            let failedBefore = staleIAMF.filter { inspectionFailures.contains($0) }
+            if !running {
+                // A file whose last check failed would loop here for ever, so the words say what to do instead of "wait".
+                status = failedBefore.isEmpty
+                    ? "The Eclipsa Audio settings changed, so the files are being checked again. Add them to the queue once that finishes."
+                    : "The Eclipsa Audio settings changed and \(failedBefore[0].lastPathComponent) could not be checked again. Use Retry, or change the settings back, then add it."
+            }
             transcript.append("IAMF: the Eclipsa Audio settings changed after \(staleIAMF.count == 1 ? "1 file was" : "\(staleIAMF.count) files were") checked, so \(staleIAMF.count == 1 ? "it is" : "they are") being checked again. Nothing was queued.\n")
             inspect(staleIAMF)
             return []

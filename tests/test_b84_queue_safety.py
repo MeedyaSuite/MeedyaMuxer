@@ -98,6 +98,18 @@ class SavedMarker(unittest.TestCase):
         self.assertLess(save.index('res = write(output)'), save.index('announce_saved(output)'))
 
 
+# Protects #542 item 3: the stale-Eclipsa-settings message must not overwrite a running queue's status line.
+class StaleIamfStatus(unittest.TestCase):
+    # Scenario: read the app source. A failure means the status line is written during a running queue again.
+    def test_the_status_line_is_left_alone_while_a_queue_runs(self):
+        text = block(APP, 'let staleIAMF = ready.filter', 'inspect(staleIAMF)')
+        # The status is written only when no queue is running.
+        self.assertIn('if !running {', text)
+        self.assertLess(text.index('if !running {'), text.index('status = '))
+        # The Run Log line is always written.
+        self.assertIn('transcript.append("IAMF:', text)
+
+
 # Protects the worker's MEEDYA_SAVED line: printed only once the package is in place, with the run's token.
 class SavedMarkerFromTheWorker(editor.MetadataEditorTests):
     # Save in package mode with a stand-in packager; returns (what was printed when the folder was made, all printed).
