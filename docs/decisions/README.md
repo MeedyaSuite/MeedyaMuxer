@@ -352,3 +352,4 @@ machine-detectable:
 | [D-344](344-suggest-chapters-adds-a-picture-to-each-new-chapter-where-the-output-can-keep-it.md) | 2026-12-11 | Suggest Chapters adds a picture to each new chapter where the output can keep it | in force |
 | [D-345](345-suggest-chapters-never-makes-a-chapter-shorter-than-a-shortest-length-at-the-start-or-end-of-a-file.md) | 2026-12-12 | Suggest Chapters never makes a chapter shorter than a shortest length at the start or end of a file | in force |
 | [D-346](346-deleting-a-chapter-in-a-plain-list-lets-the-next-chapter-start-earlier-and-keeps-generated-names-in-order.md) | 2026-12-12 | Deleting a chapter in a plain list lets the next chapter start earlier and keeps generated names in order | in force |
+| [D-347](347-the-chapter-details-would-not-be-kept-box-is-skipped-when-only-cosmetic-items-are-lost.md) | 2026-12-12 | The chapter-details-would-not-be-kept box is skipped when only cosmetic items are lost | in force |
