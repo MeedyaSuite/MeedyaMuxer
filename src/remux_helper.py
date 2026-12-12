@@ -29271,19 +29271,31 @@ def write_joined_chapters(output, movies, timeline, sources, source_ids, tools, 
 
 
 # Write the final chapters on MKVToolNix's route before its check, so that the check need not run a second time after
-# them (#519). Only when MKVToolNix's own chapters are the planned ones by count and by name, as the check itself
-# demands: anything else is left alone, so that the check refuses it as before. The times kept are MKVToolNix's, which
-# the check then compares with where it finds each clip.
+# them (#519). Only when MKVToolNix's own chapters are the clips' chapters, by name and in order: anything else is left
+# alone, so that the check refuses it as before. The clips' own chapters keep MKVToolNix's times. The chapters the join
+# makes up (Opening, Part n, Closing) are not in MKVToolNix's file, so they are added here at the times they are expected
+# to have (#529); the check then compares every time with where it finds each clip, and the caller writes them again
+# from that finding when the guess was a little off.
 def write_route_chapters(output, movies, parts, originals, source_ids, tools, scratch):
     found = join_probe(output).get('chapters', [])
     timeline = predicted_join_timeline(parts, output, movies)
     plan = join_chapter_plan(movies, *timeline)
-    if not plan or len(found) != len(plan) or any(
-            user_tags(old) != user_tags(new) for (old, _), new in zip(plan, found)):
+    # The planned chapters that come from the clips themselves; the made-up ones are not in MKVToolNix's file.
+    carried = [pair for pair in plan if not pair[0].get('added')]
+    if not plan or len(found) != len(carried) or any(
+            user_tags(old) != user_tags(new) for (old, _), new in zip(carried, found)):
         return False
     progress('Keeping each source’s chapter languages, identifiers and flags…')
-    return write_joined_chapters(output, movies, timeline, originals, source_ids, tools, scratch,
-                                 [{key: chapter[key] for key in ('start_time', 'end_time')} for chapter in found])
+    # MKVToolNix's times for its own chapters, in plan order; the plan's times for the made-up ones.
+    own = iter(found)
+    written = []
+    for chapter, shift in plan:
+        if chapter.get('added'):
+            written.append({key: Fraction(chapter[key]) + shift for key in ('start_time', 'end_time')})
+        else:
+            mine = next(own)
+            written.append({key: mine[key] for key in ('start_time', 'end_time')})
+    return write_joined_chapters(output, movies, timeline, originals, source_ids, tools, scratch, written)
 
 
 # Check a join that FFmpeg appended and give it its chapters with as few full reads as can be (#519): the chapters are
@@ -31768,9 +31780,26 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         try:
                             # Compare the output with its parts (tracks, packets, chapters); chapters are not compared
                             # when a clip has a layered chapter structure.
-                            verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
-                                                          check_chapters=not layered, primed=primed, facts=facts,
-                                                          ended=ended, lined_up=lined_up)
+                            try:
+                                verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
+                                                              check_chapters=not layered, primed=primed, facts=facts,
+                                                              ended=ended, lined_up=lined_up)
+                            # The chapters were put in at the expected times, and the check found a clip a little
+                            # elsewhere (for example AAC's start-up samples). They are written again where each clip
+                            # landed and the file is checked again; the check itself is not loosened (#529).
+                            except ChapterMismatch as mismatch:
+                                if not chapters_written:
+                                    raise
+                                progress('The chapter times are corrected to where each clip landed, and the file is '
+                                         'checked again…')
+                                facts.clear()
+                                primed.clear()
+                                ended.clear()
+                                write_joined_chapters(output, part_movies, mismatch.timeline, sources, source_ids, tools,
+                                                      attempt_folder)
+                                verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
+                                                              check_chapters=not layered, primed=primed, facts=facts,
+                                                              ended=ended, lined_up=lined_up)
                             # Verified: leave the retry loop.
                             break
                         # MKVToolNix changed the packets of one track (changed.segment is the clip, changed.slot the
