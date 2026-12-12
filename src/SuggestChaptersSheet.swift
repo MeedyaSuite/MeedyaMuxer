@@ -89,12 +89,16 @@ struct SuggestSettings: Codable, Equatable {
     // The part of the file to look at (ns); only set on the copy sent to the worker, for sub-chapters inside a chapter.
     var rangeStartNs: Int64? = nil
     var rangeEndNs: Int64? = nil
+    // The shortest the first and the last chapter may be, in seconds (D-345). Optional so settings saved before this one existed
+    // still load; nil is left out of the job and the worker uses its own 10 seconds.
+    var edgeSeconds: Double? = 10
 
     /// The safe defaults (D-268), the same as `DEFAULTS` in src/chapter_suggest.py.
     static let defaults = SuggestSettings(
         sources: ["scene", "black", "silence"], sensitivity: 0.40, gapSceneSeconds: 120, gapSilenceSeconds: 30,
         silenceDb: -50, silenceSeconds: 2.0, blackSeconds: 0.3, blackPercent: 98, leadInSeconds: 0.25, flashDistance: 10,
-        aboutCount: nil, everyMinutes: nil, everyParts: nil, showWeak: false, pattern: "Chapter {n}", language: "und")
+        aboutCount: nil, everyMinutes: nil, everyParts: nil, showWeak: false, pattern: "Chapter {n}", language: "und",
+        edgeSeconds: 10)
 
     /// A source switched on or off, keeping the worker's order.
     /// - Parameters:
@@ -210,7 +214,24 @@ struct SuggestAddJob: Encodable {
     var endNs: Int64?
     // The length of one picture, so a sub-chapter is never shorter than one (nil for a sound-only file).
     var frameNs: Int64?
+    // True to give each NEW chapter the first frame of its start as a picture (D-344); the file and the folder are then needed.
+    var pictures = false
+    // The file the frames are taken from (sent only with `pictures`).
+    var source: String?
+    // The editor tab's own picture folder, where the pictures are stored (sent only with `pictures`).
+    var pictureFolder: String?
 }
+
+/// `--chapter-suggest` with `action` "pictures": can this file give chapters a picture at all?
+struct SuggestPicturesJob: Encodable {
+    // Always "pictures".
+    var action = "pictures"
+    // The file to look at.
+    var source: String
+}
+
+/// The reply to the pictures check: the plain reason none can be made (Dolby Vision profile 5, HDR that cannot be converted, no pictures), or nil.
+struct SuggestPicturesReply: Decodable { var reason: String? }
 
 /// The reply to the add action.
 struct SuggestAddReply: Decodable {
@@ -221,6 +242,10 @@ struct SuggestAddReply: Decodable {
     var endsMoved: Int?
     // How many chosen rows were left out because a chapter already starts at that time.
     var skipped: Int?
+    // How many new chapters got a picture, the chapters (named) whose picture could not be taken, and why none could be made at all.
+    var pictures: Int?
+    var pictureProblems: [String]?
+    var pictureReason: String?
 }
 
 /// `--chapter-suggest` with `action` "clear": empty the analysis cache.
@@ -244,14 +269,77 @@ enum SuggestTarget: Hashable {
     case inside(ChapterPath)
 }
 
+/// The three steps of "How many chapters" (D-343, S8). Custom is shown when the settings match none of the three.
+enum HowMany: String, CaseIterable, Equatable {
+    case fewer = "Fewer", normal = "Normal", more = "More", custom = "Custom"
+
+    /// The three values a step sets: scene sensitivity, picture gap and sound gap (seconds).
+    var values: (sensitivity: Double, sceneGap: Double, soundGap: Double)? {
+        switch self {
+        case .fewer: return (0.55, 300, 60)
+        case .normal: return (0.40, 120, 30)
+        case .more: return (0.30, 60, 15)
+        case .custom: return nil
+        }
+    }
+}
+
 /// The rules of the sheet that need no window, so tests can run them.
 enum SuggestRules {
+    /// Which step of "How many chapters" the settings are on; Custom when the three values match none. Nothing is saved for it.
+    static func howMany(_ settings: SuggestSettings) -> HowMany {
+        // The first step whose three values are the settings' three values.
+        for step in [HowMany.fewer, .normal, .more] {
+            if let v = step.values, v.sensitivity == settings.sensitivity, v.sceneGap == settings.gapSceneSeconds, v.soundGap == settings.gapSilenceSeconds { return step }
+        }
+        return .custom
+    }
+
+    /// Sets the three values of a step; Custom changes nothing.
+    static func apply(_ step: HowMany, to settings: inout SuggestSettings) {
+        guard let v = step.values else { return }
+        settings.sensitivity = v.sensitivity
+        settings.gapSceneSeconds = v.sceneGap
+        settings.gapSilenceSeconds = v.soundGap
+    }
+
     /// The worker's sentence for an ordered set (`ORDERED_REFUSAL` in src/chapter_suggest.py).
     static let orderedRefusal = "An ordered set plays parts in a set order, so detected points do not fit it. Add them to a plain set, then use Generate Edition from Chapter Filter."
     /// The D-269 sentence for an output that keeps only one chapter list or no nesting.
     static let oneListSentence = "This kind of file keeps only one chapter list, so a new set or sub-chapters would be left out when you save. Add the chapters to the main list instead."
     // File formats that keep one chapter list and no nesting (the worker's MP4 family).
     static let oneListFormats: Set<String> = ["mp4", "m4a", "m4v", "mov"]
+
+    /// Why new chapters cannot get a picture, or nil when they can (D-344, S10). Pure: every fact is passed in.
+    /// - Parameters:
+    ///   - output: the worker's output name (`mkv`, `webm`, `mp4`, `m4a`, `mov`, `mp3`, `flac`, `ogg`).
+    ///   - hasVideo: whether the file has pictures to take frames from.
+    ///   - fileReason: the worker's reason for this file (Dolby Vision profile 5, HDR that cannot be converted), or nil.
+    ///   - existing: the chapters the target list already has.
+    ///   - replaces: whether Replace removes them first.
+    ///   - firstFrameSetting: the setting "give chapters without a picture the first frame" (it fills the gaps when saving).
+    static func picturesRefusal(output: String, hasVideo: Bool, fileReason: String?, existing: [Chapter], replaces: Bool, firstFrameSetting: Bool) -> String? {
+        let name = output.lowercased()
+        // Matroska can keep pictures only through the attachment setting, which is not built yet (D-251, #419).
+        if name == "mkv" { return "Matroska keeps chapter pictures only through a setting that is not built yet, so new chapters get no picture." }
+        // These formats keep no chapter pictures at all.
+        if ["webm", "flac", "ogg"].contains(name) { return "This kind of file keeps no chapter pictures." }
+        // Sound only: there is no frame to take.
+        if !hasVideo { return "This file has no pictures, so there is no frame to use as a chapter picture." }
+        // Dolby Vision profile 5, or HDR that cannot be shown in normal colours (D-127).
+        if let fileReason, !fileReason.isEmpty { return fileReason }
+        // MP4 and MOV keep pictures for all chapters or none (S10): a new chapter with a picture next to old ones without would not save.
+        if ["mp4", "mov"].contains(name), !replaces, !firstFrameSetting, existing.contains(where: { $0.picture == nil }) {
+            return "In this kind of file every chapter has a picture or none does. Some chapters already there have none, so new pictures would stop the save. Turn on \"Give chapters without a picture the first frame of the chapter\" in Settings, or choose Replace."
+        }
+        return nil
+    }
+
+    /// The sentence naming the chapters whose picture could not be taken, or nil when there were none (S11).
+    static func pictureProblemsSentence(_ problems: [String]) -> String? {
+        guard !problems.isEmpty else { return nil }
+        return "The chapters were added. No picture could be taken for: " + problems.joined(separator: "; ") + "."
+    }
 
     /// Why a target cannot be used, or nil when it can.
     /// - Parameters:
@@ -348,14 +436,67 @@ enum SuggestRules {
     /// The Undo step's name (D-265).
     static func undoName(_ count: Int) -> String { count == 1 ? "Add 1 Suggested Chapter" : "Add \(count) Suggested Chapters" }
 
-    /// The line numbers of the helper's lines, read into the bar and the words (the worker prints `MEEDYA_PROGRESS=0.250` and `MEEDYA_STEP=text`).
-    /// - Returns: the fraction from 0 to 1 (nil when the line is missing or not a number) and the step text.
+    /// The line numbers of the helper's lines, read into the bar and the words (the worker prints `MEEDYA_PROGRESS=0.250` and `MEEDYA_STEP=` followed by a JSON report).
+    /// - Returns: the fraction from 0 to 1 (nil when the line is missing or not a number) and the step in plain words (never raw program text).
     static func progress(_ progress: String?, step: String?) -> (fraction: Double?, step: String?) {
-        // The number after the equals sign, kept inside 0...1.
-        let fraction = progress.flatMap { Double($0.dropFirst("MEEDYA_PROGRESS=".count)) }.map { min(max($0, 0), 1) }
-        // The words after the equals sign.
-        let words = step.map { String($0.dropFirst("MEEDYA_STEP=".count)) }
-        return (fraction, words)
+        // The number after the equals sign, kept inside 0...1 (a number that is not finite is dropped).
+        let fraction = progress.flatMap { Double($0.dropFirst("MEEDYA_PROGRESS=".count)) }.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
+        // The words after the equals sign, turned into plain words.
+        return (fraction, step.flatMap { stepWords(String($0.dropFirst("MEEDYA_STEP=".count))) }?.words)
+    }
+
+    /// Turn the text after `MEEDYA_STEP=` into plain words, and keep the decoded report when there is one (D-343).
+    /// - Returns: nil for an empty line; the report's step name for good JSON; "Working…" for damaged JSON (text starting with `{` or `[`); an older plain-words line as it is.
+    static func stepWords(_ text: String) -> (words: String, report: StepReport?)? {
+        // Spaces and line ends around the text mean nothing.
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An empty line says nothing.
+        guard !trimmed.isEmpty else { return nil }
+        // The worker's JSON report: show only its step name.
+        if let report = try? JSONDecoder().decode(StepReport.self, from: Data(trimmed.utf8)) {
+            // A report with a blank name still says that work is going on.
+            let name = report.step.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (name.isEmpty ? "Working…" : name, report)
+        }
+        // Damaged JSON is never shown as it is.
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") { return ("Working…", nil) }
+        // An older worker sent plain words: show them.
+        return (trimmed, nil)
+    }
+
+    /// The whole progress line: "Looking at the pictures · 24% · about 2 minutes left"; the percent and the time are left out when unknown.
+    /// - Parameters: the two raw helper lines; `estimator`: the time estimate, fed from the same lines; `now`: seconds on the caller's clock; `previous`: the line shown so far, whose step words are kept when a line says nothing.
+    static func status(progress progressLine: String?, step stepLine: String?, estimator: inout ProgressEstimator, now: Double, previous: String = "") -> (fraction: Double?, line: String) {
+        // The bar's fraction, and the step in words with its report when it decoded.
+        let fraction = progress(progressLine, step: nil).fraction
+        let step = stepLine.flatMap { stepWords(String($0.dropFirst("MEEDYA_STEP=".count))) }
+        // The estimator is fed the same lines, so it can work out the time left.
+        if let report = step?.report { estimator.step(report, now: now) }
+        if let fraction { estimator.progress(fraction, now: now) }
+        // The words for the step: the new ones, or the ones shown before this line.
+        let name = step?.words ?? previous.components(separatedBy: " · ").first ?? ""
+        // The pieces of the line, joined by a dot with spaces.
+        var pieces = name.isEmpty ? [] : [name]
+        // The percent, from the fraction the worker sent (or the estimator's last one).
+        let shown = fraction ?? estimator.fraction
+        if shown > 0 { pieces.append("\(Int((shown * 100).rounded()))%") }
+        // The time left, only when it is measured (never made up).
+        if case .remaining(let seconds) = estimator.timeLeft(now: now) { pieces.append(left(seconds)) }
+        return (fraction, pieces.joined(separator: " · "))
+    }
+
+    /// "about 2 minutes left" in plain words, for a number of seconds.
+    static func left(_ seconds: Double) -> String {
+        // A number that is not finite counts as no time.
+        let safe = seconds.isFinite ? max(seconds, 0) : 0
+        // Under a minute.
+        if safe < 60 { return "less than a minute left" }
+        // Whole minutes, rounded.
+        let minutes = Int((safe / 60).rounded())
+        // From 90 minutes up the hours are shown.
+        if minutes >= 90 { return "about \(Int((Double(minutes) / 60).rounded())) hours left" }
+        // One minute, or several.
+        return minutes == 1 ? "about 1 minute left" : "about \(minutes) minutes left"
     }
 }
 
@@ -405,6 +546,8 @@ final class SuggestChaptersModel: ObservableObject {
     @Published private(set) var phase = Phase.analysing
     @Published private(set) var progress = 0.0
     @Published private(set) var step = ""
+    // The time-left estimate for this reading; fresh each time the file is read, and nothing is saved from it.
+    private var estimator = ProgressEstimator(now: ProcessInfo.processInfo.systemUptime)
     // What the stored analysis holds, and the latest list.
     @Published private(set) var analysis: SuggestAnalyseReply?
     @Published private(set) var reply: SuggestReply?
@@ -427,6 +570,14 @@ final class SuggestChaptersModel: ObservableObject {
     @Published private(set) var preview: NSImage?
     // A plain message for the person (a failed list or picture).
     @Published private(set) var message = ""
+    // "Add a picture to each new chapter" (D-344): the person's wish. It counts only while `picturesRefusal` is nil.
+    @Published var addPictures = true
+    // The worker's reason this file cannot give chapters a picture (Dolby Vision profile 5, HDR that cannot be converted), found once when the list is ready.
+    @Published private(set) var pictureFileReason: String?
+    // While Add is taking pictures: the words and the fraction shown beside the buttons, and whether Add is running at all.
+    @Published private(set) var addStatus = ""
+    @Published private(set) var addFraction = 0.0
+    @Published private(set) var addRunning = false
 
     // The checked chapter list the sheet works from; it cannot change while the sheet is open.
     private(set) var base: ChapterDocument?
@@ -470,6 +621,7 @@ final class SuggestChaptersModel: ObservableObject {
         phase = .analysing
         progress = 0
         step = ""
+        estimator = ProgressEstimator(now: ProcessInfo.processInfo.systemUptime)
         message = ""
         guard !closed else { return }
         guard let checked = await session.check() else { if !closed { phase = .failed("The list could not be checked first.") }; return }
@@ -485,8 +637,9 @@ final class SuggestChaptersModel: ObservableObject {
             let text = String(decoding: try JSONEncoder().encode(job), as: UTF8.self)
             // The helper's lines reach `absorb` on the main thread, a few times a second.
             let data = try await ChapterWorker.stream(script: session.script, mode: "--chapter-analyse", argument: text, owner: self) { [weak self] batch in
-                let read = SuggestRules.progress(batch.progress, step: batch.step)
-                Task { @MainActor in self?.absorb(fraction: read.fraction, step: read.step) }
+                // The raw lines are read on the main actor, where the time estimate lives.
+                let lines = (progress: batch.progress, step: batch.step)
+                Task { @MainActor in self?.absorb(progress: lines.progress, step: lines.step) }
             }
             // Closed while reading: the answer is thrown away.
             guard !closed, !Task.isCancelled else { return }
@@ -494,6 +647,8 @@ final class SuggestChaptersModel: ObservableObject {
             analysis = answer
             // A track the file does not have falls back to the worker's choice.
             if soundTrack == nil { soundTrack = answer.summary.soundTrack }
+            await checkPictures()
+            guard !closed, !Task.isCancelled else { return }
             phase = .ready
             refresh(after: 0)
         } catch {
@@ -504,10 +659,24 @@ final class SuggestChaptersModel: ObservableObject {
         }
     }
 
+    /// Ask the worker once whether this file can give chapters a picture (one probe and one colour check, D-344). A failed
+    /// question changes nothing: the save still checks, and a failed grab is reported when Add runs.
+    private func checkPictures() async {
+        pictureFileReason = nil
+        // Only a file with pictures, in a format that keeps chapter pictures, is worth asking about.
+        guard session.hasVideo, !["mkv", "webm", "flac", "ogg"].contains(session.output) else { return }
+        let job = SuggestPicturesJob(source: session.source.path)
+        if let answer = try? await ChapterWorker.call(SuggestPicturesReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self) {
+            pictureFileReason = answer.reason
+        }
+    }
+
     // Show the newest progress and step.
-    private func absorb(fraction: Double?, step words: String?) {
-        if let fraction { progress = fraction }
-        if let words, !words.isEmpty { step = words }
+    private func absorb(progress line: String?, step stepLine: String?) {
+        // Plain words, percent and time left, worked out from the two raw lines (D-343).
+        let read = SuggestRules.status(progress: line, step: stepLine, estimator: &estimator, now: ProcessInfo.processInfo.systemUptime, previous: step)
+        if let fraction = read.fraction { progress = fraction }
+        if !read.line.isEmpty { step = read.line }
     }
 
     /// Listen to another sound track: the file is analysed again for it.
@@ -534,7 +703,7 @@ final class SuggestChaptersModel: ObservableObject {
     /// Ask for a new list after the pause; a newer request replaces an older one, and an older answer is dropped.
     func refresh(after milliseconds: UInt64 = SuggestChaptersModel.pause) {
         // Only when there is an analysis to work from.
-        guard !closed, phase == .ready, let key = analysis?.key else { return }
+        guard !closed, phase == .ready, !addRunning, let key = analysis?.key else { return }
         waiting?.cancel()
         // Stop a list still being worked out for the old settings.
         ChapterWorker.stop(owner: self)
@@ -609,6 +778,19 @@ final class SuggestChaptersModel: ObservableObject {
         return SuggestRules.refusal(target, in: base, format: session.output)
     }
 
+    /// Why new chapters cannot get a picture (shown under the tick box), or nil when they can (D-344, S10).
+    var picturesRefusal: String? {
+        SuggestRules.picturesRefusal(output: session.output, hasVideo: session.hasVideo, fileReason: pictureFileReason,
+                                     existing: base.map { SuggestRules.list(target, in: $0) } ?? [], replaces: replaces,
+                                     firstFrameSetting: ChapterPictureSettings.automatic)
+    }
+
+    /// True when Add will give each new chapter a picture.
+    var picturesOn: Bool { addPictures && picturesRefusal == nil }
+
+    /// Stop the whole Add (S9): no chapter is added; pictures already taken stay unused in the tab's picture folder.
+    func stopAdd() { if addRunning { ChapterWorker.stop(owner: self) } }
+
     /// How many chapters Replace would remove (shown when Replace is chosen).
     var removedCount: Int { base.map { SuggestRules.removedByReplace(target, in: $0) } ?? 0 }
 
@@ -641,19 +823,52 @@ final class SuggestChaptersModel: ObservableObject {
         var endNs = session.info?.duration
         if case .inside(let path) = target { endNs = document.chapter(at: path)?.end?.knownNanoseconds }
         let rows = chosen.map { SuggestAddRow(ns: $0.ns, name: name(of: $0)) }
+        let withPictures = picturesOn
         let job = SuggestAddJob(document: document, edition: edition, rows: rows, mode: replaces ? "replace" : "keep",
-                                language: session.mainLanguage, parentPath: parent, endNs: endNs, frameNs: session.info?.frameNs)
+                                language: session.mainLanguage, parentPath: parent, endNs: endNs, frameNs: session.info?.frameNs,
+                                pictures: withPictures, source: withPictures ? session.source.path : nil,
+                                pictureFolder: withPictures ? session.pictureFolder.path : nil)
+        addRunning = true
+        addFraction = 0
+        addStatus = withPictures ? "Taking the chapter pictures…" : ""
+        defer { addRunning = false; addStatus = "" }
         do {
-            let done = try await ChapterWorker.call(SuggestAddReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self)
+            let done: SuggestAddReply
+            if withPictures {
+                // One picture at a time is reported, so the person sees the work and can Stop it.
+                let text = String(decoding: try JSONEncoder().encode(job), as: UTF8.self)
+                let data = try await ChapterWorker.stream(script: session.script, mode: "--chapter-suggest", argument: text, owner: self) { [weak self] batch in
+                    let lines = (progress: batch.progress, step: batch.step)
+                    Task { @MainActor in self?.absorbAdd(progress: lines.progress, step: lines.step) }
+                }
+                do { done = try JSONDecoder().decode(SuggestAddReply.self, from: data) } catch { throw ChapterWorker.Failure(message: "The helper's answer could not be read.") }
+            } else {
+                done = try await ChapterWorker.call(SuggestAddReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self)
+            }
             // The sheet was closed (Cancel) while the worker was busy: nothing is applied.
             guard !closed, !Task.isCancelled else { return false }
             session.addSuggestedChapters(done.document, count: rows.count - (done.skipped ?? 0), select: select)
+            // A chapter whose picture could not be taken, or a file that could give none, is said plainly (S11).
+            if let reason = done.pictureReason, !reason.isEmpty {
+                session.messageIsError = false
+                session.message = "The chapters were added without pictures. " + reason
+            } else if let sentence = SuggestRules.pictureProblemsSentence(done.pictureProblems ?? []) {
+                session.messageIsError = false
+                session.message = sentence
+            }
             return true
         } catch {
             guard !closed else { return false }
             message = error.localizedDescription
             return false
         }
+    }
+
+    // Show the newest picture step while Add runs.
+    private func absorbAdd(progress line: String?, step stepLine: String?) {
+        let read = SuggestRules.progress(line, step: stepLine)
+        if let fraction = read.fraction { addFraction = fraction }
+        if let words = read.step, !words.isEmpty { addStatus = words }
     }
 
     // MARK: Picture preview
@@ -776,6 +991,13 @@ struct SuggestChaptersSheet: View {
             HStack(alignment: .firstTextBaseline) {
                 footerText // what Add will do, or why it cannot
                 Spacer()
+                // While Add takes the pictures: the words, a bar, and a Stop that cancels the whole Add (S9).
+                if model.addRunning, !model.addStatus.isEmpty {
+                    Text(model.addStatus).font(.caption).foregroundStyle(.secondary)
+                    ProgressView(value: model.addFraction).frame(width: 120)
+                    Button("Stop") { model.stopAdd() }
+                        .help("Stop taking pictures. No chapter is added.")
+                }
                 // Cancel is also bound to Escape.
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                     .help("Close without adding anything. Nothing in the chapter list changes.")
@@ -850,6 +1072,13 @@ struct SuggestChaptersSheet: View {
                     }
                     .pickerStyle(.radioGroup)
                     .help("Keep is the default. Replace removes the chapters of that list first; you can still undo it.")
+                    // A picture for each new chapter (D-344): ticked where the file keeps them, greyed with the reason where it cannot.
+                    Toggle("Add a picture to each new chapter", isOn: Binding(get: { model.picturesOn }, set: { model.addPictures = $0 }))
+                        .disabled(model.picturesRefusal != nil)
+                        .help(model.picturesRefusal ?? "Each new chapter gets the first picture of its part of the film. Chapters already there are not changed. The pictures are taken when you press Add.")
+                    if let reason = model.picturesRefusal {
+                        Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(4)
             }
@@ -871,19 +1100,27 @@ struct SuggestChaptersSheet: View {
                             set: { model.settings.everyParts = SuggestRules.whole($0) }), range: 1...10_000)
                         Text("equal parts")
                     }
-                    HStack {
-                        Text("About")
-                        OptionalNumberField(title: "About how many chapters", value: Binding(
-                            get: { model.settings.aboutCount.map(Double.init) },
-                            set: { model.settings.aboutCount = SuggestRules.whole($0) }), range: 1...10_000)
-                        Text("chapters")
-                    }
-                    .help("Keeps only the strongest suggestions, about this many.")
                 }
                 .padding(4)
             }
 
-            GroupBox("How sensitive") {
+            GroupBox("How many chapters") {
+                Picker("How many chapters", selection: Binding(get: { SuggestRules.howMany(model.settings) },
+                                                               set: { SuggestRules.apply($0, to: &model.settings) })) {
+                    Text("Fewer").tag(HowMany.fewer)
+                    Text("Normal").tag(HowMany.normal)
+                    Text("More").tag(HowMany.more)
+                    // Shown only when the exact settings under Advanced match none of the three; choosing it changes nothing.
+                    if SuggestRules.howMany(model.settings) == .custom { Text("Custom").tag(HowMany.custom) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(4)
+                .help("Fewer, Normal or More chapters. This sets the sensitivity and the two minimum gaps; Advanced has the exact values.")
+            }
+
+            DisclosureGroup("Advanced") {
+              VStack(alignment: .leading, spacing: 8) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Scene change sensitivity: \(model.settings.sensitivity, specifier: "%.2f")")
                     Slider(value: $model.settings.sensitivity, in: 0.05...1.0).accessibilityLabel("Scene change sensitivity")
@@ -896,16 +1133,25 @@ struct SuggestChaptersSheet: View {
                     Stepper("Black lasts \(model.settings.blackSeconds, specifier: "%.1f") seconds", value: $model.settings.blackSeconds, in: 0...600, step: 0.1)
                     Stepper("and is \(model.settings.blackPercent) per cent black", value: $model.settings.blackPercent, in: 1...100)
                     Stepper("Start \(model.settings.leadInSeconds, specifier: "%.2f") seconds before the sound returns", value: $model.settings.leadInSeconds, in: 0...60, step: 0.25)
+                    Stepper("Shortest first and last chapter: \(Int(model.settings.edgeSeconds ?? 10)) seconds",
+                            value: Binding(get: { model.settings.edgeSeconds ?? 10 }, set: { model.settings.edgeSeconds = $0 }), in: 0...600, step: 1)
+                        .help("A suggestion that would make the first or the last chapter shorter than this is left out, so a fade-in or fade-out joins its neighbour. 0 turns it off.")
                     Toggle("Show weaker suggestions", isOn: $model.settings.showWeak)
+                    HStack {
+                        Text("About")
+                        OptionalNumberField(title: "About how many chapters", value: Binding(
+                            get: { model.settings.aboutCount.map(Double.init) },
+                            set: { model.settings.aboutCount = SuggestRules.whole($0) }), range: 1...10_000)
+                        Text("chapters")
+                    }
+                    .help("Keeps only the strongest suggestions, about this many.")
                 }
                 .padding(4)
-            }
-
-            GroupBox("Names") {
                 TextField("Name pattern", text: $model.settings.pattern, prompt: Text("Chapter {n}"))
                     .textFieldStyle(.roundedBorder)
                     .help("{n} is the chapter number. {nn} and {nnn} pad it to two or three digits.")
-                    .padding(4)
+              }
+              .padding(.top, 4)
             }
 
             // Back to the safe defaults (also in Settings).
@@ -1033,8 +1279,30 @@ struct SuggestChaptersSettingsGroup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Suggest Chapters").font(.headline).accessibilityAddTraits(.isHeader)
-            // Advanced: the flash distance.
+            // The same three-step choice as the sheet.
+            Picker("How many chapters", selection: Binding(get: { SuggestRules.howMany(settings) },
+                                                           set: { SuggestRules.apply($0, to: &settings); SuggestSettingsStore.save(settings) })) {
+                Text("Fewer").tag(HowMany.fewer)
+                Text("Normal").tag(HowMany.normal)
+                Text("More").tag(HowMany.more)
+                if SuggestRules.howMany(settings) == .custom { Text("Custom").tag(HowMany.custom) }
+            }
+            .pickerStyle(.segmented)
+            // Advanced: the exact values, the flash distance and the shortest first and last chapter.
             DisclosureGroup("Advanced") {
+                Stepper("Scene change sensitivity: \(settings.sensitivity, specifier: "%.2f")",
+                        value: Binding(get: { settings.sensitivity }, set: { settings.sensitivity = $0; SuggestSettingsStore.save(settings) }),
+                        in: 0.05...1.0, step: 0.05)
+                Stepper("At least \(Int(settings.gapSceneSeconds)) seconds between picture chapters",
+                        value: Binding(get: { settings.gapSceneSeconds }, set: { settings.gapSceneSeconds = $0; SuggestSettingsStore.save(settings) }),
+                        in: 0...3600, step: 10)
+                Stepper("At least \(Int(settings.gapSilenceSeconds)) seconds between sound chapters",
+                        value: Binding(get: { settings.gapSilenceSeconds }, set: { settings.gapSilenceSeconds = $0; SuggestSettingsStore.save(settings) }),
+                        in: 0...3600, step: 5)
+                Stepper("Shortest first and last chapter: \(Int(settings.edgeSeconds ?? 10)) seconds",
+                        value: Binding(get: { settings.edgeSeconds ?? 10 }, set: { settings.edgeSeconds = $0; SuggestSettingsStore.save(settings) }),
+                        in: 0...600, step: 1)
+                    .help("A suggestion that would make the first or the last chapter shorter than this is left out. 0 turns it off.")
                 Stepper("A flash is set aside when pictures differ by less than \(Int(settings.flashDistance))",
                         value: Binding(get: { settings.flashDistance }, set: { settings.flashDistance = $0; SuggestSettingsStore.save(settings) }),
                         in: 0...255, step: 1)
