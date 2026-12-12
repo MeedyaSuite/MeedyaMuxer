@@ -36,7 +36,7 @@ class RenameWiring(unittest.TestCase):
         self.assertIn('!locked', body)
         self.assertIn('document.isEditable(path)', body)
         # The rule itself exists in the model.
-        self.assertIn('static func renamed(_ names: [ChapterName], to text: String) -> [ChapterName]', source('ChapterModel.swift'))
+        self.assertIn('static func renamed(_ names: [ChapterName], to text: String, newLanguage: String = "und") -> [ChapterName]', source('ChapterModel.swift'))
 
     # Scenario: read the views. A failure means a way into the rename (double-click, menu item, in-place box) was lost.
     def test_double_click_menu_and_box_exist(self):

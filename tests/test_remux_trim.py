@@ -1502,7 +1502,7 @@ class AppContractTests(unittest.TestCase):
         self.assertIn('selected.overwrite = false\n                selected.trashSourceAfterExport = false\n'
                       '                selected.package = false', APP)
         # Replace is allowed only for a plain job: not trimmed.
-        self.assertIn('let replaces = !plain && !trimmed && chosen.overwrite', APP)
+        self.assertIn('let replaces = !plain && !trimmed && OptionRules.replacesInPlace(', APP)
         # The name rule chosen for a trimmed job.
         self.assertIn('trimmed ? .trim', APP)
         # The trim naming rule appends _trimmed.
