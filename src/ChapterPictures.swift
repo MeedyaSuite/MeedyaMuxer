@@ -186,6 +186,18 @@ enum ChapterPictureSettings {
     static let showKey = "ChapterShowPictures"
     // Whether automatic pictures are on; a setting never saved counts as on, so it reads the value as an optional first.
     static var automatic: Bool { automatic(in: UserDefaults.standard) }
+    // The sentence for the queue row and the check: how many pictures will be made and about how much space they take, or nil when none will be (D-370).
+    static func promise(document: ChapterDocument, output: String, makes: Bool) -> String? {
+        // Only for a format that keeps chapter pictures, and with the choice on.
+        guard makes, ["mp4", "m4v", "mov"].contains(output.lowercased()) else { return nil }
+        // The first set's chapters that have no picture (the worker works on the first set's top level).
+        let missing = (document.editions.first?.chapters ?? []).filter { $0.picture == nil }.count
+        // None missing: nothing to promise.
+        guard missing > 0 else { return nil }
+        // About 0.3 MB each.
+        let size = String(format: "%.1f", Double(missing) * 0.3)
+        return "\(missing) chapter picture\(missing == 1 ? "" : "s") will be made, about \(size) MB"
+    }
     // Whether the per-file picture choice is offered: a video file whose output keeps chapter pictures (MP4, M4V or MOV; D-373).
     static func offersChoice(output: String, hasVideo: Bool) -> Bool { hasVideo && ["mp4", "m4v", "mov"].contains(output.lowercased()) }
     // The same read from any store, so tests can use a memory store and never the real preferences.

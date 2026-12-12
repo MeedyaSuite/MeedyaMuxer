@@ -437,7 +437,7 @@ class FillMissingAndCheck(unittest.TestCase):
             check = chapter_files.check_job({'source': str(target), 'document': document, 'pictureFolder': str(self.root),
                                              'automaticPictures': True}, fx.TOOLS)
         # The count and the size are promised.
-        self.assertTrue(any('3 chapter picture(s) will be added' in note and '1 MB' in note for note in check['notes']), check['notes'])
+        self.assertTrue(any('3 chapter picture(s) will be made' in note and '0.9 MB' in note for note in check['notes']), check['notes'])
 
 
 # The app files the editor depends on; compiled with the check program, no window is opened (same list as test_b84_suggest_pictures.py).

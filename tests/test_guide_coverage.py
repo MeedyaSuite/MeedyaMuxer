@@ -152,6 +152,18 @@ class GuideCoverageTests(unittest.TestCase):
             self.assertNotIn(raw, GUIDE, raw)
 
 
+    # Scenario: the guide names the automatic chapter pictures setting, the per-file switch and the Generate button as the app words them.
+    def test_automatic_chapter_pictures_are_described(self):
+        # Each label is in the Swift source as written, and in the guide.
+        for label in ('Make chapter pictures automatically', 'Generate Chapter Pictures',
+                      'Make pictures for chapters without one (this file)'):
+            self.assertIn(label, SWIFT, label)
+            self.assertIn(label, GUIDE, label)
+        # The old wording is gone from both.
+        self.assertNotIn('Give chapters without a picture the first frame of the chapter', GUIDE)
+        self.assertNotIn('Give chapters without a picture the first frame of the chapter', SWIFT)
+
+
 # Allows running this file directly.
 if __name__ == '__main__':
     unittest.main()

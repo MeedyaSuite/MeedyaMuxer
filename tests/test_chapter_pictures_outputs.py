@@ -416,7 +416,7 @@ class AutomaticPictures(unittest.TestCase):
         # No longer a problem.
         self.assertNotIn('mixed-pictures', [p['code'] for p in automatic['problems']])
         # The check says what will be added: the two chapters without a picture.
-        self.assertTrue(any('2 chapter picture(s) will be added' in note for note in automatic['notes']))
+        self.assertTrue(any('2 chapter picture(s) will be made' in note for note in automatic['notes']))
         # Save with the setting on, re-attaching the first chapter's picture, so the other two are filled in.
         self.saver.save(path, lambda d: d['editions'][0]['chapters'][0].__setitem__(
             'picture', document['editions'][0]['chapters'][0]['picture']), automaticPictures=True)
@@ -451,7 +451,7 @@ class AutomaticPictures(unittest.TestCase):
         # Run the check.
         result = chapter_files.check_job(job, fx.TOOLS)
         # The pictures are promised, and the note says their colours are approximate.
-        self.assertTrue(any('will be added' in note for note in result['notes']))
+        self.assertTrue(any('will be made' in note for note in result['notes']))
         self.assertIn(pictures.APPROXIMATE_NOTE, result['notes'])
         # A warning, not an error, so saving is still allowed.
         self.assertIn('pictures-approximate', [p['code'] for p in result['problems']])

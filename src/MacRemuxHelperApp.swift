@@ -10901,6 +10901,12 @@ struct MacRemuxHelperApp: App {
                                 .foregroundStyle(.secondary)
                                 // Single line.
                                 .lineLimit(1)
+                            // The same promise the editor's checks make: how many pictures will be made and about how much space they take.
+                            if let promise = ChapterPictureSettings.promise(document: edited, output: (workflow.overrides[source] ?? workflow.options).format,
+                                                                            makes: workflow.chapterPictureChoice[source] ?? ChapterPictureSettings.automatic) {
+                                // Caption size, grey, one line.
+                                Text(promise).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                         // hdrApplicability returns a note when an HDR option in the batch settings does or does not apply to this file (e.g. no HDR video), else nil.
                         if let note = workflow.hdrApplicability(for: source) {

@@ -65,6 +65,15 @@ func state(_ output: String = "mp4", video: Bool = true, loaded: Bool = true, wo
     expect(state(chapters: [chapter(1, picture: true), chapter(2, picture: true)]).reason == "Every chapter already has a picture", "every chapter has one")
     expect(!state(chapters: [chapter(1, picture: true), chapter(2, picture: false)]).enabled == false, "enabled when one lacks a picture")
 
+    // The queue row's sentence and the check's promise: a count and about 0.3 MB each, only for MP4, M4V and MOV, only when on.
+    var twoMissing = ChapterDocument()
+    var two = ChapterEdition()
+    two.chapters = [chapter(1, picture: false), chapter(2, picture: false), chapter(3, picture: true)]
+    twoMissing.editions = [two]
+    expect(ChapterPictureSettings.promise(document: twoMissing, output: "MP4", makes: true) == "2 chapter pictures will be made, about 0.6 MB", "the promise names the count and size")
+    expect(ChapterPictureSettings.promise(document: twoMissing, output: "MKV", makes: true) == nil, "no promise for mkv")
+    expect(ChapterPictureSettings.promise(document: twoMissing, output: "MP4", makes: false) == nil, "no promise when off")
+
     // One Undo step: three pictures arrive from the worker and one Undo takes them all away.
     let session = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/film.mp4"), purpose: .replaceFile,
                                  script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"))

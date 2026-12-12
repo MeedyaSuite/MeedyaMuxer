@@ -477,7 +477,7 @@ class SmallItems(unittest.TestCase):
             # Run the picture checks and keep the notes.
             _, notes = chapter_files._picture_checks(job, document, 'mp4', {'hasVideo': True}, [], [], None)
         # The count and the size are promised.
-        self.assertTrue(any('60 chapter picture(s) will be added' in note and '18 MB' in note for note in notes), notes)
+        self.assertTrue(any('60 chapter picture(s) will be made' in note and '18.0 MB' in note for note in notes), notes)
 
 
 # Run the tests when the file is executed directly.

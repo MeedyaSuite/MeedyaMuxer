@@ -312,7 +312,7 @@ class PngPictures(unittest.TestCase):
                     # No mixed-format problem is reported.
                     self.assertNotIn('picture-formats-mixed', codes)
                     # A note promises one new picture, made as PNG.
-                    self.assertTrue(any('1 chapter picture(s) will be added' in n and 'PNG' in n for n in check['notes']),
+                    self.assertTrue(any('1 chapter picture(s) will be made' in n and 'PNG' in n for n in check['notes']),
                                     check['notes'])
                     # Do the save with automatic pictures.
                     self.saver.save(src, self.add_chapter, automaticPictures=True)

@@ -86,7 +86,7 @@ expect(refusal("m4v", existing: [chapter(picture: true), chapter(picture: false)
 expect(refusal("m4v", existing: [chapter(picture: true)]) == nil, "m4v with all old chapters having pictures: offered")
 expect(refusal("mp4", existing: [chapter(picture: false)], replace: true) == nil, "Replace removes the old ones: offered")
 expect(refusal("mp4", existing: [chapter(picture: false)], firstFrame: true) == nil, "the first-frame setting fills the gaps: offered")
-expect(refusal("mp4", existing: [chapter(picture: false)])?.contains("Give chapters without a picture the first frame of the chapter") == true, "the reason names the setting")
+expect(refusal("mp4", existing: [chapter(picture: false)])?.contains("Make chapter pictures automatically") == true, "the reason names the setting")
 
 // S11's sentence names each chapter and is empty when nothing failed.
 expect(SuggestRules.pictureProblemsSentence([]) == nil, "no problems, no sentence")

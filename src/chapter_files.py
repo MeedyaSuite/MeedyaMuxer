@@ -1174,8 +1174,8 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
             # Some chapters would get a picture.
             if missing:
                 # Tell the person how many and roughly how much space they add (about 0.3 MB each).
-                notes = notes + [f'{missing} chapter picture(s) will be added (the frame at the start of each chapter '
-                                 f'without one), about {missing * 0.3:.0f} MB.'
+                notes = notes + [f'{missing} chapter picture(s) will be made (the frame at the start of each chapter '
+                                 f'without one), about {missing * 0.3:.1f} MB.'
                          + (' They are PNG, like the pictures the file keeps.'
                             if chapter_pictures.document_format(document) == 'png' else '')]
                 # HDR video without the exact filter: say the colours are approximate (D-368), as a warning and in the notes.
