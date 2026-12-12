@@ -207,7 +207,7 @@ Picture-based subtitles (as used on DVD and Blu-ray) can be saved as sidecars wh
 
 ### Video HDR
 
-HDR10 details found only inside the video are written as the file's own in a copy or a join, and are not written when they differ between clips or change during a file; the Run Log says which. For suitable HEVC video the app can add Dolby Vision 8.1 from HDR10+ or HDR10, or remove Dolby Vision or HDR10+. The picture is not re-encoded. Switches that do not apply to a file are greyed out with the reason.
+HDR10 details found only inside the video are written as the file's own in a copy or a join, and are not written when they differ between clips or change during a file; the Run Log says which. For suitable HEVC video the app can add Dolby Vision 8.1 from HDR10+ or HDR10, or remove Dolby Vision or HDR10+. The picture is not re-encoded. Switches that do not apply to a file are greyed out with the reason. Adding Dolby Vision is judged on the main video, which is the first video track: if that video already has Dolby Vision, both "add" switches are greyed with "This video already has Dolby Vision", even when a second video track in the same file is plain HDR10. Removing Dolby Vision or HDR10+ is offered when any video track has it.
 
 ### Files that hide pictures
 

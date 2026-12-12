@@ -210,8 +210,10 @@ enum IAMFNotice {
 struct HDRFacts: Decodable, Equatable {
     /// The worker's validated operation names (for example "dv-from-hdr10plus", "strip-dv").
     var eligible: Set<String> = [] // Set (not array): the rules only ask "does it contain this operation"
-    /// For each operation the track cannot take, why (for example "Already Dolby Vision.").
+    /// For each operation the track cannot take, why (for example "This video already has Dolby Vision.").
     var reasons: [String: String] = [:] // dictionary from operation name to reason; an operation missing here has no reason on file
+    /// The track number as people count it (the first video is track 1). Nil from an older worker.
+    var track: Int?
 }
 
 /// Everything the rules need to know about one inspected file. Decodes straight from a worker inspection.
@@ -685,8 +687,13 @@ enum OptionRules {
     /// One HDR operation across the file's video tracks.
     private static func hdr(_ action: String, facts: OptionFacts, choice: OptionChoice) -> Applicability {
         if facts.videoHdr.isEmpty { return .doesNotApply(noHDRVideo) } // nothing to convert
-        // the file qualifies if any one video track can take the operation
-        if facts.videoHdr.contains(where: { $0.eligible.contains(action) }) {
+        // Adding Dolby Vision is judged on the MAIN video (the first video track, the one the picture comes from), so a
+        // file whose main video already has Dolby Vision is never offered "add Dolby Vision" because a second,
+        // plainer video track could take it. Removing a layer is judged on every track: a track that has it can lose it.
+        let adds = action.hasPrefix("dv-from-") // the two "add Dolby Vision" operations
+        let judged = adds ? Array(facts.videoHdr.prefix(1)) : facts.videoHdr // the tracks that decide this operation
+        // the file qualifies if any one judged track can take the operation
+        if judged.contains(where: { $0.eligible.contains(action) }) {
             // Eligible. The existing clash with embedded MKV captions still applies.
             if choice.format == "MKV" && choice.keepSubtitles {
                 // wantsCEA: the person ticked a caption option that is actually offered for this file
@@ -697,9 +704,15 @@ enum OptionRules {
             return .applies // no clash found: the HDR change applies
         }
         // None of the tracks can take it: the common worker reason if they agree, else a general one.
-        let reasons = Set(facts.videoHdr.compactMap { $0.reasons[action] }) // the distinct reasons given
-        let silent = facts.videoHdr.contains { $0.reasons[action] == nil } // a track gave no reason
-        if reasons.count == 1 && !silent, let only = reasons.first { return .doesNotApply(only) } // everyone agrees
+        let reasons = Set(judged.compactMap { $0.reasons[action] }) // the distinct reasons given
+        let silent = judged.contains { $0.reasons[action] == nil } // a track gave no reason
+        if reasons.count == 1 && !silent, let only = reasons.first {
+            // With several video tracks, say which one the reason is about.
+            if adds && facts.videoHdr.count > 1, let number = judged.first?.track {
+                return .doesNotApply("Main video (track \(number)): \(only)")
+            }
+            return .doesNotApply(only) // everyone agrees
+        }
         return .doesNotApply(hdrNotApplicable) // no common reason, so the general sentence is used
     }
 

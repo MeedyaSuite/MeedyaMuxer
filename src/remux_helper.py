@@ -2679,7 +2679,10 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=
         # Anything found blocks the output.
         if blockers:
             # Describe each as 'number (codec)', counting from 1.
-            names = ', '.join(f'{s["index"]+1} ({s.get("codec_name", s["codec_type"])})' for s in blockers)
+            # An attached file also names its file, so the person can tell which one is meant.
+            names = ', '.join(f'{s["index"]+1} (attached file "{s.get("tags", {}).get("filename")}")'
+                              if s['codec_type'] == 'attachment' and s.get('tags', {}).get('filename')
+                              else f'{s["index"]+1} ({s.get("codec_name", s["codec_type"])})' for s in blockers)
             # Say which tracks and suggest MKV.
             raise RuntimeError(f'These tracks cannot be kept in {container}: {names}. Use MKV to retain them.')
         # MLP (Dolby TrueHD's older form) cannot be kept in MP4 or MOV.
@@ -12422,10 +12425,12 @@ VIDEO_FRAME_CODECS = {'hevc', 'av1', 'vp9', 'h264'}
 def sample_video_frames(path, index, count, timeout=None):
     """Return ffprobe frame data (transfer and side data) for the first frames of one video stream."""
     try:
-        # %+#N means 'read the first N frames' for ffprobe's -read_intervals.
+        # %+#N means 'read the first N packets' for ffprobe's -read_intervals. A film that starts on an open group of
+        # pictures (the first pictures lean on earlier ones that are not in the file) yields NO decoded frames from the
+        # first few packets, so read four times as many packets and keep the first `count` frames that did decode.
         output = run_with_timeout(
             tool('ffprobe'), '-v', 'error', '-select_streams', str(index),
-            '-read_intervals', f'%+#{count}', '-show_frames',
+            '-read_intervals', f'%+#{count * 4}', '-show_frames',
             '-show_entries', 'frame=color_transfer:frame_side_data',
             '-of', 'json', str(path), timeout=timeout)
     # subprocess.run raises TimeoutExpired when the time limit passes.
@@ -12433,7 +12438,7 @@ def sample_video_frames(path, index, count, timeout=None):
         # Turn it into the program's own error type with a plain message; 'from error' keeps the original as the cause.
         raise RuntimeError(f'Sampling video track {index + 1} timed out.') from error
     # Parse the JSON and return the frame list (empty if absent).
-    return json.loads(output).get('frames', [])
+    return json.loads(output).get('frames', [])[:count]
 
 
 # Limit an external probe so it cannot block inspection indefinitely.
@@ -12516,8 +12521,9 @@ def analyze_movie_hdr(path, movie):
             try:
                 # Sample the number of frames the HDR analysis wants, with a 60 second limit.
                 frames = sample_video_frames(path, stream['index'], hdr_metadata.HDR_SAMPLE_FRAMES, timeout=60)
-                # Mark the sample as complete.
-                complete = True
+                # The sample counts as complete only when at least one frame was really read; an empty sample says
+                # nothing about the per-frame metadata (a missing HDR10+ would otherwise read as "no HDR10+").
+                complete = bool(frames)
             # On failure use the stream metadata only.
             except (RuntimeError, ValueError, OSError) as error:
                 # Log it, and the analysis stays incomplete.

@@ -399,14 +399,14 @@ def eligibility(analysis, blocker=None):
     # frame scan.
     decide('dv-from-hdr10plus', 'hdr10plus' in formats and dolby_vision is None and 'hdr10' in formats
            and complete,
-           'Already Dolby Vision.' if dolby_vision else
+           'This video already has Dolby Vision.' if dolby_vision else
            (scan_reason if 'hdr10plus' in formats and not complete else
             'Needs HDR10+ metadata with HDR10 mastering information.'))
     # HDR10 to Dolby Vision needs HDR10, no Dolby Vision, no HDR10+ (that route is better), non-zero MaxCLL and
     # MaxFALL and a completed frame scan.
     decide('dv-from-hdr10', 'hdr10' in formats and dolby_vision is None and 'hdr10plus' not in formats
            and bool(light.get('max_cll')) and bool(light.get('max_fall')) and complete,
-           'Already Dolby Vision.' if dolby_vision else
+           'This video already has Dolby Vision.' if dolby_vision else
            ('HDR10+ metadata is present. Use HDR10+ to Dolby Vision.' if 'hdr10plus' in formats else
             (scan_reason if not complete else
              'Needs HDR10 mastering metadata with MaxCLL and MaxFALL.')))
@@ -420,7 +420,8 @@ def eligibility(analysis, blocker=None):
            'No Dolby Vision metadata.' if not dolby_vision else
            'Only profile 7 or 8 with an HDR10 base can be removed safely.')
     # Removing HDR10+ needs HDR10+ present.
-    decide('strip-hdr10plus', 'hdr10plus' in formats, 'No HDR10+ metadata.')
+    decide('strip-hdr10plus', 'hdr10plus' in formats,
+           scan_reason if not complete else 'No HDR10+ metadata.')
     # Return the allowed actions and the reason for every action that is not allowed.
     return eligible, reasons
 

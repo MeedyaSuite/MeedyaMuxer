@@ -1312,7 +1312,7 @@ private struct QueueOptions {
             // The worker's reason for the first requested conversion that is not available.
             let reason = requested.compactMap { video.reasons[$0] }.first
             // Shorten the worker's wording for the common case.
-            if reason == "Already Dolby Vision." { return "Dolby Vision already present." }
+            if reason == "This video already has Dolby Vision." { return "Dolby Vision already present." }
             // Use the worker's reason, or a generic one when it gave none.
             return reason ?? "The source does not support the selected conversion."
         }

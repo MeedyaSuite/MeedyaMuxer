@@ -513,15 +513,29 @@ struct OptionRulesCheck {
 
         // --- HDR (rows 8 and 19) ----------------------------------------------------------------------------------------
         // Facts with one Dolby Vision stream that can have DV stripped but not be remade from HDR10+.
-        let dv = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv"],"reasons":{"dv-from-hdr10plus":"Already Dolby Vision."}}]}"#)
+        let dv = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv"],"reasons":{"dv-from-hdr10plus":"This video already has Dolby Vision."}}]}"#)
         // Removing DV applies.
         expect(judge(.hdr("strip-dv"), dv) == .applies, "DV can be removed")
         // The worker's own reason is shown for the other.
-        expect(judge(.hdr("dv-from-hdr10plus"), dv) == .doesNotApply("Already Dolby Vision."), "the worker's reason is shown")
+        expect(judge(.hdr("dv-from-hdr10plus"), dv) == .doesNotApply("This video already has Dolby Vision."), "the worker's reason is shown")
         // With no reason from the worker a general text is used.
         expect(judge(.hdr("strip-hdr10plus"), dv) == .doesNotApply(OptionRules.hdrNotApplicable), "no reason given: general text")
         // With no video at all HDR options do not apply.
         expect(judge(.hdr("strip-dv"), sameMP4) == .doesNotApply(OptionRules.noHDRVideo), "no video at all")
+        // A file shaped like the owner's film (build 84 P17): two video tracks. The first (main) has Dolby Vision and HDR10+,
+        // so only removals apply; the second is plain HDR10 and could take "add Dolby Vision from HDR10" on its own.
+        let twoVideos = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv","strip-hdr10plus"],"reasons":{"dv-from-hdr10plus":"This video already has Dolby Vision.","dv-from-hdr10":"This video already has Dolby Vision."}},{"stream":1,"track":2,"summary":"HDR10","eligible":["dv-from-hdr10"],"reasons":{"dv-from-hdr10plus":"Needs HDR10+ metadata with HDR10 mastering information.","strip-dv":"No Dolby Vision metadata.","strip-hdr10plus":"No HDR10+ metadata."}}]}"#)
+        // Add-from-HDR10 is judged on the main video, so it is off, and the reason names the track.
+        expect(judge(.hdr("dv-from-hdr10"), twoVideos) == .doesNotApply("Main video (track 1): This video already has Dolby Vision."), "add DV from HDR10 is off when the main video has DV")
+        // Add-from-HDR10+ is off with the same plain reason.
+        expect(judge(.hdr("dv-from-hdr10plus"), twoVideos) == .doesNotApply("Main video (track 1): This video already has Dolby Vision."), "add DV from HDR10+ says already has DV")
+        // Removing HDR10+ is offered because the main video has it, even though track 2 does not.
+        expect(judge(.hdr("strip-hdr10plus"), twoVideos) == .applies, "remove HDR10+ is on")
+        // Removing Dolby Vision is offered.
+        expect(judge(.hdr("strip-dv"), twoVideos) == .applies, "remove DV is on")
+        // A film whose main video is plain HDR10 still offers the add.
+        let plainFirst = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"HDR10","eligible":["dv-from-hdr10"],"reasons":{}},{"stream":1,"track":2,"summary":"DV","eligible":["strip-dv"],"reasons":{"dv-from-hdr10":"This video already has Dolby Vision."}}]}"#)
+        expect(judge(.hdr("dv-from-hdr10"), plainFirst) == .applies, "main video plain HDR10 offers the add")
         // A choice for MKV with 608 captions.
         var clash = OptionChoice()
         // Pick MKV.
