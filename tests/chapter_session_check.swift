@@ -237,6 +237,7 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(SuggestRules.refusal(.set(0), in: list, format: "mkv") == nil, "a plain set can take suggestions")
     expect(SuggestRules.refusal(.set(1), in: list, format: "mkv") == SuggestRules.orderedRefusal, "an ordered set is refused")
     expect(SuggestRules.refusal(.newSet, in: list, format: "mp4") == SuggestRules.oneListSentence, "a new set in an MP4 is refused")
+    for kind in ["mp3", "flac", "ogg"] { expect(SuggestRules.refusal(.newSet, in: list, format: kind) == SuggestRules.oneListSentence, "a new set in \(kind) is refused (#533)") }
     expect(SuggestRules.refusal(.set(0), in: list, format: "mp4") == nil, "the main list of an MP4 is fine")
     // The default settings round-trip through JSON and Reset to Defaults brings them back.
     let store = MemorySettings()
