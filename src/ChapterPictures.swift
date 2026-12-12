@@ -194,6 +194,36 @@ enum ChapterPictureSettings {
     static var showColumn: Bool { UserDefaults.standard.object(forKey: showKey) as? Bool ?? true }
 }
 
+/// When "Generate Chapter Pictures" is allowed, and the plain reason when it is not (D-370). Pure, so it can be checked without a window.
+enum GeneratePicturesRule {
+    /// - Parameters:
+    ///   - output: the output name ("mp4", "mkv" ...).
+    ///   - hasVideo: whether the file has pictures to take.
+    ///   - loaded, working, locked: the list is read, a job is running, a save or check holds the list.
+    ///   - chapters: the first set's chapters.
+    ///   - fileReason: the worker's reason this file can give none (Dolby Vision profile 5), or nil.
+    /// - Returns: enabled, and the sentence for the tooltip (nil when enabled, or when it is greyed only because the editor is busy).
+    static func state(output: String, hasVideo: Bool, loaded: Bool, working: Bool, locked: Bool, chapters: [Chapter], fileReason: String?) -> (enabled: Bool, reason: String?) {
+        // Not ready or busy: greyed with nothing to explain.
+        if !loaded || working || locked { return (false, nil) }
+        let name = output.lowercased()
+        // MKV and WebM cannot keep chapter pictures.
+        if ["mkv", "webm"].contains(name) { return (false, "MKV files cannot keep chapter pictures") }
+        // Other formats that keep none.
+        if ["flac", "ogg", "opus", "oga"].contains(name) { return (false, "This kind of file keeps no chapter pictures.") }
+        // Sound only: no frame to take.
+        if !hasVideo { return (false, "This file has no pictures") }
+        // Dolby Vision profile 5 and the like.
+        if let fileReason, !fileReason.isEmpty { return (false, fileReason) }
+        // No chapters to give pictures to.
+        if chapters.isEmpty { return (false, "There are no chapters to make pictures for") }
+        // Nothing to do.
+        if chapters.allSatisfy({ $0.picture != nil }) { return (false, "Every chapter already has a picture") }
+        // Allowed.
+        return (true, nil)
+    }
+}
+
 /// Settings, Pictures (D-129, D-131, D-133). The picture sizes can only be lowered from the owner's numbers; the worker clamps
 /// whatever it is sent, so a hand-edited preference cannot raise them.
 /// Role: the saved sizes and options of Settings, Pictures, and the text sent to the worker.
@@ -477,34 +507,113 @@ extension ChapterSession {
             // Send the job and wait for the reply document.
             let reply: ChapterModifyReply = try await ChapterWorker.call(ChapterModifyReply.self, script: script,
                                                                         mode: "--modify-chapters", job: job, owner: self)
-            // Only the new pictures are taken from the reply, by chapter UID, and only for chapters that had none when the
-            // job was sent and still have none: anything typed while the helper worked is kept as it is.
-            // The new pictures to add: each chapter's UID with its picture.
-            var wanted: [(uid: UInt64, picture: ChapterPicture)] = []
-            // Go through every chapter in the reply.
-            for path in reply.document.allPaths where !path.isEdition {
-                // Take only chapters with a UID and a picture in the reply, that existed in what was sent, and had no picture then.
-                guard let theirs = reply.document.chapter(at: path), theirs.uid != 0, let picture = theirs.picture,
-                      // The second condition of the guard: the chapter must exist in what was sent and have had no picture then, so a picture the person set meanwhile is kept.
-                      let mine = sent.path(ofChapter: theirs.uid), sent.chapter(at: mine)?.picture == nil else { continue }
-                // Remember this one by UID.
-                wanted.append((theirs.uid, picture))
-            }
+            // Only the new pictures are taken from the reply, by chapter UID, and only for chapters that had none when the job
+            // was sent and still have none: anything typed while the helper worked is kept as it is.
             // One undo step; the closure receives the current document, which may differ from `sent`.
-            change("Use First Frame for the Others") { document in
-                // Add each remembered picture.
-                for item in wanted {
-                    // Skip a chapter that has gone, or has been given a picture meanwhile.
-                    guard let target = document.path(ofChapter: item.uid), document.chapter(at: target)?.picture == nil else { continue }
-                    // Set the picture.
-                    _ = document.update(target) { $0.picture = item.picture }
-                }
-            }
+            addNewPictures(from: reply.document, sent: sent, as: "Use First Frame for the Others")
         // The worker failed.
         } catch {
             // Say why in the person's words.
             message = "No pictures were taken: \(error.localizedDescription)"
             messageIsError = true // shown in the error colour
+        }
+    }
+
+    /// Takes the new pictures out of a worker reply, by chapter UID, and adds them in ONE undo step (shared by "Use First Frame for
+    /// the Others" and "Generate Chapter Pictures"). A chapter that had a picture when the job was sent, or has been given one
+    /// since, or has gone, is left exactly as it is.
+    /// - Parameters:
+    ///   - replied: the document the worker sent back.
+    ///   - sent: the document that was sent.
+    ///   - name: the undo step's name.
+    /// - Returns: how many pictures were added.
+    @discardableResult
+    func addNewPictures(from replied: ChapterDocument, sent: ChapterDocument, as name: String) -> Int {
+        // The new pictures to add: each chapter's UID with its picture.
+        var wanted: [(uid: UInt64, picture: ChapterPicture)] = []
+        // Go through every chapter in the reply.
+        for path in replied.allPaths where !path.isEdition {
+            // Take only chapters with a UID and a picture in the reply, that existed in what was sent, and had no picture then.
+            guard let theirs = replied.chapter(at: path), theirs.uid != 0, let picture = theirs.picture,
+                  // The chapter must exist in what was sent and have had no picture then, so a picture the person set meanwhile is kept.
+                  let mine = sent.path(ofChapter: theirs.uid), sent.chapter(at: mine)?.picture == nil else { continue }
+            // Remember this one by UID.
+            wanted.append((theirs.uid, picture))
+        }
+        // Nothing new: no undo step.
+        guard !wanted.isEmpty else { return 0 }
+        // One undo step.
+        change(name) { document in
+            // Add each remembered picture.
+            for item in wanted {
+                // Skip a chapter that has gone, or has been given a picture meanwhile.
+                guard let target = document.path(ofChapter: item.uid), document.chapter(at: target)?.picture == nil else { continue }
+                // Set the picture.
+                _ = document.update(target) { $0.picture = item.picture }
+            }
+        }
+        // The count.
+        return wanted.count
+    }
+
+    /// Whether "Generate Chapter Pictures" is allowed now, and why not (the button's tooltip), for this file (D-370).
+    var generatePictures: (enabled: Bool, reason: String?) {
+        GeneratePicturesRule.state(output: output, hasVideo: hasVideo, loaded: loaded, working: busy || picturesWorking, locked: locked,
+                                   chapters: document.editions.first?.chapters ?? [], fileReason: pictureFileReason)
+    }
+
+    /// "Generate Chapter Pictures": the worker takes the frame at the start of every chapter that has no picture, with a step line
+    /// for each, and the pictures are added as ONE undo step. All or none: when a frame cannot be taken, nothing is added and the
+    /// person is told why. Stop (the editor's Stop, or closing) discards everything. Works for an in-place edit too: nothing is
+    /// written to the file until Save.
+    func generateChapterPictures() async {
+        // Only when the rule allows it.
+        guard generatePictures.enabled else { return }
+        // Show that picture work is running, and clear it on every way out.
+        picturesWorking = true
+        defer { picturesWorking = false; pictureFraction = nil }
+        // The document as it is now, so changes while the helper works can be told apart.
+        let sent = document
+        // The request: the first set, the file and the picture folder.
+        var job = ChapterModifyJob(document: sent, action: "generate-pictures", edition: 0, path: [])
+        job.source = source.path
+        job.pictureFolder = pictureFolder.path
+        // Handle an error from the worker call.
+        do {
+            // The job as text, for the streaming call.
+            let text = String(decoding: try JSONEncoder().encode(job), as: UTF8.self)
+            // Send it and show each step the worker prints.
+            let data = try await ChapterWorker.stream(script: script, mode: "--modify-chapters", argument: text, owner: self) { [weak self] batch in
+                // What arrived since the last call.
+                let lines = (progress: batch.progress, step: batch.step)
+                // Show it on the main thread.
+                Task { @MainActor in
+                    // The words and the fraction.
+                    let read = SuggestRules.progress(lines.progress, step: lines.step)
+                    if let words = read.step, !words.isEmpty { self?.message = words; self?.messageIsError = false }
+                    if let fraction = read.fraction { self?.pictureFraction = fraction }
+                }
+            }
+            // The answer.
+            let reply: ChapterModifyReply
+            do { reply = try JSONDecoder().decode(ChapterModifyReply.self, from: data) } catch { throw ChapterWorker.Failure(message: "The helper's answer could not be read.") }
+            // Add the pictures, in one undo step.
+            let added = addNewPictures(from: reply.document, sent: sent, as: "Generate Chapter Pictures")
+            // Say what happened, in the person's words.
+            let said = (reply.pictureMessages ?? []).joined(separator: " ")
+            if added > 0 {
+                // The count, and the approximate-colours sentence when the worker gave one.
+                message = "Made \(added) chapter picture\(added == 1 ? "" : "s"). " + said
+            } else {
+                // Nothing was made: the worker's reason.
+                message = said.isEmpty ? "No pictures were made." : said
+            }
+            messageIsError = false
+        // The worker failed or was stopped.
+        } catch {
+            // Say why in the person's words; nothing was added.
+            message = "No pictures were made: \(error.localizedDescription)"
+            messageIsError = true
         }
     }
 }

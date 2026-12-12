@@ -1646,6 +1646,32 @@ def modify_job(job):
             raise ValueError('There are no chapters to take pictures for.')
         # Take the frames; this needs the tools and writes picture files into the folder.
         chapter_pictures.first_frames(document, source, job['pictureFolder'], _tools(job), origin='frame')
+    # Give each chapter without a picture the frame at its start, saying how far it has got (D-370, D-373): the editor's
+    # "Generate Chapter Pictures" button. All or none: when a frame cannot be taken, or a refusal applies, no picture is added
+    # and the sentences say why. Only the document and the sentences come back; nothing else is written.
+    elif action == 'generate-pictures':
+        # Local import of the picture helpers.
+        import chapter_pictures
+        # The media file to take frames from.
+        source = Path(job.get('source') or '').expanduser().absolute()
+        # The file and a folder to store pictures in are both needed.
+        if not source.is_file() or not job.get('pictureFolder'):
+            # Refuse in plain words.
+            raise ValueError('The file and the picture folder are needed to make chapter pictures.')
+        # The sentences the picture step wants the person to read, in order.
+        said = []
+
+        # One step line and one fraction for each picture, flushed so the app shows them now.
+        def going(done, total):
+            # The step in plain words.
+            print('MEEDYA_STEP=' + (f'Making the picture for chapter {min(done + 1, total)} of {total}' if done < total else 'Pictures made'), flush=True)
+            # The fraction.
+            print(f'MEEDYA_PROGRESS={done / max(total, 1):.3f}', flush=True)
+        # Take the frames from the file itself, from time zero.
+        added = chapter_pictures.fill_missing(chapters.plain_chapters(document), [(0, None, source, 0)], job['pictureFolder'],
+                                              _tools(job), said.append, chapter_pictures.document_format(document), going)
+        # The document with the new pictures and the sentences.
+        return {'document': document, 'pictures': added, 'pictureMessages': said}
     # Copy a whole chapter set.
     elif action == 'duplicate-edition':
         # Insert a deep copy just after the original; new UIDs are chosen so they do not clash with the UIDs in the file's tag targets.
