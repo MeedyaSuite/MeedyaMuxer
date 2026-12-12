@@ -2965,8 +2965,9 @@ private struct ChapterRowView: View {
                     .foregroundStyle(session.displayName(path) == "(no name)" ? .secondary : .primary)
                     // A long name is cut to one line so every row has the same height.
                     .lineLimit(1)
-                    // Double-click the name to rename it in place.
-                    .onTapGesture(count: 2) { session.beginRename(path) }
+                    // Double-click the name to rename it in place. It runs beside the list's own click, so a single click selects at once
+                    // and is not held back while the list waits to see whether a second click follows (#542 item 6).
+                    .simultaneousGesture(TapGesture(count: 2).onEnded { session.beginRename(path) })
                 }
             }
             // The name column takes all the spare width.
@@ -3003,6 +3004,8 @@ private struct ChapterRowView: View {
         .accessibilityLabel(session.spoken(path) + (playsAt.map { path.isEdition ? ", plays \($0) in all" : ", plays at \($0)" } ?? ""))
         // A VoiceOver action to fold or unfold.
         .accessibilityAction(named: row.collapsed ? "Expand" : "Collapse") { if row.hasChildren { session.toggle(path) } }
+        // A VoiceOver action to rename, because the double-click is not reachable from VoiceOver.
+        .accessibilityAction(named: "Rename") { session.beginRename(path) }
         // Dropping a picture file on the row sets the chapter's picture.
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in session.dropPicture(providers, on: path) }
     }
