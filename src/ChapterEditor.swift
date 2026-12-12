@@ -2054,10 +2054,22 @@ extension ChapterSession {
     func setTimes(_ path: ChapterPath, start: ChapterTime? = nil, end: ChapterTime?? = nil, name: String) {
         // The UID, so the chapter can be found again after sorting.
         let uid = document.chapter(at: path)?.uid
+        // An automatic picture means "the frame where this chapter starts", so it is stale once the start moves (#541). With the
+        // automatic setting on, the save takes it again at the new start, so it is dropped here and the person is told. A picture
+        // the person chose (any other origin) is never touched, and with the setting off nothing is dropped (nothing would re-take it).
+        var droppedAutomatic = false
+        if let start, let old = document.chapter(at: path), old.picture?.origin == "automatic", ChapterPictureSettings.automatic,
+           hasVideo, holdsPictures {
+            // Moved only when the new start is a different time (both known), or the times cannot be compared.
+            let before = knownNs(old.start), after = knownNs(start)
+            droppedAutomatic = (before != nil && after != nil) ? before != after : old.start != start
+        }
         // Changes to the same chapter's time join.
         change(name, group: "time:\(path.id)") { document in
             // Change the chapter in place inside the copy of the list.
             document.update(path) { chapter in
+                // The stale automatic picture goes in the same undo step as the move.
+                if droppedAutomatic { chapter.picture = nil }
                 // Only change the start when a new one was given.
                 if let start { chapter.start = start }
                 // Set the end if given (the double optional lets `nil` clear it).
@@ -2067,7 +2079,14 @@ extension ChapterSession {
             document.sortByTime { self.knownNs($0) }
         }
         // Follow the chapter to its new place.
-        if let uid, let moved = document.path(ofChapter: uid) { selection = moved }
+        if let uid, let moved = document.path(ofChapter: uid) {
+            selection = moved
+            // Say plainly what happened to the picture, so the empty picture box is not a surprise.
+            if droppedAutomatic, document.chapter(at: moved)?.picture == nil {
+                message = "The automatic picture of this chapter was taken away because its start moved. A new one is taken at the new start when the file is saved."
+                messageIsError = false
+            }
+        }
     }
 
     /// Whether the chapter or set can be edited.
