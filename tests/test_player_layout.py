@@ -40,7 +40,7 @@ FFMPEG = shutil.which('ffmpeg')
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 # The app source files that make up the chapter editor and trim player; the check links the real views, not copies.
 FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift',
-         'TrimPlayer.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift')
+         'TrimPlayer.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
 
 
 # Protects the "never shown" promise: a layout check that raised a window or played sound would disturb the person

@@ -348,14 +348,67 @@ enum SuggestRules {
     /// The Undo step's name (D-265).
     static func undoName(_ count: Int) -> String { count == 1 ? "Add 1 Suggested Chapter" : "Add \(count) Suggested Chapters" }
 
-    /// The line numbers of the helper's lines, read into the bar and the words (the worker prints `MEEDYA_PROGRESS=0.250` and `MEEDYA_STEP=text`).
-    /// - Returns: the fraction from 0 to 1 (nil when the line is missing or not a number) and the step text.
+    /// The line numbers of the helper's lines, read into the bar and the words (the worker prints `MEEDYA_PROGRESS=0.250` and `MEEDYA_STEP=` followed by a JSON report).
+    /// - Returns: the fraction from 0 to 1 (nil when the line is missing or not a number) and the step in plain words (never raw program text).
     static func progress(_ progress: String?, step: String?) -> (fraction: Double?, step: String?) {
-        // The number after the equals sign, kept inside 0...1.
-        let fraction = progress.flatMap { Double($0.dropFirst("MEEDYA_PROGRESS=".count)) }.map { min(max($0, 0), 1) }
-        // The words after the equals sign.
-        let words = step.map { String($0.dropFirst("MEEDYA_STEP=".count)) }
-        return (fraction, words)
+        // The number after the equals sign, kept inside 0...1 (a number that is not finite is dropped).
+        let fraction = progress.flatMap { Double($0.dropFirst("MEEDYA_PROGRESS=".count)) }.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
+        // The words after the equals sign, turned into plain words.
+        return (fraction, step.flatMap { stepWords(String($0.dropFirst("MEEDYA_STEP=".count))) }?.words)
+    }
+
+    /// Turn the text after `MEEDYA_STEP=` into plain words, and keep the decoded report when there is one (D-343).
+    /// - Returns: nil for an empty line; the report's step name for good JSON; "Working…" for damaged JSON (text starting with `{` or `[`); an older plain-words line as it is.
+    static func stepWords(_ text: String) -> (words: String, report: StepReport?)? {
+        // Spaces and line ends around the text mean nothing.
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An empty line says nothing.
+        guard !trimmed.isEmpty else { return nil }
+        // The worker's JSON report: show only its step name.
+        if let report = try? JSONDecoder().decode(StepReport.self, from: Data(trimmed.utf8)) {
+            // A report with a blank name still says that work is going on.
+            let name = report.step.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (name.isEmpty ? "Working…" : name, report)
+        }
+        // Damaged JSON is never shown as it is.
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") { return ("Working…", nil) }
+        // An older worker sent plain words: show them.
+        return (trimmed, nil)
+    }
+
+    /// The whole progress line: "Looking at the pictures · 24% · about 2 minutes left"; the percent and the time are left out when unknown.
+    /// - Parameters: the two raw helper lines; `estimator`: the time estimate, fed from the same lines; `now`: seconds on the caller's clock; `previous`: the line shown so far, whose step words are kept when a line says nothing.
+    static func status(progress progressLine: String?, step stepLine: String?, estimator: inout ProgressEstimator, now: Double, previous: String = "") -> (fraction: Double?, line: String) {
+        // The bar's fraction, and the step in words with its report when it decoded.
+        let fraction = progress(progressLine, step: nil).fraction
+        let step = stepLine.flatMap { stepWords(String($0.dropFirst("MEEDYA_STEP=".count))) }
+        // The estimator is fed the same lines, so it can work out the time left.
+        if let report = step?.report { estimator.step(report, now: now) }
+        if let fraction { estimator.progress(fraction, now: now) }
+        // The words for the step: the new ones, or the ones shown before this line.
+        let name = step?.words ?? previous.components(separatedBy: " · ").first ?? ""
+        // The pieces of the line, joined by a dot with spaces.
+        var pieces = name.isEmpty ? [] : [name]
+        // The percent, from the fraction the worker sent (or the estimator's last one).
+        let shown = fraction ?? estimator.fraction
+        if shown > 0 { pieces.append("\(Int((shown * 100).rounded()))%") }
+        // The time left, only when it is measured (never made up).
+        if case .remaining(let seconds) = estimator.timeLeft(now: now) { pieces.append(left(seconds)) }
+        return (fraction, pieces.joined(separator: " · "))
+    }
+
+    /// "about 2 minutes left" in plain words, for a number of seconds.
+    static func left(_ seconds: Double) -> String {
+        // A number that is not finite counts as no time.
+        let safe = seconds.isFinite ? max(seconds, 0) : 0
+        // Under a minute.
+        if safe < 60 { return "less than a minute left" }
+        // Whole minutes, rounded.
+        let minutes = Int((safe / 60).rounded())
+        // From 90 minutes up the hours are shown.
+        if minutes >= 90 { return "about \(Int((Double(minutes) / 60).rounded())) hours left" }
+        // One minute, or several.
+        return minutes == 1 ? "about 1 minute left" : "about \(minutes) minutes left"
     }
 }
 
@@ -405,6 +458,8 @@ final class SuggestChaptersModel: ObservableObject {
     @Published private(set) var phase = Phase.analysing
     @Published private(set) var progress = 0.0
     @Published private(set) var step = ""
+    // The time-left estimate for this reading; fresh each time the file is read, and nothing is saved from it.
+    private var estimator = ProgressEstimator(now: ProcessInfo.processInfo.systemUptime)
     // What the stored analysis holds, and the latest list.
     @Published private(set) var analysis: SuggestAnalyseReply?
     @Published private(set) var reply: SuggestReply?
@@ -470,6 +525,7 @@ final class SuggestChaptersModel: ObservableObject {
         phase = .analysing
         progress = 0
         step = ""
+        estimator = ProgressEstimator(now: ProcessInfo.processInfo.systemUptime)
         message = ""
         guard !closed else { return }
         guard let checked = await session.check() else { if !closed { phase = .failed("The list could not be checked first.") }; return }
@@ -485,8 +541,9 @@ final class SuggestChaptersModel: ObservableObject {
             let text = String(decoding: try JSONEncoder().encode(job), as: UTF8.self)
             // The helper's lines reach `absorb` on the main thread, a few times a second.
             let data = try await ChapterWorker.stream(script: session.script, mode: "--chapter-analyse", argument: text, owner: self) { [weak self] batch in
-                let read = SuggestRules.progress(batch.progress, step: batch.step)
-                Task { @MainActor in self?.absorb(fraction: read.fraction, step: read.step) }
+                // The raw lines are read on the main actor, where the time estimate lives.
+                let lines = (progress: batch.progress, step: batch.step)
+                Task { @MainActor in self?.absorb(progress: lines.progress, step: lines.step) }
             }
             // Closed while reading: the answer is thrown away.
             guard !closed, !Task.isCancelled else { return }
@@ -505,9 +562,11 @@ final class SuggestChaptersModel: ObservableObject {
     }
 
     // Show the newest progress and step.
-    private func absorb(fraction: Double?, step words: String?) {
-        if let fraction { progress = fraction }
-        if let words, !words.isEmpty { step = words }
+    private func absorb(progress line: String?, step stepLine: String?) {
+        // Plain words, percent and time left, worked out from the two raw lines (D-343).
+        let read = SuggestRules.status(progress: line, step: stepLine, estimator: &estimator, now: ProcessInfo.processInfo.systemUptime, previous: step)
+        if let fraction = read.fraction { progress = fraction }
+        if !read.line.isEmpty { step = read.line }
     }
 
     /// Listen to another sound track: the file is analysed again for it.
