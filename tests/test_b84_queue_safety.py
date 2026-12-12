@@ -101,7 +101,7 @@ class SavedMarker(unittest.TestCase):
 # Protects the worker's MEEDYA_SAVED line: printed only once the package is in place, with the run's token.
 class SavedMarkerFromTheWorker(editor.MetadataEditorTests):
     # Save in package mode with a stand-in packager; returns (what was printed when the folder was made, all printed).
-    def save(self, fails=False, token=None):
+    def save(self, fails=False, token=None, stop_after=False):
         seen = {}
 
         def package(source, output, *args, **kwargs):
@@ -110,6 +110,9 @@ class SavedMarkerFromTheWorker(editor.MetadataEditorTests):
             if fails:
                 raise RuntimeError('packager failed')
             Path(output).mkdir()
+            if stop_after:
+                # A Stop arrives as the package is put in place.
+                raise worker.job_control.Cancelled()
             return {'quality': 'SD', 'width': 1, 'height': 1}
 
         printed = io.StringIO()
@@ -118,7 +121,7 @@ class SavedMarkerFromTheWorker(editor.MetadataEditorTests):
             try:
                 worker.save_metadata_editor(self.source, self.record, self.document,
                                             dict(self.edits, tracks={'0': 'New'}), None, ('mkv',))
-            except RuntimeError:
+            except (RuntimeError, worker.job_control.Cancelled):
                 pass
         return seen.get('early', ''), printed.getvalue()
 
@@ -130,6 +133,12 @@ class SavedMarkerFromTheWorker(editor.MetadataEditorTests):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith('MEEDYA_SAVED=tok123:'))
         self.assertTrue(lines[0].endswith(' - library package'))
+
+    # Scenario (#542 item 2): a Stop arrives after the package folder was made. The folder is the finished result, so the marker is printed.
+    def test_the_marker_is_printed_when_a_stop_arrives_after_the_package_is_in_place(self):
+        _, everything = self.save(token='tok123', stop_after=True)
+        lines = [line for line in everything.splitlines() if line.startswith('MEEDYA_SAVED=')]
+        self.assertEqual(len(lines), 1, everything)
 
     # Scenario: the save fails. No marker, so a Stop is not taken for a finished save.
     def test_no_marker_when_the_save_fails(self):

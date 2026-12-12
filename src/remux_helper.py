@@ -33872,6 +33872,8 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
             if not existed and output.is_dir():
                 # Let the final message name it.
                 job_control.note_saved(output)
+                # The app must know it is finished too, or the job is put back and run again fails with "already in that folder" (#542).
+                announce_saved(output)
             # The stop goes on.
             raise
     # The package folder is in place: a Stop after this line came after the job finished.
