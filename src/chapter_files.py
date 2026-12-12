@@ -320,6 +320,40 @@ def frame_times(path, tools, index=None, max_pictures=None):
                   (None, 'N/A'))
 
 
+# The presentation times of the pictures near some moments only (D-373): a chapter's picture needs only the picture at or
+# just before its start, so the file is read in short windows instead of packet by packet from end to end.
+# Inputs: the file, the tools, the stream number and the moments in seconds. Output: a sorted list of Fractions, the pictures found
+# in the windows; None when a window holds no picture at or before its moment (the caller then reads the whole file).
+def frame_times_near(path, tools, index, moments, before=2, after=1):
+    """The picture times near each moment (a window of `before` seconds before it to `after` seconds after), as sorted
+    Fractions, or None when any window has no picture at or before its moment, so the caller must read every picture."""
+    # No moments, nothing to read.
+    if not moments:
+        # An empty list: nothing was asked for.
+        return []
+    # One window for each moment, as ffprobe's start%end, never before 0.
+    windows = ','.join(f'{max(float(m) - before, 0):.3f}%{float(m) + after:.3f}' for m in moments)
+    # A failed read means the caller falls back to the full read.
+    try:
+        # Only that stream's time base and the packets' pts, inside the windows.
+        data = json.loads(_run([tools['ffprobe'], '-v', 'error', '-select_streams', str(index), '-read_intervals', windows,
+                                '-show_entries', 'stream=time_base:packet=pts', '-of', 'json=compact=1', path]))
+        # The time base, as a fraction of a second per tick.
+        base = Fraction(data['streams'][0]['time_base'])
+    # Anything unreadable: no answer.
+    except (ValueError, KeyError, IndexError):
+        # The caller reads everything.
+        return None
+    # Seconds of every packet seen, once each (windows can overlap), skipping packets with no pts.
+    found = sorted({Fraction(packet['pts']) * base for packet in data.get('packets', []) if packet.get('pts') not in (None, 'N/A')})
+    # Every moment needs a picture at or before it (half a millisecond of slack, as the choice uses).
+    if not found or any(not any(float(t) <= float(m) + 0.0005 for t in found) for m in moments):
+        # Not enough: read everything.
+        return None
+    # The pictures found.
+    return found
+
+
 # Reading MP4 files: a chapter track is a text track whose samples are the chapter names.
 # ---------------------------------------------------------------- MP4, M4A, M4V and MOV
 

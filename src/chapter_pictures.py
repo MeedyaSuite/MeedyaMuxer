@@ -892,47 +892,29 @@ def _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximat
 
 def first_frames(document, path, folder, tools, only_missing=True, origin='automatic'):
     """Give each top-level chapter of the first set that has no picture the frame at its start. Returns the number
-    added. Video files only."""
-    # chapter_files imported here.
-    import chapter_files
+    added. Video files only. A thin wrapper on `grab_frames` (one probe and one read of the picture times for the whole
+    call); a chapter whose frame cannot be taken raises ValueError, as before."""
     # chapters imported here.
     import chapters
-    # Facts about the file.
-    info = chapter_files.probe_summary(path, tools)
-    # Needs video.
-    if not info.get('hasVideo'):
-        # Refuse otherwise.
-        raise ValueError('This file has no pictures, so chapters cannot get a first-frame picture.')
-    # Picture times.
-    times = chapter_files.frame_times(path, tools, info['videoIndex'])
-    # No chapters or no pictures: nothing to do.
-    if not document['editions'] or not times:
+    # No chapter sets: nothing to do (and no need to look at the file).
+    if not document['editions']:
         # Zero added.
         return 0
-    kind = document_format(document)   # PNG beside the PNG pictures of the file, so that a chapter can be added
-    # Counter.
-    added = 0
-    # Go through the top-level chapters.
-    for chapter in chapters.plain_chapters(document):
-        # Skip chapters that already have a picture.
-        if only_missing and chapter.get('picture'):
-            # Next chapter.
-            continue
-        # Chapter start in seconds (nanoseconds divided by chapters.NS).
-        start = chapter['start'] / chapters.NS
-        # The last picture at or before the chapter start (0.5 ms of slack), or picture 0.
-        number = max((i for i, t in enumerate(times) if float(t) <= start + 0.0005), default=0)
-        # Grab it.
-        picture = grab_frame(path, number, folder, tools, info, kind)
-        # Mark where it came from.
-        picture['origin'] = origin
-        # Label it.
-        picture['label'] = f'first frame, picture {number}'
-        # Attach it.
-        chapter['picture'] = picture
-        # Count it.
-        added += 1
-    # Return the count.
+    # PNG beside the PNG pictures of the file, so that a chapter can be added.
+    kind = document_format(document)
+    # The chapters to work on; with only_missing off every chapter is given a new picture.
+    wanted = [chapter for chapter in chapters.plain_chapters(document) if not (only_missing and chapter.get('picture'))]
+    # Take the frames.
+    added, failed, reason = grab_frames(wanted, path, folder, tools, kind, origin=origin, replace=not only_missing)
+    # No picture can be made for this file at all.
+    if reason:
+        # Refuse with the reason.
+        raise ValueError(reason)
+    # One frame could not be taken.
+    if failed:
+        # Refuse with the first.
+        raise ValueError(failed[0])
+    # The count.
     return added
 
 
@@ -941,11 +923,20 @@ TONE_CHAIN = ('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=t
               'zscale=t=bt709:m=bt709:r=tv')
 
 
-def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None):
-    """Give each of `new_chapters` (chapter dicts that have a start) the first-frame picture of its start (D-344): the last
-    picture at or before the start, as `first_frames` chooses. The file is probed ONCE, the picture times are read ONCE and
-    the HDR and Dolby Vision facts are checked ONCE; then each chapter costs one quick FFmpeg run that jumps to its time.
-    Chapters that already have a picture are left exactly as they are.
+def choose_frame(seconds, start):
+    """The number of the picture a chapter that starts at `start` seconds gets: the last picture at or before the start
+    (half a millisecond of slack), or picture 0 when none is. `seconds` is the sorted list of picture times in seconds.
+    This is the one place the choice is made (D-344, D-374), so a smarter choice changes only this function."""
+    # The last picture at or before the chapter start.
+    return max(bisect.bisect_right(seconds, start + 0.0005) - 1, 0)
+
+
+def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None, origin='automatic', replace=False, near=False):
+    """Give each of `new_chapters` (chapter dicts that have a start) the first-frame picture of its start (D-344): the picture
+    `choose_frame` picks. The file is probed ONCE, the picture times are read ONCE and the HDR and Dolby Vision facts are
+    checked ONCE; then each chapter costs one quick FFmpeg run that jumps to its time. Chapters that already have a picture
+    are left exactly as they are (unless `replace`). With `near` the picture times are read only around the chapter starts
+    (`frame_times_near`), which is much quicker for a long film, and the label then names the time, not the number.
 
     `progress(done, total)` is called before each grab. Returns (number added, [one phrase for each chapter whose frame could
     not be taken, naming it], reason), where the reason is a plain sentence when NO picture can be made for this file (sound
@@ -954,7 +945,7 @@ def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None):
     import chapter_files
     import chapters
     # The chapters that need a picture, in the order given.
-    wanted = [chapter for chapter in new_chapters if not chapter.get('picture')]
+    wanted = [chapter for chapter in new_chapters if replace or not chapter.get('picture')]
     # Nothing to do.
     if not wanted:
         # Zero added, nothing failed.
@@ -967,8 +958,20 @@ def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None):
     if not info.get('hasVideo') or info.get('videoIndex') is None:
         # No picture can be made.
         return 0, [], 'This file has no pictures, so no frame can be used as a chapter picture.'
-    # One read of the picture times.
-    times = chapter_files.frame_times(path, tools, info['videoIndex'])
+    # The chapter starts in seconds, in the order of `wanted`.
+    moments = [chapter['start'] / chapters.NS for chapter in wanted]
+    # The picture times: near the chapter starts when asked and found, else every picture (one read).
+    times = chapter_files.frame_times_near(path, tools, info['videoIndex'], moments) if near else None
+    # Not read that way (or not wanted): the full read.
+    if times is None:
+        # One read of the picture times.
+        times = chapter_files.frame_times(path, tools, info['videoIndex'])
+        # The whole list is numbered from 0, so the label can say the picture number.
+        numbered = True
+    # Read in windows: the numbers are not the file's own.
+    else:
+        # The label names the time instead.
+        numbered = False
     # No pictures at all.
     if not times:
         # No picture can be made.
@@ -991,8 +994,8 @@ def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None):
         if progress:
             # Before the grab, so the bar moves while FFmpeg works.
             progress(position, len(wanted))
-        # The last picture at or before the chapter start (0.5 ms of slack), or picture 0: the choice first_frames makes.
-        number = max(bisect.bisect_right(seconds, chapter['start'] / chapters.NS + 0.0005) - 1, 0)
+        # The picture this chapter gets: the one place the choice is made.
+        number = choose_frame(seconds, moments[position])
         # Try it.
         try:
             # One quick grab at that picture's time.
@@ -1005,8 +1008,10 @@ def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None):
             failed.append(f'{name} ({error})')
             # Next chapter.
             continue
-        # Mark as automatic and label it as first_frames does.
-        picture['origin'], picture['label'] = 'automatic', f'first frame, picture {number}'
+        # Mark where it came from and label it.
+        picture['origin'] = origin
+        # The picture number when the whole list was read, else the time it was taken at.
+        picture['label'] = f'first frame, picture {number}' if numbered else f'first frame, at {seconds[number]:.3f} s'
         # Attach it.
         chapter['picture'] = picture
         # Count it.
@@ -1022,57 +1027,109 @@ def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None):
 def automatic_first_frames(document, path, folder, tools):
     """The automatic setting: (number added, [one phrase for each chapter whose frame could not be taken exactly]). Every
     chapter gets its picture or none does (a chapter list with some pictures and not others is refused), so when any frame
-    cannot be taken the document is left as it was and the phrases say which. The check runs this on a copy, the save on the
-    document, so what the check says is what the save does."""
+    cannot be taken the document is left as it was and the phrases say which. A thin wrapper on `grab_frames`."""
     # chapter_files imported here.
     import chapter_files
     # chapters imported here.
     import chapters
     # Facts about the file.
     info = chapter_files.probe_summary(path, tools)
-    # Picture times, or an empty list without video.
-    times = chapter_files.frame_times(path, tools, info['videoIndex']) if info.get('hasVideo') else []
-    # Nothing to do.
-    if not document['editions'] or not times:
+    # No chapters, or no video: nothing to do.
+    if not document['editions'] or not info.get('hasVideo') or info.get('videoIndex') is None:
         # No pictures added, no failures.
         return 0, []
-    # PNG or JPEG.
-    kind = document_format(document)
-    # Pictures grabbed and the reasons for any failure.
-    found, failed = [], []
-    # Count chapters from 1 for messages.
-    for position, chapter in enumerate(chapters.plain_chapters(document), 1):
-        # Skip chapters that already have a picture.
-        if chapter.get('picture'):
-            # Next chapter.
-            continue
-        # The last picture at or before the chapter start.
-        number = max((i for i, t in enumerate(times) if float(t) <= chapter['start'] / chapters.NS + 0.0005), default=0)
-        # Try it.
-        try:
-            # Grab it.
-            picture = grab_frame(path, number, folder, tools, info, kind)
-        # Refused.
-        except ValueError as error:
-            # First non-empty chapter name for the message.
-            name = next((e['name'] for e in chapter.get('names', []) if e.get('name')), 'no name')
-            # Record the reason.
-            failed.append(f'chapter {position} ({name}): {error}')
-            # Next chapter.
-            continue
-        # Mark as automatic.
-        picture['origin'] = 'automatic'
-        # Label it.
-        picture['label'] = f'first frame, picture {number}'
-        # Remember the pair.
-        found.append((chapter, picture))
+    # The chapters without a picture, in order.
+    wanted = [chapter for chapter in chapters.plain_chapters(document) if not chapter.get('picture')]
+    # Work on stand-ins, so a failure leaves the document exactly as it was.
+    stand_ins = [{'start': chapter['start'], 'names': chapter.get('names', [])} for chapter in wanted]
+    # Take the frames.
+    added, failed, reason = grab_frames(stand_ins, path, folder, tools, document_format(document))
+    # Nothing can be made for this file.
+    if reason:
+        # Not added; the reason says why.
+        return 0, [reason]
     # Any failure: change nothing and return the reasons.
     if failed:
         # Zero added.
         return 0, failed
     # All succeeded: attach every picture.
-    for chapter, picture in found:
+    for chapter, stand_in in zip(wanted, stand_ins):
         # Attach it.
-        chapter['picture'] = picture
+        chapter['picture'] = stand_in['picture']
     # Return the count and no failures.
-    return len(found), []
+    return added, []
+
+
+# Make the missing chapter pictures of a remux from the source file or files (D-370, D-373).
+def fill_missing(chapters_list, sources, folder, tools, say, kind='jpeg', progress=None):
+    """Give every chapter of `chapters_list` (chapter dicts on the OUTPUT's timeline, with 'start' in nanoseconds) that has no
+    picture the frame at its start, taken from the SOURCE (D-370, D-373), never from the new output. `sources` is a list of
+    (output start, output end or None, file, shift) in seconds: a chapter that starts at time t of the output lies in the entry
+    whose range holds t and is taken at time t - shift of that file. Returns the number added.
+
+    All or none: if any frame cannot be taken, or a refusal applies (Dolby Vision profile 5, a file with no pictures), every new
+    picture is discarded and ONE `say` line names the chapters, because MP4 keeps pictures for every chapter or none (D-127).
+    Pictures that already exist are never touched. `progress(done, total)` is called as in `grab_frames`."""
+    # chapters imported here.
+    import chapters
+    # The chapters that need a picture.
+    missing = [chapter for chapter in chapters_list if not chapter.get('picture')]
+    # Nothing to do (so running twice adds nothing).
+    if not missing:
+        # Zero added.
+        return 0
+    # No place to take frames from.
+    if not sources:
+        # Nothing can be added.
+        return 0
+    # The work for each file: (file, [(chapter, stand-in)]), in the order the files first appear.
+    groups = {}
+    # Go through the chapters.
+    for chapter in missing:
+        # Where the chapter starts in the output, in seconds.
+        moment = chapter['start'] / chapters.NS
+        # The last entry that starts at or before the moment and has not ended; else the first entry.
+        entry = next((e for e in reversed(sources) if e[0] <= moment + 0.0005 and (e[1] is None or moment < e[1])), None) or sources[0]
+        # Time in the file, never before its start.
+        at = max(moment - float(entry[3]), 0.0)
+        # A stand-in with the file's time, so grab_frames works on the file's own timeline.
+        stand_in = {'start': round(at * chapters.NS), 'names': chapter.get('names', [])}
+        # Remember it under its file.
+        groups.setdefault(str(entry[2]), []).append((chapter, stand_in))
+    # Pictures added so far, the phrases of the chapters that failed, and a reason that stops everything.
+    count, failed, reason, approximate = 0, [], None, False
+    # For the progress bar: how many pictures there are in all and how many are done.
+    total, done = len(missing), 0
+    # Go through the files.
+    for path, pairs in groups.items():
+        # Pass the progress on with the count of the earlier files added.
+        inner = (lambda n, _t, base=done: progress(base + n, total)) if progress else None
+        # Take the frames for this file's chapters, reading the picture times near them only.
+        added, bad, reason = grab_frames([stand for _, stand in pairs], path, folder, tools, kind, inner, near=True)
+        # A refusal stops everything.
+        if reason:
+            # Leave the loop.
+            break
+        # Count and keep the failures.
+        count, failed, done = count + added, failed + bad, done + len(pairs)
+        # Any approximate picture.
+        approximate = approximate or any((stand.get('picture') or {}).get('approximate') for _, stand in pairs)
+    # A refusal or a failed frame: discard all, one line.
+    if reason or failed:
+        # The line.
+        say('No chapter pictures were added to the new file: ' + (reason if reason else
+            'the frame could not be taken for ' + '; '.join(failed) + '. The pictures are all added or none are.'))
+        # Nothing was attached.
+        return 0
+    # Attach every picture.
+    for pairs in groups.values():
+        # Each chapter gets its stand-in's picture.
+        for chapter, stand in pairs:
+            # Attach it.
+            chapter['picture'] = stand['picture']
+    # Say so once when colours are approximate (D-368).
+    if approximate:
+        # The shared sentence.
+        say(APPROXIMATE_NOTE)
+    # How many were added.
+    return count
