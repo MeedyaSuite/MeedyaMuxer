@@ -69,7 +69,7 @@ class AttachmentLeftOut(base.GeneratedFileTests):
         self.assertEqual([len(fields['lossItems'].get(name, [])) for name in ('MP4', 'MOV', 'MKV')], [1, 1, 0])
         # Its wording and rating.
         item = fields['lossItems']['MP4'][0]
-        self.assertEqual((item['kind'], item['severity']), ('attachment-left-out', 'unrecoverable'))
+        self.assertEqual((item['kind'], item['severity']), ('attachment-left-out', 'playback'))
         self.assertIn('kodi-metadata', item['detail'])
         self.assertIn('text/xml', item['value'])
         self.assertIn('17 bytes', item['value'])

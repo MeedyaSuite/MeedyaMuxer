@@ -94,7 +94,7 @@ KINDS = {
                    'Not kept in {c}. The tag is written as version 2.3 so that players find the chapters, and 2.3 has no '
                    'form for this frame.'),
     # An attached file (XML note, font, text file) that MP4 and MOV have no place for (#543).
-    'attachment-left-out': ('Attached file', CANNOT,
+    'attachment-left-out': ('Attached file', PLAYBACK,
                             'Not kept in {c}. MP4 and MOV have no place for attached files; the file is not copied into the '
                             'new file. Your original is not changed, and only the original keeps it.'),
     # Chapters marked hidden or disabled.
