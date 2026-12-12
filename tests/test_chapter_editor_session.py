@@ -100,6 +100,18 @@ class Sessions(unittest.TestCase):
         # sweep mode: the old picture folder clean-up spares a folder in use.
         self.run_mode('sweep')
 
+    # Scenario: mode "delete" (D-346). A failure means deleting a chapter leaves a gap, renumbers custom names, touches an
+    # ordered or linked set, or takes more than one Undo step.
+    def test_deleting_chapters_closes_the_gap_and_keeps_generated_names_in_order(self):
+        # delete mode: the plain-list delete rules.
+        self.run_mode('delete')
+
+    # Scenario: mode "losses" (D-347). A failure means the loss box shows for cosmetic-only items, or is skipped for a
+    # non-cosmetic or unknown-severity item.
+    def test_the_loss_box_is_skipped_only_when_every_lost_item_is_cosmetic(self):
+        # losses mode: the box decision.
+        self.run_mode('losses')
+
 
 # Run the tests when the file is started directly.
 if __name__ == '__main__':

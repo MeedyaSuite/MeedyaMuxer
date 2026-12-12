@@ -1419,6 +1419,20 @@ final class ChapterSession: ObservableObject, Identifiable {
         if let up = path.parent, document.exists(up) { selection = up } else if !path.isEdition { selection = ChapterPath(edition: path.edition) }
     }
 
+    /// Remove several chapters in ONE undo step. In a plain list the gaps close and generated "Chapter N" names are
+    /// counted again; an ordered or linked list is only cut (D-346, `ChapterListRules`).
+    /// - Parameter paths: the chapters to remove (sets are not accepted here).
+    func remove(chapters paths: [ChapterPath]) {
+        // Nothing to do for an empty list, a set, or a path in a read-only set.
+        guard !paths.isEmpty, paths.allSatisfy({ !$0.isEdition && document.isEditable($0) }) else { return }
+        // One undo step for the whole removal.
+        change(paths.count == 1 ? "Remove Chapter" : "Remove \(paths.count) Chapters") { $0.removeChapters(paths) }
+        // Keep the selection on something that still exists: the first removed chapter's holder, or its set.
+        if let first = paths.first, let up = first.parent {
+            selection = document.exists(up) ? up : ChapterPath(edition: first.edition)
+        }
+    }
+
     /// Copy a chapter or a set next to itself.
     /// - Parameter path: what to duplicate.
     func duplicate(_ path: ChapterPath) {
@@ -1796,6 +1810,13 @@ final class ChapterSession: ObservableObject, Identifiable {
 
     // MARK: Saving
 
+    /// Whether the "Some chapter details would not be kept" box must be shown (D-347): when something is lost and not
+    /// every lost item is cosmetic. Which items are cosmetic is `LossNotice.onlyCosmetic`, unchanged; an item with an
+    /// unknown severity word counts as a playback loss there, so it still shows the box.
+    /// - Parameter losses: the items the check listed.
+    /// - Returns: true to show the box; false to go on straight away (nothing lost, or only cosmetic items).
+    static func needsLossBox(_ losses: [LossItem]) -> Bool { !losses.isEmpty && !LossNotice.onlyCosmetic(losses) }
+
     /// Check the list for the output, and show what it cannot hold. True when the person goes on.
     /// - Parameter goOnTitle: the label of the button that goes on if some details would be lost.
     /// - Returns: the checked reply, or nil when the person should not go on (errors, cancelled, or the list changed).
@@ -1825,8 +1846,8 @@ final class ChapterSession: ObservableObject, Identifiable {
             // nil tells the caller not to go on.
             return nil
         }
-        // If the format cannot hold some details, ask the person.
-        if !reply.losses.isEmpty {
+        // If the format cannot hold some details, ask the person, unless every one is only cosmetic (D-347); those stay listed in the checks.
+        if Self.needsLossBox(reply.losses) {
             // The wording depends on whether the original file would be replaced or a new file made.
             let what = purpose == .replaceFile ? "This file's format" : "The new file's format"
             // A dialog (defined elsewhere) that lists what would be lost and asks whether to go on.

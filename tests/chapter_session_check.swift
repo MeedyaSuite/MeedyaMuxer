@@ -399,6 +399,125 @@ func running(_ word: String) -> Int {
     model.shutdown()
 }
 
+/// One chapter for the delete checks: a start in seconds, an optional end in seconds and one name.
+@MainActor func marker(_ start: Double, _ end: Double? = nil, _ name: String) -> Chapter {
+    var chapter = Chapter()
+    chapter.start = .nanoseconds(Int64((start * 1_000_000_000).rounded()))
+    if let end { chapter.end = .nanoseconds(Int64((end * 1_000_000_000).rounded())) }
+    chapter.names = [ChapterName(name: name, language: "en")]
+    return chapter
+}
+
+/// A session whose first set holds `list` (one set-up step, made before the check starts).
+@MainActor func session(with list: [Chapter], ordered: Bool = false, name: String) -> ChapterSession {
+    let session = make(name)
+    session.undoManager.beginUndoGrouping()
+    session.change("Set Up") { document in
+        var edition = ChapterEdition()
+        edition.ordered = ordered
+        edition.chapters = list
+        document.editions = [edition]
+    }
+    session.undoManager.endUndoGrouping()
+    return session
+}
+
+/// The starts, ends and first names (in nanoseconds and text) of the first set's top-level chapters, as one line.
+@MainActor func shape(_ session: ChapterSession) -> String {
+    session.document.editions[0].chapters.map { "\($0.start.knownNanoseconds ?? -1)|\($0.end?.knownNanoseconds.map(String.init) ?? "-")|\($0.names.first?.name ?? "")" }.joined(separator: ",")
+}
+
+/// Runs one change inside its own undo step.
+@MainActor func act(_ session: ChapterSession, _ body: () -> Void) {
+    session.undoManager.beginUndoGrouping()
+    body()
+    session.undoManager.endUndoGrouping()
+}
+
+/// Deleting chapters in a plain list closes the gap and keeps generated names in order; one Undo step (D-346, P14).
+@MainActor func deleteRules() {
+    let path = { (n: Int) in ChapterPath(edition: 0, chapter: [n]) }
+    // The owner's case: the first chapter is at 0.083 s, the second at 1.626 s. Deleting the first moves the second back to 0.083 s.
+    var s = session(with: [marker(0.083, nil, "Chapter 1"), marker(1.626, nil, "Chapter 2"), marker(5, nil, "Chapter 3")], name: "d1")
+    s.undoManager.beginUndoGrouping(); s.remove(path(0)); s.undoManager.endUndoGrouping()
+    expect(shape(s) == "83000000|-|Chapter 1,5000000000|-|Chapter 2", "first deleted: the next one starts at 0.083 s and the names count again: \(shape(s))")
+    expect(s.undoManager.undoActionName == "Remove Chapter", "the step is named Remove Chapter")
+    // One Undo restores starts and names, one Redo repeats the removal.
+    s.undoManager.undo()
+    expect(shape(s) == "83000000|-|Chapter 1,1626000000|-|Chapter 2,5000000000|-|Chapter 3", "undo restores starts and names: \(shape(s))")
+    expect(s.undoManager.undoActionName == "Set Up", "one Undo undid only the removal")
+    s.undoManager.redo()
+    expect(shape(s) == "83000000|-|Chapter 1,5000000000|-|Chapter 2", "redo repeats the removal")
+    // Middle: the explicit end of the one before stays and meets the moved start.
+    s = session(with: [marker(0, 10, "Chapter 1"), marker(10, 20, "Chapter 2"), marker(20, 30, "Chapter 3")], name: "d2")
+    act(s) { s.remove(path(1)) }
+    expect(shape(s) == "0|10000000000|Chapter 1,10000000000|30000000000|Chapter 2", "middle deleted: no gap, own end kept: \(shape(s))")
+    // Last: the one before runs to the end (its end is cleared).
+    s = session(with: [marker(0, 10, "Chapter 1"), marker(10, 20, "Chapter 2"), marker(20, 30, "Chapter 3")], name: "d3")
+    act(s) { s.remove(path(2)) }
+    expect(shape(s) == "0|10000000000|Chapter 1,10000000000|-|Chapter 2", "last deleted: the previous one runs to the end: \(shape(s))")
+    // Several at once (one step): the first and third of four, then two neighbours.
+    s = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2"), marker(20, nil, "Chapter 3"), marker(30, nil, "Chapter 4")], name: "d4")
+    s.undoManager.beginUndoGrouping(); s.remove(chapters: [path(0), path(2)]); s.undoManager.endUndoGrouping()
+    expect(shape(s) == "0|-|Chapter 1,20000000000|-|Chapter 2", "first and third deleted: \(shape(s))")
+    expect(s.undoManager.undoActionName == "Remove 2 Chapters", "several are one named step")
+    s.undoManager.undo()
+    expect(s.document.editions[0].chapters.count == 4 && s.undoManager.undoActionName == "Set Up", "one Undo brings all four back")
+    act(s) { s.remove(chapters: [path(1), path(2)]) }
+    expect(shape(s) == "0|-|Chapter 1,10000000000|-|Chapter 2", "two neighbours deleted: the next takes the first one's start: \(shape(s))")
+    // Custom names are not touched.
+    s = session(with: [marker(0, nil, "Intro"), marker(10, nil, "Verse"), marker(20, nil, "Outro")], name: "d5")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Verse,20000000000|-|Outro", "custom names stay: \(shape(s))")
+    // Mixed names (one custom) are not touched either, and neither is a name like "Chapter 2b".
+    s = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Intro"), marker(20, nil, "Chapter 3")], name: "d6")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Intro,20000000000|-|Chapter 3", "mixed names stay: \(shape(s))")
+    s = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2b")], name: "d7")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Chapter 2b", "a name that is not exactly Chapter N is custom: \(shape(s))")
+    // An ordered set is only cut: times and names stay as they were.
+    s = session(with: [marker(0, 10, "Chapter 1"), marker(10, 20, "Chapter 2"), marker(20, 30, "Chapter 3")], ordered: true, name: "d8")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "10000000000|20000000000|Chapter 2,20000000000|30000000000|Chapter 3", "ordered set untouched: \(shape(s))")
+    // A linked chapter in the list keeps the list as it is too.
+    var linked = marker(10, nil, "Chapter 2")
+    linked.segmentUid = "aabbccdd"
+    s = session(with: [marker(0, nil, "Chapter 1"), linked], name: "d9")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "10000000000|-|Chapter 2", "linked list untouched: \(shape(s))")
+    // Sub-chapters: a list inside a chapter follows the same rules and does not touch the top level.
+    var parent = marker(0, nil, "Chapter 1")
+    parent.children = [marker(1, nil, "Chapter 1"), marker(2, nil, "Chapter 2")]
+    s = session(with: [parent, marker(10, nil, "Chapter 2")], name: "d10")
+    act(s) { s.remove(ChapterPath(edition: 0, chapter: [0, 0])) }
+    expect(s.document.editions[0].chapters[0].children.map { $0.start.knownNanoseconds ?? -1 } == [1_000_000_000] && shape(s) == "0|-|Chapter 1,10000000000|-|Chapter 2", "sub-list closes its own gap only")
+    // A deleted chapter's own sub-chapters go with it.
+    s = session(with: [parent, marker(10, nil, "Chapter 2")], name: "d11")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Chapter 1" && s.document.editions[0].chapters[0].children.isEmpty, "children go with the deleted chapter: \(shape(s))")
+    // A path that does not exist changes nothing and makes no step.
+    s = session(with: [marker(0, nil, "Chapter 1")], name: "d12")
+    act(s) { s.remove(path(7)) }
+    expect(shape(s) == "0|-|Chapter 1" && s.undoManager.undoActionName != "Remove Chapter", "a missing path changes nothing: \(shape(s)) \(s.undoManager.undoActionName)")
+}
+
+/// "Use These Chapters" shows the "Some chapter details would not be kept" box unless every lost item is cosmetic (D-347, P15).
+@MainActor func lossRules() {
+    // The item the worker lists for chapters read from Matroska: cosmetic.
+    let ids = LossItem(itemID: "chapter-ids", kind: "chapter-ids", detail: "Chapter IDs", severity: .cosmetic)
+    // A picture loss rated as more than cosmetic (the worker rates chapter pictures cosmetic today; this stands in for a picture loss that is not).
+    let picture = LossItem(itemID: "chapter-pictures", kind: "chapter-pictures", detail: "Chapter picture", severity: .playback)
+    // A loss with a severity word this app does not know: counted as playback, so it must ask.
+    let unknown = LossItem(itemID: "chapter-new", kind: "chapter-new", detail: "New kind", severity: LossSeverity(worker: "mystery"))
+    expect(!ChapterSession.needsLossBox([ids]), "only Chapter IDs not kept: no box")
+    expect(ChapterSession.needsLossBox([ids, picture]), "cosmetic plus a picture loss: the box shows")
+    expect(!ChapterSession.needsLossBox([]), "nothing lost: no box")
+    expect(ChapterSession.needsLossBox([unknown]), "unknown severity: the box shows")
+    expect(ChapterSession.needsLossBox([ids, unknown]), "cosmetic plus unknown severity: the box shows")
+    expect(!ChapterSession.needsLossBox([ids, ids]), "several cosmetic items: no box")
+}
+
 /// The sweep of old picture folders never removes the folder of a tab that is still open, however old it is.
 @MainActor func sweepRules() {
     // The file manager.
@@ -440,6 +559,8 @@ func running(_ word: String) -> Int {
     case "locked": lockedRules()
     case "stop": stopRules()
     case "sweep": sweepRules()
+    case "delete": deleteRules()
+    case "losses": lossRules()
     // An unknown word is itself a failure.
     default: expect(false, "unknown mode")
     }
