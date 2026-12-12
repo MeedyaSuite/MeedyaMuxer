@@ -2813,6 +2813,49 @@ enum ChapterListRules {
         return result
     }
 
+    /// The list with each missing end set to the next chapter's start (D-369), so the chapters meet with no gap and no overlap.
+    ///
+    /// The rule, in one place: a chapter with no end, followed by a chapter whose start is later, ends where that next
+    /// chapter starts. The same is done inside each chapter's sub-chapters, among the sub-chapters only (a sub-chapter never
+    /// borrows from outside its parent). The last chapter of a list, and the last sub-chapter of a parent, are left alone.
+    /// A chapter that already has an end keeps it, whether it leaves a gap or overlaps. A chapter whose start or whose next
+    /// start is a picture number the app cannot turn into a time yet is left alone. A list with a link to another file's
+    /// segment is returned unchanged (an ordered set is skipped by `filledEnds(in:)`).
+    /// - Parameter list: one list of sibling chapters.
+    /// - Returns: the new list.
+    static func fillingEnds(_ list: [Chapter]) -> [Chapter] {
+        // A linked list is not a plain one: leave it exactly as it is.
+        guard isPlain(list) else { return list }
+        // Work on a copy.
+        var result = list
+        // Visit every chapter.
+        for position in result.indices {
+            // Sub-chapters are matched among themselves.
+            result[position].children = fillingEnds(result[position].children)
+            // Only a chapter with no end, and a chapter after it, can be filled.
+            guard result[position].end == nil, position + 1 < result.count else { continue }
+            // Both starts must be exact times, and the next must come later, or the new end would be before the start.
+            guard let mine = result[position].start.knownNanoseconds, let next = result[position + 1].start.knownNanoseconds, next > mine else { continue }
+            // The end is exactly the next start, in nanoseconds.
+            result[position].end = .nanoseconds(next)
+        }
+        return result
+    }
+
+    /// The document with the missing ends filled in every plain, editable, not-ordered set (D-369). Ordered, linked and
+    /// read-only sets are untouched.
+    /// - Parameter document: the document as the file holds it.
+    /// - Returns: the new document.
+    static func filledEnds(in document: ChapterDocument) -> ChapterDocument {
+        // Work on a copy.
+        var result = document
+        // Visit each set; only a plain editable set is changed.
+        for number in result.editions.indices where !result.editions[number].ordered && !result.editions[number].readOnly {
+            result.editions[number].chapters = fillingEnds(result.editions[number].chapters)
+        }
+        return result
+    }
+
     /// True when the list is not a linked one: no chapter in it points at another file's segment.
     static func isPlain(_ list: [Chapter]) -> Bool { list.allSatisfy { $0.segmentUid == nil } }
 
