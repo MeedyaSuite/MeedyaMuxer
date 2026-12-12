@@ -716,6 +716,32 @@ def suggest(signals, settings=None, existing=()):
                 first['weak'] = first['weak'] and row['weak']
         # Back to a time-ordered list.
         rows = sorted(inside.values(), key=lambda row: row['ns'])
+    # #534: two rows on neighbouring pictures would make a chapter shorter than one picture, which the check refuses (real picture
+    # times are rounded and can be a hair under the stored picture length). The later row is folded into the earlier one.
+    if pictures and header.get('frameNs'):
+        # The shortest allowed chapter: one picture.
+        one_picture = header['frameNs']
+        # Rows that stay.
+        spaced = []
+        # Walk in time order.
+        for row in rows:
+            # Too close to the row before it.
+            if spaced and row['ns'] - spaced[-1]['ns'] < one_picture:
+                # Fold in as the same-time merge does.
+                first = spaced[-1]
+                # Sources, reasons, rank and strength combine.
+                first['sources'] = sorted(set(first['sources']) | set(row['sources']))
+                # Reasons without repeats.
+                first['reasons'] += [reason for reason in row['reasons'] if reason not in first['reasons']]
+                # Higher confidence and strength; weak only when both are.
+                first['rank'], first['strength'] = max(first['rank'], row['rank']), max(first['strength'], row['strength'])
+                # Weak only when both were weak.
+                first['weak'] = first['weak'] and row['weak']
+            else:
+                # Far enough from the one before: keep it.
+                spaced.append(row)
+        # Continue with the spaced rows.
+        rows = spaced
     # D-345: after every other rule, drop a suggestion that would leave the first or last chapter shorter than the setting.
     # The start-of-file row stays, and existing chapters are never looked at or changed.
     if s['edgeSeconds'] > 0 and rows:
