@@ -998,6 +998,12 @@ Before a picture is opened the app reads only its header and refuses a file over
 
 The picture is shrunk while it is read, by a small helper program that runs on its own. A 16000 by 16000 transparent PNG that used about 1.2 GB before now needs about 140 MB for a chapter picture and about 500 MB for cover art (measured on macOS 27).
 
+### Pictures saved beside a file (sidecar pictures)
+
+The pictures saved beside a library package or tagged file (poster, folder picture, fanart or backdrop, landscape, logo and season posters) are never made smaller by the app. A JPEG or PNG is saved exactly as it was given or downloaded. A picture in another accepted format (WebP, AVIF, HEIC, JPEG XL, SVG) is converted once to a JPEG that keeps its full size, up to the safety limit of 16384 pixels on a side (the 5000 pixel cover limit applies only to the cover picture placed inside the media file). Pictures downloaded from a catalog are asked for at full size: Apple's original instead of its 100 pixel thumbnail, and TMDB's original size. If the large picture cannot be fetched, the small one is used and the Run Log says "The larger picture could not be fetched; the small one was used." The size of the large Apple picture has been checked with made-up answers only, not against the live service. The small preview images made for scrubbing are not pictures of the title and stay small.
+
+A season poster belongs to the whole season, so it is named for the season only, such as `season39-poster.jpg` (`season-specials-poster.jpg` for specials), with no file name in front of it. If that file is already in the folder, because another episode saved it or you did, it is kept as it is and never replaced, and the Run Log and the package's manifest say it was kept. The poster, folder picture and similar pictures of one file keep that file's name in front of them.
+
 ### What is changed
 
 A JPEG within the limits (and a PNG within the cover limits) is used exactly as it is. Anything else is converted once to a JPEG in sRGB, with transparency filled with black and the camera's turn applied, and made smaller or less sharp only as far as the size limit needs. The picture's details say what was done, for example "Scaled down from 16000 by 16000 to 2160 by 2160 pixels", "Converted from WebP to JPEG" or "Transparency filled with black". These are not lost details: nothing the file had is lost.

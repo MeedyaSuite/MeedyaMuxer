@@ -17543,7 +17543,11 @@ def library_ui(source, log_path, *, metadata_only=False):
             # A failed download should not stop the others.
             try:
                 # Fetch the picture; returns its extension and bytes.
-                extension, image = library.catalog_artwork(url)
+                extension, image, size_note = library.catalog_artwork_full(url)
+                # Say when only the small picture could be had.
+                if size_note:
+                    # Run Log line.
+                    progress(f'{role.capitalize()}: {size_note}')
                 # Fanart must be a JPEG.
                 if role == 'fanart' and extension != '.jpg':
                     # Skip it otherwise.
@@ -22423,7 +22427,11 @@ def run_native_job(job, batch=False):
                         # try: the download may fail.
                         try:
                             # Download the picture; get its extension and bytes.
-                            extension_art, image = library.catalog_artwork(url)
+                            extension_art, image, size_note = library.catalog_artwork_full(url)
+                            # Say when only the small picture could be had.
+                            if size_note:
+                                # Run Log line.
+                                progress(f'{role.capitalize()}: {size_note}')
                             # Fan art is used only as JPEG.
                             if role == 'fanart' and extension_art != '.jpg':
                                 # Skip.
@@ -22511,7 +22519,7 @@ def run_native_job(job, batch=False):
                 # Block stop requests while publishing.
                 with job_control.unstoppable():
                     # Move the package into the destination folder (with the replace step when overwriting).
-                    library.publish_flat_package(output, destination.parent, destination.name, publish)
+                    library.publish_flat_package(output, destination.parent, destination.name, publish, note=progress)
                     # When replacing...
                     if overwrite:
                         # ...tell job control the save is done.
