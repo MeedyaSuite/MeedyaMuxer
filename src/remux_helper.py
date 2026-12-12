@@ -7848,7 +7848,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if hdr_conversions and report_statistics:
             # Tell the progress display that the HDR step has begun.
             report_statistics('Preparing HDR video tracks')
-        # Stage each HDR conversion.
+        # The HDR conversions in track order, each with its progress reporter.
+        hdr_jobs = []
+        # Each HDR conversion.
         for position, (index, ops) in enumerate(sorted(hdr_conversions.items())):
             # Map one video track’s staging progress into the shared job fraction.
             # Inner function that maps one HDR track's progress to the job's whole progress (position is bound as a
@@ -7861,9 +7863,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Name this track's stage, for example "Changing the HDR data of video track 2 (1 of 2)" (D-362).
             if report_statistics:
                 report_statistics(f'Changing the HDR data of video track {index + 1} ({position + 1} of {len(hdr_conversions)})')
-            # Convert and stage the HDR video.
-            hdr_staged[index] = stage_hdr_video(source, source_streams[index], hdr_analysis[index], ops,
-                                                Path(stage, 'hdr', f'track-{index + 1}'), hdr_tools, report, hdr_update)
+            # Keep the track with what staging needs.
+            hdr_jobs.append((source_streams[index], hdr_analysis[index], ops, hdr_update))
+        # Convert and stage every HDR video: the source is read twice in total, however many tracks there are (D-363).
+        if hdr_jobs:
+            # Stage them all; a failure on any track stops the job, and the staging folder is removed.
+            hdr_staged = stage_hdr_videos(source, hdr_jobs, Path(stage, 'hdr'), hdr_tools, report)
+        # Each staged video becomes a FFmpeg input, in track order.
+        for position, index in enumerate(sorted(hdr_staged)):
             # Its FFmpeg input number.
             hdr_inputs[index] = next_input + position
             # Add the staged video as a FFmpeg input.
@@ -19093,28 +19100,147 @@ def verify_converted_samples(split, converted, ops, rpus, ranks, length_size):
     return count
 
 
+# The FFmpeg output options that copy one video stream, as it is, into a standalone MP4 (no re-encode, no metadata or chapters).
+# Input: index (the stream's number in the source), target (the MP4 to write). Output: the argument list for one FFmpeg output.
+def hdr_copy_arguments(index, target):
+    """FFmpeg output arguments that copy source stream `index` into the MP4 `target` without re-encoding."""
+    # "-n" never overwrites; timestamps are kept by the input option -copyts that comes before the outputs.
+    return ['-map', f'0:{index}', '-map_metadata', '-1', '-map_chapters', '-1', '-c', 'copy',
+            '-avoid_negative_ts', 'disabled', '-strict', 'unofficial', '-f', 'mp4', '-n', str(target)]
+
+
+# Reads the packet fingerprint and the packet timing of several video streams in ONE FFprobe run (one read of the source).
+# Input: source (file), indices (stream numbers wanted). Output: {index: (fingerprint, (time base, [(pts, dts, duration, flags)]))}.
+# The fingerprint is what stream_packet_digest returns and the timing is what packet_times returns for the same stream, so
+# the checks compare the same data as before. Errors: command_failure when FFprobe fails; RuntimeError when a stream is missing.
+def source_video_facts(source, indices):
+    """One pass over `source`: {index: (stream_packet_digest, packet_times)} for each wanted video stream."""
+    # FFprobe lists every video packet with its stream number, times, flags and a SHA-256 of its data, plus each stream's
+    # time base, as 'key=value|key=value' lines (compact=p=0 drops the section names). One line is read at a time.
+    command = [tool('ffprobe'), '-v', 'error', '-select_streams', 'v', '-show_packets',
+               '-show_entries', 'packet=stream_index,pts,dts,duration,flags,data_hash:stream=index,time_base',
+               '-show_data_hash', 'sha256', '-of', 'compact=p=0', str(source)]
+    # Running fingerprint, time base and packet list for each wanted stream.
+    digests, bases, packets = {}, {}, {}
+
+    # Turns the text FFprobe prints for a time or length into a whole number, or None when the packet has none.
+    def number(text):
+        # FFprobe prints N/A for a value the packet does not have; the JSON route of packet_times leaves such a value out.
+        return None if text in (None, 'N/A') else int(text)
+
+    # Keep FFprobe's error text in a temporary file (not a pipe) so a large amount of it cannot fill a pipe.
+    with tempfile.TemporaryFile(mode='w+t') as errors:
+        # Start FFprobe with its output on a pipe read line by line (little memory); the with-block waits for it.
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            # Each line describes one packet or one stream.
+            for line in process.stdout:
+                # Split "key=value|key=value" into a dict; pieces without "=" are ignored.
+                fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+                # A stream line: remember its time base under the stream's own number.
+                if 'time_base' in fields and 'stream_index' not in fields:
+                    # The stream's number is in 'index'.
+                    bases[int(fields['index'])] = Fraction(fields['time_base'])
+                    # Nothing more on this line.
+                    continue
+                # Only packets of the wanted streams count.
+                if 'stream_index' not in fields or int(fields['stream_index']) not in indices:
+                    # Another video stream, or a line that is not a packet.
+                    continue
+                # The stream this packet belongs to.
+                stream = int(fields['stream_index'])
+                # The packet hash arrives as 'SHA256:<hex>': feed its bytes to the stream's running hash exactly as
+                # stream_packet_digest does (a packet without a hash adds nothing, as there).
+                if 'data_hash' in fields:
+                    # Find or start the stream's running hash and add this packet's hash.
+                    digests.setdefault(stream, hashlib.sha256()).update(bytes.fromhex(fields['data_hash'].split(':', 1)[1]))
+                # The packet's timing and flags in the form packet_times gives them (missing values stay None).
+                packets.setdefault(stream, []).append((number(fields.get('pts')), number(fields.get('dts')),
+                                                       number(fields.get('duration')), fields.get('flags')))
+            # wait() returns the exit status; non-zero means FFprobe failed.
+            if status := process.wait():
+                # Go back to the start of the error file so it can be read.
+                errors.seek(0)
+                # Raise an error with FFprobe's own message.
+                raise command_failure(command[0], status, errors.read())
+    # The answer, one entry per wanted stream.
+    facts = {}
+    # Each wanted stream.
+    for index in indices:
+        # A stream FFprobe did not list cannot be checked.
+        if index not in bases:
+            # Say so plainly, counting tracks from 1 as the person does.
+            raise RuntimeError(f'Video track {index + 1} could not be read to check the HDR staging.')
+        # The same data stream_packet_digest and packet_times would have given for this stream on its own.
+        facts[index] = (digests.setdefault(index, hashlib.sha256()).hexdigest(), (bases[index], packets.get(index, [])))
+    # Return them all.
+    return facts
+
+
+# Stages every HDR-converted video track of one source, reading the source twice in total however many tracks there are.
+# Input: source (file), jobs (list of (stream, analysis, ops, update), one per track, in track order), root (the 'hdr' staging
+# folder, which will hold the track-N folders), tools (paths of dovi_tool and hdr10plus_tool), report (message callback).
+# Output: {stream index: what stage_hdr_video returns}. Errors: RuntimeError naming the failing track; a failure on any track
+# stops them all (the caller's staging folder is then removed, so nothing is saved).
+# Side effects: one FFmpeg run copies every chosen track out; one FFprobe run fingerprints and times them; then each track is
+# rewritten and verified one at a time, with every check stage_hdr_video makes for a single track.
+def stage_hdr_videos(source, jobs, root, tools, report):
+    """Stage several HDR-converted tracks: one copy run and one fingerprint-and-timing run over the source."""
+    # Each track's folder.
+    folders = {stream['index']: Path(root, f'track-{stream["index"] + 1}') for stream, _, _, _ in jobs}
+    # One FFmpeg run with one output per chosen track; -copyts is an input option, so it applies to every output.
+    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-copyts', '-i', str(source)]
+    # Make each folder, say what is being staged, and add the track's own output.
+    for stream, analysis, ops, _ in jobs:
+        # The track's folder (it must not exist yet).
+        folders[stream['index']].mkdir(parents=True)
+        # Tell the user which track is being staged and what changes.
+        report(f'Staging video track {stream["index"] + 1} for HDR changes ({hdr_metadata.describe_ops(ops, analysis)})…')
+        # Its copy.
+        command.extend(hdr_copy_arguments(stream['index'], folders[stream['index']] / 'split.mp4'))
+    # Run the single copy pass.
+    try:
+        # Copy every chosen track out in one read of the source.
+        run(*command)
+    # Ordinary failures only: a stop (Cancelled) is not an Exception and passes straight through.
+    except Exception as error:
+        # A failure of the shared run cannot be pinned on one track, so name them all.
+        names = ', '.join(str(stream['index'] + 1) for stream, _, _, _ in jobs)
+        # Stop with a plain-English message; the staging folder is removed by the caller, so nothing is saved.
+        raise RuntimeError(f'Copying video track{"s" if len(jobs) > 1 else ""} {names} out for HDR staging failed. {error}') from error
+    # One pass over the source for every converted track's packet fingerprint and timing.
+    facts = source_video_facts(source, [stream['index'] for stream, _, _, _ in jobs])
+    # Rewrite and verify each track in turn; the source is not read again (its failures name the track).
+    return {stream['index']: stage_hdr_video(source, stream, analysis, ops, folders[stream['index']], tools, report, update,
+                                             prepared=facts[stream['index']])
+            for stream, analysis, ops, update in jobs}
+
+
 # Creates a video-only MP4 whose HEVC samples carry the requested HDR metadata (add, convert or remove Dolby Vision and HDR10+), then verifies it.
 # Input: source (file), stream (ffprobe video stream), analysis (HDR analysis of the video), ops (requested changes), folder (new working folder), tools (paths of dovi_tool and hdr10plus_tool), report (message callback), update (progress callback taking 0 to 1).
 # Output: dict with path, digest, source_times, side_data_list, result and record. Errors: RuntimeError on any mismatch or tool failure. Side effects: creates files in folder, runs ffmpeg and the HDR tools.
-def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update):
+def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update, prepared=None):
     """Write a video-only MP4 whose HEVC samples carry the requested HDR metadata.
 
-    The video is never re-encoded. Returns the staged file and what verification needs.
+    The video is never re-encoded. Returns the staged file and what verification needs. When several tracks are staged
+    together, stage_hdr_videos has already announced the track, copied it into folder / 'split.mp4' and read the
+    source's packet fingerprint and timing for every track in one pass; it hands those in as `prepared`, the pair
+    (fingerprint, timing).
     """
-    # Create the working folder (it must not exist yet; parents=True makes the path).
-    folder.mkdir(parents=True)
+    # Create the working folder (it must not exist yet; parents=True makes the path). A prepared track has it already.
+    if prepared is None:
+        folder.mkdir(parents=True)
     # Zero-based stream index and the 1-based track number shown to people.
     index, track = stream['index'], stream['index'] + 1
     # Two files: the plain copy of the video, and the rewritten result.
     split, converted = folder / 'split.mp4', folder / 'converted.mp4'
     # Path of the ffmpeg program, used below to copy the video into a plain file without re-encoding.
     ffmpeg = tool('ffmpeg')
-    # Tell the user what is being done.
-    report(f'Staging video track {track} for HDR changes ({hdr_metadata.describe_ops(ops, analysis)})…')
-    # Copy only the video stream into a standalone MP4 with no re-encode, keeping timestamps; no metadata or chapters; "-n" never overwrites.
-    run(ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', str(source), '-map', f'0:{index}',
-        '-map_metadata', '-1', '-map_chapters', '-1', '-c', 'copy', '-avoid_negative_ts', 'disabled',
-        '-strict', 'unofficial', '-f', 'mp4', '-n', str(split))
+    # A prepared track was announced and copied by stage_hdr_videos; a single track is announced and copied here.
+    if prepared is None:
+        # Tell the user what is being done.
+        report(f'Staging video track {track} for HDR changes ({hdr_metadata.describe_ops(ops, analysis)})…')
+        # Copy only the video stream into a standalone MP4 with no re-encode, keeping timestamps; no metadata or chapters; "-n" never overwrites.
+        run(ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', str(source), *hdr_copy_arguments(index, split))
     # Probe the staging file's streams.
     staged = probe(split)['streams']
     # It must hold exactly one stream.
@@ -19125,12 +19251,15 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     source_record = dovi_side_data(stream)
     # The staging file must still match the source stream and its Dolby Vision record.
     check_staged_stream(f'staging file for video track {track}', stream, staged[0], source_record)
+    # The source's packet fingerprint and timing: from the shared single pass, or read now for a single track.
+    source_digest, source_times = prepared if prepared is not None else (
+        stream_packet_digest(source, index), packet_times(source, index))
     # The packet payloads must be byte-identical (compared by combined hash).
-    if stream_packet_digest(source, index) != stream_packet_digest(split, 0):
+    if source_digest != stream_packet_digest(split, 0):
         # Stop with a plain-English error shown to the user: the copy step must not change any video data.
         raise RuntimeError(f'The HDR staging file changed the packets of video track {track}.')
-    # Packet timing of the source and the staging file.
-    source_times, split_times = packet_times(source, index), packet_times(split, 0)
+    # Packet timing of the staging file (the source's is above).
+    split_times = packet_times(split, 0)
     # They must match.
     if not same_presentation_times(source_times, split_times):
         # Stop with a plain-English error shown to the user: the copy step must not change packet timing.
