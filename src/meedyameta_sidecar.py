@@ -18,6 +18,8 @@ field the worker uses 'needed', so no file appears that nobody asked for and not
 A sidecar failure never fails the save: the output is already in place. The note says plainly what was not kept.
 Everything read from a manifest is shown only through `meedyameta.escape_text` (D-216). No network, no program is run
 except what chapter_files already runs to read the finished file."""
+# codecs gives the strict incremental UTF-8 decoder that tells a text attachment from a binary one.
+import codecs
 # re recognises the statistics tags a muxer writes by itself, which are not the person's metadata.
 import re
 # shutil removes the private working folder.
@@ -29,6 +31,8 @@ from pathlib import Path
 
 # The chapter model (editions, chapters, names, UIDs).
 import chapters
+# Lists and extracts the attached files of an MKV with MKVToolNix (the same helpers a trim uses).
+import trim_attachments
 # The worker's own reading of chapters and pictures from a file.
 import chapter_files
 # The picture store the chapter documents refer to.
@@ -46,6 +50,10 @@ DEFAULT_MODE = 'needed'
 PICTURE_SOURCES = ('.mp4', '.m4v', '.mov', '.m4a', '.m4b')
 # Output containers that cannot hold chapter pictures (D-126 (3)).
 CANNOT_HOLD = ('.mkv', '.mka', '.webm', '.flac', '.ogg', '.oga', '.opus')
+# Output containers that have no place for an MKV's attached files (D-371): they go into the entry instead.
+NO_ATTACHMENTS = ('.mp4', '.m4v', '.mov')
+# Source containers that can hold attached files.
+ATTACHMENT_SOURCES = ('.mkv', '.mka', '.mk3d', '.webm')
 # Container names of the format (spec 6.2) by file extension.
 CONTAINERS = {'.mkv': 'matroska', '.mka': 'matroska', '.mk3d': 'matroska', '.webm': 'webm', '.mp4': 'mp4', '.m4v': 'mp4',
               '.m4a': 'mp4', '.m4b': 'mp4', '.mov': 'mov', '.mp3': 'mp3', '.flac': 'flac', '.ogg': 'ogg', '.oga': 'ogg',
@@ -267,12 +275,164 @@ def _reference(output_chapter, edition_number, path):
     return {'edition': edition_number, 'path': list(path), 'start': int(output_chapter['start'])}
 
 
+def bare_name(name, fallback):
+    """A file name that obeys spec 10 (the rules of `media.fileName`): no folder, no control character, not '.' or '..', not
+    starting with '~' or a drive letter, at most 255 characters. `fallback` is used when nothing usable is left. Pure."""
+    # Only the last part of any path form, whichever separator was used.
+    text = re.split(r'[\\/]', str(name or ''))[-1]
+    # Control characters (and the delete character) are dropped.
+    text = ''.join(character for character in text if ord(character) >= 32 and ord(character) != 127).strip()
+    # A lone surrogate cannot be stored.
+    text = _clean(text, 100000) or ''
+    # A leading '~' or a drive letter such as 'C:' is not allowed: the name is made harmless by a leading underscore.
+    if text.startswith('~') or re.match(r'[A-Za-z]:', text):
+        # Prefix.
+        text = '_' + text
+    # '.' and '..' are not names.
+    if text in ('', '.', '..'):
+        # Use the fallback.
+        text = fallback
+    # At most 255 characters.
+    return text[:255]
+
+
+def _is_text(path):
+    """True when the whole file is strict UTF-8 text (read in chunks, so a large file is never held in memory)."""
+    # The incremental decoder handles characters split between chunks.
+    decoder = codecs.getincrementaldecoder('utf-8')('strict')
+    # Read in 1 MiB pieces.
+    with open(path, 'rb') as file:
+        # Loop to the end.
+        while True:
+            # One piece.
+            piece = file.read(1 << 20)
+            # The end: finish the decoder, which refuses a cut-off character.
+            if not piece:
+                # Raises when the file ends inside a character.
+                decoder.decode(b'', final=True)
+                # All text.
+                return True
+            # Decode (raises UnicodeDecodeError on a bad byte).
+            try:
+                # Test it.
+                decoder.decode(piece)
+            # Not text.
+            except UnicodeDecodeError:
+                # Binary.
+                return False
+
+
+def classify_attachment(path, name, claimed_mime):
+    """(mime type, role, kind) of an extracted attached file for the entry (spec 10, 11.1), told from its first bytes and its name.
+
+    Fonts, PDF booklets, XML and NFO notes, lyrics and cue sheets are named when the bytes or the name clearly say so;
+    anything else is `other`. Text is stored as text/plain with a `kind`; everything else that is not a known type is stored as
+    application/octet-stream (kept, never interpreted). Never raises for a readable file."""
+    # The first bytes decide the real type, never the name (spec 11.4).
+    with open(path, 'rb') as file:
+        # Enough for every signature.
+        head = file.read(65536)
+    # The type told from the bytes.
+    real, _ = reader.sniff_bytes(head)
+    # Lower-case name ending and the type the MKV claimed.
+    ending = Path(name).suffix.lower()
+    # The claim, lower case.
+    claim = (claimed_mime or '').lower()
+    # Fonts.
+    if real in ('font/ttf', 'font/otf', 'font/woff2'):
+        # A font of a known type.
+        return real, 'font', None
+    # A font the bytes do not show (a collection, an old format): kept as bytes, still named a font.
+    if 'font' in claim or ending in ('.ttf', '.otf', '.ttc', '.woff', '.woff2', '.pfb'):
+        # Octet stream.
+        return 'application/octet-stream', 'font', None
+    # A PDF booklet.
+    if real == 'application/pdf':
+        # Booklet.
+        return real, 'booklet', None
+    # Text: XML and NFO notes, lyrics, cue sheets and plain text.
+    if real is None and head and _is_text(path):
+        # An XML or NFO note (Kodi style).
+        if ending in ('.nfo', '.xml') or claim in ('text/xml', 'application/xml'):
+            # NFO.
+            return 'text/plain', 'nfo', 'nfo-xml'
+        # Lyrics.
+        if ending in ('.lrc', '.ttml', '.dfxp'):
+            # LRC or TTML.
+            return 'text/plain', 'lyrics', 'ttml' if ending in ('.ttml', '.dfxp') else 'lrc'
+        # A cue sheet.
+        if ending == '.cue':
+            # CUE.
+            return 'text/plain', 'cue-sheet', 'cue'
+        # Anything else that is text.
+        return 'text/plain', 'other', 'plain'
+    # Anything else: bytes, kept and never interpreted.
+    return 'application/octet-stream', 'other', None
+
+
+def read_attachments(source, tools, folder):
+    """Extract the attached files of an MKV `source` into `folder`, one file each, and describe them.
+
+    Returns (items, skipped): items are dicts {path, name, id, size, mime, description}; skipped are omitted records for files
+    that are empty or above every ceiling (they are not extracted). Never raises: an unreadable source or a missing
+    MKVToolNix gives ([], [])."""
+    # Both MKVToolNix programs are needed.
+    mkvmerge, mkvextract = (tools or {}).get('mkvmerge'), (tools or {}).get('mkvextract')
+    # Without them nothing can be read here.
+    if not mkvmerge or not mkvextract:
+        # Nothing.
+        return [], []
+    # List, then extract only the wanted ones.
+    try:
+        # The list of attached files, in file order.
+        listed = trim_attachments.listed(mkvmerge, source)
+        # Wanted: not empty and not above the highest ceiling of any class.
+        wanted, skipped = [], []
+        # Each attachment.
+        for item in listed:
+            # Its size as mkvmerge states it.
+            size = item.get('size') if isinstance(item.get('size'), int) else 0
+            # An empty file cannot be an asset (spec 11, bytes of 1 or more).
+            if size < 1:
+                # Listed, not kept.
+                skipped.append({'role': 'attachment', 'reason': 'empty', 'detail': _clean(f'Attached file "{bare_name(item.get("name"), "attachment")}" is empty.', 4096) or 'An attached file is empty.'})
+            # Above even the PDF ceiling: never extracted.
+            elif size > reader.CEILINGS.pdf:
+                # Listed, not kept.
+                skipped.append({'role': 'attachment', 'reason': 'item-too-large', 'type': 'application/octet-stream', 'bytes': size})
+            # Wanted.
+            else:
+                # Keep.
+                wanted.append(item)
+        # Extract them (named by number, so a stored name never decides a path).
+        paths = trim_attachments.extract(mkvextract, source, folder, wanted)
+    # Anything wrong: no attachments from this source.
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        # Nothing.
+        return [], []
+    # The described files that really exist.
+    items = []
+    # Each wanted attachment.
+    for item in wanted:
+        # Where mkvextract put it.
+        path = paths.get(item['id'])
+        # Missing: not kept.
+        if path is None or not Path(path).is_file():
+            # Skip.
+            continue
+        # Describe it.
+        items.append({'path': Path(path), 'id': item['id'], 'name': item.get('name') or '', 'size': Path(path).stat().st_size,
+                      'mime': item.get('type') or '', 'description': item.get('description') or ''})
+    # Done.
+    return items, skipped
+
+
 class Plan:
     """What step 1 decided and prepared, held until the output is published."""
 
     # Stores what step 1 decided. Inputs: `mode` (the person's setting), `document` (the chapter document or None), `folder` (the folder of picture files),
     # `owns_folder` (True when this plan made the folder and must delete it) and `source_name` (shown in messages only).
-    def __init__(self, mode, document, folder, owns_folder, source_name):
+    def __init__(self, mode, document, folder, owns_folder, source_name, attachments=None, attachment_skipped=None, attachment_folder=None):
         # The setting that applies.
         self.mode = mode
         # The chapter document the pictures belong to (None when there is none).
@@ -283,6 +443,12 @@ class Plan:
         self.owns_folder = owns_folder
         # The source's name, for messages only.
         self.source_name = source_name
+        # The MKV's attached files this output cannot hold, already extracted (dicts of `read_attachments`); they go into the entry (D-371).
+        self.attachments = attachments or []
+        # Omitted records for attached files that were not extracted (empty or above every ceiling).
+        self.attachment_skipped = attachment_skipped or []
+        # The private folder holding the extracted attached files (removed by close()).
+        self.attachment_folder = attachment_folder
 
     def close(self):
         """Remove the working folder this plan made. Safe to call twice; never touches a folder the app made."""
@@ -292,14 +458,23 @@ class Plan:
             shutil.rmtree(self.folder, ignore_errors=True)
             # Remember it is gone.
             self.folder = None
+        # The attached files' folder is always the plan's own.
+        if self.attachment_folder:
+            # Remove it and everything in it.
+            shutil.rmtree(self.attachment_folder, ignore_errors=True)
+            # Remember it is gone.
+            self.attachment_folder = None
 
     def preflight(self, staged, destination, probe):
         """Before the original is moved to the Trash: None when the .meedyameta entry can be written, or a plain sentence saying why not.
 
         Only chapter pictures that the output cannot hold matter here: they would exist nowhere else once the original is gone, so a
         replace that cannot keep them must not go ahead. `staged` is the finished, checked file about to be published as `destination`."""
-        # No pictures to keep, nothing to protect.
-        if self.document is None or not chapter_pictures.pictured(self.document) or Path(destination).suffix.lower() not in CANNOT_HOLD:
+        # Chapter pictures this output cannot hold, or attached files that MP4, M4V and MOV have no place for: each would exist nowhere else once the original is gone.
+        suffix = Path(destination).suffix.lower()
+        # Nothing to protect.
+        if not ((self.document is not None and chapter_pictures.pictured(self.document) and suffix in CANNOT_HOLD)
+                or (self.attachments and suffix in NO_ATTACHMENTS)):
             # Nothing to check.
             return None
         # Anything unexpected becomes a sentence: the caller keeps the original on any answer but None.
@@ -366,6 +541,20 @@ class Plan:
         if losses:
             # What the media file lacks.
             content['losses'] = losses
+        # The MKV's attached files this output cannot hold (D-371).
+        attached, records, attached_losses, attached_omitted = self._attached(destination, limits or reader.DEFAULT_LIMITS)
+        # Add them.
+        if records:
+            # The assets and the attachment records.
+            assets.update(attached)
+            # Attachments.
+            content['attachments'] = records
+            # What the media file lacks, so no app drops them (D-256).
+            losses = list(losses) + attached_losses
+            # The losses.
+            content['losses'] = losses
+        # Items left out for size or because they are empty.
+        omitted = omitted + attached_omitted
         # Tags that could not be stored.
         if omitted:
             # List them.
@@ -384,16 +573,83 @@ class Plan:
         if losses and kept > 0:
             # Say where they are.
             parts.append(f'{kept} chapter picture(s) that {destination.suffix[1:].upper()} files cannot hold are kept there, not inside the file.')
+        # Attached files.
+        if records:
+            # Say where they are.
+            parts.append(f'{len(records)} attached file(s) that {destination.suffix[1:].upper()} files cannot hold are kept there, not inside the file.')
+        # Attached files not kept.
+        if attached_omitted:
+            # Say plainly.
+            parts.append(f'{len(attached_omitted)} attached file(s) were not kept in the .meedyameta file (too large or empty); only the original keeps them.')
         # Pictures that could not be matched to the new file's chapters.
         if skipped:
             # Say so plainly.
             parts.append(f'{skipped} chapter picture(s) were not kept: the new file has other chapters.')
-        # Items left out for size.
-        if result.omitted:
+        # Items left out for size (the writer's own list, without the attached files already named).
+        if len(result.omitted) - len(attached_omitted) > 0:
             # Say so.
-            parts.append(f'{len(result.omitted)} item(s) were left out because of the size limits; the file lists them.')
+            parts.append(f'{len(result.omitted) - len(attached_omitted)} item(s) were left out because of the size limits; the file lists them.')
         # Join.
         return ' '.join(parts)
+
+    def _attached(self, destination, limits):
+        """(assets, attachment records, loss records, omitted records) for the MKV's attached files this output cannot hold (D-371).
+
+        Each one becomes an `attachments` record (spec 10, `inMedia` false) whose bytes are an asset (spec 11); a file over its size
+        limit is listed in `omitted` and gets no record and no loss, so it stays 'not kept'. Identical bytes make one asset, and the
+        same name, role and bytes twice make one record. Pure apart from reading the extracted files."""
+        # Only for outputs with no place for attached files.
+        if Path(destination).suffix.lower() not in NO_ATTACHMENTS:
+            # Nothing.
+            return {}, [], [], []
+        # The results; `skipped` were not extracted.
+        assets, records, losses, omitted = {}, [], [], list(self.attachment_skipped)
+        # Records already made, to avoid a duplicate.
+        made = set()
+        # Each extracted file.
+        for item in self.attachments:
+            # A bare name that obeys spec 10.
+            name = bare_name(item['name'], f'attachment-{item["id"]}')
+            # The type, role and kind from the bytes and the name.
+            mime, role, kind = classify_attachment(item['path'], name, item['mime'])
+            # The size limit of its class.
+            if item['size'] > limits.for_class(reader.size_class_of(mime, False, role)):
+                # Listed, not kept.
+                omitted.append({'role': role, 'reason': 'item-too-large', 'type': mime, 'bytes': item['size']})
+                # Next.
+                continue
+            # Hash it once, in chunks.
+            asset = writer.NewAsset.from_file(item['path'], mime)
+            # The record.
+            record = {'role': role, 'asset': asset.key, 'name': name}
+            # Text has a kind.
+            if kind:
+                # Add.
+                record['kind'] = kind
+            # Where it came from, and that the media file does not hold it.
+            record['origin'] = 'source'
+            # The MKV's own description, when it has one.
+            description = _clean(item['description'], 4096)
+            # Add when present.
+            if description:
+                # Add.
+                record['description'] = description
+            # The media file lacks it.
+            record['inMedia'] = False
+            # The same role, bytes and name again is one record.
+            if (role, asset.key, name) in made:
+                # Skip.
+                continue
+            # Remember it.
+            made.add((role, asset.key, name))
+            # Identical bytes are stored once.
+            assets[asset.key] = asset
+            # Add the record.
+            records.append(record)
+            # The entry records that the media file lacks it.
+            losses.append({'kind': 'attachment-left-out', 'detail': _clean(f'Attached file "{name}"', 4096) or 'Attached file', 'asset': asset.key})
+        # Done.
+        return assets, records, losses, omitted
 
     def _pictures(self, output, cannot_hold):
         """(assets, picture records, loss records, skipped count) for the chapter pictures of `self.document`, placed on the chapters of `output`."""
@@ -494,10 +750,24 @@ def prepare(source, extension, edited, mode, tools):
             shutil.rmtree(folder, ignore_errors=True)
             # Re-raise.
             raise
+    # Attached files of an MKV that MP4, M4V and MOV have no place for (D-371): read into a private folder of their own.
+    attached, skipped, attached_folder = [], [], None
+    # Only for those outputs and a Matroska source.
+    if extension.lower() in NO_ATTACHMENTS and Path(source).suffix.lower() in ATTACHMENT_SOURCES:
+        # A private folder.
+        attached_folder = tempfile.mkdtemp(prefix='meedya-attachments-')
+        # Read them (never raises).
+        attached, skipped = read_attachments(source, tools, attached_folder)
+        # None found: remove the folder at once.
+        if not attached and not skipped:
+            # Clean up.
+            shutil.rmtree(attached_folder, ignore_errors=True)
+            # None.
+            attached_folder = None
     # Are there chapter pictures that this output cannot hold?
     pictured = bool(document and chapter_pictures.pictured(document))
     # 'needed': only when something would otherwise be lost.
-    if mode == 'needed' and not (pictured and extension.lower() in CANNOT_HOLD):
+    if mode == 'needed' and not ((pictured and extension.lower() in CANNOT_HOLD) or attached or skipped):
         # Nothing to keep; remove any folder made.
         if owns:
             # Clean up.
@@ -505,7 +775,7 @@ def prepare(source, extension, edited, mode, tools):
         # No plan.
         return None
     # The plan.
-    return Plan(mode, document if pictured else None, folder, owns, Path(source).name)
+    return Plan(mode, document if pictured else None, folder, owns, Path(source).name, attached, skipped, attached_folder)
 
 
 # ----------------------------------------------------------------------------------------------- the safe summary for the app
