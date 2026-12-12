@@ -891,16 +891,17 @@ class EdgeRule(unittest.TestCase):
         # 250 pictures x 40 ms is exactly 10 s: kept.
         self.assertEqual(times(found, 'scene'), [250 * FRAME, 300 * FRAME])
 
-    # Scenario (#542 item 5): the first picture is at 0.083 s and a cut falls 10 s after it (9.917 s from the range start). The first
-    # chapter runs from the first picture, so it is exactly 10 s and the cut stays. Failure means the length is taken from the range start.
+    # Scenario (#542 item 5): the first picture is at 0.083 s. A cut at picture 249 is 9.96 s after the first picture but 10.043 s
+    # after the range start. The first chapter runs from the first picture, so it is under 10 s and the cut is dropped; picture 250
+    # (exactly 10 s) stays. Failure means the length is taken from the range start.
     def test_the_first_chapter_is_measured_from_the_first_picture(self):
-        # 250 pictures x 40 ms = 10 s after the first picture; the whole list is shifted by 83 ms as in the owner's file.
-        signals = make(pictures=2000, scene={250: 0.9})
+        # The whole list is shifted by 83 ms as in the owner's file.
+        signals = make(pictures=2000, scene={249: 0.9, 250: 0.9})
         signals.times[:] = [value + 83_000_000 for value in signals.times]
-        # No start row interferes with the scene cut.
+        # Only the scene source, no gap.
         found = suggest.suggest(signals, {'sources': ['scene'], 'gapSceneSeconds': 0})
-        # The cut at picture 250 is kept.
-        self.assertIn(250 * FRAME + 83_000_000, times(found, 'scene'))
+        # Picture 249 is too early, picture 250 is kept.
+        self.assertEqual(times(found, 'scene'), [250 * FRAME + 83_000_000])
 
     # Scenario: in sub-chapter mode the edges are the parent's, not the file's.
     def test_sub_chapter_mode_measures_from_the_parent(self):
