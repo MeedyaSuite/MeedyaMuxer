@@ -921,14 +921,19 @@ final class ChapterSession: ObservableObject, Identifiable {
     func adopt(_ reply: ChapterReadReply, keepingEdits: Bool = false) {
         // Store the facts about the file (format, duration and so on).
         info = reply.info
+        // For a new output file, a chapter with a start and no end ends where the next one starts (D-369). This is the starting
+        // point, not an edit: it is applied to the file's own list too, so the window is not "changed" and Undo cannot remove it.
+        // An in-place edit (`.replaceFile`) is never filled: saving would write ends the file never had.
+        let fresh: ChapterDocument
+        if case .newOutput = purpose { fresh = ChapterListRules.filledEnds(in: reply.document) } else { fresh = reply.document }
         // Store the list as the file holds it, for the "changed" test and for Revert.
-        fileDocument = reply.document
+        fileDocument = fresh
         // Only replace the working copy when the person has no edits to protect.
         if !keepingEdits {
             // Chapters chosen earlier bring their pictures in their own folder; copy them here so the thumbnails show and a new Use can keep them.
             ChapterPictureFolder.restore(starting, into: pictureFolder)
             // Start from the chapters chosen earlier for a remux if there are any, otherwise from the file's own list.
-            document = starting ?? reply.document
+            document = starting ?? fresh
             // A new list was loaded: no name box may stay open on a path that now means another chapter.
             renaming = nil
             // Take the helper's complaints that came with the read.

@@ -633,6 +633,50 @@ func running(_ word: String) -> Int {
     expect(s.renaming == path, "beginRename starts the in-place edit on an editable row")
 }
 
+/// D-369: the missing ends of a remux editor's list are filled from the next start; an in-place edit's are not.
+@MainActor func endsRules() {
+    // One text of a list: start|end per chapter, "-" for no end, children in brackets.
+    func text(_ list: [Chapter]) -> String {
+        list.map { "\($0.start.knownNanoseconds ?? -1)|\($0.end?.knownNanoseconds.map(String.init) ?? "-")" + ($0.children.isEmpty ? "" : "[" + text($0.children) + "]") }.joined(separator: ",")
+    }
+    // Starts without ends: each takes the next start, the last stays open.
+    expect(text(ChapterListRules.fillingEnds([marker(0, nil, "a"), marker(10, nil, "b"), marker(20, nil, "c")])) == "0|10000000000,10000000000|20000000000,20000000000|-", "plain starts")
+    // Mixed: an end kept (gap), an end kept (overlap), one filled.
+    expect(text(ChapterListRules.fillingEnds([marker(0, 5, "a"), marker(10, 30, "b"), marker(20, nil, "c"), marker(40, nil, "d")])) == "0|5000000000,10000000000|30000000000,20000000000|40000000000,40000000000|-", "mixed")
+    // A same-time or earlier next start is not used.
+    expect(text(ChapterListRules.fillingEnds([marker(10, nil, "a"), marker(10, nil, "b")])) == "10000000000|-,10000000000|-", "equal starts")
+    // Sub-chapters are matched among themselves; the last sub-chapter stays open even though the parent has a next sibling.
+    var parent = marker(0, nil, "p"); parent.children = [marker(0, nil, "x"), marker(4, nil, "y")]
+    expect(text(ChapterListRules.fillingEnds([parent, marker(10, nil, "q")])) == "0|10000000000[0|4000000000,4000000000|-],10000000000|-", "sub-chapters")
+    // An ordered set is untouched by the document rule.
+    var document = ChapterDocument()
+    var ordered = ChapterEdition(); ordered.ordered = true; ordered.chapters = [marker(0, nil, "a"), marker(10, nil, "b")]
+    var plain = ChapterEdition(); plain.chapters = [marker(0, nil, "a"), marker(10, nil, "b")]
+    document.editions = [ordered, plain]
+    let filled = ChapterListRules.filledEnds(in: document)
+    expect(text(filled.editions[0].chapters) == "0|-,10000000000|-", "an ordered set was changed")
+    expect(text(filled.editions[1].chapters) == "0|10000000000,10000000000|-", "a plain set was not filled")
+    // Through the session. The file's reply holds starts only.
+    let data = try! JSONEncoder().encode(document)
+    let json = "{\"document\":" + String(decoding: data, as: UTF8.self) + ",\"info\":{\"format\":\"mkv\"},\"problems\":[]}"
+    let reply = try! JSONDecoder().decode(ChapterReadReply.self, from: Data(json.utf8))
+    // In place: nothing filled.
+    let inPlace = make("ends-in-place")
+    inPlace.adopt(reply)
+    expect(text(inPlace.document.editions[1].chapters) == "0|-,10000000000|-", "an in-place edit was filled")
+    // New output: filled, not dirty, and Undo has nothing to remove.
+    let output = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/ends-out.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"))
+    output.undoManager.groupsByEvent = false
+    output.adopt(reply)
+    expect(text(output.document.editions[1].chapters) == "0|10000000000,10000000000|-", "a new output was not filled")
+    expect(!output.dirty, "the filled list counts as changed")
+    expect(!output.undoManager.canUndo, "the filled ends are an undo step")
+    // Chapters chosen earlier are shown as they were chosen, not refilled.
+    let earlier = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/ends-earlier.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"), starting: document)
+    earlier.adopt(reply)
+    expect(text(earlier.document.editions[1].chapters) == "0|-,10000000000|-", "earlier chosen chapters were refilled")
+}
+
 /// Entry point: runs the scenario named by the first command-line word (undo, generate, locked, stop or sweep), prints PASSED or
 /// FAILED, and exits with status 0 or 1.
 @MainActor func run() {
@@ -647,6 +691,7 @@ func running(_ word: String) -> Int {
     case "delete": deleteRules()
     case "rename": renameRules()
     case "losses": lossRules()
+    case "ends": endsRules()
     // An unknown word is itself a failure.
     default: expect(false, "unknown mode")
     }

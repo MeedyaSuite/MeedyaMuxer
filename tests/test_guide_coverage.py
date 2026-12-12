@@ -106,6 +106,7 @@ class GuideCoverageTests(unittest.TestCase):
             'cancels the whole Add',             # S9
             'Colours approximate',               # D-368 note beside HDR pictures
             'Not kept in MKV files',             # D-367 note beside pictures an MKV cannot keep
+            'no gap and no overlap',             # D-369 missing chapter ends filled in the remux editor
         ]
         for phrase in phrases:
             self.assertIn(phrase, CHAPTER_EDITOR, phrase)
