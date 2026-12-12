@@ -3,6 +3,8 @@
 """Generated clips only; the real FFmpeg and FFprobe. Nothing is played, and no real film is read."""
 # io captures what the worker prints; sys extends the import path; tempfile makes scratch folders.
 import io
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -436,6 +438,95 @@ class FillMissingAndCheck(unittest.TestCase):
                                              'automaticPictures': True}, fx.TOOLS)
         # The count and the size are promised.
         self.assertTrue(any('3 chapter picture(s) will be added' in note and '1 MB' in note for note in check['notes']), check['notes'])
+
+
+# The app files the editor depends on; compiled with the check program, no window is opened (same list as test_b84_suggest_pictures.py).
+SWIFT_FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift',
+               'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift',
+               'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
+# The repository root.
+ROOT = Path(__file__).resolve().parent.parent
+# The Swift compiler, or None (then the build test is skipped).
+SWIFTC = shutil.which('swiftc')
+
+
+# Builds and runs the Swift check of the setting and the Generate Chapter Pictures button. A failure means the setting does not
+# default on, a stored off is lost, the button's reasons are wrong, or Undo needs more than one step.
+@unittest.skipUnless(SWIFTC, 'swiftc is needed')
+class SettingAndButton(unittest.TestCase):
+    # Scenario: compile the real editor code with the check program (MemorySettings only) and run it; it prints DONE only when every check passes.
+    def test_the_setting_defaults_on_and_the_button_follows_its_rules(self):
+        # A scratch folder for the build, removed afterwards.
+        with tempfile.TemporaryDirectory() as folder:
+            # Resolve symlinks so the compiler sees one stable path.
+            root = Path(folder).resolve()
+            # swiftc treats a file called main.swift as the program's top-level code.
+            (root / 'main.swift').write_text((ROOT / 'tests' / 'd370_pictures_check.swift').read_text(encoding='utf-8'), encoding='utf-8')
+            # Where the compiled program will be.
+            program = root / 'd370-check'
+            # The CPU type for the target triple.
+            arch = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
+            # Compile the app files, the in-memory settings and main.swift into one program.
+            built = subprocess.run(
+                ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{arch}-apple-macos13.0',
+                 '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / name) for name in SWIFT_FILES],
+                 str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'), '-o', str(program)],
+                capture_output=True, text=True, timeout=900)
+            # A failed build shows the end of the compiler's message.
+            self.assertEqual(built.returncode, 0, built.stderr[-3000:])
+            # Run the program with scratch HOME and TMPDIR, so nothing real is touched.
+            ran = subprocess.run([str(program)], capture_output=True, text=True, timeout=120,
+                                 env={'HOME': str(root), 'TMPDIR': str(root), 'PATH': '/usr/bin:/bin'})
+            # The output names the failed checks.
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            # DONE is printed only after every check ran.
+            self.assertIn('DONE', ran.stdout)
+
+
+# The worker's Generate Chapter Pictures action, through the same function the app calls (`--modify-chapters`).
+@unittest.skipUnless(HAVE, 'FFmpeg is needed')
+class GenerateAction(unittest.TestCase):
+    # Scenario: three chapters, no pictures; then a frame that fails. Expects pictures and progress lines for the first, and for the second an
+    # unchanged document and a sentence naming the chapter. A failure means the button adds some pictures only, or says nothing.
+    def test_the_action_adds_all_or_none_and_prints_progress(self):
+        # A scratch folder and a clip.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            clip = make_clip(root / 'clip.mp4')
+            (root / 'p').mkdir()
+            # A document of three chapters with no picture, as the app sends it.
+            document = {'editions': [chapters.new_edition(
+                [{'start': ms * 1_000_000, 'names': [{'name': title, 'language': 'und'}], 'children': [], 'extra': [],
+                  'enabled': True, 'hidden': False, 'uid': 0, 'end': None} for ms, _, title in CHAPTERS], True, 1)]}
+            job = {'document': document, 'action': 'generate-pictures', 'edition': 0, 'path': [], 'source': str(clip),
+                   'pictureFolder': str(root / 'p'), 'tools': fx.TOOLS}
+            # Run it and read the lines it prints.
+            printed = io.StringIO()
+            with patch('sys.stdout', printed):
+                reply = chapter_files.modify_job(job)
+            # Three pictures, a step line for each, and no sentence.
+            self.assertEqual(reply['pictures'], 3)
+            self.assertEqual(printed.getvalue().count('MEEDYA_STEP=Making the picture for chapter'), 3)
+            self.assertIn('MEEDYA_PROGRESS=1.000', printed.getvalue())
+            self.assertTrue(all(c.get('picture') for c in chapters.plain_chapters(reply['document'])))
+            # Now a frame that fails: none are added and the sentence names the chapter.
+            fresh = {'editions': [chapters.new_edition(
+                [{'start': ms * 1_000_000, 'names': [{'name': title, 'language': 'und'}], 'children': [], 'extra': [],
+                  'enabled': True, 'hidden': False, 'uid': 0, 'end': None} for ms, _, title in CHAPTERS], True, 1)]}
+            real = pictures._grab_at
+            calls = []
+
+            # The second frame fails.
+            def failing(*arguments, **more):
+                calls.append(1)
+                if len(calls) == 2:
+                    raise ValueError('no such picture')
+                return real(*arguments, **more)
+            with patch.object(pictures, '_grab_at', failing), patch('sys.stdout', io.StringIO()):
+                reply = chapter_files.modify_job(dict(job, document=fresh))
+            self.assertEqual(reply['pictures'], 0)
+            self.assertFalse(any(c.get('picture') for c in chapters.plain_chapters(reply['document'])))
+            self.assertIn('B (no such picture)', ' '.join(reply['pictureMessages']))
 
 
 # Run the tests when the file is executed directly.
