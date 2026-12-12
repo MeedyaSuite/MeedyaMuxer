@@ -2785,6 +2785,20 @@ enum ChapterListRules {
         return !rest.isEmpty && rest.allSatisfy { $0 >= "0" && $0 <= "9" }
     }
 
+    /// A generated name ("Chapter 7", "Chapter 07", "Chapter 007") counted again as `number`. The number keeps the width the
+    /// old one had when it was zero-padded, so "Chapter 01" becomes "Chapter 02", not "Chapter 2". A name that is not
+    /// generated is returned as it is. The words are kept as they are, not replaced by English.
+    static func renumberedName(_ name: String, to number: Int) -> String {
+        // Only an exact "Chapter N" is counted again.
+        guard isGeneratedName(name) else { return name }
+        // The old digits.
+        let digits = name.dropFirst("Chapter ".count)
+        // Padded only when the old number started with a zero.
+        let width = digits.hasPrefix("0") ? digits.count : 1
+        // The words as they were, then the new number at the old width.
+        return String(name.prefix("Chapter ".count)) + String(format: "%0\(width)d", number)
+    }
+
     /// The names after the main name is renamed from the chapter list (build 84, P16). The main name is the one the list
     /// shows: the first name that is not empty, or the first name when all are empty. Other names, and every language, stay
     /// as they are. A row with no names gets one. The text is kept as typed, the same as the name boxes in the details pane.
@@ -2844,7 +2858,8 @@ enum ChapterListRules {
         let allGenerated = list.allSatisfy { !$0.names.isEmpty && $0.names.allSatisfy { isGeneratedName($0.name) } }
         if allGenerated {
             for index in result.indices {
-                for n in result[index].names.indices { result[index].names[n].name = "Chapter \(index + 1)" }
+                // Each name keeps its own pattern: only the number changes, and a zero-padded number stays padded.
+                for n in result[index].names.indices { result[index].names[n].name = renumberedName(result[index].names[n].name, to: index + 1) }
             }
         }
         return result

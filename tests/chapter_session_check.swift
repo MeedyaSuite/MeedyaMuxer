@@ -472,6 +472,11 @@ func running(_ word: String) -> Int {
     expect(s.document.editions[0].chapters.count == 4 && s.undoManager.undoActionName == "Set Up", "one Undo brings all four back")
     act(s) { s.remove(chapters: [path(1), path(2)]) }
     expect(shape(s) == "0|-|Chapter 1,10000000000|-|Chapter 2", "two neighbours deleted: the next takes the first one's start: \(shape(s))")
+    // Zero-padded generated names stay padded when they are counted again (#542 item 4).
+    s = session(with: [marker(0, nil, "Chapter 01"), marker(10, nil, "Chapter 02"), marker(20, nil, "Chapter 03")], name: "d4pad")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Chapter 01,20000000000|-|Chapter 02", "padding is kept: \(shape(s))")
+    expect(ChapterListRules.renumberedName("Chapter 007", to: 8) == "Chapter 008" && ChapterListRules.renumberedName("Intro", to: 2) == "Intro", "the pure renumbering keeps width and leaves other names")
     // Custom names are not touched.
     s = session(with: [marker(0, nil, "Intro"), marker(10, nil, "Verse"), marker(20, nil, "Outro")], name: "d5")
     act(s) { s.remove(path(0)) }
