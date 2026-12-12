@@ -546,6 +546,13 @@ def build_movie(movie, rows, languages, chunk_offset, old_text, referring, track
     scale, duration, next_id, id_at = movie_header(movie)
     # Movie length converted from its own clock to ticks of the chapter clock (nanoseconds go through chapters.NS), at least 1.
     total = max(ticks(round(duration * chapters.NS / scale)), 1)
+    # A last chapter that already ends inside the movie keeps its end (D-056, D-057): FFmpeg wrote it, and a rewrite
+    # that only adds pictures must not stretch it to the movie's length (4.000167 s instead of 4 s).
+    if rows and rows[-1][1] and 0 < ticks(rows[-1][1]) < total and ticks(rows[-1][1]) > ticks(rows[-1][0]):
+        # Keep it.
+        total = ticks(rows[-1][1])
+        # The tracks' own headers say the same (Apple's reader takes the last end from there), in the movie's clock.
+        duration = min(duration, max(round(total * scale / TICKS), 1))
     # Chapter starts in ticks; the first chapter is forced to 0.
     starts = [ticks(0 if number == 0 else row[0]) for number, row in enumerate(rows)]
     # When there are chapters the first starts at zero.

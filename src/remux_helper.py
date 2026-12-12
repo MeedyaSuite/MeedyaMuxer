@@ -19804,6 +19804,15 @@ def chapter_picture_step(source, partial, extension, report, edited_chapters, pi
                 document, _ = chapter_files.read_document(partial, tools)
                 # The folder.
                 document['pictureFolder'] = folder_in_use
+                # The last chapter keeps the end FFmpeg wrote (D-056, D-057): a rewrite that only adds pictures must not
+                # stretch it to the length of the movie.
+                written_ends = chapter_times_ns(partial)
+                # The chapters that hold pictures, read in the same order as FFprobe lists them.
+                read_top = chapters.plain_chapters(document)
+                # Only when the two lists agree and the read chapter has no end of its own.
+                if written_ends and len(written_ends) == len(read_top) and read_top[-1].get('end') is None:
+                    # Keep that end.
+                    read_top[-1]['end'] = written_ends[-1][1]
                 # Only a document that was just read (not the person's) needs to be written when it gets pictures.
                 fresh = True
             # Already a document.

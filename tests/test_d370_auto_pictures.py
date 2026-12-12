@@ -25,6 +25,10 @@ import remux_helper as worker
 # The shared fixtures: generated clips with chapters, and the job helpers of the trim tests.
 import chapter_fixtures as fx
 import media_fixtures as media
+try:
+    import apple_check
+except ImportError:
+    apple_check = None
 from test_remux_trim import remux_job, run_job
 
 # The three chapters every source here has, as (start ms, end ms, title).
@@ -139,6 +143,41 @@ class AutomaticPicturesInRemux(unittest.TestCase):
         self.assertEqual(taken, [])
         # No chapter has a picture.
         self.assertEqual([bool(c.get('picture')) for c in read_back(out, folder / 'read')], [False, False, False])
+
+    # Scenario: chapters with gaps, remuxed to MP4 and MOV with automatic pictures ON and OFF. Expects the same chapter
+    # starts and ends (gaps closed, last end unchanged) from ffprobe and from Apple's reader (D-056, D-057). A failure
+    # means adding the pictures rewrote the chapters and stretched the last one to the movie's length (4.000167 s).
+    def test_pictures_on_write_the_same_chapter_times_as_off(self):
+        # A source whose chapters have gaps.
+        folder = self.place()
+        gaps = media.add_text(make_clip(folder / 'gapbase.mp4', seconds=5), folder / 'gaps.mkv',
+                              chapters=[(0, 1000, 'a'), (2000, 2500, 'b'), (3000, 4000, 'c')])
+        # Both containers that cannot hold gaps.
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                times, pictured, apple = {}, {}, {}
+                # Pictures on, then off.
+                for label, flag in (('on', True), ('off', False)):
+                    out = folder / f'{label}{extension}'
+                    printed, failed = run_job(remux_job(gaps, out, chapterPictures=flag))
+                    self.assertFalse(failed, printed[-2000:])
+                    # Chapters as ffprobe reads them.
+                    times[label] = [(float(c['start_time']), float(c['end_time']), c['tags']['title'])
+                                    for c in worker.probe(out)['chapters']]
+                    # Whether the chapters hold pictures.
+                    pictured[label] = [bool(c.get('picture')) for c in read_back(out, folder / f'read{label}{extension}')]
+                    # Apple's reader, where the repository has it.
+                    if apple_check is not None:
+                        apple[label] = apple_check.chapters(out)
+                # The pictures were really made in one case only, and the times are the same and closed.
+                self.assertEqual(pictured['on'], [True, True, True])
+                self.assertEqual(pictured['off'], [False, False, False])
+                self.assertEqual(times['on'], times['off'])
+                # Apple's reader gives the closed chapters for the rewritten file (it reads the last end of an untouched
+                # FFmpeg file from the movie's length, so only the rewritten file is compared).
+                if apple:
+                    self.assertEqual(apple['on'], [(0, 2, 'a'), (2, 3, 'b'), (3, 4, 'c')])
+                self.assertEqual(times['on'], [(0, 2, 'a'), (2, 3, 'b'), (3, 4, 'c')])
 
     # Scenario: the output is MKV, which cannot keep chapter pictures. Expects none taken and no loss line. A failure
     # means work is wasted or a false loss is reported.
