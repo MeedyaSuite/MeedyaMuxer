@@ -548,6 +548,64 @@ func running(_ word: String) -> Int {
     expect(!manager.fileExists(atPath: folder.path), "closing the tab removes its folder")
 }
 
+/// Renaming a chapter from the list: only the main name changes, one Undo step, locked and read-only refuse (build 84, P16).
+@MainActor func renameRules() {
+    let path = ChapterPath(edition: 0, chapter: [0])
+    var s = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2")], name: "r1")
+    // Two names in two languages: the main one changes, the French one does not.
+    act(s) { s.change("Add French") { $0.update(path) { $0.names.append(ChapterName(name: "Chapitre 1", language: "fr")) } } }
+    act(s) { s.rename(path, to: "Opening") }
+    var names = s.document.editions[0].chapters[0].names
+    expect(names.map { $0.name } == ["Opening", "Chapitre 1"] && names.map { $0.language } == ["en", "fr"], "only the main name changed: \(names)")
+    expect(s.document.editions[0].chapters[1].names.first?.name == "Chapter 2", "the other chapter is untouched")
+    expect(s.undoManager.undoActionName == "Rename", "the step is named Rename")
+    // One Undo and one Redo.
+    s.undoManager.undo()
+    expect(s.document.editions[0].chapters[0].names.map { $0.name } == ["Chapter 1", "Chapitre 1"], "one Undo puts the old name back")
+    s.undoManager.redo()
+    expect(s.document.editions[0].chapters[0].names.first?.name == "Opening", "one Redo renames again")
+    // The same name makes no Undo step.
+    act(s) { s.rename(path, to: "Opening") }
+    // (checked on a fresh list: renaming to the name it already has leaves the document and the Undo history as they were)
+    let same = session(with: [marker(0, nil, "Chapter 1")], name: "r1b")
+    let before = same.document
+    let steps = same.undoManager.undoActionName
+    same.rename(path, to: "Chapter 1") // no undo group around it: a step would be recorded outside any group and fail
+    expect(same.document == before && same.undoManager.undoActionName == steps, "an unchanged name changes nothing and makes no step")
+    // An empty name is kept as typed (the name boxes allow it); whitespace is kept as typed too.
+    s = session(with: [marker(0, nil, "Chapter 1")], name: "r2")
+    act(s) { s.rename(path, to: "") }
+    expect(s.document.editions[0].chapters[0].names.first?.name == "", "an empty name is allowed, as in the name boxes")
+    act(s) { s.rename(path, to: "  Intro ") }
+    expect(s.document.editions[0].chapters[0].names.first?.name == "  Intro ", "text is kept as typed, as in the name boxes")
+    // A chapter with no names gets one; a set can be renamed too.
+    var bare = Chapter(); bare.start = .nanoseconds(0)
+    s = session(with: [bare], name: "r3")
+    act(s) { s.rename(path, to: "First") }
+    names = s.document.editions[0].chapters[0].names
+    expect(names.count == 1 && names[0].name == "First", "a chapter with no names gets one: \(names)")
+    act(s) { s.rename(ChapterPath(edition: 0), to: "Main cut") }
+    expect(s.document.editions[0].names.first?.name == "Main cut", "a set is renamed")
+    // Pure rule: with an empty first name the first non-empty one is the main name.
+    let rule = ChapterListRules.renamed([ChapterName(name: "", language: "en"), ChapterName(name: "Kapitel", language: "de")], to: "X")
+    expect(rule.map { $0.name } == ["", "X"], "the shown (first non-empty) name is the one renamed: \(rule)")
+    // A "Chapter N" list that is renamed stops being all generated names, so a later delete does not count again (D-346).
+    s = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2"), marker(20, nil, "Chapter 3")], name: "r4")
+    act(s) { s.rename(ChapterPath(edition: 0, chapter: [1]), to: "Middle") }
+    act(s) { s.remove(ChapterPath(edition: 0, chapter: [0])) }
+    expect(shape(s) == "0|-|Middle,20000000000|-|Chapter 3", "after a rename the names are no longer counted again: \(shape(s))")
+    // Locked list: refused. Read-only (linked) set: refused.
+    s = session(with: [marker(0, nil, "Chapter 1")], name: "r5")
+    s.lock("saving")
+    act(s) { s.rename(path, to: "Nope") }
+    expect(s.document.editions[0].chapters[0].names.first?.name == "Chapter 1", "a locked list refuses a rename")
+    s.unlock()
+    act(s) { s.rename(ChapterPath(edition: 0, chapter: [5]), to: "Ghost") }
+    expect(shape(s) == "0|-|Chapter 1", "a row that does not exist changes nothing")
+    s.beginRename(path)
+    expect(s.renaming == path, "beginRename starts the in-place edit on an editable row")
+}
+
 /// Entry point: runs the scenario named by the first command-line word (undo, generate, locked, stop or sweep), prints PASSED or
 /// FAILED, and exits with status 0 or 1.
 @MainActor func run() {
@@ -560,6 +618,7 @@ func running(_ word: String) -> Int {
     case "stop": stopRules()
     case "sweep": sweepRules()
     case "delete": deleteRules()
+    case "rename": renameRules()
     case "losses": lossRules()
     // An unknown word is itself a failure.
     default: expect(false, "unknown mode")

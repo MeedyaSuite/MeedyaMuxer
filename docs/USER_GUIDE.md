@@ -828,6 +828,12 @@ With VoiceOver, each line between two parts is announced with its name and size 
 
 Right-click the tree, or use the **Edit** menu above it, for these actions: Add New Edition Before or After; Add New Chapter Before or After; Add New Sub-chapter Inside; Generate Sub-chapters, at a regular step or as equal parts; Duplicate Selected Edition or Chapter; Copy to Another File; Remove Selected Edition or Chapter; Renumber Sub-chapters (only when the chapter has some); Additional Modifications, which shift all times, stretch them, set one language on all names, rename by a pattern such as Chapter {n}, or sort; and Expand All and Collapse All. Chapters of one list always stay in time order. A set can be moved up or down in the details; moving a single chapter is not built, because its time decides its place.
 
+### Renaming a chapter
+
+Double-click a chapter's name in the chapter list to change it where it is. Press Return or click elsewhere to keep the new name, or press Escape to leave the old one. You can also right-click the chapter, or use the **Edit** menu, and choose **Rename**. The same works for a chapter set.
+
+This changes the chapter's main name only, the one the list shows. Names in other languages are not touched: change those, or add one, under **Names** in the details. A rename is one step, so one Undo puts the old name back. A locked or read-only list cannot be renamed. If every chapter was named Chapter 1, Chapter 2 and so on, a new name means the numbers are no longer counted again when you delete a chapter.
+
 Copy to Another File works between files open in the editor: use **Open Another File…** to add a second file, which gets its own tab.
 
 To have MeedyaMuxer propose where chapters could start, see **Suggesting chapters** just below.

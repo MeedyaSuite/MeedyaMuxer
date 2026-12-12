@@ -691,6 +691,8 @@ final class ChapterSession: ObservableObject, Identifiable {
     @Published private(set) var notes: [String] = []
     // The chapter or chapter set highlighted in the tree.
     @Published var selection: ChapterPath?
+    // The row whose name is being edited in place in the chapter list, or nil.
+    @Published var renaming: ChapterPath?
     // Unique ids (UIDs) of rows that are folded shut in the tree. UInt64 because Matroska UIDs are 64-bit numbers.
     @Published private(set) var collapsed = Set<UInt64>()
     // The text shown in the status line.
@@ -1417,6 +1419,30 @@ final class ChapterSession: ObservableObject, Identifiable {
         change(word) { $0.remove(path) }
         // Select the parent, or the set, so the selection is never left pointing at nothing.
         if let up = path.parent, document.exists(up) { selection = up } else if !path.isEdition { selection = ChapterPath(edition: path.edition) }
+    }
+
+    /// Rename a chapter or a set from the chapter list: only its main name changes, in ONE undo step (build 84, P16).
+    /// Refused while the list is locked or the row is read-only.
+    /// - Parameters:
+    ///   - path: the chapter or set.
+    ///   - text: the new main name.
+    func rename(_ path: ChapterPath, to text: String) {
+        // Nothing to do for a missing row, a locked list or a read-only row.
+        guard !locked, document.exists(path), document.isEditable(path) else { return }
+        // One undo step through the same path as the name boxes.
+        change("Rename") { document in
+            if path.isEdition { document.updateEdition(path.edition) { $0.names = ChapterListRules.renamed($0.names, to: text) } }
+            else { document.update(path) { $0.names = ChapterListRules.renamed($0.names, to: text) } }
+        }
+    }
+
+    /// Start editing a row's name in place in the chapter list (double-click or the Rename menu item).
+    /// Does nothing for a row that cannot be edited.
+    func beginRename(_ path: ChapterPath) {
+        // Same rule as the details pane: not while locked or busy, and not for a read-only row.
+        guard !locked, !busy, document.exists(path), document.isEditable(path) else { return }
+        selection = path
+        renaming = path
     }
 
     /// Remove several chapters in ONE undo step. In a plain list the gaps close and generated "Chapter N" names are
@@ -2771,6 +2797,10 @@ private struct ChapterMenuContent: View {
         Button("Move Chapter Down") { if let path { session.moveChapter(path, by: 1) } }
             .disabled(path.map { !session.canMoveChapter($0, by: 1) } ?? true) // same rule as Move Up
         Divider() // a thin separator line in the menu
+        // Rename: edits the row's main name in place in the list.
+        Button("Rename") { if let path { session.beginRename(path) } }
+            // Needs a row that can be edited.
+            .disabled(path == nil || !editable)
         // Duplicate the selected set or chapter just after itself.
         Button("Duplicate Selected Edition or Chapter") { if let path { session.duplicate(path) } }
             // Needs a row that can be edited.
@@ -2819,6 +2849,47 @@ private struct ChapterMenuContent: View {
         Button("Expand All") { session.expandAll() }
         // Fold every row that has children.
         Button("Collapse All") { session.collapseAll() }
+    }
+}
+
+/// The in-place name box of a row being renamed (build 84, P16). Return or clicking away keeps the new name as one Undo
+/// step; Escape puts the old name back.
+private struct ChapterRenameField: View {
+    // The session that holds the chapters.
+    @ObservedObject var session: ChapterSession
+    // The row being renamed.
+    let path: ChapterPath
+    // The text in the box; starts as the name the row shows.
+    @State private var text = ""
+    // True while the box has the keyboard.
+    @FocusState private var focused: Bool
+
+    // Keeps the typed name, once, and closes the box.
+    private func commit() {
+        // Already closed (Escape, or Return before the focus change): nothing more to do.
+        guard session.renaming == path else { return }
+        session.renaming = nil
+        // Only a real change makes an Undo step; the session ignores an unchanged name.
+        session.rename(path, to: text)
+    }
+
+    // The box.
+    var body: some View {
+        TextField("Name", text: $text)
+            .textFieldStyle(.roundedBorder).focused($focused)
+            // Show the current main name (empty when it has none) and take the keyboard.
+            .onAppear {
+                let current = path.isEdition ? (session.document.edition(path)?.firstName ?? "") : (session.document.chapter(at: path)?.firstName ?? "")
+                text = current
+                focused = true
+            }
+            // Return keeps the name.
+            .onSubmit { commit() }
+            // Clicking elsewhere keeps the name too.
+            .onChange(of: focused) { now in if !now { commit() } }
+            // Escape cancels.
+            .onExitCommand { session.renaming = nil }
+            .accessibilityLabel("Chapter name")
     }
 }
 
@@ -2872,6 +2943,10 @@ private struct ChapterRowView: View {
                 Image(systemName: path.isEdition ? "rectangle.stack" : (path.depth > 1 ? "bookmark.circle" : "bookmark"))
                     // Dimmed, and hidden from VoiceOver because the row has its own spoken label.
                     .foregroundStyle(.secondary).accessibilityHidden(true)
+                // While this row is being renamed, a text box replaces the name.
+                if session.renaming == path {
+                    ChapterRenameField(session: session, path: path)
+                } else {
                 // The display name, or "(no name)" when the row has none.
                 Text(session.displayName(path))
                     // Chapter sets are drawn semibold so they stand out from their chapters.
@@ -2880,6 +2955,9 @@ private struct ChapterRowView: View {
                     .foregroundStyle(session.displayName(path) == "(no name)" ? .secondary : .primary)
                     // A long name is cut to one line so every row has the same height.
                     .lineLimit(1)
+                    // Double-click the name to rename it in place.
+                    .onTapGesture(count: 2) { session.beginRename(path) }
+                }
             }
             // The name column takes all the spare width.
             .frame(maxWidth: .infinity, alignment: .leading)
