@@ -1295,6 +1295,12 @@ def _picture_problems(problems, document, output, frame_ns):
     if not pictured:
         # Leave.
         return
+    # Pictures taken from HDR video with approximate colours (D-368): nothing is left out, so a warning, not a loss.
+    approximate = sum(1 for *_, chapter in pictured if isinstance(chapter['picture'], dict) and chapter['picture'].get('approximate'))
+    # Any of them.
+    if approximate:
+        # One warning with the count.
+        problems.append(_problem('warning', 'pictures-approximate', f'{approximate} chapter picture(s) have approximate colours (HDR).'))
     # Outputs with no place for pictures.
     if output in NO_PICTURE_OUTPUTS:
         # One warning with the count.

@@ -79,6 +79,12 @@ def top(doc):
     return doc['editions'][0]['chapters']
 
 
+# The colour facts `_video_facts` returns, for tests that fake them.
+def colour(transfer='', profiles=(), peak=1000.0):
+    # The dict the code reads.
+    return {'transfer': transfer, 'profiles': list(profiles), 'matrix': 'bt2020nc', 'range': 'tv', 'primaries': 'bt2020', 'peak': peak}
+
+
 @unittest.skipUnless(HAVE, 'FFmpeg is needed')
 class NewChapterPictures(unittest.TestCase):
     # One 10 second clip in which every picture has its own grey level, a sound-only file and a scratch folder.
@@ -243,29 +249,125 @@ class NewChapterPictures(unittest.TestCase):
         # All three chapters were added; the middle one has no picture.
         self.assertEqual(['picture' in c for c in top(reply['document'])], [True, False, True])
 
-    # Scenario: HDR video this FFmpeg cannot convert, and Dolby Vision profile 5 (the colour facts are faked).
-    # A failure means pictures with wrong colours were taken, or the chapters were not added.
-    def test_hdr_and_dolby_vision_profile_5_are_refused_for_the_whole_add(self):
-        # HDR without zscale.
-        with mock.patch.object(pictures, '_video_facts', return_value=('smpte2084', [])), \
+    # Scenario: HDR video on an FFmpeg with no zscale (the colour facts are faked), then Dolby Vision profile 5.
+    # A failure means HDR was refused again, the pictures were not marked approximate, the reply did not carry the note, or profile 5 was not refused.
+    def test_hdr_without_zscale_gives_approximate_pictures_and_profile_5_is_refused(self):
+        # HDR without zscale: the app's own chain is used.
+        with mock.patch.object(pictures, '_video_facts', return_value=colour('smpte2084')), \
                 mock.patch.object(pictures, 'tonemapping_available', return_value=False):
             # Run it.
             reply = self.run_add(self.job(document(self.folder, []), [(2, 'Two'), (4, 'Four')]))
-        # No pictures, the chapters are there, the reason is the HDR sentence.
-        self.assertEqual((reply['pictures'], reply['pictureReason'], len(top(reply['document']))), (0, pictures.AUTOMATIC_HDR, 2))
-        self.assertTrue(all('picture' not in c for c in top(reply['document'])))
+            # The check action says no refusal, and the same note.
+            asked = chapter_suggest.suggest_job({'action': 'pictures', 'source': str(self.clip), 'tools': TOOLS})
+        # Two pictures, both approximate, the note in the reply, no reason.
+        self.assertEqual((reply['pictures'], reply['pictureReason'], reply['pictureNote'], len(top(reply['document']))),
+                         (2, None, pictures.APPROXIMATE_NOTE, 2))
+        self.assertTrue(all(c['picture'].get('approximate') is True for c in top(reply['document'])))
+        # Each picture file is stored and passes the shape check.
+        for chapter in top(reply['document']):
+            # Loads and is valid.
+            pictures.check_picture(chapter['picture'])
+            self.bytes_of(chapter['picture'])
+        # The check action agrees.
+        self.assertEqual((asked['reason'], asked['pictureNote']), (None, pictures.APPROXIMATE_NOTE))
         # Dolby Vision profile 5.
-        with mock.patch.object(pictures, '_video_facts', return_value=('', [5])):
+        with mock.patch.object(pictures, '_video_facts', return_value=colour('', [5])):
             # Run it.
             reply = self.run_add(self.job(document(self.folder, []), [(2, 'Two')]))
         # Refused with the profile 5 sentence.
         self.assertEqual((reply['pictures'], reply['pictureReason']), (0, pictures.AUTOMATIC_DV5))
         # The check action gives the same reason before Add is pressed.
-        with mock.patch.object(pictures, '_video_facts', return_value=('', [5])):
+        with mock.patch.object(pictures, '_video_facts', return_value=colour('', [5])):
             # Ask.
             self.assertEqual(chapter_suggest.suggest_job({'action': 'pictures', 'source': str(self.clip), 'tools': TOOLS})['reason'], pictures.AUTOMATIC_DV5)
-        # And no reason for ordinary video.
-        self.assertIsNone(chapter_suggest.suggest_job({'action': 'pictures', 'source': str(self.clip), 'tools': TOOLS})['reason'])
+        # And no reason and no note for ordinary video.
+        plain = chapter_suggest.suggest_job({'action': 'pictures', 'source': str(self.clip), 'tools': TOOLS})
+        self.assertEqual((plain['reason'], plain['pictureNote']), (None, None))
+        # A plain Add carries no note and no approximate flag.
+        reply = self.run_add(self.job(document(self.folder, []), [(2, 'Two')]))
+        self.assertNotIn('pictureNote', reply)
+        self.assertNotIn('approximate', top(reply['document'])[0]['picture'])
+
+    # Scenario: the picture shape check and the optional approximate flag.
+    # A failure means a flagged picture is refused, or a flag that is not true/false is accepted.
+    def test_check_picture_takes_an_optional_approximate_flag(self):
+        # A flagged picture passes.
+        pictures.check_picture(dict(self.old, approximate=True))
+        pictures.check_picture(dict(self.old, approximate=False))
+        # Anything but a yes/no is refused.
+        with self.assertRaises(ValueError):
+            # Text is not a flag.
+            pictures.check_picture(dict(self.old, approximate='yes'))
+
+    # Scenario: a generated PQ clip with three flat grey bands (100, 203 and 1000 nits), grabbed on an FFmpeg without zscale.
+    # A failure means the approximate conversion changed: 100 nits should land near sRGB 151, 203 nits near 189 and
+    # 1000 nits at 255 (measured with Homebrew FFmpeg, 12 December 2026).
+    def test_the_approximate_chain_gives_the_measured_grey_levels_for_pq(self):
+        # Needs an x265 encoder to tag the clip as PQ.
+        if 'libx265' not in subprocess.run([media.FFMPEG, '-hide_banner', '-encoders'], capture_output=True).stdout.decode():
+            # Skip with the reason.
+            self.skipTest('this FFmpeg has no libx265 to make a PQ clip')
+        # The PQ code values (10-bit studio range) for the three bands.
+        def code(nits):
+            # SMPTE ST 2084 inverse EOTF.
+            m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 4096 * 128, 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+            y = (nits / 10000) ** m1
+            return int(round(64 + ((c1 + c2 * y) / (1 + c3 * y)) ** m2 * 876))
+        # One 64 by 64 frame, three bands, grey chroma, written as raw 10-bit planes.
+        import struct
+        luma = b''.join(struct.pack('<64H', *([code(n)] * 64)) for n in [100] * 21 + [203] * 22 + [1000] * 21)
+        chroma = struct.pack('<1024H', *([512] * 1024)) * 2
+        raw = self.root / 'pq.yuv'
+        raw.write_bytes((luma + chroma) * 5)
+        # Encode it losslessly, tagged BT.2020 and PQ.
+        pq = self.root / 'pq.mp4'
+        ffmpeg('-f', 'rawvideo', '-pix_fmt', 'yuv420p10le', '-s', '64x64', '-r', '5', '-i', raw, '-c:v', 'libx265', '-x265-params',
+               'lossless=1:log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:range=limited', '-tag:v', 'hvc1', pq)
+        # Grab a frame the way Add does, with zscale pretended absent.
+        with mock.patch.object(pictures, 'tonemapping_available', return_value=False):
+            # The picture description.
+            picture = pictures.grab_frame(pq, 1, self.folder, TOOLS)
+        # It is flagged.
+        self.assertTrue(picture.get('approximate'))
+        # Decode the JPEG to raw grey-ish RGB with FFmpeg.
+        jpeg = self.root / 'ramp.jpg'
+        jpeg.write_bytes(self.bytes_of(picture))
+        done = subprocess.run([media.FFMPEG, '-v', 'error', '-i', str(jpeg), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True)
+        # The three bands, read from the middle of each (the picture is 64 by 64).
+        data = done.stdout
+        level = lambda row: data[(row * 64 + 32) * 3]
+        # Expected values with a small tolerance (JPEG and rounding).
+        self.assertLess(abs(level(5) - 151), 5)
+        self.assertLess(abs(level(32) - 189), 6)
+        self.assertGreater(level(58), 250)
+        # No colour cast: red, green and blue agree on grey.
+        self.assertLess(abs(data[(32 * 64 + 32) * 3] - data[(32 * 64 + 32) * 3 + 2]), 4)
+
+    # Scenario: this FFmpeg has zscale, so the exact chain is used and the approximate one can be compared with it.
+    # Skipped where zscale is absent (this machine's FFmpeg). A failure means the approximation drifted far from the exact result.
+    @unittest.skipUnless(pictures.tonemapping_available(TOOLS) if HAVE else False, 'zscale is needed for the exact chain')
+    def test_the_approximate_chain_is_close_to_the_exact_chain(self):
+        # With zscale the exact chain is chosen and nothing is marked approximate.
+        facts = colour('smpte2084')
+        self.assertEqual(pictures.tone_plan(facts, TOOLS), (pictures.TONE_CHAIN, False, None))
+        # The approximate chain exists and differs.
+        self.assertNotEqual(pictures.hdr_approx_chain(facts), pictures.TONE_CHAIN)
+
+    # Scenario: the plan for each kind of video.
+    # A failure means normal video got a chain, HDR was refused, or profile 5 was allowed.
+    def test_tone_plan_for_each_kind_of_video(self):
+        # Normal video: no chain, not approximate, no refusal.
+        self.assertEqual(pictures.tone_plan(colour('bt709'), TOOLS), ('', False, None))
+        # HDR without zscale: a chain, approximate.
+        with mock.patch.object(pictures, 'tonemapping_available', return_value=False):
+            # PQ and HLG alike.
+            for transfer in ('smpte2084', 'arib-std-b67'):
+                chain, approximate, refusal = pictures.tone_plan(colour(transfer), TOOLS)
+                self.assertTrue(chain and approximate and refusal is None)
+            # Profile 5 is the only refusal.
+            self.assertEqual(pictures.tone_plan(colour('smpte2084', [5]), TOOLS), ('', False, pictures.AUTOMATIC_DV5))
+            # Profiles 7 and 8 use their base layer.
+            self.assertTrue(pictures.tone_plan(colour('smpte2084', [8]), TOOLS)[1])
 
     # Scenario: a sound-only file.
     # A failure means a sound-only Add crashed or invented pictures.

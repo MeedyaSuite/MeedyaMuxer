@@ -28,6 +28,9 @@ import bisect
 import hashlib
 # json reads FFprobe's JSON output.
 import json
+
+# Maths for the HDR conversion chain.
+import math
 # Path builds picture-folder and temporary paths.
 from pathlib import Path
 # re validates digests and reads text from FFmpeg's output.
@@ -314,6 +317,10 @@ def check_picture(picture):
     if picture.get('origin') not in ORIGINS:
         # Refuse otherwise.
         raise ValueError('A chapter picture has an unknown origin.')
+    # 'approximate' is an optional yes/no: the colours were converted from HDR without the exact filter (D-368).
+    if not isinstance(picture.get('approximate', False), bool):
+        # Refuse anything else.
+        raise ValueError('A chapter picture has an unclear colour flag.')
     # A label is optional text.
     label = picture.get('label', '')
     # At most 300 characters.
@@ -553,11 +560,12 @@ def convert_image(path, folder, has_video=None, tools=None):
 
 # ---------------------------------------------------------------- frame grabs
 
-# Ask FFprobe about the first video stream of a file: (transfer curve name, list of Dolby Vision profile numbers). ValueError when FFprobe gives nothing usable; raises ValueError from _run when FFprobe cannot be started.
+# Ask FFprobe about the first video stream of a file. Returns a dict: 'transfer' (curve name), 'profiles' (Dolby Vision profile numbers), 'matrix' (colour matrix name), 'range' ('tv' or 'pc'), 'primaries' and 'peak' (the brightest the film goes, in nits: the content light level or the mastering display maximum from the file, else 1000, held between 400 and 6400). ValueError when FFprobe gives nothing usable; raises ValueError from _run when FFprobe cannot be started.
 def _video_facts(path, tools, index):
-    # Ask FFprobe for the transfer curve (how brightness is encoded; PQ and HLG mean HDR) and any Dolby Vision profile, as JSON. See https://ffmpeg.org/ffprobe.html
+    # Ask FFprobe for the colour facts and all side data (Dolby Vision profile, mastering display, content light level), as JSON. See https://ffmpeg.org/ffprobe.html
     done = _run([tools['ffprobe'], '-v', 'error', '-select_streams', str(index), '-show_entries',
-                 'stream=color_transfer,codec_name:stream_side_data=dv_profile', '-of', 'json', str(path)], 'FFprobe')
+                 'stream=color_transfer,color_space,color_range,color_primaries,codec_name:stream_side_data', '-of', 'json',
+                 str(path)], 'FFprobe')
     # Parse the answer.
     try:
         # First stream in the answer.
@@ -566,10 +574,37 @@ def _video_facts(path, tools, index):
     except (ValueError, KeyError, IndexError):
         # Plain message.
         raise ValueError('The picture track of this file could not be read.') from None
+    # The side data items.
+    side = [item for item in stream.get('side_data_list', []) if isinstance(item, dict)]
     # Dolby Vision profile numbers in the stream's side data.
-    profiles = [item.get('dv_profile') for item in stream.get('side_data_list', []) if 'dv_profile' in item]
-    # Return the transfer name and the profiles.
-    return stream.get('color_transfer', ''), profiles
+    profiles = [item.get('dv_profile') for item in side if 'dv_profile' in item]
+    # The brightest the film goes: the content light level first, else the mastering display maximum (a fraction as text).
+    peak = 0.0
+    # Look at each item.
+    for item in side:
+        # Content light level (whole nits).
+        if isinstance(item.get('max_content'), (int, float)) and item['max_content'] > 0:
+            # Use it.
+            peak = float(item['max_content'])
+            # It wins over the mastering display.
+            break
+        # Mastering display maximum, written like '10000000/10000'.
+        if peak == 0.0 and isinstance(item.get('max_luminance'), str):
+            # Read the fraction.
+            try:
+                # Numerator and denominator.
+                top, _, bottom = item['max_luminance'].partition('/')
+                # Divide.
+                peak = float(top) / float(bottom or 1)
+            # An unusable fraction counts as unknown.
+            except (ValueError, ZeroDivisionError):
+                # Leave it unknown.
+                peak = 0.0
+    # Unknown means 1000 nits; the answer is held between 400 and 6400.
+    peak = min(max(peak or 1000.0, 400.0), 6400.0)
+    # The facts.
+    return {'transfer': stream.get('color_transfer', ''), 'profiles': profiles, 'matrix': stream.get('color_space', ''),
+            'range': stream.get('color_range', ''), 'primaries': stream.get('color_primaries', ''), 'peak': peak}
 
 
 def tonemapping_available(tools):
@@ -595,21 +630,118 @@ def _container_start(path, tools):
         return 0.0
 
 
-# The sentence shown when automatic first-frame pictures cannot be made for HDR video with the FFmpeg in use; shared so the check and the save say the same thing.
-AUTOMATIC_HDR = ('Automatic chapter pictures cannot be made for HDR video with the FFmpeg in use (it cannot convert HDR '
-                 'colours to normal ones), so none are added. To give chapters pictures, choose an image file for each one, '
-                 'or turn the automatic setting off.')
-
-
-# The sentence shown when automatic pictures cannot be made for Dolby Vision profile 5 video; shared like AUTOMATIC_HDR.
+# The sentence shown when automatic pictures cannot be made for Dolby Vision profile 5 video; shared so the check and the save say the same thing.
 AUTOMATIC_DV5 = ('Automatic chapter pictures cannot be made for Dolby Vision profile 5 video (its colours cannot be shown '
                  'correctly without its own processing), so none are added. Choose an image file for each chapter instead.')
 
+# The sentence the editor shows beside pictures taken from HDR video with approximate colours (D-368); the app and the worker say the same thing.
+APPROXIMATE_NOTE = 'Colours approximate: this film is HDR and the FFmpeg in use cannot convert HDR colours exactly.'
+
+# The transfer curves that mean HDR: PQ (smpte2084) and HLG (arib-std-b67).
+HDR_TRANSFERS = ('smpte2084', 'arib-std-b67')
+
+
+def _lut(expression):
+    """A `lutrgb` filter applying `expression` (written in terms of `v`, the 0..1 input) to all three channels, with the result
+    clipped to 0..1 and scaled back to the full range. Commas are escaped for the filtergraph."""
+    # Replace v by the normalised value, then escape the commas for the filtergraph.
+    body = expression.replace('v', '(val/maxval)')
+    # One expression for each channel.
+    one = ("'clip(" + body + ",0,1)*maxval'").replace(',', '\\,')
+    # The filter.
+    return f'lutrgb=r={one}:g={one}:b={one}'
+
+
+def _exposure_stops(stops):
+    """Up to two `exposure` filters whose stops add up to `stops` (each is held to +-3, the most the filter takes)."""
+    # Split the stops between two filters, each held to +-3.
+    first = max(-3.0, min(3.0, stops))
+    # The rest.
+    second = max(-3.0, min(3.0, stops - first))
+    # The filters.
+    return f'exposure=exposure={first:.4f},exposure=exposure={second:.4f}'
+
+
+def hdr_approx_chain(facts):
+    """The filter chain that turns HDR (PQ or HLG) pictures into normal colours WITHOUT zscale (D-368): approximate, but
+    close for grey and for most colours. Steps: (1) make full-range RGB with the file's own matrix; (2) turn the PQ or HLG
+    curve into linear light with 65535 meaning the film's peak brightness; (3) BT.2020 (or P3) primaries to BT.709;
+    (4) float; (5) exposure so 100 nits is 1.0; (6) the 'hable' tone map; (7) the sRGB curve."""
+    # Peak brightness in nits (HLG is a relative scale, 1000 nits at its reference).
+    hlg = facts.get('transfer') == 'arib-std-b67'
+    # HLG pictures are shown at 1000 nits peak; PQ at the film's own peak.
+    peak = 1000.0 if hlg else float(facts.get('peak') or 1000.0)
+    # The colour matrix swscale uses to make RGB from the video's own colours.
+    matrix = {'bt2020nc': 'bt2020', 'bt2020c': 'bt2020', 'bt709': 'bt709', 'smpte170m': 'smpte170m',
+              'bt470bg': 'bt470bg'}.get(facts.get('matrix'), 'bt2020')
+    # Studio range unless the file says full.
+    in_range = 'pc' if facts.get('range') == 'pc' else 'tv'
+    # Step 1: RGB straight from the video (still PQ or HLG coded), full range, 16 bits.
+    first = f'scale=in_color_matrix={matrix}:in_range={in_range}:out_range=pc,format=rgb48le'
+    # Step 2: the curve to linear light, scaled so that 1.0 is the peak.
+    if hlg:
+        # HLG: inverse curve, then the 1.2 system gamma of the reference display (1.0 = 1000 nits).
+        a = 0.17883277
+        # Constants of the HLG curve.
+        b = 1 - 4 * a
+        # The curve's join point.
+        c = 0.5 - a * math.log(4 * a)
+        # Inverse HLG then 1.2 gamma.
+        curve = (f'pow(if(lt(v,0.5),v*v/3,(exp((v-{c:.8f})/{a:.8f})+{b:.8f})/12),1.2)')
+    else:
+        # PQ constants (SMPTE ST 2084).
+        m1, m2 = 2610 / 16384, 2523 / 4096 * 128
+        # More PQ constants.
+        c1, c2, c3 = 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+        # The inverse PQ curve gives nits/10000; times 10000/peak makes 1.0 the peak.
+        root = f'pow(v,{1 / m2:.10f})'
+        # The expression.
+        curve = f'pow(max({root}-{c1:.10f},0)/({c2:.10f}-{c3:.10f}*{root}),{1 / m1:.10f})*{10000 / peak:.6f}'
+    # Step 2 as a filter.
+    linear = _lut(curve)
+    # Step 3: primaries to BT.709 (none when already BT.709, P3 D65 for DCI-P3 films, BT.2020 otherwise).
+    if facts.get('primaries') == 'bt709':
+        # Nothing to do.
+        mix = ''
+    elif facts.get('primaries') == 'smpte432':
+        # P3 D65 to BT.709.
+        mix = ('colorchannelmixer=rr=1.2249:rg=-0.2247:rb=0:gr=-0.0420:gg=1.0419:gb=0:br=-0.0197:bg=-0.0786:bb=1.0979')
+    else:
+        # BT.2020 to BT.709.
+        mix = ('colorchannelmixer=rr=1.6605:rg=-0.5876:rb=-0.0728:gr=-0.1246:gg=1.1329:gb=-0.0083:br=-0.0182:bg=-0.1006:bb=1.1187')
+    # Steps 4 to 6: float, exposure so that 100 nits is 1.0, tell the tone mapper the light is linear, tone map.
+    mapped = (f'format=gbrpf32le,{_exposure_stops(math.log2(peak / 100.0))},setparams=color_trc=linear,'
+              f'tonemap=tonemap=hable:peak={peak / 100.0:.4f}:desat=0')
+    # Step 7: back to 16-bit and the sRGB curve.
+    srgb = _lut('if(lt(v,0.0031308),12.92*v,1.055*pow(v,1/2.4)-0.055)')
+    # The chain.
+    return ','.join(filter(None, [first, linear, mix, mapped, 'format=rgb48le', srgb]))
+
+
+def tone_plan(facts, tools):
+    """How HDR pictures are made for this file: (filter chain, approximate, refusal). The chain is empty for normal video;
+    `approximate` is True when the app's own chain is used because this FFmpeg has no `zscale`; `refusal` is a plain sentence
+    when no picture can be made (Dolby Vision profile 5 only)."""
+    # Dolby Vision profile 5 cannot be shown correctly.
+    if 5 in facts['profiles']:
+        # Refuse.
+        return '', False, AUTOMATIC_DV5
+    # Normal video needs nothing.
+    if facts['transfer'] not in HDR_TRANSFERS:
+        # No chain.
+        return '', False, None
+    # With zscale the exact chain is used and nothing is marked.
+    if tonemapping_available(tools):
+        # Exact.
+        return TONE_CHAIN, False, None
+    # Otherwise the app's own chain, and the pictures are marked approximate.
+    return hdr_approx_chain(facts), True, None
+
 
 def automatic_unavailable(path, tools, info=None):
-    """A plain sentence when the automatic first-frame pictures cannot be made for this video (HDR that this FFmpeg cannot
-    convert, or Dolby Vision profile 5), else None. The check and the save both ask this, so that a promise made before
-    saving is never one the save then breaks."""
+    """A plain sentence when the automatic first-frame pictures cannot be made for this video (Dolby Vision profile 5), else
+    None. HDR is no longer refused (D-368): its pictures are approximate. The check and the save both ask this, so that a
+    promise made before saving is never one the save then breaks."""
     # chapter_files imported here (probably to avoid a circular import; reason not recorded).
     import chapter_files
     # If the facts cannot be read, assume pictures can be made.
@@ -620,22 +752,35 @@ def automatic_unavailable(path, tools, info=None):
         if info.get('videoIndex') is None:
             # Allowed.
             return None
-        # Read the transfer and Dolby Vision profiles.
-        transfer, profiles = _video_facts(path, tools, info['videoIndex'])
+        # Read the colour facts.
+        facts = _video_facts(path, tools, info['videoIndex'])
     # Could not read them.
     except ValueError:
         # Allowed (the save will report real errors).
         return None
-    # Dolby Vision profile 5 needs its own colour processing.
-    if 5 in profiles:
-        # Return the plain sentence.
-        return AUTOMATIC_DV5
-    # HDR (PQ, smpte2084; or HLG, arib-std-b67) needs zscale to convert to normal colours.
-    if transfer in ('smpte2084', 'arib-std-b67') and not tonemapping_available(tools):
-        # Return the message.
-        return AUTOMATIC_HDR
-    # Allowed.
-    return None
+    # Only Dolby Vision profile 5 is refused.
+    return tone_plan(facts, tools)[2]
+
+
+def automatic_approximate(path, tools, info=None):
+    """True when pictures taken from this video would have approximate colours (HDR and no `zscale`), so the check and the
+    editor can say so before anything is saved."""
+    # chapter_files imported here.
+    import chapter_files
+    # Unreadable facts mean no claim.
+    try:
+        # Use the given summary or read one.
+        info = info or chapter_files.probe_summary(path, tools)
+        # No video: nothing approximate.
+        if info.get('videoIndex') is None:
+            # No.
+            return False
+        # The plan for this file.
+        return tone_plan(_video_facts(path, tools, info['videoIndex']), tools)[1]
+    # Could not read them.
+    except ValueError:
+        # No claim.
+        return False
 
 
 def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
@@ -662,38 +807,25 @@ def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
     if frame >= len(times):
         # Refuse with the count.
         raise ValueError(f'This file has {len(times)} pictures; there is no picture number {frame}.')
-    # Colour facts.
-    transfer, profiles = _video_facts(path, tools, info['videoIndex'])
+    # Colour facts and the plan for them: the filter chain (empty unless HDR), whether colours are approximate, and any refusal.
+    tone, approximate, refusal = tone_plan(_video_facts(path, tools, info['videoIndex']), tools)
     # Dolby Vision profile 5 cannot be shown correctly.
-    if 5 in profiles:
+    if refusal:
         # Refuse.
         raise ValueError('This is Dolby Vision profile 5, whose colours cannot be shown correctly without its own '
                          'processing, so no picture is taken from it.')
-    # Tone mapping filter chain, empty unless the video is HDR.
-    tone = ''
-    # HDR video.
-    if transfer in ('smpte2084', 'arib-std-b67'):
-        # Without zscale the colours would be wrong.
-        if not tonemapping_available(tools):
-            # Refuse.
-            raise ValueError('This picture is HDR, and the FFmpeg in use cannot convert HDR to normal colours '
-                             '(it has no zscale filter), so a picture taken from it would have wrong colours. Choose an '
-                             'image file instead.')
-        # The chain: make colours linear (zscale), convert to BT.709 primaries, tonemap with the 'hable' curve, convert to BT.709 for normal video.
-        tone = ('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,'
-                'zscale=t=bt709:m=bt709:r=tv')
     # Exact time of the picture in seconds.
     at = float(times[frame])
     # Container start time.
     start = _container_start(path, tools)
     # The FFmpeg work is shared with grab_frames, which prepares the facts above once for a whole batch.
-    return _grab_at(path, frame, at, start, tone, info, folder, tools, kind)
+    return _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximate)
 
 
-def _grab_at(path, frame, at, start, tone, info, folder, tools, kind):
+def _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximate=False):
     """Take the picture at `at` seconds (picture number `frame`) with one FFmpeg run per quality tried, check that FFmpeg gave
     exactly that picture, and store it. `start` is the container start time and `tone` the HDR filter chain (empty for normal
-    video); both are worked out by the caller. Returns the stored picture's description; ValueError when it cannot be taken."""
+    video); both are worked out by the caller; `approximate` marks the stored picture as having approximate colours. Returns the stored picture's description; ValueError when it cannot be taken."""
     # FFmpeg adds the file's own start time to an input seek, and the packet times above include it, so the seek is the
     # picture's time minus that start. -copyts keeps the file's times, and the filter lets through only a picture at or
     # after this time; the first one is then checked against the time asked for, so a wrong picture is never stored.
@@ -748,8 +880,14 @@ def _grab_at(path, frame, at, start, tone, info, folder, tools, kind):
                 break
             # Too large: remove it and try the next quality.
             out.unlink()
-        # Store the picture and return its description.
-        return store(folder, data, 'frame', f'picture {frame}', kind)
+        # Store the picture.
+        picture = store(folder, data, 'frame', f'picture {frame}', kind)
+        # Mark approximate colours (HDR without zscale), so the editor can say so.
+        if approximate:
+            # The flag.
+            picture['approximate'] = True
+        # Return the description.
+        return picture
 
 
 def first_frames(document, path, folder, tools, only_missing=True, origin='automatic'):
@@ -811,7 +949,7 @@ def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None):
 
     `progress(done, total)` is called before each grab. Returns (number added, [one phrase for each chapter whose frame could
     not be taken, naming it], reason), where the reason is a plain sentence when NO picture can be made for this file (sound
-    only, Dolby Vision profile 5, HDR that this FFmpeg cannot convert) and otherwise None. A failed grab never stops the rest."""
+    only, Dolby Vision profile 5) and otherwise None. A failed grab never stops the rest."""
     # chapter_files and chapters imported here (as in grab_frame).
     import chapter_files
     import chapters
@@ -835,22 +973,12 @@ def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None):
     if not times:
         # No picture can be made.
         return 0, [], 'This file has no pictures, so no frame can be used as a chapter picture.'
-    # One reading of the colour facts.
-    transfer, profiles = _video_facts(path, tools, info['videoIndex'])
-    # Dolby Vision profile 5 cannot be shown correctly.
-    if 5 in profiles:
-        # Refuse for the whole Add.
-        return 0, [], AUTOMATIC_DV5
-    # The HDR filter chain, empty for normal video.
-    tone = ''
-    # HDR video needs zscale to be shown in normal colours.
-    if transfer in ('smpte2084', 'arib-std-b67'):
-        # Without it every picture would have wrong colours.
-        if not tonemapping_available(tools):
-            # Refuse for the whole Add.
-            return 0, [], AUTOMATIC_HDR
-        # The conversion chain.
-        tone = TONE_CHAIN
+    # One reading of the colour facts and the plan for them.
+    tone, approximate, refusal = tone_plan(_video_facts(path, tools, info['videoIndex']), tools)
+    # Dolby Vision profile 5 cannot be shown correctly: refuse for the whole Add.
+    if refusal:
+        # The reason.
+        return 0, [], refusal
     # One read of the container start time.
     start = _container_start(path, tools)
     # The times as plain numbers, in order, so each chapter's picture is found by bisection.
@@ -868,7 +996,7 @@ def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None):
         # Try it.
         try:
             # One quick grab at that picture's time.
-            picture = _grab_at(path, number, seconds[number], start, tone, info, folder, tools, kind)
+            picture = _grab_at(path, number, seconds[number], start, tone, info, folder, tools, kind, approximate)
         # This one could not be taken: the chapter stays without a picture and is named.
         except ValueError as error:
             # The first name of the chapter for the message.

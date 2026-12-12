@@ -4296,8 +4296,10 @@ final class Workflow: ObservableObject {
         overrides.removeAll()
         // Forget per-file ALAC choices.
         alacOverrides.removeAll()
-        // Forget chapter edits.
+        // Forget chapter edits; their picture folders go unless a queued job uses them.
+        let forgotten = Array(editedChapters.values)
         editedChapters.removeAll()
+        for old in forgotten { releaseChapterFolder(of: old) }
         // Forget failures.
         inspectionFailures.removeAll()
         // Do not overwrite a running job's status.
@@ -4815,6 +4817,20 @@ final class Workflow: ObservableObject {
         tab = .properties
     }
 
+    /// True when an edit or a queued or running job still refers to this picture folder.
+    private func chapterFolderInUse(_ folder: URL) -> Bool {
+        func uses(_ document: ChapterDocument?) -> Bool { ChapterPictureFolder.folder(of: document)?.path == folder.path }
+        return editedChapters.values.contains { uses($0) } || pendingJobs.contains { uses($0.chapters) } || uses(activeJob?.chapters)
+            // A job stopped for review is held only in this list until Run Again puts it back in the queue, so its pictures must stay.
+            || stoppedReviews.contains { uses($0.job.chapters) }
+    }
+
+    /// Removes the picture folder a chapter list carried, unless an edit or a job still uses it (a queued job is never left without its pictures).
+    fileprivate func releaseChapterFolder(of document: ChapterDocument?) {
+        guard let folder = ChapterPictureFolder.folder(of: document), !chapterFolderInUse(folder) else { return }
+        ChapterPictureFolder.release(folder)
+    }
+
     /// Open a listed file on the Metadata tab.
     /// Open the chapter editor on a file: to edit its own chapters (Metadata) or the chapters its remux will write.
     /// NOTE: the doc line above ("Open a listed file on the Metadata tab.") is stale or misplaced; it belongs to showMetadata(of:) below.
@@ -4871,7 +4887,12 @@ final class Workflow: ObservableObject {
         // The person chose to use these chapters for a remux.
         case .use(let document):
             // Pattern match on the enum; store only for remux editing.
-            if case .newOutput = target.purpose { editedChapters[target.source] = document }
+            if case .newOutput = target.purpose {
+                // The list the file had before: its picture folder goes when nothing else uses it (a queued job may).
+                let old = editedChapters[target.source]
+                editedChapters[target.source] = document
+                releaseChapterFolder(of: old)
+            }
         }
     }
 
@@ -5659,6 +5680,8 @@ final class Workflow: ObservableObject {
         customNames[job.source] = job.typedName
         // Chapters edited for it, unless newer ones are there.
         if editedChapters[job.source] == nil { editedChapters[job.source] = job.chapters }
+        // Its pictures folder is still in use (the sweep must keep it).
+        if let folder = ChapterPictureFolder.folder(of: job.chapters) { ChapterPictureFolder.markOpen(named: folder.lastPathComponent) }
         // The trim comes back too: without it the file would be queued whole, and a replace option could then replace the original.
         // The section comes back only in the unit it was typed in (#440): the shared rule decides.
         switch TrimUnitSwitch.restore(jobUnit: job.trimUnit, currentUnit: joinUnit, hasSection: job.trimRange != nil,
@@ -10668,7 +10691,11 @@ struct MacRemuxHelperApp: App {
         // Offer a way back only if the user has edited the chapters.
         if workflow.editedChapters[source] != nil {
             // Removing the stored edit makes the remux use the file's own chapters again.
-            Button("Use the File's Own Chapters Again") { workflow.editedChapters[source] = nil }
+            Button("Use the File's Own Chapters Again") {
+                let old = workflow.editedChapters[source]
+                workflow.editedChapters[source] = nil
+                workflow.releaseChapterFolder(of: old)
+            }
         }
         // Label gains '(set)' once a trim range exists for this file.
         Button(workflow.trimRange(source) == nil ? "Trim…" : "Trim… (set)") {

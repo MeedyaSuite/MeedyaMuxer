@@ -208,21 +208,24 @@ class FrameGrabs(unittest.TestCase):
         self.assertEqual((small['width'], small['height']), (320, 180))
 
     # Scenario: a clip tagged as HDR (BT.2020 primaries, PQ transfer) is grabbed on an FFmpeg without tone mapping.
-    # A failure means an HDR frame is saved with washed-out colours instead of being refused with a reason. Skipped when this FFmpeg can tone map.
-    def test_hdr_is_refused_with_the_reason_unless_this_ffmpeg_can_tone_map(self):
-        # Skip when HDR grabs are allowed; that path is not tested here.
+    # A failure means HDR is refused again (D-368), or the picture is not marked approximate. Skipped when this FFmpeg can tone map.
+    def test_hdr_gives_an_approximate_picture_unless_this_ffmpeg_can_tone_map(self):
+        # Skip when the exact chain is used; that path is not tested here.
         if pictures.tonemapping_available(TOOLS):
             # Report the skip and its reason.
-            self.skipTest('this FFmpeg has zscale, so HDR grabs are allowed (not tested here)')
+            self.skipTest('this FFmpeg has zscale, so HDR grabs are exact (not tested here)')
         # Where the HDR clip goes.
         hdr = self.root / 'hdr.mp4'
         # Write H.264 colour metadata (primaries 9 = BT.2020, transfer 16 = PQ, matrix 9) with the h264_metadata bitstream filter.
         ffmpeg('-f', 'lavfi', '-i', 'color=c=gray:s=320x180:r=25:d=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
                '-bsf:v', 'h264_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9', hdr)
-        # The refusal must mention HDR.
-        with self.assertRaisesRegex(ValueError, 'HDR'):
-            # Try it.
-            pictures.grab_frame(hdr, 1, self.folder, TOOLS)
+        # The grab works and says its colours are approximate.
+        picture = pictures.grab_frame(hdr, 1, self.folder, TOOLS)
+        # Marked, stored and valid.
+        self.assertTrue(picture['approximate'])
+        pictures.check_picture(picture)
+        # An ordinary clip is not marked.
+        self.assertNotIn('approximate', pictures.grab_frame(self.h264, 1, self.folder, TOOLS))
 
 
 # Protects exact grabs when a file's timeline does not start at zero (review problem 4): FFmpeg adds the start time to a seek,

@@ -498,6 +498,8 @@ struct ChapterPicture: Codable, Equatable {
     var label: String
     /// "jpeg" or "png": a picture already in a file is kept in the form it has (a PNG in a MOV stays a PNG).
     var format: String // the file format of the picture
+    /// True when the colours were converted from HDR without the exact filter, so they are close but not exact (D-368). Written only when true.
+    var approximate: Bool = false // false for every other picture
 
     /// Makes a picture description in code.
     ///
@@ -509,10 +511,12 @@ struct ChapterPicture: Codable, Equatable {
     ///   - origin: where it came from (see `origin`).
     ///   - label: a short note on its source.
     ///   - format: "jpeg" unless it is a PNG.
-    init(sha256: String, width: Int, height: Int, bytes: Int, origin: String, label: String, format: String = "jpeg") {
+    ///   - approximate: true when the colours are an HDR approximation.
+    init(sha256: String, width: Int, height: Int, bytes: Int, origin: String, label: String, format: String = "jpeg", approximate: Bool = false) {
         // Semicolons keep these one-line assignments together; each stores one argument.
         self.sha256 = sha256; self.width = width; self.height = height; self.bytes = bytes
         self.origin = origin; self.label = label; self.format = format // then the origin, label and format
+        self.approximate = approximate // and the colour flag
     }
 
     /// Reads a picture description with defaults for anything missing.
@@ -534,6 +538,8 @@ struct ChapterPicture: Codable, Equatable {
         label = try c.value("label", "")
         // Older workers sent only JPEGs, so "jpeg" is the default.
         format = try c.value("format", "jpeg")
+        // Pictures from older workers, and every picture that is not an HDR approximation, have no flag.
+        approximate = try c.value("approximate", false)
     }
 
     /// Writes the picture description (there is no `rest` here: unknown picture fields are not kept).
@@ -556,6 +562,8 @@ struct ChapterPicture: Codable, Equatable {
         try c.encode(origin, forKey: AnyKey("origin"))
         // The source note.
         try c.encode(label, forKey: AnyKey("label"))
+        // The colour flag, only when true (so other pictures are written exactly as before).
+        if approximate { try c.encode(true, forKey: AnyKey("approximate")) }
     }
 
     /// What VoiceOver reads for the picture.
@@ -565,7 +573,9 @@ struct ChapterPicture: Codable, Equatable {
         // Chained ternary: a chosen file with a label says where it was chosen from; a player frame says it came from the video; otherwise nothing is added.
         let from = origin == "file" && !label.isEmpty ? ", chosen from \(label)" : origin == "frame" ? ", taken from the video" : ""
         // Put the size and the optional source together.
-        return "Chapter picture, \(width) by \(height)\(from)"
+        let colours = approximate ? ", colours approximate" : "" // HDR pictures say so
+        // Put the size, the optional source and the colour note together.
+        return "Chapter picture, \(width) by \(height)\(from)\(colours)"
     }
 
     /// "1280 by 720, 154 KB" for the details.

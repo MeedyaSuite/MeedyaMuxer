@@ -925,6 +925,8 @@ final class ChapterSession: ObservableObject, Identifiable {
         fileDocument = reply.document
         // Only replace the working copy when the person has no edits to protect.
         if !keepingEdits {
+            // Chapters chosen earlier bring their pictures in their own folder; copy them here so the thumbnails show and a new Use can keep them.
+            ChapterPictureFolder.restore(starting, into: pictureFolder)
             // Start from the chapters chosen earlier for a remux if there are any, otherwise from the file's own list.
             document = starting ?? reply.document
             // A new list was loaded: no name box may stay open on a path that now means another chapter.
@@ -4456,7 +4458,14 @@ struct ChapterEditorBody: View {
             // Run the check that is needed before using the list; nil means it failed or was refused.
             guard let reply = await session.approve(goOnTitle: "Use These Chapters") else { return }
             // Chapters equal to the file's own are not sent: the remux then copies them as it always did.
-            finish(.use(reply.document == session.fileDocument ? nil : reply.document))
+            if reply.document == session.fileDocument { finish(.use(nil)); return }
+            // The pictures are copied into a folder that outlives this editor (its own folder is deleted when it closes), or the remux would find none.
+            guard let kept = ChapterPictureFolder.preserve(reply.document, from: session.pictureFolder) else {
+                session.messageIsError = true
+                session.message = "The chapter pictures could not be kept for the remux, so the chapters were not used. Try again."
+                return
+            }
+            finish(.use(kept))
         }
     }
 

@@ -104,6 +104,8 @@ class GuideCoverageTests(unittest.TestCase):
             'renumbered',                        # D-346 renumbering rule
             'Some chapter details would not be kept',  # D-347 box title
             'cancels the whole Add',             # S9
+            'Colours approximate',               # D-368 note beside HDR pictures
+            'Not kept in MKV files',             # D-367 note beside pictures an MKV cannot keep
         ]
         for phrase in phrases:
             self.assertIn(phrase, CHAPTER_EDITOR, phrase)
