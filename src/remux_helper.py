@@ -6929,7 +6929,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
-          audio_reencode=None):
+          audio_reencode=None, iamf_in_movie=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -6962,6 +6962,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     if replace_revision is None and (destination.exists() or destination.is_symlink()):
         # Ask for a new name.
         raise RuntimeError('That output already exists. Choose a new name.')
+    # The IAMF sound inside the movie (D-309, #345) is for a new MP4 only: MKV, MOV and WebM lose the IAMF structure without
+    # saying so (#336), and the original is never replaced.
+    if iamf_in_movie is not None:
+        if extension != '.mp4':
+            raise RuntimeError(f'The Eclipsa Audio (IAMF) sound can only go inside an MP4 file, not {extension[1:].upper()}: '
+                               'FFmpeg would lose the IAMF structure without saying so. Nothing was saved.')
+        if replace_revision is not None:
+            raise RuntimeError('The Eclipsa Audio (IAMF) sound is added to a new file only; the original is never replaced. '
+                               'Nothing was saved.')
     # 3D video with two views (one picture for each eye) is refused first, before any other check, so the person is told the
     # real reason (D-280, D-287). MKV and WebM cannot hold the second view.
     refuse_two_views(source, extension)
@@ -8516,6 +8525,22 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 elif stream.get('codec_name') == 'h264':
                     # Add the H.264 setup-data removal filter.
                     command.extend((f'-bsf:{stream["index"]}', H264_SETUP_REMOVAL))
+        # The IAMF sound inside the movie (D-309, #345): cut from input 0, written LAST, never the default, and described in
+        # the expected list by placeholders that are replaced by the written streams once the file has been read back and the
+        # IAMF checks have passed.
+        iamf_added = None
+        if iamf_in_movie is not None:
+            iamf_added = prepare_iamf_in_movie(iamf_in_movie, source, before, report)
+            first_iamf = len(expected['streams'])
+            pieces = iamf_create.iamf_arguments(iamf_added['plan'], iamf_added['loudness'], first_iamf)
+            command.extend(pieces['filter'] + pieces['maps'] + pieces['codecs'] + pieces['groups'])
+            iamf_added['first'] = first_iamf
+            for number, part in enumerate(iamf_added['plan']['substreams']):
+                expected['streams'].append({'index': first_iamf + number, 'codec_type': 'audio',
+                                            'codec_name': iamf_added['plan']['coding']['encoder'].replace('libopus', 'opus'),
+                                            'channels': len(part['channels']), 'disposition': {'default': 0}})
+            report(f"IAMF: the Eclipsa Audio sound is added to the movie as the last sound track "
+                   f"({len(iamf_added['plan']['substreams'])} sound streams, never the default).")
         # The cover pictures found for the output, filled in below.
         cover_pictures = []
         # Only MP4 and MOV get the time code and cover handling below.
@@ -8936,9 +8961,21 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Check the container itself is valid.
         verify_container(after, extension)
         # IAMF (immersive audio) groups must be identical before and after.
-        if iamf_groups(before) != iamf_groups(after):
+        if iamf_added is None and iamf_groups(before) != iamf_groups(after):
             # Refuse to publish if they changed.
             raise RuntimeError('The IAMF audio groups did not survive the remux.')
+        # The IAMF sound added to the movie: its structure is checked now, and the written streams then stand in for the
+        # placeholders. The sound itself is read back at the end, when every other step has finished with the file.
+        if iamf_added is not None:
+            if iamf_groups(before):
+                raise RuntimeError('This file already holds IAMF sound, so another IAMF track was not added. Nothing was saved.')
+            problems = iamf_create.structure_problems(after, iamf_added['plan'], iamf_added['first'])
+            if problems:
+                raise RuntimeError(f"IAMF sound not added: {problems[0]}. Nothing was saved.")
+            written_iamf = {stream['index']: stream for stream in after['streams']}
+            for number in range(len(iamf_added['plan']['substreams'])):
+                position = iamf_added['first'] + number
+                expected['streams'][position] = dict(deepcopy(written_iamf[position]), index=position)
         # Plan positions of ALAC companions (used in the final message).
         alac_indices = {index for index, (_, codec, _) in enumerate(planned) if codec == 'alac'}
         # Chapter index tracks written in the output (QuickTime stores chapters as a hidden text track).
@@ -9613,6 +9650,17 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             if carry:
                 # Check the carried edit lists against the source, so the file plays the same pictures as before.
                 verify_hidden_pictures(source, partial, carried)
+        # The IAMF sound added to the movie is read back from the finished file, after every other step has finished with it.
+        if iamf_added is not None:
+            if report_statistics:
+                report_statistics('Checking the IAMF sound')
+            verdict = iamf_create.verify_file(tool('ffmpeg'), tool('ffprobe'), source, partial, iamf_added['plan'],
+                                              iamf_added['decoder'], first=iamf_added['first'],
+                                              loudness=iamf_added['loudness'])
+            if not verdict['ok']:
+                raise RuntimeError(f"IAMF sound not added: {verdict['problems'][0]}. Nothing was kept.")
+            report('IAMF: checked: ' + '; '.join(verdict['lines']) + f". Checker used: {verdict['method']}. Not checked: "
+                   'playback on a real IAMF device.')
         # Publish the output and its sidecars together.
         if pgs_tracks or text_sidecars:
             # Block stop requests while the files move.
@@ -19904,6 +19952,46 @@ def iamf_report(movie, path):
     return words, (iamf_plan(movie, path) if can_iamf and audio else None)
 
 
+# Gets the IAMF sound ready to go inside a movie (D-309, #345): the same choice, refusals, agreement, Auro-3D and checker rules as
+# the separate copy (`run_iamf_job`), then the loudness. Inputs: the job's `iamfInMovie` options (coding, lossy, approximate,
+# track, agreed), the source, its probe and the Run Log function. Output: {'plan', 'loudness', 'decoder'}. Raises RuntimeError with
+# a plain reason; nothing has been written by then. Measures the loudness (reads the sound once).
+def prepare_iamf_in_movie(options, source, movie, report):
+    options = options if isinstance(options, dict) else {}
+    can_write, has_opus = iamf_tool_support()
+    if not can_write:
+        raise RuntimeError('This FFmpeg cannot write IAMF files. Install FFmpeg 9.0 or newer. Nothing was saved.')
+    decoder = iamf_create.checked_decoder()
+    if decoder is None:
+        raise RuntimeError('The IAMF checker is missing, so the IAMF sound was not added. Nothing was saved.')
+    used = dict(iamf_settings, **{key: options[key] for key in ('coding', 'lossy', 'approximate') if key in options})
+    wanted = [stream for stream in iamf_create.audio_streams(movie)
+              if options.get('track') is None or stream['index'] == options.get('track')]
+    detect_auro('IAMF', source, movie, wanted)
+    choice = iamf_create.choose_track(iamf_candidates(movie, source, used, options.get('track')))
+    for line in choice['refusals']:
+        report('IAMF: ' + line)
+    if not choice['available']:
+        raise RuntimeError('No sound track in this file can be made into IAMF sound. ' +
+                           (choice['refusals'][0] if choice['refusals'] else 'It has no sound.') + ' Nothing was saved.')
+    plan = choice['chosen']
+    if not plan['coding']['lossless'] and not has_opus:
+        raise RuntimeError('This FFmpeg has no Opus encoder, which compressed IAMF sound needs. Nothing was saved.')
+    report(f"IAMF: adding IAMF sound made from track {plan['track'] + 1} ({plan['sourceLayout']}, {plan['layout']}, "
+           f"{plan['sourceBits'] or '?'}-bit, {plan['sourceRate']} Hz): {len(plan['substreams'])} sound streams of "
+           f"{plan['coding']['label']} ({plan['kind']}).")
+    report('IAMF: ' + plan['statement'])
+    if plan['renamed']:
+        report("IAMF: the rear pair of this 5.1 track is stored as IAMF's surround pair (the usual 5.1 equivalence).")
+    # A loss is stated first and must have been agreed (D-082 pattern); an exact copy is only stated.
+    if plan['kind'] != 'exact' and options.get('agreed') is not True:
+        raise RuntimeError(f"This IAMF sound is {plan['kind']} and was not agreed to, so it was not added. Nothing was saved.")
+    loudness = iamf_create.measure_loudness(tool('ffmpeg'), source, plan)
+    stereo = loudness['stereo']
+    report(f"IAMF: loudness measured on FFmpeg's own mix: stereo {stereo['integrated']} LUFS, true peak {stereo['true_peak']} dBTP.")
+    return {'plan': plan, 'loudness': loudness, 'decoder': decoder}
+
+
 # Makes the IAMF copy (D-309): chooses the track, measures loudness, writes into a working folder, checks the result by
 # reading it back (and with the reference decoder when one is present), and only then puts the file in place. The original
 # is never touched, an existing file is never replaced, and any failure leaves nothing behind.
@@ -22036,6 +22124,16 @@ def run_native_job(job, batch=False):
                 # Retime the chapter document to the section's start and end (deepcopy keeps the job's copy unchanged).
                 edited_chapters = remux_trim.retime_chapter_document(deepcopy(edited_chapters), section['seen'],
                                                                      section['until'])
+            # The IAMF sound inside the movie (D-309, #345): asked for by the job's `iamfInMovie` value (a dict of the same options as
+            # `iamf`, or true). It is made from the whole file, so a cut section is refused.
+            iamf_in_movie = job.get('iamfInMovie')
+            if iamf_in_movie in (None, False):
+                iamf_in_movie = None
+            elif cut:
+                raise RuntimeError('The IAMF sound is made from the whole file, so it cannot go inside a trimmed movie. '
+                                   'Nothing was saved.')
+            elif iamf_in_movie is True:
+                iamf_in_movie = {}
             # Stage.
             stage_name = 'Remuxing and verifying tracks'
             # Tell the app.
@@ -22054,7 +22152,8 @@ def run_native_job(job, batch=False):
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
                             replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice,
                             # With a package the working copy goes to the package and is never published itself (B81-b).
-                            package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes)
+                            package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes,
+                            iamf_in_movie=iamf_in_movie)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
