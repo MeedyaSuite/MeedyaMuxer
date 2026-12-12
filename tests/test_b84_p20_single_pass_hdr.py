@@ -172,6 +172,30 @@ class SinglePassStaging(unittest.TestCase):
         self.assertEqual(len(self.counter.read_text()), 2)
         self.assertEqual(leftovers(self.out), [])
 
+    # Scenario (#546 item 1): the stage line for a track is sent just before that track's own conversion, one line per track
+    # in track order, not all together at the start. Failure means the app shows the last track's label for the whole stage.
+    def test_each_track_is_named_just_before_its_own_conversion(self):
+        lines = []
+        output = self.out / 'named.mp4'
+        with mock.patch.dict(os.environ, self.environment):
+            worker.remux(self.source, output, lambda _: None, hdr_conversions={t: ops() for t in self.indices},
+                         report_statistics=lambda text, fields=None: lines.append(text))
+        named = [text for text in lines if text.startswith('Changing the HDR data')]
+        self.assertEqual(named, [f'Changing the HDR data of video track {index + 1} ({n + 1} of 2)'
+                                 for n, index in enumerate(self.indices)])
+
+    # Scenario (#546 item 2): the single copy run reports a rising fraction between 0 and 1 and ends near 1.
+    def test_the_copy_run_reports_progress(self):
+        seen = []
+        worker.run_with_fraction([worker.tool('ffmpeg'), '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc=d=1:r=10',
+                                  '-f', 'null', '-'], 1.0, seen.append)
+        self.assertTrue(seen)
+        self.assertTrue(all(0.0 <= value <= 1.0 for value in seen), seen)
+        self.assertGreaterEqual(max(seen), 0.9)
+        # A failing command still raises with FFmpeg's own text.
+        with self.assertRaises(RuntimeError):
+            worker.run_with_fraction([worker.tool('ffmpeg'), '-v', 'error', '-i', '/nonexistent/x.mkv', '-f', 'null', '-'], 1.0, seen.append)
+
     # Scenario: the tool fails on the second track. The job stops, leaves no output and no staging folder.
     def test_a_failure_on_the_second_track_saves_nothing(self):
         output = self.out / 'fails.mp4'
