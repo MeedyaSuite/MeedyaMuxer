@@ -137,7 +137,7 @@ class GuideCoverageTests(unittest.TestCase):
 
     # Scenario: the sidecar picture rules (D-375) are described in the guide.
     def test_sidecar_picture_rules_are_described(self):
-        for phrase in ['Pictures saved beside a file', 'season39-poster.jpg', 'The larger picture could not be fetched; the small one was used.']:
+        for phrase in ['Pictures saved beside a file', 'season39-poster.jpg', 'so no picture was used from this source', 'no longer used']:
             self.assertIn(phrase, GUIDE, phrase)
 
     # Scenario: the Credits page's FDK line in a Plus build is described (D-333, D-339), and the guide

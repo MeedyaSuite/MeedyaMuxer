@@ -83,21 +83,27 @@ class FakeOpener:
         return Reply(target, self.answers[target])
 
 
-# Protects the address rewriting that asks Apple and TMDB for the full-size picture.
+# Protects the address rewriting that asks Apple and TMDB for the biggest picture (D-376).
 class FullSizeAddress(unittest.TestCase):
-    # Scenario: Apple's 100 pixel thumbnail address becomes the large one. Failure means thumbnails keep being used.
-    def test_apple_sizes_become_large(self):
-        # Each case: given address, expected address.
+    # Scenario: Apple's thumbnail address gives the ordered list of large forms, never the thumbnail itself.
+    def test_apple_sizes_become_large_and_never_the_thumbnail(self):
+        # Where the picture lives.
         base_url = 'https://is1-ssl.mzstatic.com/image/thumb/Video/v4/ab/cd/Source/'
-        # The plain, quality and other styles.
-        for given, wanted in [('100x100bb.jpg', '3000x3000bb.jpg'), ('100x100bb-60.jpg', '3000x3000bb.jpg'),
-                              ('600x338sr.png', '3000x3000sr.png'), ('100x100.jpg', '3000x3000.jpg')]:
-            # Name the failing case.
+        # Given segment and style letters.
+        for given, style in [('100x100bb.jpg', 'bb'), ('100x100bb-60.jpg', 'bb'), ('600x338sr.png', 'sr'), ('100x100.jpg', '')]:
+            # Name the case.
             with self.subTest(given):
-                # Rewritten.
-                self.assertEqual(library.full_size_artwork_url(base_url + given), base_url + wanted)
-                # Still an allowed address.
-                self.assertTrue(library.artwork_address_allowed(library.full_size_artwork_url(base_url + given)))
+                # The candidates.
+                found = library.artwork_candidates(base_url + given)
+                # Extension kept.
+                ext = given.rsplit('.', 1)[1]
+                # Order: 3000, 2000, 1400, then the do-not-resize form.
+                self.assertEqual(found, [base_url + f'3000x3000{style}.{ext}', base_url + f'2000x2000{style}.{ext}',
+                                         base_url + f'1400x1400{style}.{ext}', base_url + f'100000x100000-999.{ext}'])
+                # The thumbnail is not one of them.
+                self.assertNotIn(base_url + given, found)
+                # All still allowed.
+                self.assertTrue(all(library.artwork_address_allowed(x) for x in found))
 
     # Scenario: TMDB sizes become "original"; other and unrecognised addresses are untouched.
     def test_tmdb_original_and_others_untouched(self):
@@ -115,48 +121,78 @@ class FullSizeAddress(unittest.TestCase):
                 self.assertEqual(library.full_size_artwork_url(url), url)
 
 
-# Protects the fetch that tries the large picture first and falls back to the small one with a plain note.
+# A JPEG header of a given size: start-of-image, one start-of-frame segment, padding. picture_size reads only this.
+def jpeg_of(width, height):
+    # SOF0: marker, length 17, precision 8, height, width, 3 components.
+    frame = b'\xff\xc0\x00\x11\x08' + height.to_bytes(2, 'big') + width.to_bytes(2, 'big') + b'\x03' + b'\x00' * 9
+    # With a JPEG start and tail.
+    return b'\xff\xd8' + frame + b'\xff\xd9'
+
+
+# Protects the fetch that tries the large forms in order and never uses a small picture.
 class FetchFullSize(unittest.TestCase):
     # The thumbnail address used below.
     SMALL = 'https://is1-ssl.mzstatic.com/image/thumb/V/x/100x100bb.jpg'
+    # The large forms.
+    BIG = 'https://is1-ssl.mzstatic.com/image/thumb/V/x/3000x3000bb.jpg'
+    # The second form.
+    SECOND = 'https://is1-ssl.mzstatic.com/image/thumb/V/x/2000x2000bb.jpg'
 
-    # Scenario: the large address answers. Expectation: its bytes, no note, and only one request.
+    # Scenario: the first large form answers. Expectation: its bytes and one request.
     def test_large_picture_used(self):
         # Large address answers.
-        opener = FakeOpener({'https://is1-ssl.mzstatic.com/image/thumb/V/x/3000x3000bb.jpg': JPEG})
+        picture = jpeg_of(3000, 3000)
+        # Opener.
+        opener = FakeOpener({self.BIG: picture})
         # Fetch.
         extension, image, note = library.catalog_artwork_full(self.SMALL, opener=opener)
-        # The large picture, no note.
-        self.assertEqual((extension, image, note), ('.jpg', JPEG, None))
+        # The large picture.
+        self.assertEqual((extension, image, note), ('.jpg', picture, None))
         # One request.
-        self.assertEqual(len(opener.asked), 1)
+        self.assertEqual(opener.asked, [self.BIG])
 
-    # Scenario: the large address fails. Expectation: the small one is used and the note says so.
-    def test_fallback_says_so(self):
-        # Only the small one answers.
-        opener = FakeOpener({self.SMALL: PNG})
+    # Scenario: the first form fails and the second answers. Expectation: the second is used, the thumbnail is never asked for.
+    def test_next_form_is_tried_and_the_thumbnail_never(self):
+        # Only the second answers.
+        opener = FakeOpener({self.SECOND: jpeg_of(2000, 2000), self.SMALL: jpeg_of(100, 100)})
         # Fetch.
-        extension, image, note = library.catalog_artwork_full(self.SMALL, opener=opener)
-        # The small picture and the plain sentence.
-        self.assertEqual((extension, image), ('.png', PNG))
-        # The sentence.
-        self.assertEqual(note, 'The larger picture could not be fetched; the small one was used.')
-        # Large first, then small.
-        self.assertEqual(len(opener.asked), 2)
+        _, image, _ = library.catalog_artwork_full(self.SMALL, opener=opener)
+        # The 2000 picture.
+        self.assertEqual(library.picture_size(image), (2000, 2000))
+        # The thumbnail address was never requested.
+        self.assertNotIn(self.SMALL, opener.asked)
 
-    # Scenario: the large address answers with something that is not JPEG or PNG. Expectation: fall back.
-    def test_not_a_picture_falls_back(self):
-        # Large answers with HTML.
-        opener = FakeOpener({'https://is1-ssl.mzstatic.com/image/thumb/V/x/3000x3000bb.jpg': b'<html>', self.SMALL: JPEG})
+    # Scenario: every large form fails. Expectation: ValueError with a plain sentence, and no request for the thumbnail.
+    def test_no_fallback_to_the_small_picture(self):
+        # Only the thumbnail exists.
+        opener = FakeOpener({self.SMALL: jpeg_of(100, 100)})
+        # No picture, a plain reason.
+        with self.assertRaisesRegex(ValueError, 'no picture was used from this source'):
+            # Fetch.
+            library.catalog_artwork_full(self.SMALL, opener=opener)
+        # Never asked for.
+        self.assertNotIn(self.SMALL, opener.asked)
+
+    # Scenario: a large address answers with a 100 pixel picture. Expectation: refused as a thumbnail.
+    def test_a_tiny_answer_is_a_thumbnail_and_refused(self):
+        # Every form answers with 100x100.
+        opener = FakeOpener({self.BIG: jpeg_of(100, 100)})
+        # Refused with the word.
+        with self.assertRaisesRegex(ValueError, 'thumbnail'):
+            # Fetch.
+            library.catalog_artwork_full(self.SMALL, opener=opener)
+
+    # Scenario: an answer that is not a picture falls through to the next form.
+    def test_not_a_picture_moves_on(self):
+        # First is HTML, second is good.
+        opener = FakeOpener({self.BIG: b'<html>', self.SECOND: jpeg_of(2000, 2000)})
         # Fetch.
-        _, image, note = library.catalog_artwork_full(self.SMALL, opener=opener)
-        # The small picture is used.
-        self.assertEqual(image, JPEG)
-        # And said.
-        self.assertTrue(note)
+        _, image, _ = library.catalog_artwork_full(self.SMALL, opener=opener)
+        # The second.
+        self.assertEqual(library.picture_size(image), (2000, 2000))
 
 
-# Protects the names and the keep-existing rule for season pictures in a flat package.
+# Protects the names, the replace-on-new-lookup rule and the undo for season pictures in a flat package.
 class FlatSeasonPicture(unittest.TestCase):
     # Makes the scratch folders.
     def setUp(self):
@@ -170,7 +206,9 @@ class FlatSeasonPicture(unittest.TestCase):
         self.out.mkdir()
 
     # Stages one episode with a poster and a season poster, then publishes it flat. Returns the notes and the manifest.
-    def publish(self, episode, season_bytes=b'season', fail_media=False):
+    def publish(self, episode, season_bytes=None, fail_media=False, replace=()):
+        # Default season picture: 1000x1000.
+        season_bytes = season_bytes or jpeg_of(1000, 1000)
         # Staging folder.
         stage = Path(tempfile.mkdtemp(dir=self.base))
         # The media file name.
@@ -196,7 +234,7 @@ class FlatSeasonPicture(unittest.TestCase):
         # Publish.
         try:
             # Flat publish.
-            library.publish_flat_package(stage, self.out, name, media, note=notes.append)
+            library.publish_flat_package(stage, self.out, name, media, note=notes.append, replace_roles=replace)
         # The failure case is checked by the caller.
         except RuntimeError:
             # Nothing to return.
@@ -204,7 +242,7 @@ class FlatSeasonPicture(unittest.TestCase):
         # Read the manifest as published.
         return notes, json.loads((self.out / f'Show S39E{episode:02d}.manifest.json').read_text())
 
-    # Scenario: the season picture has its bare name; the poster keeps the prefix. Failure means the old prefixed name came back.
+    # Scenario: the season picture has its bare name; the poster keeps the prefix.
     def test_season_picture_has_bare_name(self):
         # Publish one episode.
         _, manifest = self.publish(12)
@@ -217,36 +255,101 @@ class FlatSeasonPicture(unittest.TestCase):
         # The manifest lists the names used.
         self.assertEqual(manifest['artwork'], ['Show S39E12-poster.jpg', 'season39-poster.jpg'])
 
-    # Scenario: a second episode finds the season picture already there. Expectation: kept, not overwritten, said in the notes and the manifest.
-    def test_existing_season_picture_is_kept(self):
+    # Scenario: no new lookup (no replace roles). Expectation: the existing season picture stays untouched and the notes say so.
+    def test_without_a_lookup_nothing_is_replaced(self):
         # First episode writes it.
-        self.publish(11, b'first')
-        # Second episode brings different bytes.
-        notes, manifest = self.publish(12, b'second')
+        first = jpeg_of(1000, 1000)
+        # Publish.
+        self.publish(11, first)
+        # Second episode brings a bigger picture but did no lookup.
+        notes, manifest = self.publish(12, jpeg_of(2000, 2000))
         # The first one stays.
-        self.assertEqual((self.out / 'season39-poster.jpg').read_bytes(), b'first')
+        self.assertEqual((self.out / 'season39-poster.jpg').read_bytes(), first)
         # The notes say so.
         self.assertTrue(any('season39-poster.jpg' in line and 'Kept' in line for line in notes))
         # The manifest says so.
         self.assertEqual(manifest['kept_existing_artwork'], ['season39-poster.jpg'])
 
-    # Scenario: a later failure undoes the run. Expectation: the kept season picture (not written by this run) stays; this run's own files go.
-    def test_undo_does_not_remove_a_kept_picture(self):
-        # Another episode wrote it.
-        self.publish(11, b'first')
-        # This run fails at the media step.
-        self.publish(12, b'second', fail_media=True)
-        # The kept picture is still there with its bytes.
-        self.assertEqual((self.out / 'season39-poster.jpg').read_bytes(), b'first')
+    # Scenario: a new lookup fetched the season picture. Expectation: it replaces the earlier file, in the manifest and notes.
+    def test_a_new_lookup_replaces_the_earlier_season_picture(self):
+        # An earlier small picture.
+        self.publish(11, jpeg_of(100, 100))
+        # A new lookup with a bigger one.
+        new = jpeg_of(3000, 3000)
+        # Publish.
+        notes, manifest = self.publish(12, new, replace={'season39-poster'})
+        # Replaced.
+        self.assertEqual((self.out / 'season39-poster.jpg').read_bytes(), new)
+        # Said in the manifest.
+        self.assertEqual(manifest['replaced_artwork'], ['season39-poster.jpg'])
+        # And in the notes.
+        self.assertTrue(any('Replaced' in line and 'season39-poster.jpg' in line for line in notes))
+        # No temporary files left.
+        self.assertEqual([p.name for p in self.out.iterdir() if p.name.endswith('.new')], [])
+
+    # Scenario: the earlier picture has more pixels. Expectation: it is kept and the notes say so.
+    def test_a_larger_earlier_picture_is_kept(self):
+        # An earlier big picture.
+        big = jpeg_of(3000, 3000)
+        # Publish.
+        self.publish(11, big)
+        # A new lookup with a smaller one.
+        notes, manifest = self.publish(12, jpeg_of(500, 500), replace={'season39-poster'})
+        # The big one stays.
+        self.assertEqual((self.out / 'season39-poster.jpg').read_bytes(), big)
+        # Said.
+        self.assertEqual(manifest['kept_larger_artwork'], ['season39-poster.jpg'])
+        # In the notes too.
+        self.assertTrue(any('more pixels' in line for line in notes))
+
+    # Scenario: a replacement is made and a later step fails. Expectation: the previous file is restored whole.
+    def test_undo_restores_the_replaced_picture(self):
+        # An earlier picture.
+        old = jpeg_of(100, 100)
+        # Publish.
+        self.publish(11, old)
+        # A new lookup that then fails at the media step.
+        self.publish(12, jpeg_of(3000, 3000), fail_media=True, replace={'season39-poster'})
+        # The old picture is back.
+        self.assertEqual((self.out / 'season39-poster.jpg').read_bytes(), old)
         # This run's poster was removed.
         self.assertFalse((self.out / 'Show S39E12-poster.jpg').exists())
+        # No temporary files.
+        self.assertEqual([p.name for p in self.out.iterdir() if p.name.endswith('.new')], [])
 
     # Scenario: a failure after this run wrote the season picture. Expectation: it is removed again, since this run wrote it.
     def test_undo_removes_a_season_picture_this_run_wrote(self):
         # First run fails.
-        self.publish(11, b'first', fail_media=True)
+        self.publish(11, fail_media=True)
         # Nothing is left.
         self.assertFalse((self.out / 'season39-poster.jpg').exists())
+
+    # Scenario: an earlier run left a misnamed prefixed season picture, listed in that media's manifest. Expectation: not deleted, named as no longer used.
+    def test_old_misnamed_picture_is_named_but_never_deleted(self):
+        # The misnamed leftover.
+        (self.out / 'Show S39E12-season39-poster.jpg').write_bytes(b'old')
+        # The earlier manifest naming it.
+        (self.out / 'Show S39E12.manifest.json').write_text(json.dumps({'artwork': ['Show S39E12-season39-poster.jpg']}))
+        # Notes.
+        notes = []
+        # Stage by hand, since the manifest exists.
+        stage = Path(tempfile.mkdtemp(dir=self.base))
+        # Media.
+        (stage / 'Show S39E12.mp4').write_bytes(b'x')
+        # Season picture.
+        (stage / 'season39-poster.jpg').write_bytes(jpeg_of(1000, 1000))
+        # Manifest.
+        (stage / 'manifest.json').write_text(json.dumps({'artwork': ['season39-poster.jpg'], 'nfo_aliases': []}))
+        # A new lookup was done: the app's own earlier manifest is replaced too.
+        library.publish_flat_package(stage, self.out, 'Show S39E12.mp4', None, note=notes.append, replace_roles={'season39-poster'})
+        # The leftover is untouched.
+        self.assertEqual((self.out / 'Show S39E12-season39-poster.jpg').read_bytes(), b'old')
+        # It is named as no longer used.
+        self.assertTrue(any('No longer used' in line and 'Show S39E12-season39-poster.jpg' in line for line in notes), notes)
+        # The new manifest says so too.
+        saved = json.loads((self.out / 'Show S39E12.manifest.json').read_text())
+        # Listed.
+        self.assertEqual(saved['unused_old_artwork'], ['Show S39E12-season39-poster.jpg'])
 
 
 # Skip unless the picture tools exist.

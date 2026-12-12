@@ -874,7 +874,7 @@ def cover_front(listing):
 # music_cover(release_id, opener=None, request=None, front_cover=None): reads the release's listing, takes the picture
 # marked front, downloads the original (JPEG or PNG, at most 16 MB: catalog_artwork), and passes it through
 # image_rules.front_cover (header first, at most 5000 pixels or the person's lower setting). When the original is
-# refused or too big, the 1200 pixel version is tried once. Called only for a certain edition (D-246 rule 9).
+# refused or too big, no cover is written: a 1200 pixel copy is never used (D-376). Called only for a certain edition (D-246 rule 9).
 # `opener` and `front_cover` are replaced in tests; a stop request (KeyboardInterrupt) is never caught.
 # See the block above.
 def music_cover(release_id, opener=None, request=None, front_cover=None):
@@ -928,11 +928,15 @@ def music_cover(release_id, opener=None, request=None, front_cover=None):
     if not original and not smaller:
         # No cover.
         return None, ['Cover: the release has no picture marked as the front cover.']
+    # Only a thumbnail is listed: a small copy is never used (D-376).
+    if not original:
+        # No cover and the reason.
+        return None, ['Cover: the full-size front picture is not listed, and a small copy is never used; no cover was written.']
     # The original first, then the smaller one once.
     # Why earlier sizes were refused, for the report.
     reasons = []
     # Try the original, then the smaller one.
-    for label, address in (('original', original), ('1200 pixel', smaller)):
+    for label, address in (('original', original),):
         # Skip a missing size.
         if not address:
             # Next size.
