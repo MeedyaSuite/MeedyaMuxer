@@ -287,10 +287,11 @@ enum HowMany: String, CaseIterable, Equatable {
 /// The rules of the sheet that need no window, so tests can run them.
 enum SuggestRules {
     /// Which step of "How many chapters" the settings are on; Custom when the three values match none. Nothing is saved for it.
+    /// Sensitivity is compared with a small tolerance (0.001), so stepping 0.05 at a time to 0.55 still reads as Fewer.
     static func howMany(_ settings: SuggestSettings) -> HowMany {
         // The first step whose three values are the settings' three values.
         for step in [HowMany.fewer, .normal, .more] {
-            if let v = step.values, v.sensitivity == settings.sensitivity, v.sceneGap == settings.gapSceneSeconds, v.soundGap == settings.gapSilenceSeconds { return step }
+            if let v = step.values, abs(v.sensitivity - settings.sensitivity) < 0.001, v.sceneGap == settings.gapSceneSeconds, v.soundGap == settings.gapSilenceSeconds { return step }
         }
         return .custom
     }
@@ -328,8 +329,8 @@ enum SuggestRules {
         if !hasVideo { return "This file has no pictures, so there is no frame to use as a chapter picture." }
         // Dolby Vision profile 5, or HDR that cannot be shown in normal colours (D-127).
         if let fileReason, !fileReason.isEmpty { return fileReason }
-        // MP4 and MOV keep pictures for all chapters or none (S10): a new chapter with a picture next to old ones without would not save.
-        if ["mp4", "mov"].contains(name), !replaces, !firstFrameSetting, existing.contains(where: { $0.picture == nil }) {
+        // MP4, M4V and MOV (the worker's video MP4 family; M4A has no video, so it is refused above) keep pictures for all chapters or none (S10): a new chapter with a picture next to old ones without would not save.
+        if ["mp4", "m4v", "mov"].contains(name), !replaces, !firstFrameSetting, existing.contains(where: { $0.picture == nil }) {
             return "In this kind of file every chapter has a picture or none does. Some chapters already there have none, so new pictures would stop the save. Turn on \"Give chapters without a picture the first frame of the chapter\" in Settings, or choose Replace."
         }
         return nil

@@ -83,7 +83,7 @@ class CosmeticBox(unittest.TestCase):
         # The decision is one named function that reuses LossNotice.onlyCosmetic.
         self.assertIn('static func needsLossBox(_ losses: [LossItem]) -> Bool { !losses.isEmpty && !LossNotice.onlyCosmetic(losses) }', text)
         # The box is shown only when it says so.
-        self.assertIn('if Self.needsLossBox(reply.losses) {', text)
+        self.assertIn('if Self.needsLossBox(reply.losses, purpose: purpose) {', text)
         # The items stay in the checks area: the reply is returned whole.
         self.assertNotIn('reply.losses = []', text)
         # Which items count as cosmetic is untouched.

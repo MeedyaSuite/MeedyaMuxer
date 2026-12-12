@@ -5841,6 +5841,8 @@ final class Workflow: ObservableObject {
         // An audio file or a complete copy never replaces or trashes its original.
         // These never touch the original.
         if selected.isAudio || info.copiesWhole(selected.format) || selected.reencodesSound(for: info) { return false }
+        // The IAMF sound inside the movie is always a new file, so nothing is replaced.
+        if OptionRules.inMovieApplies(info.optionFacts(trimmed: trimRange(source) != nil), selected.choice()) { return false }
         // Only when Overwrite is on and the output has the source's own container.
         return selected.overwrite && info.container == selected.format
     }
@@ -5854,6 +5856,8 @@ final class Workflow: ObservableObject {
         let selected = overrides[source] ?? options
         // Never.
         if selected.isAudio || info.copiesWhole(selected.format) || selected.reencodesSound(for: info) { return false }
+        // The IAMF sound inside the movie is a new file: the original is neither replaced nor moved.
+        if OptionRules.inMovieApplies(info.optionFacts(trimmed: trimRange(source) != nil), selected.choice()) { return false }
         // Replace, or the separate trash-source option.
         return replacesOriginal(source) || selected.trashSourceAfterExport
     }
@@ -6069,8 +6073,10 @@ final class Workflow: ObservableObject {
         // A trim is applied.
         let trimmed = !plain && trimRange(source) != nil
         // Replacing the original in the same folder: not for trims, only when overwriting and the container matches.
-        let replaces = !plain && !trimmed && chosen.overwrite && info.container == chosen.format
-            && !chosen.reencodesSound(for: info)
+        // One shared rule (OptionRules.replacesInPlace): also a new file when the IAMF sound goes inside the movie (D-309, D-331).
+        let replaces = !plain && !trimmed && OptionRules.replacesInPlace(
+            facts: info.optionFacts(trimmed: trimRange(source) != nil), choice: chosen.choice(),
+            isAudio: chosen.isAudio, reencodesSound: chosen.reencodesSound(for: info))
         // Folder the source is in.
         let sourceFolder = source.deletingLastPathComponent()
         // Replacing and the "same folder" setting use the source's folder; otherwise the chosen output folder, falling back to the source's folder.
@@ -6266,7 +6272,7 @@ final class Workflow: ObservableObject {
                 selected.trashSourceAfterExport = false
             }
             // A movie with the IAMF sound inside is a new file too (D-309, D-331): the original is never replaced or moved.
-            if selected.iamfInMovie {
+            if OptionRules.inMovieApplies(info.optionFacts(trimmed: trimRange(source) != nil), selected.choice()) {
                 selected.overwrite = false
                 selected.trashSourceAfterExport = false
             }

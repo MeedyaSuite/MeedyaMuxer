@@ -457,6 +457,8 @@ enum OptionRules {
     /// IAMF: a trimmed file.
     static let iamfNotTrimmed = "The IAMF copy is made from the whole file, so it is not offered for a trimmed file." // IAMF reason text
     /// IAMF inside the movie: only an MP4 file can hold it.
+    static let iamfInMovieNewFile = "The IAMF sound inside the movie is always saved as a new file, so the original is never replaced or moved." // reason text for the replace and trash options
+    /// IAMF inside the movie: only an MP4 file can hold it.
     static let iamfInMovieMP4Only = "The IAMF sound can only go inside an MP4 file: MKV and MOV would lose it without saying so. Choose MP4, or use the separate IAMF copy."
     /// IAMF: no track can be converted and the worker gave no reason.
     static let iamfNoTrack = "No sound track in this file can be made into an IAMF copy." // IAMF reason text
@@ -558,10 +560,12 @@ enum OptionRules {
         case .replaceSources: // Replace Same-Format Sources
             if facts.trimmed { return .doesNotApply(trimmedReplace) } // a trim never replaces
             if facts.copiesWhole(choice.format) { return .doesNotApply(wholeCopyReplace) } // complete copies are new files
+            if inMovieApplies(facts, choice) { return .doesNotApply(iamfInMovieNewFile) } // the IAMF sound inside the movie is a new file (D-309, D-331)
             // The job replaces only when the worker's container name is exactly the output format (plannedOutput in the app).
             return sameContainer(facts, choice) ? .applies : .doesNotApply(replaceNeedsSameFormat) // same format only
         case .trashSource: // Move Source to Trash After Export
             if facts.trimmed { return .doesNotApply(trimmedReplace) } // the original stays with a trim
+            if inMovieApplies(facts, choice) { return .doesNotApply(iamfInMovieNewFile) } // the original is never moved with the IAMF sound inside the movie
             // A replacement already sends the original to the Trash, so this option adds nothing.
             let replacing = choice.overwrite && !facts.copiesWhole(choice.format) && sameContainer(facts, choice)
             return replacing ? .doesNotApply(alreadyReplaced) : .applies // Replacing already sends the original to the Trash, so the option has nothing left to do
@@ -601,6 +605,18 @@ enum OptionRules {
         case .speakerFallback: // Speaker fallback
             return speakerChoice(facts: facts, choice: choice) // rule 22
         }
+    }
+
+    /// True when "IAMF sound inside the movie" is ticked and really applies to this file (an MP4 output and a track that can be made).
+    static func inMovieApplies(_ facts: OptionFacts, _ choice: OptionChoice) -> Bool {
+        return choice.iamfInMovie && applicability(of: .iamfInMovie, facts: facts, choice: choice).isEnabled
+    }
+
+    /// Whether the job for this file replaces the original in its own folder: the one answer the queue row, the warning and the job
+    /// all use. Never for audio, a complete copy, a trim, a re-encoded sound or the IAMF sound inside the movie (a new file only).
+    static func replacesInPlace(facts: OptionFacts, choice: OptionChoice, isAudio: Bool, reencodesSound: Bool) -> Bool {
+        if isAudio || facts.copiesWhole(choice.format) || facts.trimmed || reencodesSound || inMovieApplies(facts, choice) { return false }
+        return choice.overwrite && sameContainer(facts, choice)
     }
 
     /// True when the output format is exactly the source container, which is the job's own test (`plannedOutput`). An

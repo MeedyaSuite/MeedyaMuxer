@@ -927,6 +927,8 @@ final class ChapterSession: ObservableObject, Identifiable {
         if !keepingEdits {
             // Start from the chapters chosen earlier for a remux if there are any, otherwise from the file's own list.
             document = starting ?? reply.document
+            // A new list was loaded: no name box may stay open on a path that now means another chapter.
+            renaming = nil
             // Take the helper's complaints that came with the read.
             problems = reply.problems
             // Take its list of details the output format cannot keep.
@@ -994,6 +996,8 @@ final class ChapterSession: ObservableObject, Identifiable {
         let joined = !during && group != nil && lastGroup?.key == group && Date().timeIntervalSince(lastGroup!.time) < 2
         // Publish the new list; SwiftUI redraws every view that shows it.
         document = new
+        // The list changed (delete, undo, redo, add, any edit): a name box left open could now point at a different chapter, so close it.
+        renaming = nil
         // Remember (or forget) the group so the next change can join it.
         if during { lastGroup = nil } else { lastGroup = group.map { ($0, Date()) } }
         // A new step is needed unless this one joined the last.
@@ -1843,6 +1847,12 @@ final class ChapterSession: ObservableObject, Identifiable {
     /// - Returns: true to show the box; false to go on straight away (nothing lost, or only cosmetic items).
     static func needsLossBox(_ losses: [LossItem]) -> Bool { !losses.isEmpty && !LossNotice.onlyCosmetic(losses) }
 
+    /// The same decision for a particular purpose. Saving in place (replacing the file, `.replaceFile`) always asks when anything
+    /// at all would be left out, because the old file goes to the Trash (D-113, D-347 scopes the cosmetic skip to Use These Chapters).
+    static func needsLossBox(_ losses: [LossItem], purpose: ChapterPurpose) -> Bool {
+        purpose == .replaceFile ? !losses.isEmpty : needsLossBox(losses)
+    }
+
     /// Check the list for the output, and show what it cannot hold. True when the person goes on.
     /// - Parameter goOnTitle: the label of the button that goes on if some details would be lost.
     /// - Returns: the checked reply, or nil when the person should not go on (errors, cancelled, or the list changed).
@@ -1873,7 +1883,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             return nil
         }
         // If the format cannot hold some details, ask the person, unless every one is only cosmetic (D-347); those stay listed in the checks.
-        if Self.needsLossBox(reply.losses) {
+        if Self.needsLossBox(reply.losses, purpose: purpose) {
             // The wording depends on whether the original file would be replaced or a new file made.
             let what = purpose == .replaceFile ? "This file's format" : "The new file's format"
             // A dialog (defined elsewhere) that lists what would be lost and asks whether to go on.

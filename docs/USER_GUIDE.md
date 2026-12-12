@@ -964,7 +964,7 @@ If a waiting job in the queue will move to the Trash or replace the same file, S
 
 ### Using chapters for a remux
 
-On **Remuxing**, **Use These Chapters** takes the chapters you edited for a new file. If something the output cannot keep would be lost, the box **Some chapter details would not be kept** lists those items and asks you to agree. If every item is cosmetic, the box is skipped and the chapters are used at once. A cosmetic item is one the app has marked as cosmetic: for example **Chapter IDs not kept**, a hidden number that nothing visible uses. Those items stay listed in the Checks area, so you can still see them. The box still appears when any item is not cosmetic, such as chapter pictures, hidden or disabled chapters, nested chapters, or a changed first-chapter start.
+On **Remuxing**, **Use These Chapters** takes the chapters you edited for a new file. If something the output cannot keep would be lost, the box **Some chapter details would not be kept** lists those items and asks you to agree. If every item is cosmetic, the box is skipped and the chapters are used at once. A cosmetic item is one the app has marked as cosmetic: **Chapter IDs**, chapter names in another language, the language detail of chapter names, **Chapter picture**, **Hidden or disabled chapters**, and **Chapter pictures and links**. Those items stay listed in the Checks area, so you can still see them. The box still appears when any item is more than cosmetic, such as sub-chapters, an extra chapter set, or an ordered chapter set. **Save…** in the chapter editor (which replaces the file you opened, and sends the old one to the Trash) is different: it always asks when anything at all would be left out, cosmetic or not.
 
 ### Importing and exporting
 
@@ -1032,7 +1032,7 @@ A queued metadata save that has already written its file when **Stop** is presse
 
 When a job's output is on the same physical disk as your Time Machine backups, a backup that is running can slow the job and the job can slow the backup. The app then asks, in a dialog titled **Time Machine backs up to the drive this job saves to**, whether to stop the backup that is running. The question comes before the job starts. A job you have already answered for is not asked again. When the queue starts, one question covers all the waiting jobs on that disk.
 
-The buttons are **Leave It Running** (the default) and **Stop the Backup**. Tick **Always do this (Settings, General)** to make the answer standing; the setting is in **Settings**, under **General**, and is off by default.
+The buttons are **Leave It Running** (the default) and **Stop the Backup**. Tick **Always do this (Settings, General)** together with **Stop the Backup** to make that answer standing. Ticking it with **Leave It Running** is never saved as a standing answer, so you are asked again next time. The setting is in **Settings**, under **General**, and is off by default.
 
 What stopping does: it ends only the backup that is running now, using macOS's own stop command. Time Machine stays on, your backups are not changed or deleted, and no administrator password is asked for. macOS may start another backup later, and the Run Log says so when one starts while the job runs. The app never switches Time Machine off.
 

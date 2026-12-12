@@ -362,10 +362,14 @@ class AppRuleTests(unittest.TestCase):
     # Scenario: a movie with the IAMF sound inside is always a new file: the original is never replaced or moved to the Trash.
     def test_the_original_is_never_replaced_or_trashed(self):
         found = self.block(self.APP, '// A movie with the IAMF sound inside is a new file too')
-        prepare = self.APP[self.APP.index('if selected.iamfInMovie {'):][:200]
+        prepare = self.APP[self.APP.index('A movie with the IAMF sound inside is a new file too'):][:400]
         self.assertIn('selected.overwrite = false', prepare)
         self.assertIn('selected.trashSourceAfterExport = false', prepare)
         self.assertTrue(found)
+        # The planned name, the row's warning and the job all use the one shared rule (the real check of it is in
+        # tests/option_rules_check.swift: MP4 in, sound inside the movie ticked, Replace on => a new file, not a replacement).
+        self.assertIn('OptionRules.replacesInPlace(', self.APP)
+        self.assertEqual(self.APP.count('OptionRules.inMovieApplies('), 3)
 
     # Scenario: the main job carries the key only for a ticked option with a plan that is going ahead, agreed only for a loss,
     # and the separate copy is still queued only when ITS box is ticked.

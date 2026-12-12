@@ -217,6 +217,13 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(many.sensitivity == 0.55 && many.gapSceneSeconds == 300 && many.gapSilenceSeconds == 60 && SuggestRules.howMany(many) == .fewer, "Fewer sets 0.55, 300 s and 60 s")
     SuggestRules.apply(.more, to: &many)
     expect(many.sensitivity == 0.30 && many.gapSceneSeconds == 60 && many.gapSilenceSeconds == 15 && SuggestRules.howMany(many) == .more, "More sets 0.30, 60 s and 15 s")
+    // Stepping 0.05 at a time (as the slider does) reaches 0.55 with a tiny rounding error: still Fewer.
+    many.sensitivity = 0.0; many.gapSceneSeconds = 300; many.gapSilenceSeconds = 60
+    for _ in 0..<11 { many.sensitivity += 0.05 }
+    expect(SuggestRules.howMany(many) == .fewer, "0.05 steps up to 0.55 show Fewer, not Custom (sensitivity \(many.sensitivity))")
+    many.sensitivity = 0.56
+    expect(SuggestRules.howMany(many) == .custom, "0.56 is a different value: Custom")
+    SuggestRules.apply(.more, to: &many)
     many.gapSilenceSeconds = 20
     expect(SuggestRules.howMany(many) == .custom, "a value that matches no step shows Custom")
     SuggestRules.apply(.custom, to: &many)
@@ -516,6 +523,11 @@ func running(_ word: String) -> Int {
     expect(ChapterSession.needsLossBox([unknown]), "unknown severity: the box shows")
     expect(ChapterSession.needsLossBox([ids, unknown]), "cosmetic plus unknown severity: the box shows")
     expect(!ChapterSession.needsLossBox([ids, ids]), "several cosmetic items: no box")
+    expect(!ChapterSession.needsLossBox([ids], purpose: .newOutput("MP4")), "use chapters: only cosmetic items, no box")
+    expect(ChapterSession.needsLossBox([ids], purpose: .replaceFile), "save in place (replacing the file): even cosmetic items show the box")
+    expect(ChapterSession.needsLossBox([ids, ids], purpose: .replaceFile), "save in place: several cosmetic items show the box")
+    expect(!ChapterSession.needsLossBox([], purpose: .replaceFile), "save in place: nothing lost, no box")
+    expect(ChapterSession.needsLossBox([picture], purpose: .newOutput("MP4")), "use chapters: a real loss still shows the box")
 }
 
 /// The sweep of old picture folders never removes the folder of a tab that is still open, however old it is.
@@ -564,6 +576,21 @@ func running(_ word: String) -> Int {
     expect(s.document.editions[0].chapters[0].names.map { $0.name } == ["Chapter 1", "Chapitre 1"], "one Undo puts the old name back")
     s.undoManager.redo()
     expect(s.document.editions[0].chapters[0].names.first?.name == "Opening", "one Redo renames again")
+    // Build 84 review (P16): an open name box is closed whenever the list changes, so a late commit cannot rename another chapter.
+    s.beginRename(path)
+    expect(s.renaming == path, "the name box opens")
+    act(s) { s.change("Add French again") { $0.update(path) { $0.names.append(ChapterName(name: "Autre", language: "de")) } } }
+    expect(s.renaming == nil, "a change to the list closes the name box")
+    s.beginRename(path)
+    s.undoManager.undo()
+    expect(s.renaming == nil, "Undo closes the name box")
+    s.beginRename(path)
+    s.undoManager.redo()
+    expect(s.renaming == nil, "Redo closes the name box")
+    let gone = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2")], name: "r0")
+    gone.beginRename(path)
+    act(gone) { gone.remove(chapters: [path]) }
+    expect(gone.renaming == nil, "deleting closes the name box")
     // The same name makes no Undo step.
     act(s) { s.rename(path, to: "Opening") }
     // (checked on a fresh list: renaming to the name it already has leaves the document and the Undo history as they were)

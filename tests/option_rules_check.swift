@@ -471,6 +471,19 @@ struct OptionRulesCheck {
         expect(judge(.iamfInMovie, iamfRefused) == .doesNotApply("track 1 cannot be converted: it is stereo, so an IAMF copy would add nothing."), "the worker's reason is shown for the in-movie sound too")
         expect(judge(.iamfInMovie, iamfNoChecker) == .doesNotApply(OptionRules.iamfNeedsChecker), "no checker, no IAMF sound inside the movie")
         expect(judge(.iamfInMovie, iamfTrimmed) == .doesNotApply(OptionRules.iamfNotTrimmed), "a trimmed file gets no IAMF sound inside the movie")
+        // Build 84 review: an MP4 source with the sound inside the movie and Replace Same-Format Sources on (the default) is a NEW file.
+        let mp4Source = facts(#"{"container":"MP4","capabilities":["audio","iamf-create","iamf-check","iamf-opus"],"iamfPlan":{"available":true,"track":1,"kind":"exact","statement":"S","layout":"5.1","coding":"24-bit uncompressed audio","estimatedBytes":1000,"refusals":[],"checker":"own read-back"}}"#)
+        var replaceMP4 = OptionChoice()
+        replaceMP4.format = "MP4"
+        replaceMP4.overwrite = true
+        expect(OptionRules.replacesInPlace(facts: mp4Source, choice: replaceMP4, isAudio: false, reencodesSound: false), "an MP4 source with Replace on and no IAMF replaces the original")
+        replaceMP4.iamfInMovie = true
+        expect(!OptionRules.replacesInPlace(facts: mp4Source, choice: replaceMP4, isAudio: false, reencodesSound: false), "MP4 in, IAMF inside the movie ticked, Replace on: a new file, not a replacement")
+        expect(judge(.replaceSources, mp4Source, replaceMP4) == .doesNotApply(OptionRules.iamfInMovieNewFile), "Replace is greyed with the plain reason when the IAMF sound goes inside the movie")
+        expect(judge(.trashSource, mp4Source, replaceMP4) == .doesNotApply(OptionRules.iamfInMovieNewFile), "Move to Trash is greyed with the plain reason too")
+        let mp4NoIAMF = facts(#"{"container":"MP4","capabilities":["audio"]}"#)
+        expect(OptionRules.replacesInPlace(facts: mp4NoIAMF, choice: replaceMP4, isAudio: false, reencodesSound: false), "ticked but impossible IAMF inside the movie does not stop a replacement")
+        expect(judge(.replaceSources, mp4NoIAMF, replaceMP4) == .applies, "Replace still applies when the IAMF sound cannot be made")
         var insideChoice = OptionChoice()
         expect(!insideChoice.iamfInMovie && !OptionChoice().iamf, "both IAMF choices are off until ticked")
         insideChoice.iamfInMovie = true
