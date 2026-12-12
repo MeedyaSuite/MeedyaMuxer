@@ -54,6 +54,34 @@ def swift_defaults():
     return found
 
 
+# Protects the simple view (D-343, D-345): "How many chapters" is always shown, the tuning sits behind Advanced in the sheet and in
+# Settings, and no setting was lost on the way. A failure means a setting cannot be reached any more or sits in the wrong view.
+class SimpleView(unittest.TestCase):
+    # Scenario: the sheet text, split at the Advanced group. Everything tuned is after it; the three plain boxes are before it.
+    def test_the_tuning_is_behind_advanced_and_every_setting_is_still_there(self):
+        # The sheet's body, from the start of the settings column to Reset to Defaults.
+        body = SHEET.split('GroupBox("How many chapters")', 1)[1].split('Button("Reset to Defaults")', 1)[0]
+        plain, advanced = body.split('DisclosureGroup("Advanced")', 1)
+        # The plain part holds only the step choice.
+        self.assertIn('Fewer', plain)
+        self.assertNotIn('Slider', plain)
+        # Every tuned setting is in the Advanced part.
+        for name in ('sensitivity', 'gapSceneSeconds', 'gapSilenceSeconds', 'silenceDb', 'silenceSeconds', 'blackSeconds',
+                     'blackPercent', 'leadInSeconds', 'edgeSeconds', 'showWeak', 'aboutCount', 'pattern'):
+            self.assertIn('settings.' + name, advanced, name)
+        # The sources, the regular marks and the Keep/Replace choice stay in view.
+        self.assertIn('every', SHEET.split('GroupBox("How many chapters")', 1)[0])
+        self.assertIn('Chapters already there', SHEET)
+
+    # Scenario: the Settings page group has the same split, with the flash distance and the new edge setting under Advanced.
+    def test_the_settings_page_has_the_same_split(self):
+        group = SHEET.split('struct SuggestChaptersSettingsGroup', 1)[1]
+        plain, advanced = group.split('DisclosureGroup("Advanced")', 1)
+        self.assertIn('How many chapters', plain)
+        for name in ('flashDistance', 'edgeSeconds', 'sensitivity', 'gapSceneSeconds', 'gapSilenceSeconds'):
+            self.assertIn(name, advanced, name)
+
+
 # Protects the safe starting state: the sheet starts from the same defaults as the worker, the weaker suggestions start
 # hidden, and existing chapters are kept unless the person chooses Replace. A failure means the sheet could suggest or
 # change something the person did not ask for.

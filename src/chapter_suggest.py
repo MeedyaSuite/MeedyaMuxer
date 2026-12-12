@@ -51,7 +51,7 @@ DEFAULTS = {
     'gapSilenceSeconds': 30.0, 'silenceDb': -50.0, 'silenceSeconds': 2.0, 'blackSeconds': 0.3, 'blackPercent': 98,
     'blackAt': 'end', 'leadInSeconds': 0.25, 'flashDistance': 10.0, 'aboutCount': None, 'everyMinutes': None,
     'everyParts': None, 'showWeak': False, 'rangeStartNs': None, 'rangeEndNs': None, 'maxCandidates': 2000,
-    'maxRows': 500, 'pattern': 'Chapter {n}', 'language': 'und', 'startRow': True}
+    'maxRows': 500, 'pattern': 'Chapter {n}', 'language': 'und', 'startRow': True, 'edgeSeconds': 10.0}
 # A candidate scoring at least WEAK_SHARE of the sensitivity (but below it) is kept as a Low suggestion.
 # A candidate this far below the sensitivity is kept as a Low suggestion (shown only with "Show weaker suggestions").
 WEAK_SHARE = 0.75
@@ -116,6 +116,8 @@ def settings_from(given):
     s['leadInSeconds'] = _number(s['leadInSeconds'], 'The lead-in', 0, 60)
     # Flash distance is a mean grey-level difference (0 to 255), so 255 is the largest possible value.
     s['flashDistance'] = _number(s['flashDistance'], 'The flash distance', 0, 255)
+    # Shortest first or last chapter in seconds (D-345), up to a day; 0 switches the rule off.
+    s['edgeSeconds'] = _number(s['edgeSeconds'], 'The shortest chapter at the start and end', 0, 86400)
     # Caps on the work the merge has to do: candidates per source, then rows in the final list.
     s['maxCandidates'] = _number(s['maxCandidates'], 'The candidate limit', 1, 100_000, True)
     # The final list may hold at most this many rows (1 to 100,000).
@@ -714,6 +716,16 @@ def suggest(signals, settings=None, existing=()):
                 first['weak'] = first['weak'] and row['weak']
         # Back to a time-ordered list.
         rows = sorted(inside.values(), key=lambda row: row['ns'])
+    # D-345: after every other rule, drop a suggestion that would leave the first or last chapter shorter than the setting.
+    # The start-of-file row stays, and existing chapters are never looked at or changed.
+    if s['edgeSeconds'] > 0 and rows:
+        # The shortest length in nanoseconds.
+        edge = int(s['edgeSeconds'] * 1_000_000_000)
+        # Where the first chapter begins: the first picture at or after the start (the start itself with no pictures).
+        place = bisect_left(signals.times, start) if pictures else None
+        origin = signals.times[place] if pictures and place < len(signals.times) else start
+        # The far edge: the end of the file, or the parent's end in sub-chapter mode (`end` already holds both).
+        rows = [row for row in rows if row['ns'] <= origin or (row['ns'] - start >= edge and end - row['ns'] >= edge)]
     # How close an existing chapter must be to count as 'already a chapter': one picture length, or 10 ms with no pictures.
     tolerance = (header.get('frameNs') or 0) if pictures else TOLERANCE_NO_PICTURES_NS
     # A zero or missing picture length also falls back to 10 ms.

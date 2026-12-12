@@ -89,12 +89,16 @@ struct SuggestSettings: Codable, Equatable {
     // The part of the file to look at (ns); only set on the copy sent to the worker, for sub-chapters inside a chapter.
     var rangeStartNs: Int64? = nil
     var rangeEndNs: Int64? = nil
+    // The shortest the first and the last chapter may be, in seconds (D-345). Optional so settings saved before this one existed
+    // still load; nil is left out of the job and the worker uses its own 10 seconds.
+    var edgeSeconds: Double? = 10
 
     /// The safe defaults (D-268), the same as `DEFAULTS` in src/chapter_suggest.py.
     static let defaults = SuggestSettings(
         sources: ["scene", "black", "silence"], sensitivity: 0.40, gapSceneSeconds: 120, gapSilenceSeconds: 30,
         silenceDb: -50, silenceSeconds: 2.0, blackSeconds: 0.3, blackPercent: 98, leadInSeconds: 0.25, flashDistance: 10,
-        aboutCount: nil, everyMinutes: nil, everyParts: nil, showWeak: false, pattern: "Chapter {n}", language: "und")
+        aboutCount: nil, everyMinutes: nil, everyParts: nil, showWeak: false, pattern: "Chapter {n}", language: "und",
+        edgeSeconds: 10)
 
     /// A source switched on or off, keeping the worker's order.
     /// - Parameters:
@@ -244,8 +248,40 @@ enum SuggestTarget: Hashable {
     case inside(ChapterPath)
 }
 
+/// The three steps of "How many chapters" (D-343, S8). Custom is shown when the settings match none of the three.
+enum HowMany: String, CaseIterable, Equatable {
+    case fewer = "Fewer", normal = "Normal", more = "More", custom = "Custom"
+
+    /// The three values a step sets: scene sensitivity, picture gap and sound gap (seconds).
+    var values: (sensitivity: Double, sceneGap: Double, soundGap: Double)? {
+        switch self {
+        case .fewer: return (0.55, 300, 60)
+        case .normal: return (0.40, 120, 30)
+        case .more: return (0.30, 60, 15)
+        case .custom: return nil
+        }
+    }
+}
+
 /// The rules of the sheet that need no window, so tests can run them.
 enum SuggestRules {
+    /// Which step of "How many chapters" the settings are on; Custom when the three values match none. Nothing is saved for it.
+    static func howMany(_ settings: SuggestSettings) -> HowMany {
+        // The first step whose three values are the settings' three values.
+        for step in [HowMany.fewer, .normal, .more] {
+            if let v = step.values, v.sensitivity == settings.sensitivity, v.sceneGap == settings.gapSceneSeconds, v.soundGap == settings.gapSilenceSeconds { return step }
+        }
+        return .custom
+    }
+
+    /// Sets the three values of a step; Custom changes nothing.
+    static func apply(_ step: HowMany, to settings: inout SuggestSettings) {
+        guard let v = step.values else { return }
+        settings.sensitivity = v.sensitivity
+        settings.gapSceneSeconds = v.sceneGap
+        settings.gapSilenceSeconds = v.soundGap
+    }
+
     /// The worker's sentence for an ordered set (`ORDERED_REFUSAL` in src/chapter_suggest.py).
     static let orderedRefusal = "An ordered set plays parts in a set order, so detected points do not fit it. Add them to a plain set, then use Generate Edition from Chapter Filter."
     /// The D-269 sentence for an output that keeps only one chapter list or no nesting.
@@ -930,19 +966,27 @@ struct SuggestChaptersSheet: View {
                             set: { model.settings.everyParts = SuggestRules.whole($0) }), range: 1...10_000)
                         Text("equal parts")
                     }
-                    HStack {
-                        Text("About")
-                        OptionalNumberField(title: "About how many chapters", value: Binding(
-                            get: { model.settings.aboutCount.map(Double.init) },
-                            set: { model.settings.aboutCount = SuggestRules.whole($0) }), range: 1...10_000)
-                        Text("chapters")
-                    }
-                    .help("Keeps only the strongest suggestions, about this many.")
                 }
                 .padding(4)
             }
 
-            GroupBox("How sensitive") {
+            GroupBox("How many chapters") {
+                Picker("How many chapters", selection: Binding(get: { SuggestRules.howMany(model.settings) },
+                                                               set: { SuggestRules.apply($0, to: &model.settings) })) {
+                    Text("Fewer").tag(HowMany.fewer)
+                    Text("Normal").tag(HowMany.normal)
+                    Text("More").tag(HowMany.more)
+                    // Shown only when the exact settings under Advanced match none of the three; choosing it changes nothing.
+                    if SuggestRules.howMany(model.settings) == .custom { Text("Custom").tag(HowMany.custom) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(4)
+                .help("Fewer, Normal or More chapters. This sets the sensitivity and the two minimum gaps; Advanced has the exact values.")
+            }
+
+            DisclosureGroup("Advanced") {
+              VStack(alignment: .leading, spacing: 8) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Scene change sensitivity: \(model.settings.sensitivity, specifier: "%.2f")")
                     Slider(value: $model.settings.sensitivity, in: 0.05...1.0).accessibilityLabel("Scene change sensitivity")
@@ -955,16 +999,25 @@ struct SuggestChaptersSheet: View {
                     Stepper("Black lasts \(model.settings.blackSeconds, specifier: "%.1f") seconds", value: $model.settings.blackSeconds, in: 0...600, step: 0.1)
                     Stepper("and is \(model.settings.blackPercent) per cent black", value: $model.settings.blackPercent, in: 1...100)
                     Stepper("Start \(model.settings.leadInSeconds, specifier: "%.2f") seconds before the sound returns", value: $model.settings.leadInSeconds, in: 0...60, step: 0.25)
+                    Stepper("Shortest first and last chapter: \(Int(model.settings.edgeSeconds ?? 10)) seconds",
+                            value: Binding(get: { model.settings.edgeSeconds ?? 10 }, set: { model.settings.edgeSeconds = $0 }), in: 0...600, step: 1)
+                        .help("A suggestion that would make the first or the last chapter shorter than this is left out, so a fade-in or fade-out joins its neighbour. 0 turns it off.")
                     Toggle("Show weaker suggestions", isOn: $model.settings.showWeak)
+                    HStack {
+                        Text("About")
+                        OptionalNumberField(title: "About how many chapters", value: Binding(
+                            get: { model.settings.aboutCount.map(Double.init) },
+                            set: { model.settings.aboutCount = SuggestRules.whole($0) }), range: 1...10_000)
+                        Text("chapters")
+                    }
+                    .help("Keeps only the strongest suggestions, about this many.")
                 }
                 .padding(4)
-            }
-
-            GroupBox("Names") {
                 TextField("Name pattern", text: $model.settings.pattern, prompt: Text("Chapter {n}"))
                     .textFieldStyle(.roundedBorder)
                     .help("{n} is the chapter number. {nn} and {nnn} pad it to two or three digits.")
-                    .padding(4)
+              }
+              .padding(.top, 4)
             }
 
             // Back to the safe defaults (also in Settings).
@@ -1092,8 +1145,30 @@ struct SuggestChaptersSettingsGroup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Suggest Chapters").font(.headline).accessibilityAddTraits(.isHeader)
-            // Advanced: the flash distance.
+            // The same three-step choice as the sheet.
+            Picker("How many chapters", selection: Binding(get: { SuggestRules.howMany(settings) },
+                                                           set: { SuggestRules.apply($0, to: &settings); SuggestSettingsStore.save(settings) })) {
+                Text("Fewer").tag(HowMany.fewer)
+                Text("Normal").tag(HowMany.normal)
+                Text("More").tag(HowMany.more)
+                if SuggestRules.howMany(settings) == .custom { Text("Custom").tag(HowMany.custom) }
+            }
+            .pickerStyle(.segmented)
+            // Advanced: the exact values, the flash distance and the shortest first and last chapter.
             DisclosureGroup("Advanced") {
+                Stepper("Scene change sensitivity: \(settings.sensitivity, specifier: "%.2f")",
+                        value: Binding(get: { settings.sensitivity }, set: { settings.sensitivity = $0; SuggestSettingsStore.save(settings) }),
+                        in: 0.05...1.0, step: 0.05)
+                Stepper("At least \(Int(settings.gapSceneSeconds)) seconds between picture chapters",
+                        value: Binding(get: { settings.gapSceneSeconds }, set: { settings.gapSceneSeconds = $0; SuggestSettingsStore.save(settings) }),
+                        in: 0...3600, step: 10)
+                Stepper("At least \(Int(settings.gapSilenceSeconds)) seconds between sound chapters",
+                        value: Binding(get: { settings.gapSilenceSeconds }, set: { settings.gapSilenceSeconds = $0; SuggestSettingsStore.save(settings) }),
+                        in: 0...3600, step: 5)
+                Stepper("Shortest first and last chapter: \(Int(settings.edgeSeconds ?? 10)) seconds",
+                        value: Binding(get: { settings.edgeSeconds ?? 10 }, set: { settings.edgeSeconds = $0; SuggestSettingsStore.save(settings) }),
+                        in: 0...600, step: 1)
+                    .help("A suggestion that would make the first or the last chapter shorter than this is left out. 0 turns it off.")
                 Stepper("A flash is set aside when pictures differ by less than \(Int(settings.flashDistance))",
                         value: Binding(get: { settings.flashDistance }, set: { settings.flashDistance = $0; SuggestSettingsStore.save(settings) }),
                         in: 0...255, step: 1)

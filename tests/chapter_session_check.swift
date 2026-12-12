@@ -210,6 +210,19 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(SuggestRules.whole(SuggestRules.number(from: "1e19", in: 1...10_000)) == 10_000, "a whole number is made safely")
     expect(SuggestRules.whole(Double.infinity) == nil, "infinity is never made whole")
     expect(SuggestRules.endsSentence(2) == "2 existing chapter ends move to the start of the next chapter.", "the sentence says how many ends move")
+    // "How many chapters" (D-343, S8): the defaults are Normal, each step sets its three values, anything else is Custom, and Reset gives Normal.
+    var many = SuggestSettings.defaults
+    expect(SuggestRules.howMany(many) == .normal, "the defaults are Normal")
+    SuggestRules.apply(.fewer, to: &many)
+    expect(many.sensitivity == 0.55 && many.gapSceneSeconds == 300 && many.gapSilenceSeconds == 60 && SuggestRules.howMany(many) == .fewer, "Fewer sets 0.55, 300 s and 60 s")
+    SuggestRules.apply(.more, to: &many)
+    expect(many.sensitivity == 0.30 && many.gapSceneSeconds == 60 && many.gapSilenceSeconds == 15 && SuggestRules.howMany(many) == .more, "More sets 0.30, 60 s and 15 s")
+    many.gapSilenceSeconds = 20
+    expect(SuggestRules.howMany(many) == .custom, "a value that matches no step shows Custom")
+    SuggestRules.apply(.custom, to: &many)
+    expect(many.gapSilenceSeconds == 20, "choosing Custom changes nothing")
+    many = SuggestSettings.defaults
+    expect(SuggestRules.howMany(many) == .normal && many.edgeSeconds == 10, "Reset to Defaults gives Normal and a 10 s edge")
     // An ordered set and a one-list output are refused with the fixed sentences; a plain set is not.
     var list = ChapterDocument()
     list.editions = [ChapterEdition(), ChapterEdition()]

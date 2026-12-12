@@ -138,7 +138,7 @@ class NoNetworkInARun(unittest.TestCase):
             "    setattr(socket, name, refuse)\n"
             f"tools = {{'ffmpeg': {fx.FFMPEG!r}, 'ffprobe': {fx.FFPROBE!r}}}\n"
             f"reply = chapter_signals.analyse({{'source': {str(path)!r}, 'cache': {str(cache)!r}}}, tools, progress=False)\n"
-            f"job = {{'cache': {str(cache)!r}, 'key': reply['key']}}\n"
+            f"job = {{'cache': {str(cache)!r}, 'key': reply['key'], 'settings': {{'edgeSeconds': 0}}}}\n"
             "result = chapter_suggest.suggest_job(job)\n"
             "print(len(result['rows']))\n")
         # Run the program with the same Python, -B so no .pyc files are written; wait at most 120 seconds.
