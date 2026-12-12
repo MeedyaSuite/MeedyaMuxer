@@ -4402,7 +4402,8 @@ def chosen_poster(path):
             # Conditional expression picks the extension; the third value, [], means "nothing was changed to say".
             return ('.jpg' if kind == 'jpeg' else '.png'), path.read_bytes(), []
         # Any other accepted format is converted once; 'cover' is the picture role whose rules (size, format) apply.
-        done = image_rules.prepare(path, 'cover')
+        # The 'sidecar' role keeps the full pixel size up to the safety limit (D-375); the 5000 pixel cover limit is for pictures embedded in media files.
+        done = image_rules.prepare(path, 'sidecar')
     # A refused picture carries a plain sentence meant for the person.
     except image_rules.PictureRefused as refused:
         # "from None" drops the chained traceback so only the plain sentence is shown.
@@ -4494,7 +4495,8 @@ def catalog_artwork(url, opener=None, request=None):
     # Largest download accepted: 16 MiB (16 * 1024 * 1024 bytes), so a hostile server cannot fill memory.
     limit = 16 * 1024 * 1024
     # The address passed artwork_address_allowed above: https, port 443, no credentials, a known image host.
-    if cover_archive_host(urllib.parse.urlsplit(url).hostname):
+    # A caller-supplied opener (tests) is used for every host, so no test needs the network.
+    if opener is not None or cover_archive_host(urllib.parse.urlsplit(url).hostname):
         # The Cover Art Archive: each redirect hop is checked as it is met, and the header names the app.
         source = (opener or ARTWORK_OPENER).open(request(url) if request else url, timeout=20)  # noqa: S310  # nosec B310
     else:
@@ -4521,6 +4523,136 @@ def catalog_artwork(url, opener=None, request=None):
         return '.png', image
     # Anything else (HTML error page, WebP ...) is refused even if the URL ended in .jpg.
     raise ValueError('The catalog did not return JPEG or PNG artwork.')
+
+
+# The size part of an Apple picture address: "100x100bb.jpg", "100x100bb-60.jpg", "600x600sr.png" (last path segment).
+APPLE_SIZE_SEGMENT = re.compile(r'^(\d+)x(\d+)([a-z]{1,3})?(-\d+)?\.(jpg|png|webp)$', re.IGNORECASE)
+# The size word in a TMDB picture address: /t/p/w1280/abc.jpg.
+TMDB_SIZE_PATH = re.compile(r'^(/t/p/)(?:w\d+|h\d+|original)(/.+)$')
+# The sizes tried for an Apple picture, largest first, as data so a form can be added or removed in one place (D-376). "{s}" is the
+# style letters of the given address (bb, sr, cc). The last form is the one Apple's image service reads as "do not resize".
+# None of these forms has been confirmed against the live service by this build; the first one that answers is used.
+APPLE_SIZE_FORMS = ('3000x3000{s}', '2000x2000{s}', '1400x1400{s}', '100000x100000-999')
+# A fetched picture whose longest side is this many pixels or fewer is a thumbnail and is never used (D-376).
+THUMBNAIL_SIDE = 200
+
+
+# artwork_candidates(url): the addresses to try for the biggest version of a catalog picture, best first (D-376). An Apple
+# (*.mzstatic.com) address that ends in a size such as 100x100bb.jpg gives one address for each of APPLE_SIZE_FORMS (the extension
+# is kept); the address as given is NOT among them, because it is the thumbnail. A TMDB size (w1280, w500 ...) gives "original".
+# Any other address, or one that shows no size, is the only candidate. Never raises.
+def artwork_candidates(url):
+    # Anything that cannot be read stays as it was.
+    try:
+        # Split into parts.
+        parts = urllib.parse.urlsplit(url)
+        # The host name.
+        host = (parts.hostname or '').lower()
+    # An unreadable address is left alone.
+    except (ValueError, AttributeError):
+        # Unchanged.
+        return [url]
+    # Apple: replace the size in the last path segment.
+    if host.endswith('.mzstatic.com'):
+        # Split the path at its last slash.
+        head, _, last = parts.path.rpartition('/')
+        # Read the size segment.
+        found = APPLE_SIZE_SEGMENT.match(last)
+        # Not a size segment: nothing to change.
+        if not found:
+            # Unchanged.
+            return [url]
+        # One address per size form, keeping the style letters and the extension.
+        return [urllib.parse.urlunsplit(parts._replace(path=f'{head}/{form.format(s=found.group(3) or "")}.{found.group(5)}'))
+                for form in APPLE_SIZE_FORMS]
+    # TMDB: the size word becomes "original".
+    if host == 'image.tmdb.org':
+        # Read the path.
+        found = TMDB_SIZE_PATH.match(parts.path)
+        # Not a size path: unchanged.
+        if not found:
+            # Unchanged.
+            return [url]
+        # Rebuild with "original".
+        return [urllib.parse.urlunsplit(parts._replace(path=f'{found.group(1)}original{found.group(2)}'))]
+    # Every other address is left alone.
+    return [url]
+
+
+# full_size_artwork_url(url): the first (largest) candidate of artwork_candidates; the address itself when none is larger.
+def full_size_artwork_url(url):
+    # The best candidate.
+    return artwork_candidates(url)[0]
+
+
+# picture_size(data): (width, height) read from the header of a JPEG or PNG, or None when it cannot be read. Never raises.
+def picture_size(data):
+    # PNG: the IHDR chunk holds the size at bytes 16 to 24.
+    if data.startswith(b'\x89PNG\r\n\x1a\n') and len(data) >= 24:
+        # Two big-endian 32-bit numbers.
+        return struct.unpack('>II', data[16:24])
+    # JPEG: walk the markers to the first start-of-frame.
+    if data.startswith(b'\xff\xd8'):
+        # Position after the start-of-image marker.
+        at = 2
+        # Each marker is FF, a type, a two-byte length.
+        while at + 9 < len(data):
+            # Not at a marker: the file is not readable.
+            if data[at] != 0xFF:
+                # Give up.
+                return None
+            # The marker type, skipping fill bytes.
+            kind = data[at + 1]
+            # Fill byte: move one on.
+            if kind == 0xFF:
+                # Next.
+                at += 1
+                # Again.
+                continue
+            # Start-of-frame markers (not DHT C4, JPG C8, DAC CC).
+            if 0xC0 <= kind <= 0xCF and kind not in (0xC4, 0xC8, 0xCC):
+                # Height then width, big-endian 16-bit.
+                height, width = struct.unpack('>HH', data[at + 5:at + 9])
+                # Done.
+                return width, height
+            # Skip this segment.
+            at += 2 + struct.unpack('>H', data[at + 2:at + 4])[0]
+    # Unreadable.
+    return None
+
+
+# catalog_artwork_full(url, opener=None, request=None): fetch the biggest version of a catalog picture, never a small one (D-376).
+# Tries each address of artwork_candidates(url) in order and returns the first picture that downloads, is a JPEG or PNG and is more than
+# THUMBNAIL_SIDE pixels on its longest side. The address as given is never fetched when it is a size-marked thumbnail address.
+# Returns (extension, bytes, note) where note is None. Raises ValueError with a plain sentence naming the missing picture and why when no
+# candidate gives one (the caller says it in the Run Log and the source gives no picture).
+def catalog_artwork_full(url, opener=None, request=None):
+    # Why each address was not used, for the sentence.
+    reasons = []
+    # Each candidate in turn.
+    for address in artwork_candidates(url):
+        # A failed address moves on to the next.
+        try:
+            # Fetch.
+            extension, image = catalog_artwork(address, opener, request)
+        # Download problems.
+        except (OSError, ValueError) as error:
+            # Remember why.
+            reasons.append(str(error).rstrip('.') or error.__class__.__name__)
+            # Next address.
+            continue
+        # The picture's size from its header.
+        size = picture_size(image)
+        # A thumbnail is not used.
+        if size and max(size) <= THUMBNAIL_SIDE:
+            # Remember why.
+            reasons.append(f'it was only {size[0]} by {size[1]} pixels, a thumbnail')
+            # Next address.
+            continue
+        # The biggest picture that could be had.
+        return extension, image, None
+    # Nothing usable.
+    raise ValueError('The full-size picture could not be fetched (' + '; '.join(dict.fromkeys(reasons)) + '), so no picture was used from this source.')
 
 
 # tvdb_login(api_key, pin): exchange the configured TheTVDB credential for a session token.
@@ -5723,8 +5855,26 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
 # optional callable that places the media file (default: publish_file). Files that would clash are renamed with the media's stem.
 # A shared .plexmatch file is merged by adding only the new lines. If anything fails, everything published so far is removed and the error re-raised.
 # Errors: FileExistsError or OSError from publishing, ValueError if the shared Plex file changed meanwhile. Side effects: writes into output.
-def publish_flat_package(staging, output, media_name, publish_media=None):
+def publish_flat_package(staging, output, media_name, publish_media=None, note=None, replace_roles=()):
     """Publish staged files without overwriting another title's media or artwork."""
+    # Season pictures (season39-poster.jpg, season-specials-poster.png) belong to the whole season, so they keep their bare
+    # name (D-375). A picture of that name already in the folder is kept, never replaced and never removed on an undo.
+    season_art = re.compile(r'season(?:[0-9]{2,3}|-specials)-poster\.(?:jpg|png)')
+    # Season pictures left alone because the folder already had one of that name (and no new lookup was done for it).
+    kept = []
+    # Pictures a new lookup replaces (D-376): names of the folder's pictures that are swapped for the new ones, and the old ones
+    # kept because they have more pixels. `replace_roles` are the roles fetched by this run's lookup; each also covers its aliases.
+    roles = set(replace_roles)
+    # Alias names common libraries look for, made from the same picture.
+    for role, aliases in (('poster', ('folder',)), ('fanart', ('backdrop', 'landscape')), ('clearlogo', ('logo',))):
+        # An alias follows its role.
+        if role in roles:
+            # Add them.
+            roles.update(aliases)
+    # Final names of pictures to swap in whole (staged name -> final name).
+    swaps = {}
+    # Final names of old pictures kept because they have more pixels.
+    kept_larger = []
     # The media file name without extension, used as a prefix for files that would collide with other titles' files.
     stem = Path(media_name).stem
     # Paths published so far, so they can be removed if a later step fails.
@@ -5735,6 +5885,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     # Maps each staged file name to the name it will have in output.
     names = {}
+    # Staged season pictures that were not published because the folder already had them.
+    kept_names = {}
     # Becomes (path, old bytes, merged bytes) when an existing .plexmatch is to be extended.
     plex_update = None
     # Decide the final name of each staged item.
@@ -5745,8 +5897,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
             continue
         # The manifest becomes "<stem>.manifest.json" so titles do not overwrite each other's; everything else keeps its name for now.
         name = f'{stem}.manifest.json' if item == manifest_path else item.name
-        # Artwork that is not already named after the media gets the stem as a prefix.
-        if item.name in manifest['artwork'] and not item.name.startswith((stem + '.', stem + '-')):
+        # Artwork that is not already named after the media gets the stem as a prefix, except a season picture, which keeps its bare name.
+        if (item.name in manifest['artwork'] and not season_art.fullmatch(item.name)
+                and not item.name.startswith((stem + '.', stem + '-'))):
             # e.g. "poster.jpg" becomes "Film-poster.jpg".
             name = f'{stem}-{item.name}'
         # A .plexmatch already in the output folder may belong to other episodes: merge instead of replace.
@@ -5793,10 +5946,78 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
                     continue
             # Not mergeable (different show or season, or not a plain file): keep this package's hints under its own name.
             name = f'{stem}.plexmatch'
+        # An artwork file already in the folder that this run's lookup replaces (D-376): swapped in whole, unless the old one has more pixels.
+        if (item.name in manifest['artwork'] and item.name.rsplit('.', 1)[0] in roles and os.path.lexists(output / name)
+                and (output / name).is_file() and not (output / name).is_symlink()):
+            # Compare the pixel counts from the headers.
+            old_size, new_size = picture_size((output / name).read_bytes()), picture_size(item.read_bytes())
+            # The old picture has more pixels: it stays.
+            if old_size and new_size and old_size[0] * old_size[1] > new_size[0] * new_size[1]:
+                # Remember it for the notes and the manifest.
+                kept_larger.append(name)
+                # Still listed under its name.
+                kept_names[item.name] = name
+                # Not published.
+                continue
+            # Otherwise the new one replaces it.
+            swaps[item.name] = name
+            # Published by the swap below.
+            names[item.name] = name
+            # Next item.
+            continue
+        # The app's own manifest from an earlier run is replaced as well when a new lookup was done (the run is the same media file, processed again).
+        if (item == manifest_path and roles and (output / name).is_file() and not (output / name).is_symlink()):
+            # Swapped in whole, like a picture.
+            swaps[item.name] = name
+            # Published by the swap below.
+            names[item.name] = name
+            # Next item.
+            continue
+        # A season picture already in the folder is kept as it is: it is not published again and an undo never touches it.
+        if season_art.fullmatch(item.name) and os.path.lexists(output / name):
+            # Remember it for the manifest and the notes.
+            kept.append(name)
+            # Still listed in the manifest under its bare name.
+            kept_names[item.name] = name
+            # Not published.
+            continue
         # Remember the final name for this staged item.
         names[item.name] = name
     # Rewrite the manifest's file lists with the final names.
-    manifest['artwork'] = [names[name] for name in manifest['artwork']]
+    manifest['artwork'] = [names.get(name) or kept_names[name] for name in manifest['artwork']]
+    # Old misnamed season pictures from an earlier run of this media file (named in its earlier manifest) are not used any more.
+    unused = []
+    # The earlier manifest of this media file, if any.
+    earlier = output / f'{stem}.manifest.json'
+    # Read it only as a plain file.
+    if earlier.is_file() and not earlier.is_symlink():
+        # A damaged or odd manifest is ignored.
+        try:
+            # Its artwork names.
+            old_names = json.loads(earlier.read_text(encoding='utf-8')).get('artwork', [])
+        # Not readable: nothing to say.
+        except (OSError, ValueError, AttributeError):
+            # No names.
+            old_names = []
+        # A name that is the media's prefix followed by a season picture name, and still exists.
+        unused = [old for old in old_names if isinstance(old, str) and old.startswith(stem + '-')
+                  and season_art.fullmatch(old[len(stem) + 1:]) and (output / old).is_file()]
+    # Say what was replaced and what was kept in the saved manifest.
+    if any(old != 'manifest.json' for old in swaps):
+        # The names that are swapped for new pictures.
+        manifest['replaced_artwork'] = sorted(name for old, name in swaps.items() if old != 'manifest.json')
+    # Old pictures kept because they have more pixels.
+    if kept_larger:
+        # The names.
+        manifest['kept_larger_artwork'] = list(kept_larger)
+    # Old leftovers that are no longer used (never deleted).
+    if unused:
+        # The names.
+        manifest['unused_old_artwork'] = unused
+    # Say in the saved manifest which season pictures were already there and so were kept.
+    if kept:
+        # The names, for any later tool.
+        manifest['kept_existing_artwork'] = list(kept)
     # NFO files not published (generic movie.nfo) are dropped from the list.
     manifest['nfo_aliases'] = [names[name] for name in manifest['nfo_aliases'] if name in names]
     # The Plex file may have been renamed.
@@ -5805,6 +6026,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
         manifest['plexmatch'] = names['.plexmatch']
     # Save the updated manifest back in staging, to be published with the rest.
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    # Replaced pictures (path, backup of the old one) and temporary new files, for an undo.
+    swapped, pending_names = [], []
     # From here on, any failure undoes what was published.
     try:
         # Publish every item under its final name.
@@ -5819,12 +6042,37 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
                 published.append(target)
                 # Copy the contents in (dirs_exist_ok because the folder was just created).
                 shutil.copytree(item, target, dirs_exist_ok=True)
+            # A picture this run's lookup replaces: written beside the old one, then swapped in whole.
+            elif old in swaps:
+                # The hidden new file beside the old one.
+                pending = target.with_name('.' + target.name + '.new')
+                # Remember it first so an undo removes it.
+                pending_names.append(pending)
+                # Full copy of the staged file.
+                shutil.copyfile(item, pending)
+                # The old file is kept under a second name in staging, for an undo.
+                backup = staging / f'.replaced-{len(swapped)}'
+                # Hard link or copy.
+                keep_copy(target, backup)
+                # One atomic step: the name holds either the old picture or the new one.
+                os.replace(pending, target)
+                # Remembered for an undo.
+                swapped.append((target, backup))
             # A plain file.
             else:
                 # Link or move into place without replacing anything.
-                publish_file(item, target)
-                # Remember it for a possible undo.
-                published.append(target)
+                try:
+                    publish_file(item, target)
+                # A season picture that appeared a moment ago is kept too; any other clash is an error.
+                except FileExistsError:
+                    # Re-raise for everything but a season picture.
+                    if not season_art.fullmatch(old):
+                        raise
+                    # Kept, and never in `published`.
+                    kept.append(name)
+                # Published by this run: remember it for a possible undo.
+                else:
+                    published.append(target)
         # Extend the shared .plexmatch last of the sidecars.
         if plex_update:
             # What was decided earlier.
@@ -5853,8 +6101,42 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
         else:
             # Link or move without replacing.
             publish_file(media, output / media_name)
+        # Say what was replaced, kept or no longer used (the Run Log lines, when the caller gave one).
+        if note:
+            # Replaced.
+            if manifest.get('replaced_artwork'):
+                # Sentence.
+                note('Replaced the earlier picture with the newly fetched one: ' + ', '.join(manifest['replaced_artwork']) + '.')
+            # Kept because larger.
+            if kept_larger:
+                # Sentence.
+                note('Kept the earlier picture because it has more pixels than the new one: ' + ', '.join(kept_larger) + '.')
+            # Old leftovers.
+            if unused:
+                # Sentence.
+                note('No longer used (you can delete it): ' + ', '.join(unused) + '.')
+        # Say which season pictures were kept (the Run Log line, when the caller gave one).
+        if kept and note:
+            # The sentence for the person.
+            note('Kept the existing season picture and did not replace it: ' + ', '.join(kept) + '.')
     # Anything, including a cancel, undoes the work.
     except BaseException:
+        # Put every replaced picture back as it was, and remove unfinished new files.
+        for target, backup in reversed(swapped):
+            # Atomic restore; a drive that cannot rename across falls back to a copy.
+            try:
+                # Back in place whole.
+                os.replace(backup, target)
+            # Different drive.
+            except OSError:
+                # Copy it back.
+                shutil.copyfile(backup, target)
+        # Unfinished new files.
+        for pending in pending_names:
+            # Remove it when it is still there.
+            if pending.exists():
+                # Gone.
+                pending.unlink()
         # Put the old .plexmatch back only if our merged version is what is there now (nobody else changed it).
         if plex_update and (staging / '.plexmatch-backup').is_file():
             # Ignore the old bytes; only the merged bytes are needed for the comparison.

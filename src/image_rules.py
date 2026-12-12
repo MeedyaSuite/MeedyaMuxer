@@ -72,9 +72,10 @@ MAX_REPLY = 1_000_000
 # JPEG quality values the helper tries in turn (best first) until the result fits the byte limit.
 QUALITIES = (90, 82, 74, 66, 58)
 # The largest result in bytes for each use of a picture: chapter picture, cover, and a cover in an Ogg file.
-BYTE_LIMIT = {'chapter': 2_000_000, 'cover': 8_000_000, 'ogg-cover': 1_000_000}
+# A sidecar picture file (poster, fanart, logo ...) is never shrunk (D-375): it may be as large as the safety limits allow.
+BYTE_LIMIT = {'chapter': 2_000_000, 'cover': 8_000_000, 'ogg-cover': 1_000_000, 'sidecar': MAX_FILE_BYTES}
 # The two uses a picture can be prepared for.
-ROLES = ('cover', 'chapter')
+ROLES = ('cover', 'chapter', 'sidecar')
 # The accepted formats as they are named in messages to the person.
 ACCEPTED_TEXT = 'PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP'
 # Short format codes used in this module mapped to the names shown to the person.
@@ -109,6 +110,10 @@ def side_limit(role, environ=None):
     # Pick the ceiling, the floor and the setting name for this role (a conditional expression).
     ceiling, floor, name = ((COVER_SIDE, COVER_FLOOR, 'MEEDYA_COVER_SIDE') if role == 'cover'
                             else (CHAPTER_SIDE, CHAPTER_FLOOR, 'MEEDYA_CHAPTER_SIDE'))
+    # A sidecar picture file is never scaled down (D-375): only the safety limit on the longest side applies, and no setting changes it.
+    if role == 'sidecar':
+        # The safety limit (16384 pixels).
+        return MAX_SIDE
     # Read the setting, default to the ceiling, trim spaces and turn it into a whole number.
     try:
         # int() raises ValueError for text that is not a whole number; the setting arrives as text.
@@ -772,7 +777,7 @@ def prepare(path, role, fmt='jpeg', crop=None, detect_bars=False, kind=None, fac
     # Record the format name the person will be told about.
     reply['format'] = 'PNG' if fmt == 'png' else 'JPEG'
     # The words used in the 'Scaled down' line.
-    limit_text = 'the largest cover picture' if role == 'cover' else 'the largest chapter picture'
+    limit_text = {'cover': 'the largest cover picture', 'sidecar': 'the largest picture allowed'}.get(role, 'the largest chapter picture')
     # The returned dict.
     result = {'data': data, 'width': reply['width'], 'height': reply['height'], 'format': fmt, 'kind': kind,
               'facts': facts or {}, 'details': details(kind, facts or {}, reply, limit_text, notes)}

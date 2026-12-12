@@ -15951,8 +15951,8 @@ def apply_tmdb_movie(record, entry):
         image = entry.get(key) or ''
         # Accept only a plain /name.jpg or /name.png path, so nothing odd is built into the address.
         if re.fullmatch(r'/[A-Za-z0-9_-]+\.(?:jpg|png)', image):
-            # Build the full image address at width 1280.
-            record.setdefault('catalog_artwork', {})[role] = 'https://image.tmdb.org/t/p/w1280' + image
+            # Build the full image address at TMDB's original (largest) size (D-376).
+            record.setdefault('catalog_artwork', {})[role] = 'https://image.tmdb.org/t/p/original' + image
 
 
 # Match a TV series before applying a confirmed episode record.
@@ -17554,7 +17554,11 @@ def library_ui(source, log_path, *, metadata_only=False):
             # A failed download should not stop the others.
             try:
                 # Fetch the picture; returns its extension and bytes.
-                extension, image = library.catalog_artwork(url)
+                extension, image, size_note = library.catalog_artwork_full(url)
+                # Say when only the small picture could be had.
+                if size_note:
+                    # Run Log line.
+                    progress(f'{role.capitalize()}: {size_note}')
                 # Fanart must be a JPEG.
                 if role == 'fanart' and extension != '.jpg':
                     # Skip it otherwise.
@@ -22468,6 +22472,8 @@ def run_native_job(job, batch=False):
                 artwork = library.local_artwork(source)
                 # Artwork URLs from the catalog (removed from the record).
                 catalog = record.pop('catalog_artwork', {})
+                # The roles this run really fetched from a fresh lookup; only those replace pictures saved earlier (D-376).
+                fetched_roles = set()
                 # When catalog artwork is wanted.
                 if job.get('catalog_artwork'):
                     # Each role and its address.
@@ -22475,7 +22481,11 @@ def run_native_job(job, batch=False):
                         # try: the download may fail.
                         try:
                             # Download the picture; get its extension and bytes.
-                            extension_art, image = library.catalog_artwork(url)
+                            extension_art, image, size_note = library.catalog_artwork_full(url)
+                            # Say when only the small picture could be had.
+                            if size_note:
+                                # Run Log line.
+                                progress(f'{role.capitalize()}: {size_note}')
                             # Fan art is used only as JPEG.
                             if role == 'fanart' and extension_art != '.jpg':
                                 # Skip.
@@ -22486,6 +22496,8 @@ def run_native_job(job, batch=False):
                                 artwork.pop(role + suffix, None)
                             # Add the downloaded one.
                             artwork[role + extension_art] = image
+                            # It came from a lookup done now.
+                            fetched_roles.add(role)
                         # Failures.
                         except (OSError, ValueError) as error:
                             # Tell the user.
@@ -22563,7 +22575,8 @@ def run_native_job(job, batch=False):
                 # Block stop requests while publishing.
                 with job_control.unstoppable():
                     # Move the package into the destination folder (with the replace step when overwriting).
-                    library.publish_flat_package(output, destination.parent, destination.name, publish)
+                    library.publish_flat_package(output, destination.parent, destination.name, publish, note=progress,
+                                                 replace_roles=fetched_roles)
                     # When replacing...
                     if overwrite:
                         # ...tell job control the save is done.
