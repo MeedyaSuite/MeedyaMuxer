@@ -969,6 +969,9 @@ private struct RemuxJob: Encodable {
     /// The per-file Stereoscopic choice (#447): "off", "left_right", "right_left", "top_bottom" or "bottom_top". Nil, and so
     /// absent from the job, means Auto: the worker changes nothing. A worker without the key ignores it.
     let stereoscopic: String?
+    /// The IAMF sound to put inside the movie as an extra track (D-309, #345). Nil, and so absent from the job, adds none. A worker
+    /// without the key ignores it.
+    let iamfInMovie: IAMFJobOptions?
 }
 
 /// The job for an Eclipsa Audio (IAMF) copy (D-309). It is its own worker job: the worker sees the `iamf` key and makes the
@@ -1137,6 +1140,8 @@ private struct QueueOptions {
     var addFLAC = false
     /// Also make an Eclipsa Audio (IAMF) copy: a separate file beside the output (D-309). Off until ticked.
     var iamf = false
+    /// Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track, last and never the default (D-309, #345). MP4 only.
+    var iamfInMovie = false
     // Allow audio parameter changes at all; the rules in OptionRules may switch this off for a given file.
     var audioChanges = true
     // Build the full output package (sidecars, tags, artwork) rather than just the media file.
@@ -1185,7 +1190,7 @@ private struct QueueOptions {
         // Plain-value copy of the stored options: OptionRules is a pure function and never touches this struct.
         OptionChoice(format: format, keepSubtitles: includeSubtitles, cea608: cea608, cea708: cea708,
                      renameVideo: renameVideo, renameAudio: renameAudio, renameSubtitles: renameSubtitles,
-                     aac: aac, audioChanges: audioChanges, addALAC: addALAC, addFLAC: addFLAC, iamf: iamf,
+                     aac: aac, audioChanges: audioChanges, addALAC: addALAC, addFLAC: addFLAC, iamf: iamf, iamfInMovie: iamfInMovie,
                      speakerFallback: effectiveSpeakerFallback, overwrite: overwrite,
                      trashSource: trashSourceAfterExport, package: package, lookup: lookup,
                      catalogArtwork: catalogArtwork, musicLookup: musicLookup, trickplay: trickplay)
@@ -1212,6 +1217,7 @@ private struct QueueOptions {
         if !sent.addALAC { copy.addALAC = false } // no ALAC copy
         if !sent.addFLAC { copy.addFLAC = false } // no FLAC copy
         if !sent.iamf { copy.iamf = false } // no IAMF copy possible for this file, or a trimmed one
+        if !sent.iamfInMovie { copy.iamfInMovie = false } // as above, or not an MP4 output
         if !sent.overwrite { copy.overwrite = false } // not a same-format, untrimmed file
         if !sent.trashSource { copy.trashSourceAfterExport = false } // trimmed, or already replaced
         if !sent.package { copy.package = false } // trimmed
@@ -1737,6 +1743,9 @@ private struct QueueInspection: Decodable {
     /// The same inspection read for the option rules (OptionRules, #388). Not part of the worker's JSON: the app fills it
     /// in right after decoding, so it is nil only for an inspection built some other way.
     var facts: OptionFacts? = nil
+    /// The Eclipsa Audio (IAMF) settings the worker was started with for this inspection. They decide what the plan says (exact or
+    /// a loss), so a plan made under other settings is not trusted at queue time (#502). Nil for a record made without them.
+    var iamfSettings: [String: String]? = nil
 
     /// What the option rules need to know about this file, with whether the file is trimmed in the queue (app state).
     func optionFacts(trimmed: Bool) -> OptionFacts {
@@ -2109,6 +2118,9 @@ private struct QueueOptionControls: View {
                 // A separate Eclipsa Audio (IAMF) copy of the best surround track (D-309); shown greyed with the reason when it cannot be made.
                 option("Also make an Eclipsa Audio (IAMF) copy", \.iamf, .iamf,
                        help: "Also make a separate Eclipsa Audio (IAMF) copy of the best surround track, saved as the same name with _IAMF.mp4. The normal output is made as usual and the original is never changed. A copy that is not exact is shown to you first.")
+                // The IAMF sound inside the movie (D-309, #345): off by default, MP4 only, greyed with the reason for MKV and MOV.
+                option("Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track", \.iamfInMovie, .iamfInMovie,
+                       help: "Add the Eclipsa Audio (IAMF) sound to the new MP4 as an extra track, after the normal sound and never the default, so players that cannot use it play the movie as usual. The separate IAMF copy above stays a separate file. The original is never changed, and a new file is always made. A copy that is not exact is shown to you first.")
                 // Replace the original: the output is verified first, then the old file goes to the Trash and the output takes its name.
                 option("Replace Same-Format Sources (Move Originals to Trash)", \.overwrite, .replaceSources,
                        help: "Verify same-container output before moving the original to Trash and saving under the original name.")
@@ -3638,6 +3650,8 @@ final class Workflow: ObservableObject {
         choices.append(contentsOf: AudioReencode.rowPhrases(reencodes.tracks, reencodes.choices))
         // The separate IAMF copy, when ticked and possible (D-309). `selected` already has it switched off when it cannot be made.
         if selected.iamf, let plan = info.facts?.iamfPlan, plan.available { choices.append("IAMF copy: " + IAMFCopy.kindWords(plan.kind)) }
+        // The IAMF sound inside the movie, when ticked and possible (D-309, #345).
+        if selected.iamfInMovie, let plan = info.facts?.iamfPlan, plan.available { choices.append("IAMF sound inside: " + IAMFCopy.kindWords(plan.kind)) }
         // Lossless companion outputs (extra tracks made alongside) get one summary phrase when there are any.
         if let line = CompanionRows.rowLine(info.companionOutcomes(for: selected)) {
             // Add that phrase.
@@ -4150,6 +4164,8 @@ final class Workflow: ObservableObject {
                             // The same JSON read again for the option rules (#388); a failure leaves `facts` nil.
                             // Decode the same JSON a second time as OptionFacts; failure leaves facts nil and the rules treat the file as unknown (#388).
                             result.facts = try? JSONDecoder().decode(OptionFacts.self, from: data)
+                            // The IAMF settings this plan was made under (#502).
+                            result.iamfSettings = iamfEnvironment
                             // Keep it.
                             found[url] = result
                         } else {
@@ -6166,6 +6182,16 @@ final class Workflow: ObservableObject {
     private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
         // Nothing to do, or an inspection is running.
         guard !ready.isEmpty, !inspecting else { return [] }
+        // The IAMF plan shown to the person was made under the Eclipsa Audio settings of that moment. If they have changed since,
+        // the plan (exact or a loss) may be wrong, so the files are checked again under the current settings and nothing is
+        // queued yet: the person presses Add to Queue again, and is asked about the plan that is true now (#502).
+        let staleIAMF = ready.filter { iamfSettingsAreStale(for: $0) }
+        if !staleIAMF.isEmpty {
+            status = "The Eclipsa Audio settings changed, so the files are being checked again. Add them to the queue once that finishes."
+            transcript.append("IAMF: the Eclipsa Audio settings changed after \(staleIAMF.count == 1 ? "1 file was" : "\(staleIAMF.count) files were") checked, so \(staleIAMF.count == 1 ? "it is" : "they are") being checked again. Nothing was queued.\n")
+            inspect(staleIAMF)
+            return []
+        }
         // An output folder is needed unless outputs go beside the source; ask if the saved one has gone.
         if !useSourceFolder && !(outputFolder.map { SavedChoices.folderExists($0.path) } ?? false) {
             // Forget the missing folder.
@@ -6184,6 +6210,8 @@ final class Workflow: ObservableObject {
         // The names the list shows, read again from the drive.
         // Plan all names together, reading the drive again so they are current.
         let names = plannedOutputs(runnable, listing: true)
+        // The files whose separate IAMF copy was asked for (the in-movie option is separate from it).
+        var separateIAMF = Set<URL>()
         // compactMap: files that fail a check return nil and are dropped.
         let jobs: [QueuedRemux] = ready.compactMap { source in
             // Needs facts.
@@ -6234,6 +6262,11 @@ final class Workflow: ObservableObject {
             }
             // A re-encoded file is a new file, and the original is never moved.
             if selected.reencodesSound(for: info) {
+                selected.overwrite = false
+                selected.trashSourceAfterExport = false
+            }
+            // A movie with the IAMF sound inside is a new file too (D-309, D-331): the original is never replaced or moved.
+            if selected.iamfInMovie {
                 selected.overwrite = false
                 selected.trashSourceAfterExport = false
             }
@@ -6337,7 +6370,9 @@ final class Workflow: ObservableObject {
                                            acceptedLosses: LossNotice.ids(agreed), acceptedLossItems: agreed)
                                } : nil,
                                // The Stereoscopic choice, only when the worker allows it for this output; else Auto.
-                               stereoscopic: stereo.send)
+                               stereoscopic: stereo.send,
+                               // The IAMF sound inside the movie, only when ticked, possible and (for a loss) agreed to above.
+                               iamfInMovie: iamfMovieOptions(selected: selected, plan: iamfCopies[source]))
             // Encode the job as JSON text; failure drops the file.
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 // Not queued.
@@ -6365,6 +6400,8 @@ final class Workflow: ObservableObject {
             let destinationKey = OutputNamer.reservationKey(folder: folder, name: filename)
             // Reserve it so no other job takes it.
             reservedDestinations.insert(destinationKey)
+            // Remember that the separate IAMF copy was asked for (it follows below).
+            if selected.iamf { separateIAMF.insert(source) }
             // The queue entry: the job JSON goes as arguments, and the options are kept so a stop can restore the file.
             return QueuedRemux(source: source, folder: folder,
                                destinationKey: destinationKey, trashesSourceAfterExport: trashesSource,
@@ -6380,7 +6417,7 @@ final class Workflow: ObservableObject {
         // Each IAMF copy goes BEFORE its file's normal job, so it reads the original even when that job replaces or trashes it.
         let withCopies = jobs.flatMap { main -> [QueuedRemux] in
             // No copy asked for, or not agreed to, or no name could be found.
-            guard let plan = iamfCopies[main.source], let copy = iamfJob(after: main, plan: plan) else { return [main] }
+            guard separateIAMF.contains(main.source), let plan = iamfCopies[main.source], let copy = iamfJob(after: main, plan: plan) else { return [main] }
             return [copy, main]
         }
         // The queued files leave the staging list.
@@ -6395,13 +6432,32 @@ final class Workflow: ObservableObject {
         // Needs facts, and a file chosen to be copied as it is takes no extra outputs.
         guard let info = inspections[source] else { return nil }
         let stored = overrides[source] ?? options
-        guard stored.iamf, !info.copiesWhole(stored.format) else { return nil }
+        guard stored.iamf || stored.iamfInMovie, !info.copiesWhole(stored.format) else { return nil }
         // A trim applies only to ordinary video outputs, exactly as when the job is made.
         let trimmed = !stored.isAudio && trimRange(source) != nil
         let facts = info.optionFacts(trimmed: trimmed)
-        guard OptionRules.applicability(of: .iamf, facts: facts, choice: stored.choice()).isEnabled,
-              let plan = facts.iamfPlan, plan.available else { return nil }
+        // Either way of having the sound (a separate file, or inside the movie) needs its own rules to pass.
+        let separate = stored.iamf && OptionRules.applicability(of: .iamf, facts: facts, choice: stored.choice()).isEnabled
+        let inMovie = stored.iamfInMovie && OptionRules.applicability(of: .iamfInMovie, facts: facts, choice: stored.choice()).isEnabled
+        guard separate || inMovie, let plan = facts.iamfPlan, plan.available else { return nil }
         return plan
+    }
+
+    /// True when the person asked for IAMF sound for this file and the Eclipsa Audio settings are no longer the ones its plan was
+    /// made under (#502). A record made without the settings stamp is never called stale.
+    private func iamfSettingsAreStale(for source: URL) -> Bool {
+        guard let info = inspections[source], let stamp = info.iamfSettings else { return false }
+        let stored = overrides[source] ?? options
+        guard stored.iamf || stored.iamfInMovie else { return false }
+        return stamp != AudioSettings.iamfEnvironment
+    }
+
+    /// The `iamfInMovie` value of a remux job: how the sound is stored and, for a loss the person accepted, `agreed`. Nil when the
+    /// file's options do not ask for it or no plan is going ahead (D-309, #345).
+    private func iamfMovieOptions(selected: QueueOptions, plan: IAMFPlan?) -> IAMFJobOptions? {
+        guard selected.iamfInMovie, let plan = plan else { return nil }
+        return IAMFJobOptions(coding: AudioSettings.iamfCoding, lossy: "opus", approximate: AudioSettings.iamfApproximateAllowed,
+                              track: plan.track, agreed: plan.needsAgreement ? true : nil)
     }
 
     /// Works out which files get an IAMF copy and asks about the ones that are not exact (D-309, D-082 pattern). Output: the

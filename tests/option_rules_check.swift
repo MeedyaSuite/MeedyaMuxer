@@ -457,6 +457,27 @@ struct OptionRulesCheck {
         var iamfTrimmed = iamfExact
         iamfTrimmed.trimmed = true
         expect(judge(.iamf, iamfTrimmed) == .doesNotApply(OptionRules.iamfNotTrimmed), "a trimmed file gets no IAMF copy")
+        // The IAMF sound inside the movie (#345): MP4 only, with the same conditions as the separate copy, and never sent when it cannot apply.
+        expect(judge(.iamfInMovie, iamfExact) == .applies, "IAMF inside the movie applies for an MP4 output")
+        for other in ["MKV", "MOV", "WEBM"] {
+            var wrongFormat = OptionChoice()
+            wrongFormat.format = other
+            expect(judge(.iamfInMovie, iamfExact, wrongFormat) == .doesNotApply(OptionRules.iamfInMovieMP4Only), "IAMF inside the movie is greyed for \(other)")
+            var wantsInside = wrongFormat
+            wantsInside.iamfInMovie = true
+            expect(!OptionRules.effective(wantsInside, facts: iamfExact).iamfInMovie, "a ticked IAMF-inside choice is not sent for \(other)")
+        }
+        expect(OptionRules.iamfInMovieMP4Only.contains("MP4") && OptionRules.iamfInMovieMP4Only.contains("separate IAMF copy"), "the reason names MP4 and the separate copy")
+        expect(judge(.iamfInMovie, iamfRefused) == .doesNotApply("track 1 cannot be converted: it is stereo, so an IAMF copy would add nothing."), "the worker's reason is shown for the in-movie sound too")
+        expect(judge(.iamfInMovie, iamfNoChecker) == .doesNotApply(OptionRules.iamfNeedsChecker), "no checker, no IAMF sound inside the movie")
+        expect(judge(.iamfInMovie, iamfTrimmed) == .doesNotApply(OptionRules.iamfNotTrimmed), "a trimmed file gets no IAMF sound inside the movie")
+        var insideChoice = OptionChoice()
+        expect(!insideChoice.iamfInMovie && !OptionChoice().iamf, "both IAMF choices are off until ticked")
+        insideChoice.iamfInMovie = true
+        expect(OptionRules.effective(insideChoice, facts: iamfExact).iamfInMovie, "a ticked IAMF-inside choice is sent for an MP4 when it applies")
+        expect(!OptionRules.effective(insideChoice, facts: iamfRefused).iamfInMovie, "a refused IAMF-inside choice is not sent")
+        // The two ways are separate choices: ticking one never ticks the other.
+        expect(!OptionRules.effective(insideChoice, facts: iamfExact).iamf, "the separate copy stays off when only the inside option is ticked")
         // The output name and the notice words.
         expect(IAMFCopy.stem(forOutput: "Film.mkv") == "Film_IAMF", "the copy is named <name>_IAMF")
         expect(IAMFCopy.stem(forOutput: "Film. Part 2.mp4") == "Film. Part 2_IAMF", "only the extension is replaced")

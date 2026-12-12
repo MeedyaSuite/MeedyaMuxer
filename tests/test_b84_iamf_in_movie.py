@@ -322,5 +322,80 @@ class MovieJobTests(unittest.TestCase):
         self.assertNotIn('IAMF', text)
 
 
+# The app's rules, read from the source (the window itself was not opened).
+class AppRuleTests(unittest.TestCase):
+    APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+    RULES = (ROOT / 'src' / 'OptionApplicability.swift').read_text(encoding='utf-8')
+
+    # The text of one function or block of the app, from its first line to the next line indented the same or less.
+    @staticmethod
+    def block(text, start):
+        lines = text.splitlines()
+        begin = next(number for number, line in enumerate(lines) if start in line)
+        indent = len(lines[begin]) - len(lines[begin].lstrip())
+        end = begin + 1
+        while end < len(lines) and (not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > indent):
+            end += 1
+        return '\n'.join(lines[begin:end + 1])
+
+    # Scenario: the tick box exists once, in the video options, off by default, with the plain wording, beside the separate copy
+    # option, which is still there too.
+    def test_tick_box_is_off_by_default_and_beside_the_separate_copy(self):
+        self.assertIn('    var iamfInMovie = false\n', self.APP)
+        self.assertIn('var iamfInMovie = false // default off', self.RULES)
+        label = 'option("Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track", \\.iamfInMovie, .iamfInMovie,'
+        self.assertEqual(self.APP.count(label), 1)
+        self.assertIn('option("Also make an Eclipsa Audio (IAMF) copy", \\.iamf, .iamf,', self.APP)
+        self.assertLess(self.APP.index('option("Also make an Eclipsa Audio (IAMF) copy", \\.iamf, .iamf,', self.APP.index(label) - 4000),
+                        self.APP.index(label))
+
+    # Scenario: the rule greys the tick box for MKV and MOV with a plain reason, and only the rule decides what is sent.
+    def test_rules_grey_it_for_everything_but_mp4(self):
+        rule = self.block(self.RULES, 'case .iamfInMovie:')
+        self.assertIn('choice.format != "MP4"', rule)
+        self.assertIn('iamfInMovieMP4Only', rule)
+        self.assertIn('applicability(of: .iamf,', rule)
+        self.assertIn('gate(.iamfInMovie, \\.iamfInMovie)', self.RULES)
+        self.assertIn('if !sent.iamfInMovie { copy.iamfInMovie = false }', self.APP)
+        self.assertIn('iamfInMovie: iamfInMovie,', self.APP)
+
+    # Scenario: a movie with the IAMF sound inside is always a new file: the original is never replaced or moved to the Trash.
+    def test_the_original_is_never_replaced_or_trashed(self):
+        found = self.block(self.APP, '// A movie with the IAMF sound inside is a new file too')
+        prepare = self.APP[self.APP.index('if selected.iamfInMovie {'):][:200]
+        self.assertIn('selected.overwrite = false', prepare)
+        self.assertIn('selected.trashSourceAfterExport = false', prepare)
+        self.assertTrue(found)
+
+    # Scenario: the main job carries the key only for a ticked option with a plan that is going ahead, agreed only for a loss,
+    # and the separate copy is still queued only when ITS box is ticked.
+    def test_job_carries_the_key_and_the_separate_copy_stays_separate(self):
+        self.assertIn('let iamfInMovie: IAMFJobOptions?', self.APP)
+        self.assertIn('iamfInMovie: iamfMovieOptions(selected: selected, plan: iamfCopies[source]))', self.APP)
+        options = self.block(self.APP, 'private func iamfMovieOptions(')
+        self.assertIn('guard selected.iamfInMovie', options)
+        self.assertIn('agreed: plan.needsAgreement ? true : nil', options)
+        self.assertIn('if selected.iamf { separateIAMF.insert(source) }', self.APP)
+        self.assertIn('guard separateIAMF.contains(main.source), let plan = iamfCopies[main.source]', self.APP)
+        wanted = self.block(self.APP, 'private func iamfPlanWanted(')
+        self.assertIn('.iamfInMovie', wanted)
+        self.assertIn('.iamf,', wanted)
+
+    # Scenario (#502): a change of the Eclipsa Audio settings after a file was checked makes the app check the file again and
+    # queue nothing, so a plan that is no longer true is never agreed to or refused at run time.
+    def test_a_settings_change_means_a_new_plan_before_queueing(self):
+        self.assertIn('result.iamfSettings = iamfEnvironment', self.APP)
+        prepare = self.block(self.APP, 'private func prepareJobs(')
+        self.assertIn('iamfSettingsAreStale(for: $0)', prepare)
+        self.assertIn('inspect(staleIAMF)', prepare)
+        self.assertLess(prepare.index('iamfSettingsAreStale'), prepare.index('approveDetailLoss(ready)'))
+        stale = self.block(self.APP, 'private func iamfSettingsAreStale(')
+        self.assertIn('stamp != AudioSettings.iamfEnvironment', stale)
+
+    # Scenario: the app never sends the test override to the worker (it is for tests only, and is ignored inside the app anyway).
+    def test_the_app_never_sets_the_decoder_override(self):
+        self.assertNotIn('MEEDYA_IAMFDEC', self.APP)
+
+
 if __name__ == '__main__':
     unittest.main()

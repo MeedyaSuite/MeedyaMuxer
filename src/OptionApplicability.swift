@@ -329,6 +329,8 @@ struct OptionChoice: Equatable {
     var addFLAC = false // default off
     /// Also make an Eclipsa Audio (IAMF) copy (D-309): a separate file, never on unless the person ticks it.
     var iamf = false // default off
+    /// Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track (D-309, #345): MP4 only, never on unless ticked.
+    var iamfInMovie = false // default off
     /// What to do when ALAC cannot hold the speakers (the effective setting: this file's own, or the global one).
     var speakerFallback = "flac-and-alac-wide" // raw setting value from the app's settings; "flac-and-alac-wide" is the default fallback
     /// Replace Same-Format Sources.
@@ -382,6 +384,7 @@ enum RemuxOption: Equatable {
     case format, renameVideo, renameAudio, renameSubtitles, keepSubtitles, cea608, cea708, hdr(String) // the first row of options; hdr carries an operation name as its associated value
     case aac, audioChanges, alac, flac, replaceSources, trashSource, package, lookup, catalogArtwork, musicLookup, trickplay // second group of rows (see the plan for the row numbers)
     case iamf // the Eclipsa Audio (IAMF) copy (D-309)
+    case iamfInMovie // the IAMF sound as an extra track inside the MP4 movie (D-309, #345)
     case channels, pictureShape, speakerFallback // third group: channels, picture shape and the speaker fallback setting
 }
 
@@ -453,6 +456,8 @@ enum OptionRules {
     static let iamfNeedsChecker = "The IAMF checker is missing, so no IAMF copy can be made safely."
     /// IAMF: a trimmed file.
     static let iamfNotTrimmed = "The IAMF copy is made from the whole file, so it is not offered for a trimmed file." // IAMF reason text
+    /// IAMF inside the movie: only an MP4 file can hold it.
+    static let iamfInMovieMP4Only = "The IAMF sound can only go inside an MP4 file: MKV and MOV would lose it without saying so. Choose MP4, or use the separate IAMF copy."
     /// IAMF: no track can be converted and the worker gave no reason.
     static let iamfNoTrack = "No sound track in this file can be made into an IAMF copy." // IAMF reason text
     /// ALAC: nothing to add.
@@ -586,6 +591,9 @@ enum OptionRules {
             guard let plan = facts.iamfPlan else { return .doesNotApply(iamfNoTrack) } // no plan, no copy: never guessed
             // The first refusal is the most useful reason: it names the track and says why in plain words.
             return plan.available ? .applies : .doesNotApply(plan.refusals.first ?? iamfNoTrack)
+        case .iamfInMovie: // the IAMF sound inside the MP4 movie: the same conditions as the separate copy, and an MP4 output
+            if choice.format != "MP4" { return .doesNotApply(iamfInMovieMP4Only) } // MKV, MOV, WebM and audio outputs lose or cannot hold it
+            return applicability(of: .iamf, facts: facts, choice: choice) // sound, FFmpeg, checker, whole file and a track that can be made
         case .channels: // Channels
             return facts.programmeCount > 1 ? .applies : .doesNotApply(oneChannel) // only recordings with several
         case .pictureShape: // Picture shape
@@ -764,6 +772,7 @@ enum OptionRules {
         gate(.alac, \.addALAC) // needs a lossless track that gets a copy
         gate(.flac, \.addFLAC) // as ALAC
         gate(.iamf, \.iamf) // needs FFmpeg's IAMF writer, a track that can be converted and a whole (untrimmed) file
+        gate(.iamfInMovie, \.iamfInMovie) // the same, and an MP4 output
         gate(.replaceSources, \.overwrite) // same format, no trim
         gate(.trashSource, \.trashSource) // a new file, no trim
         gate(.package, \.package) // no trim
