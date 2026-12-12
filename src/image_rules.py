@@ -609,6 +609,24 @@ def inspect(path):
     return _call({'command': 'inspect', 'path': str(path)})
 
 
+def text_check(paths):
+    """Asks the helper how much printed text each small picture shows (D-374). Returns one dict for each path, in order:
+    {'lines': number of lines of text, 'area': share of the picture they cover, 0 to 1}, or {'failed': True} when that picture
+    could not be checked. Only the two numbers come back; the words are never read out. PictureRefused when the helper cannot
+    run or this Mac has no text recognition, so the caller can fall back to its plain choice."""
+    # Ask the helper (own process, time limit and memory watch like every other command).
+    reply = _call({'command': 'textCheck', 'paths': [str(path) for path in paths]})
+    # The answers must be a list of the right length.
+    results = reply.get('results')
+    # Anything else is not an answer.
+    if not isinstance(results, list) or len(results) != len(paths):
+        # Treated as unavailable.
+        raise PictureRefused(DAMAGED)
+    # Keep only the numbers.
+    return [{'lines': int(item['lines']), 'area': float(item['area'])} if isinstance(item, dict) and 'lines' in item
+            else {'failed': True} for item in results]
+
+
 def check_file(path, kind):
     """Refuses (PictureRefused) a picture file that is empty or larger than the limit for its kind (50 MB, or 5 MB for an SVG)."""
     # The file's size in bytes.

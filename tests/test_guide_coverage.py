@@ -168,6 +168,19 @@ class GuideCoverageTests(unittest.TestCase):
         self.assertNotIn('Give chapters without a picture the first frame of the chapter', GUIDE)
         self.assertNotIn('Give chapters without a picture the first frame of the chapter', SWIFT)
 
+    # Scenario: the smarter automatic chapter picture (D-374) and its setting are described, with the fix's new name.
+    def test_smarter_chapter_picture_is_described(self):
+        # The setting's words are in the source and the guide.
+        for phrase in ('Look up to', 'into each chapter', 'Add Pictures for the Others'):
+            self.assertIn(phrase, SWIFT, phrase)
+            self.assertIn(phrase, GUIDE, phrase)
+        # The guide says what the choice does.
+        for phrase in ('first clear picture without text', 'the chapter\'s first frame', 'never taken from the next chapter'):
+            self.assertIn(phrase, GUIDE, phrase)
+        # The old name is gone.
+        self.assertNotIn('Use First Frame for the Others', GUIDE)
+        self.assertNotIn('Use First Frame for the Others', SWIFT)
+
 
 # Allows running this file directly.
 if __name__ == '__main__':

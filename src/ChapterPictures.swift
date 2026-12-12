@@ -182,6 +182,12 @@ enum ChapterPictureSettings {
     static let automaticKey = "ChapterAutomaticPictures"
     // The default of that setting: on. A stored false was set by the person and stays off.
     static let automaticDefault = true
+    // Setting: how many seconds into a chapter the automatic picture looks for a clear picture (D-374).
+    static let lookKey = "ChapterPictureLookSeconds"
+    // The default of that setting, and the lowest and highest the person may choose.
+    static let lookDefault = 5, lookMin = 1, lookMax = 15
+    // The look window now in force, in seconds; a missing or hand-edited value is held between the lowest and highest.
+    static var look: Int { min(max(UserDefaults.standard.object(forKey: lookKey) as? Int ?? lookDefault, lookMin), lookMax) }
     // Setting: show the picture column in the chapter tree.
     static let showKey = "ChapterShowPictures"
     // Whether automatic pictures are on; a setting never saved counts as on, so it reads the value as an optional first.
@@ -278,7 +284,8 @@ enum PictureSettings {
     static var environment: [String: String] {
         // Dictionary of environment variable names to text values.
         ["MEEDYA_COVER_SIDE": String(coverSide), "MEEDYA_CHAPTER_SIDE": String(chapterSide),
-         "MEEDYA_KEEP_LOCATION": keepLocation ? "1" : "0", "MEEDYA_OFFER_BARS": offerBars ? "1" : "0"]
+         "MEEDYA_KEEP_LOCATION": keepLocation ? "1" : "0", "MEEDYA_OFFER_BARS": offerBars ? "1" : "0",
+         "MEEDYA_CHAPTER_LOOK": String(ChapterPictureSettings.look)]
     }
 }
 
@@ -496,7 +503,7 @@ extension ChapterSession {
         }
     }
 
-    /// "Use First Frame for the Others": the worker takes the frame at the start of each chapter that has no picture.
+    /// "Add Pictures for the Others": the worker takes the frame at the start of each chapter that has no picture.
     /// Side effects: runs the worker's `first-frames` action; changes the document, as one undo step, only for chapters that
     /// still have no picture.
     func firstFramesForOthers() async {
@@ -522,7 +529,7 @@ extension ChapterSession {
             // Only the new pictures are taken from the reply, by chapter UID, and only for chapters that had none when the job
             // was sent and still have none: anything typed while the helper worked is kept as it is.
             // One undo step; the closure receives the current document, which may differ from `sent`.
-            addNewPictures(from: reply.document, sent: sent, as: "Use First Frame for the Others")
+            addNewPictures(from: reply.document, sent: sent, as: "Add Pictures for the Others")
         // The worker failed.
         } catch {
             // Say why in the person's words.
@@ -531,7 +538,7 @@ extension ChapterSession {
         }
     }
 
-    /// Takes the new pictures out of a worker reply, by chapter UID, and adds them in ONE undo step (shared by "Use First Frame for
+    /// Takes the new pictures out of a worker reply, by chapter UID, and adds them in ONE undo step (shared by "Add Pictures for
     /// the Others" and "Generate Chapter Pictures"). A chapter that had a picture when the job was sent, or has been given one
     /// since, or has gone, is left exactly as it is.
     /// - Parameters:

@@ -637,6 +637,8 @@ private struct ChapterSettings: View {
     @AppStorage(ChapterPictureSettings.automaticKey) private var automatic = ChapterPictureSettings.automaticDefault
     // Show pictures in the chapter list; on by default.
     @AppStorage(ChapterPictureSettings.showKey) private var show = true
+    // How many seconds into a chapter an automatic picture looks for a clear picture; 5 by default (D-374).
+    @AppStorage(ChapterPictureSettings.lookKey) private var look = ChapterPictureSettings.lookDefault
     // Apply a typed time when the box loses the keyboard (D-237, #393).
     // Whether a typed chapter time is applied when the box loses keyboard focus, not only on Return.
     @AppStorage(TypedValueSetting.applyOnFocusLossKey) private var applyOnFocusLoss = TypedValueSetting.applyOnFocusLossDefault
@@ -653,6 +655,15 @@ private struct ChapterSettings: View {
             // Automatic chapter pictures switch.
             Toggle("Make chapter pictures automatically", isOn: $automatic)
                 .help("When a file with chapters becomes an MP4, M4V or MOV, each chapter without a picture gets the frame at its start. Pictures already there are kept. About 0.3 MB each.")
+            // How far into a chapter the automatic picture looks (D-374).
+            Stepper(value: $look, in: ChapterPictureSettings.lookMin...ChapterPictureSettings.lookMax) {
+                Text("Look up to \(look) second\(look == 1 ? "" : "s") into each chapter")
+            }
+            // Says what the choice does and what it falls back to.
+            SettingNote(summary: "An automatic picture is the first clear picture without text in this many seconds of the chapter.",
+                        detail: "An automatic chapter picture is the first clear picture without text in the first seconds of the chapter, "
+                        + "so a black opening, a flat colour, a fade or a title card is passed over. If none is found, the chapter's first "
+                        + "frame is used. The picture is never taken from the next chapter. The text is found on this Mac and nothing is sent anywhere.")
             // Whether the chapter list shows the thumbnails.
             Toggle("Show chapter pictures in the chapter list", isOn: $show)
             // Lists the formats that can and cannot hold chapter pictures.

@@ -16,6 +16,8 @@
 //                                            decode-time downscale (ImageIO thumbnail), turn, flatten onto black, encode
 //   svg {path, maxSide, format, qualities, maxBytes, out}
 //                                            draw an already cleaned SVG with AppKit's own renderer (it fetches nothing)
+//   textCheck {paths}                        how much printed text each picture shows (D-374): only {lines, area} per picture
+//                                            leave this program; the words are never read out or logged (D-272)
 // The big picture is never decoded at full size: ImageIO is asked for the thumbnail at the target size, so peak memory
 // follows the OUTPUT size (measured: 132 MB for 2160 and 515 MB for 5000 from a 16000 by 16000 transparent PNG).
 
@@ -31,6 +33,8 @@ import Foundation
 import ImageIO
 // UniformTypeIdentifiers: UTType.png and UTType.jpeg give the file-type names ImageIO wants. https://developer.apple.com/documentation/uniformtypeidentifiers
 import UniformTypeIdentifiers
+// Vision: Apple's own on-device text recognition (no network). https://developer.apple.com/documentation/vision
+import Vision
 // Darwin: the C library (exit, usleep) and Mach calls for the memory reading.
 import Darwin
 
@@ -477,6 +481,56 @@ func run(_ request: [String: Any]) throws -> Never {
         try finish(flat, request: request, extra: ["type": "public.svg-image", "frames": 1, "primary": 0,
                                                    "sourceWidth": Int(width), "sourceHeight": Int(height),
                                                    "hasAlpha": true, "turned": false])
+    // textCheck: count the lines of readable text in each picture and the share of the picture they cover (D-374).
+    case "textCheck":
+        // A short list of picture paths is required (a chapter has at most about 20 candidate pictures).
+        guard let paths = request["paths"] as? [String], paths.count <= 64 else { throw Refusal(message: "No pictures were given.") }
+        // One answer for each picture, in the order given.
+        var answers: [[String: Any]] = []
+        // Look at each picture on its own, so memory is released between pictures.
+        for path in paths {
+            // The answer for this picture: failed unless the check ran.
+            var answer: [String: Any] = ["failed": true]
+            // autoreleasepool frees the picture's memory at the end of each pass.
+            autoreleasepool {
+                // Open the picture and decode it (these are small, about 640 pixels wide).
+                guard let found = try? source(path), let image = CGImageSourceCreateImageAtIndex(found, 0, nil) else { return }
+                // The text request: quick recognition, no language correction, fixed version 3 (macOS 13) so the same picture always gives the same answer.
+                let text = VNRecognizeTextRequest()
+                // The fast level reads printed text only, which is what titles and credits are.
+                text.recognitionLevel = .fast
+                // Words are not corrected against a dictionary: only whether text is there matters.
+                text.usesLanguageCorrection = false
+                // A fixed revision keeps the answer the same on every Mac that has it.
+                text.revision = VNRecognizeTextRequestRevision3
+                // Text smaller than 3 percent of the picture's height is not worth finding.
+                text.minimumTextHeight = 0.03
+                // Run the request on this picture.
+                let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                // A failure leaves the answer as failed.
+                guard (try? handler.perform([text])) != nil else { return }
+                // The lines counted, and the share of the picture they cover.
+                var lines = 0
+                var area = 0.0
+                // Each recognised line.
+                for observation in text.results ?? [] {
+                    // The best reading of the line.
+                    guard let best = observation.topCandidates(1).first, best.confidence >= 0.5 else { continue }
+                    // At least two letters or digits, so a stray mark is not text.
+                    let letters = best.string.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.count
+                    guard letters >= 2 else { continue }
+                    // Count the line and add the box it covers (the words themselves are dropped here).
+                    lines += 1
+                    area += Double(observation.boundingBox.width * observation.boundingBox.height)
+                }
+                // Only the two numbers leave this block.
+                answer = ["lines": lines, "area": min(area, 1.0)]
+            }
+            // Keep the answer.
+            answers.append(answer)
+        }
+        // Reply with the answers only.
+        emit(["results": answers])
     // Anything else is refused.
     default:
         // Refuse.

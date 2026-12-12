@@ -1548,7 +1548,7 @@ struct ChapterProblem: Decodable, Equatable, Identifiable {
         // Remove every chapter picture.
         case "remove-pictures": return "Remove All Pictures"
         // Use the first picture for the other chapters.
-        case "first-frames": return "Use First Frame for the Others"
+        case "first-frames": return "Add Pictures for the Others"
         // No fix, or one this app does not know.
         default: return nil
         }

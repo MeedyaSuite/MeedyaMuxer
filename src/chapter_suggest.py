@@ -1070,7 +1070,8 @@ def suggest_job(job):
                 print(f'MEEDYA_PROGRESS={done / total:.3f}', flush=True)
             # PNG beside the PNG pictures the file already holds, else JPEG.
             added, failed, reason = chapter_pictures.grab_frames(created, job['source'], job['pictureFolder'], job['tools'],
-                                                                 chapter_pictures.document_format(document), say)
+                                                                 chapter_pictures.document_format(document), say,
+                                                                 context=chapters.plain_chapters(document))
             # How many pictures were added, which chapters got none, and why none could be made at all.
             result.update({'pictures': added, 'pictureProblems': failed, 'pictureReason': reason})
             # Say so when any new picture has approximate colours (HDR without the exact filter), D-368.
