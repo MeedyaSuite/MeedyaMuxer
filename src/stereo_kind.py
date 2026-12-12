@@ -52,9 +52,10 @@ MADE_FOR_HEADPHONES = HEADPHONE_PROCESSED + ('binaural', 'dtsuhd_binaural')
 # What a track's own title or handler name must say. A name is a hint, never a stream fact. App-made titles must match
 # too, so that a converted copy is recognised as the same kind on a second run.
 TITLE_SIGNS = (
-    ('binaural', r'\b(?:binaural|headphone mix)\b'),
+    ('binaural', r'\bbinaural\b'),
     ('dolby_headphone', r'\bdolby[\s_-]*headphone\b'),
-    ('headphone_processed', r'\bheadphone[\s_-]*processed\b'),
+    # "Headphone mix" and "Headphone:X" say processed for headphones, not binaural (D-318, D-311, #508).
+    ('headphone_processed', r'\bheadphone[\s_-]*processed\b|\bheadphone[\s_-]*mix\b|\bheadphone[\s:_-]*x\b'),
     ('dolby_surround', r'\bdolby[\s_-]*surround\b(?![\s_-]*ex\b)|\bpro[\s_-]*logic\b'),
     ('dts_ltrt', r'\blt[\s/_-]*rt\b'),
     ('other_matrix', r'\b(?:sq (?:matrix|quad\w*)|qs (?:matrix|quad\w*)|uhj|circle surround|logic ?7|dts neo|qsound)\b'),

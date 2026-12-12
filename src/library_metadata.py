@@ -680,6 +680,15 @@ TRACK_METADATA_TAG_PREFIX = b'org.meedyasuite.track-metadata:'
 TRACK_METADATA_KEYS = {'source_id', 'filename', 'mimetype', 'isBinaural', 'isHeadphoneProcessed', 'isDownmix'}
 
 
+# The canonical track metadata key for a tag name, or None. Any letter case, with or without the MeedyaMeta: prefix, as in
+# stereo_kind.has_tag (#508).
+def track_metadata_key(name):
+    name = str(name)
+    if name.casefold().startswith('meedyameta:'):
+        name = name[len('meedyameta:'):]
+    return next((key for key in TRACK_METADATA_KEYS if key.casefold() == name.casefold()), None)
+
+
 # The name (casefold) inside a per-track marker 'tagc' value, or None when the value is not one of ours.
 def _marker_key(value):
     if not value.startswith(TRACK_METADATA_TAG_PREFIX):

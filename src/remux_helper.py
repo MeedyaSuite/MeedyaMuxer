@@ -1600,6 +1600,11 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
             if tags.get(name) == value or (name == 'title' and value in (tags.get('handler_name'), tags.get('name'))):
                 # Skip: the title is kept in another place.
                 continue
+            # A MeedyaMeta: track mark is kept in MP4 under its plain name ('MeedyaMeta:isBinaural' becomes 'isBinaural'), so nothing is lost (#508).
+            if library.track_metadata_key(name) and any(library.track_metadata_key(found) == library.track_metadata_key(name)
+                                                        and found_value == value for found, found_value in tags.items()):
+                # Skip: the mark is kept under its canonical name.
+                continue
             # A creation time kept as 'source_creation_time' in an MKV...
             if (name == 'creation_time' and tags.get('source_creation_time') == value
                     and 'matroska' in after['format']['format_name'].split(',')):
@@ -8471,8 +8476,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # Set visual_impaired and clear descriptions.
                     flags.update(visual_impaired=1, descriptions=0)
                 # Track metadata keys that MP4 holds.
-                metadata = {key: value for key, value in user_tags(stream).items()
-                            if key in library.TRACK_METADATA_KEYS}
+                metadata = {canonical: value for key, value in user_tags(stream).items()
+                            if (canonical := library.track_metadata_key(key))}
                 # Only when some track metadata is present.
                 if metadata:
                     # ...remember them.
@@ -12642,7 +12647,7 @@ def auto_track_title(source, stream, encoded_codec, extended_language=None):
 
 # Classify codecs by their role in a QuickTime fallback relationship.
 # Group audio codecs into the kinds that QuickTime fallback links care about.
-# Input: an ffprobe audio stream. Output: 'eac3_atmos' for E-AC-3 with Atmos, 'dts_hd' for DTS-HD profiles, else the codec name. No side effects.
+# Input: an ffprobe audio stream. Output: 'eac3_atmos' for E-AC-3 with Atmos, 'dts_hd' for DTS-HD Master Audio only, else the codec name. No side effects.
 def audio_fallback_kind(track):
     # The codec name.
     codec = track.get('codec_name')
@@ -12652,8 +12657,8 @@ def audio_fallback_kind(track):
     if codec == 'eac3' and 'atmos' in profile:
         # Return its name.
         return 'eac3_atmos'
-    # DTS-HD profiles are separate from core DTS.
-    if codec == 'dts' and profile.startswith('dts-hd'):
+    # Only DTS-HD Master Audio (lossless) is its own kind; High Resolution Audio is lossy and follows the lossy DTS rule (D-310, D-311, #499).
+    if codec == 'dts' and profile.startswith('dts-hd') and re.search(r'\bma\b', profile):
         # Return its name.
         return 'dts_hd'
     # Everything else is just the codec.
@@ -14796,6 +14801,15 @@ def flac_removal_tools():
         return choice
 
 
+# The codec name shown for a stream: FFprobe's, or for DTS-UHD (FFmpeg 9.1 gives it no codec name) the DTS table's name, else 'unknown' (#498).
+def codec_display_name(stream):
+    if stream.get('codec_name'):
+        return stream['codec_name']
+    if dts_variant.is_dts_uhd(stream):
+        return dts_variant.classify(stream)['name']
+    return 'unknown'
+
+
 # Format a numbered track and chapter inventory for the app transcript.
 # Builds the text listing every track and the chapter count, for the app transcript. Input: the ffprobe result (movie).
 # Returns multi-line text such as '1. video · hevc · eng · title'. Pure apart from reading tags.
@@ -14807,7 +14821,7 @@ def describe(movie):
         # The user-visible tags such as language and title.
         tags = user_tags(stream)
         # The pieces shown: kind, codec (or 'unknown'), language (or 'und', undetermined), title and channel layout.
-        parts = [stream['codec_type'], stream.get('codec_name', 'unknown'),
+        parts = [stream['codec_type'], codec_display_name(stream),
                  tags.get('language', 'und'), tags.get('title', ''), stream.get('channel_layout', '')]
         # Add the name of each disposition flag that is switched on (default, forced and so on).
         parts.extend(k for k, value in stream.get('disposition', {}).items() if value)
@@ -20700,7 +20714,9 @@ def companion_mix(track, movie=None):
     title = ' '.join(tags.get(key, '') for key in ('title', 'handler_name', 'name'))
     # Labels of special mixes found in the title, by regular expression (case-insensitive).
     mix = tuple(label for label, pattern in (
-        ('binaural', r'\b(?:binaural|headphone mix|headphone[\s:]*x)\b'),
+        ('binaural', r'\bbinaural\b'),
+        # "Headphone mix" and "Headphone:X" are processed for headphones, not binaural (D-318, D-311, #508).
+        ('headphone processed', r'\b(?:headphone mix|headphone[\s:]*x)\b'),
         ('isolated score', r'\b(?:isolated score|music only)\b'),
         ('alternate mix', r'\b(?:alternate mix|original mix|theatrical mix|near.field|home theater mix)\b'),
     ) if re.search(pattern, title, re.I))
@@ -24595,8 +24611,8 @@ def adds_second_loss(track, target):
 
 # join_audio_label: short label such as 'Dolby Digital 5.1 448 kbit/s' for a track. Input: track dict.
 def join_audio_label(track):
-    # Codec name.
-    codec = track.get('codec_name', 'unknown')
+    # Codec name; a DTS-UHD track has none, so it is named from the DTS table (#498).
+    codec = track.get('codec_name') or 'unknown'
     # Channel layout name, or the channel count if none.
     layout = join_track_signature(track)['channel_layout'] or f'{track.get("channels")} channels'
     # Bit rate in bits per second (0 when missing).
@@ -24604,7 +24620,8 @@ def join_audio_label(track):
     # Show the rate in kbit/s, except for PCM.
     detail = f' {rate // 1000} kbit/s' if rate and not codec.startswith('pcm') else ''
     # Friendly format name when known, then layout, then rate.
-    return f'{JOIN_AUDIO_TARGETS.get(codec, codec.upper())} {layout}{detail}'
+    name = dts_variant.is_dts_uhd(track) and dts_variant.classify(track)['name'] or JOIN_AUDIO_TARGETS.get(codec, codec.upper())
+    return f'{name} {layout}{detail}'
 
 
 # Speaker positions, used to decide whether one layout fits inside another.
