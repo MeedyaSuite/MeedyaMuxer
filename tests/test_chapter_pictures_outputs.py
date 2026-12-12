@@ -278,6 +278,56 @@ class ThroughRemuxes(unittest.TestCase):
         self.assertEqual(len([i for i in result['losses'] if i['kind'] == 'chapter-pictures']), 3)
 
 
+    # Scenario: the app's "Use These Chapters" path (build 84, #548). The editor's own picture folder is deleted when it closes, so the app
+    # copies the pictures into a folder of their own and names it in the list ("pictureFolder"). The list then travels as JSON, the editor
+    # folder is gone, and the remux must still carry the pictures. Without the named folder the remux has nothing to read: the old bug.
+    # A failure means pictures are lost or the job stops with "no picture folder".
+    def test_chosen_chapters_keep_their_pictures_after_the_editor_folder_is_gone(self):
+        # A file whose chapters have pictures, read as the editor would.
+        source = self.source()
+        document, _ = self.saver.read(source)
+        # The app's durable copy: only the picture files the list uses, in a folder of their own.
+        durable = self.folder / 'remux-durable'
+        durable.mkdir()
+        for chapter in document['editions'][0]['chapters']:
+            # Each picture is stored as <sha256>.jpg.
+            (durable / (chapter['picture']['sha256'] + '.jpg')).write_bytes(pictures.load(self.saver.pictures, chapter['picture']))
+        # The editor's folder goes away when its window closes.
+        import shutil
+        shutil.rmtree(self.saver.pictures)
+        # Without the folder named, the job fails with the old message.
+        import json
+        bare = json.loads(json.dumps(document))
+        bare.pop('pictureFolder', None)
+        with self.assertRaisesRegex(ValueError, 'picture folder'):
+            worker.remux(source, self.folder / 'bare.mp4', lambda *a, **k: None, edited_chapters=bare)
+        # With the durable folder named (as the list reaches the worker, after a JSON trip) the pictures arrive.
+        named = json.loads(json.dumps(document))
+        named['pictureFolder'] = str(durable)
+        worker.remux(source, self.folder / 'named.mp4', lambda *a, **k: None, edited_chapters=named)
+        self.assertEqual(self.held(self.folder / 'named.mp4'), self.jpegs)
+
+    # Scenario: the Swift side of the same fix, as source text (the window cannot be clicked here).
+    # A failure means "Use These Chapters" no longer keeps the pictures in a folder of its own, or the sweep could delete a queued job's folder.
+    def test_the_app_keeps_a_picture_folder_for_chosen_chapters(self):
+        # The three app files that carry the fix.
+        src = Path(__file__).resolve().parents[1] / 'src'
+        editor = (src / 'ChapterEditor.swift').read_text(encoding='utf-8')
+        folders = (src / 'ChapterPictures.swift').read_text(encoding='utf-8')
+        app = (src / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        # The editor copies the pictures before it finishes with the list.
+        self.assertIn('ChapterPictureFolder.preserve(reply.document, from: session.pictureFolder)', editor)
+        # The folder is named in the list for the worker, marked in use, and only its own kind of folder is ever removed.
+        self.assertIn('result.rest["pictureFolder"] = .string(target.path)', folders)
+        self.assertIn('markOpen(named: name)', folders)
+        self.assertIn('hasPrefix(remuxPrefix)', folders)
+        # Releasing a folder first asks whether an edit or a queued or running job still uses it.
+        self.assertIn('chapterFolderInUse(folder)', app)
+        self.assertIn('pendingJobs.contains { uses($0.chapters) } || uses(activeJob?.chapters)', app)
+        # A restored job marks its folder in use.
+        self.assertIn('ChapterPictureFolder.markOpen(named: folder.lastPathComponent)', app)
+
+
 # AutomaticPictures protects the automatic first-frame setting (D-126): with it off nothing is added, with it on every
 # chapter without a picture gets the video frame at its start, a mixed list is allowed and explained, and HDR video or
 # sound-only files get none. Skipped without FFmpeg and MKVToolNix.
@@ -373,12 +423,11 @@ class AutomaticPictures(unittest.TestCase):
         # All three chapters now have pictures.
         self.assertEqual(len(self.held(path)), 3)
 
-    # Scenario: HDR video (BT.2020 / PQ colour tags) with the setting on. Without the zscale filter FFmpeg cannot make correct
-    # SDR pictures, so the check must say none are added, report 'automatic-pictures-hdr' as a non-blocking problem, and the
-    # save must still work without pictures. Skipped where zscale exists. Failure means the check promises pictures the save
-    # cannot make (review problem 7).
-    def test_hdr_video_with_the_automatic_setting_on_is_predicted_and_saved_without_the_pictures(self):
-        """The check must not promise pictures the save cannot make (review problem 7)."""
+    # Scenario: HDR video (BT.2020 / PQ colour tags) with the setting on. Without the zscale filter the app's own chain makes
+    # approximate pictures (D-368): the check promises them and says the colours are approximate (a warning, not an error), and
+    # the save adds them. Skipped where zscale exists. Failure means the check and the save disagree, or HDR is refused again.
+    def test_hdr_video_with_the_automatic_setting_on_gets_approximate_pictures_and_the_mp4_save_works(self):
+        """The check says approximate; the save adds the pictures (D-368)."""
         # Make a grey 6-second H.264 clip and rewrite its colour tags (primaries 9 = BT.2020, transfer 16 = PQ, matrix 9) so it
         # looks like HDR without needing a real HDR encode.
         media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=320x180:r=25:d=6',
@@ -401,20 +450,18 @@ class AutomaticPictures(unittest.TestCase):
             self.skipTest('this FFmpeg has zscale, so HDR pictures can be made (not tested here)')
         # Run the check.
         result = chapter_files.check_job(job, fx.TOOLS)
-        # No promise of added pictures.
-        self.assertFalse(any('will be added' in note for note in result['notes']))
-        # A note says HDR means none are added.
-        self.assertTrue(any('HDR' in note and 'none are added' in note for note in result['notes']))
-        # The problem is listed...
-        self.assertIn('automatic-pictures-hdr', [p['code'] for p in result['problems']])
-        # ...but is not an error, so saving is still allowed.
+        # The pictures are promised, and the note says their colours are approximate.
+        self.assertTrue(any('will be added' in note for note in result['notes']))
+        self.assertIn(pictures.APPROXIMATE_NOTE, result['notes'])
+        # A warning, not an error, so saving is still allowed.
+        self.assertIn('pictures-approximate', [p['code'] for p in result['problems']])
         self.assertFalse(result['hasErrors'])
         # A change function that renames chapter 2, forcing a real save.
         renamed = lambda d: d['editions'][0]['chapters'][1]['names'].__setitem__(0, {'name': 'Renamed', 'language': 'en'})
         # Save with the setting on; it must succeed and add nothing.
-        self.saver.save(path, renamed, automaticPictures=True)   # saves, without pictures and without failing
-        # Still no pictures after the save.
-        self.assertEqual(self.held(path), [])
+        self.saver.save(path, renamed, automaticPictures=True)   # saves, adding the approximate pictures
+        # One picture for each of the three chapters.
+        self.assertEqual(len(self.held(path)), 3)
         # The rename was saved.
         titles = [c['names'][0]['name'] for c in self.saver.read(path)[0]['editions'][0]['chapters']]
         # The rename was kept.

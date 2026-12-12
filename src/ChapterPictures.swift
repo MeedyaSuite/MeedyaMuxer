@@ -50,6 +50,79 @@ enum ChapterPictureFolder {
     /// Marks a session's folder as in use, so the sweep leaves it.
     /// - Parameter id: the session's identifier.
     static func markOpen(_ id: UUID) { open.insert(id.uuidString) }
+    /// Marks a folder by its name (a remux's own picture folder, see `preserve`) as in use, so the sweep leaves it.
+    static func markOpen(named name: String) { open.insert(name) }
+
+    // The start of the name of a folder that holds the pictures of chapters chosen for a remux (it outlives the editor session).
+    static let remuxPrefix = "remux-"
+
+    /// The pictures folder a chapter list chosen for a remux carries (its "pictureFolder" field), or nil.
+    static func folder(of document: ChapterDocument?) -> URL? {
+        // The field is written by `preserve` as plain text.
+        guard let document, case .string(let path)? = document.rest["pictureFolder"], !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    /// Every picture file name stem (the digest) the chapters of a document use.
+    static func digests(in document: ChapterDocument) -> Set<String> {
+        var found = Set<String>()
+        // Walk every chapter and its sub-chapters.
+        func visit(_ list: [Chapter]) { for chapter in list { if let picture = chapter.picture { found.insert(picture.sha256) }; visit(chapter.children) } }
+        for edition in document.editions { visit(edition.chapters) }
+        return found
+    }
+
+    /// Copies the pictures of a chapter list into a folder of their own that outlives the editor session, and says where it
+    /// is in the list's "pictureFolder" field, which is what the remux worker reads. Without it the session's folder is deleted
+    /// when the editor closes and the remux finds no pictures. The folder is marked in use so the sweep keeps it.
+    /// - Parameters:
+    ///   - document: the chapters chosen for the remux.
+    ///   - folder: the session's picture folder.
+    /// - Returns: the list with its picture folder set (the list itself when it has no pictures), or nil when a picture could not be copied.
+    static func preserve(_ document: ChapterDocument, from folder: URL) -> ChapterDocument? {
+        let wanted = digests(in: document)
+        // No pictures: nothing to keep, and no stale folder named.
+        var result = document
+        guard !wanted.isEmpty else { result.rest["pictureFolder"] = nil; return result }
+        let manager = FileManager.default
+        let name = remuxPrefix + UUID().uuidString
+        let target = root.appendingPathComponent(name, isDirectory: true)
+        do {
+            try manager.createDirectory(at: target, withIntermediateDirectories: true)
+            // One file for each picture: the stored name is the digest.
+            for digest in wanted {
+                try manager.copyItem(at: folder.appendingPathComponent("\(digest).jpg"), to: target.appendingPathComponent("\(digest).jpg"))
+            }
+        } catch {
+            // A picture is missing: remove the part-made folder and say so, so nothing is queued that would fail.
+            try? manager.removeItem(at: target)
+            return nil
+        }
+        markOpen(named: name)
+        result.rest["pictureFolder"] = .string(target.path)
+        return result
+    }
+
+    /// Puts the pictures a chosen chapter list carries (in its own folder) into a session's folder, so reopening the chapters
+    /// for a remux shows them. Files already there are left alone; a missing source is skipped.
+    static func restore(_ document: ChapterDocument?, into folder: URL) {
+        guard let document, let from = Self.folder(of: document) else { return }
+        let manager = FileManager.default
+        try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        for digest in digests(in: document) {
+            let target = folder.appendingPathComponent("\(digest).jpg")
+            if !manager.fileExists(atPath: target.path) { try? manager.copyItem(at: from.appendingPathComponent("\(digest).jpg"), to: target) }
+        }
+    }
+
+    /// Deletes a remux's own picture folder when nothing uses it any more. Only a folder under `root` whose name starts with
+    /// `remuxPrefix` is ever removed. The caller has checked that no queued job or edit still refers to it.
+    static func release(_ folder: URL?) {
+        guard let folder, folder.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL,
+              folder.lastPathComponent.hasPrefix(remuxPrefix) else { return }
+        open.remove(folder.lastPathComponent)
+        try? FileManager.default.removeItem(at: folder)
+    }
     /// Marks a session's folder as no longer in use, so a later sweep may remove it once it is old.
     /// - Parameter id: the session's identifier.
     static func markClosed(_ id: UUID) { open.remove(id.uuidString) }
@@ -474,6 +547,15 @@ struct ChapterThumbnail: View {
                             .help("Not kept in \(session.output.uppercased()) files: chapter pictures are listed as left out before saving.") // a tooltip for the warning
                     }
                 }
+                // A bottom-right "≈" when the colours are an HDR approximation (D-368); the "A" is top-right and the triangle bottom-left, so none collide.
+                .overlay(alignment: .bottomTrailing) {
+                    // Only for approximate pictures.
+                    if picture.approximate {
+                        // A tiny bold ≈ on a translucent capsule, with a tooltip saying why.
+                        Text("\u{2248}").font(.system(size: 9, weight: .bold)).padding(1).background(.thinMaterial, in: Capsule())
+                            .help("Colours approximate: this film is HDR and the FFmpeg in use cannot convert HDR colours exactly.")
+                    }
+                }
                 .accessibilityLabel(picture.spoken) // VoiceOver reads the picture's spoken description
             // A chapter with no picture.
             } else if chapter != nil {
@@ -529,6 +611,12 @@ struct ChapterPictureSection: View {
                             // Say so.
                             Label("Not kept in \(session.output.uppercased()) files.", systemImage: "exclamationmark.triangle")
                                 .font(.caption).foregroundStyle(.orange) // small orange text
+                        }
+                        // HDR pictures made without the exact filter say so, in words (D-368).
+                        if picture.approximate {
+                            // An orange caption.
+                            Label("Colours approximate: this film is HDR and the FFmpeg in use cannot convert HDR colours exactly.", systemImage: "equal.circle")
+                                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                         }
                     // Without a picture.
                     } else {

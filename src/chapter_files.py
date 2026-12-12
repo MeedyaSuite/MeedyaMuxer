@@ -1119,7 +1119,7 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
         and output != 'm4a'
     # When the setting applies, work out whether the save can really add pictures.
     if automatic:
-        # automatic_unavailable returns the reason frames cannot be taken (for example HDR video), or an empty value when they can.
+        # automatic_unavailable returns the reason frames cannot be taken (Dolby Vision profile 5), or an empty value when they can.
         cannot = chapter_pictures.automatic_unavailable(job['source'], tools, info)
         # Count the chapters that have no picture yet.
         missing = sum(1 for chapter in chapters.plain_chapters(document) if not chapter.get('picture'))
@@ -1129,7 +1129,7 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
             # Only say so when some chapters would have had one.
             if missing:
                 # A warning, with the reason, that the pictures will not be added.
-                problems = problems + [chapters._problem('warning', 'automatic-pictures-hdr', cannot)]
+                problems = problems + [chapters._problem('warning', 'automatic-pictures-unavailable', cannot)]
                 # Also put it in the Run Log notes.
                 notes = notes + [cannot]
         # Frames can be taken.
@@ -1172,6 +1172,12 @@ def _picture_checks(job, document, output, info, problems, notes, tools):
                                  f'without one), about {missing * 0.3:.0f} MB.'
                          + (' They are PNG, like the pictures the file keeps.'
                             if chapter_pictures.document_format(document) == 'png' else '')]
+                # HDR video without the exact filter: say the colours are approximate (D-368), as a warning and in the notes.
+                if chapter_pictures.automatic_approximate(job['source'], tools, info):
+                    # The warning (nothing is left out).
+                    problems = problems + [chapters._problem('warning', 'pictures-approximate', f'{missing} chapter picture(s) will have approximate colours (HDR).')]
+                    # The note, in the shared sentence.
+                    notes = notes + [chapter_pictures.APPROXIMATE_NOTE]
     # Return the extended problems and notes.
     return problems, notes
 
