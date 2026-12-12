@@ -32819,6 +32819,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             blamed = []
             # Holds the first staged file and its description from the latest attempt, for later use.
             joined_parts = []
+            # Where each stretch of the joined file gets its chapter pictures from (D-373), worked out when the MP4 or MOV is
+            # exported and used once the finished file is ready: pictures go in last, because the steps between the export and
+            # the end of the join expect a file with one picture track only.
+            picture_places = []
             # A copy of the starting methods, so a retry can tell what was changed.
             asked = list(methods)
 
@@ -32943,9 +32947,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                         except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError):
                             # Nothing to take pictures from.
                             places = []
+                        # Kept for the last step of the join.
+                        picture_places[:] = places
                         # Write the MP4 or MOV, with Apple-compatible HEVC and the options worked out above.
-                        remux(output, exported, progress, apple_hevc=True,
-                              make_chapter_pictures=job.get('chapterPictures') is not False, picture_source=places, remove_added_setup=remove_setup,
+                        remux(output, exported, progress, apple_hevc=True, make_chapter_pictures=False, remove_added_setup=remove_setup,
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
                               stream_hdr=False if hdr_skip else None,
                               update_progress=lambda fraction: job_progress.inner(fraction) or print(
@@ -33094,6 +33099,13 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             if not staged:
                 # Make the file start-playable (index at the front for MP4 and MOV).
                 optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            # Pictures for the joined file's chapters, from the staged clips, as the last change to the file (D-373). A file that
+            # is only a step in a larger job gets none: the larger job does it.
+            if extension in ('.mp4', '.m4v', '.mov') and not staged and picture_places and job.get('chapterPictures') is not False:
+                # Record the step name, so a failure message can say where the join stopped.
+                at('Making chapter pictures')
+                # The same step a plain remux takes; the joined file's chapters are read and the missing pictures made.
+                chapter_picture_step(output, output, extension, progress, None, picture_places, True, None, None)
             # What a caller needs from the cut: where each section really began and ended.
             cut_facts = {'sections': [{'seen': joined_parts[1].get('cut_seen'), 'until': joined_parts[1].get('cut_until')}],
                          'methods': list(methods), 'notes': list(early), 'destination': destination}
