@@ -24261,6 +24261,9 @@ LOSSLESS_AUDIO = -1
 # The highest rate for each Dolby format used here, so a lossy target loses as little as possible.
 # Highest bit rate (bits per second) allowed by each Dolby format: 640 kbit/s for AC-3, 768 kbit/s for E-AC-3 here.
 JOIN_DOLBY_BIT_RATES = {'ac3': 640_000, 'eac3': 768_000}
+# What to tell the person when a join cannot carry a Dolby setting they have not agreed to leave out (#515).
+JOIN_SOUND_ADVICE = 'Agree to leave these out, or choose another way to match the sound.'
+
 
 
 # Object audio cannot survive decoding, so it is never converted.
@@ -25227,8 +25230,14 @@ def arrange_join_clip(number, sources, staged, movies, rows, folder):
                 if rate := JOIN_DOLBY_BIT_RATES.get(track['codec_name']):
                     # Set the bit rate for this output track.
                     options.extend((f'-b:{position}', str(rate)))
-                    # Also copy the Dolby settings read from the template's staged file.
-                    for name, value in read_dolby_settings(staged[i], original).items():
+                    # Also copy the Dolby settings of the template's staged file, read with the full reader. The speaker
+                    # layout must be one the encoder holds, and a setting it refuses must have been agreed to (#515, #516).
+                    settings, lost = join_dolby_plan(staged[i], original, original, track['codec_name'], layout,
+                                                     track['sample_rate'])
+                    # Stop unless each setting the encoder cannot carry was agreed to.
+                    agree_to_losses(lost, progress, JOIN_SOUND_ADVICE)
+                    # Pass each setting.
+                    for name, value in settings.items():
                         # Pass each setting.
                         options.extend((f'-{name}:{position}', str(value)))
             # One more input was added.
@@ -25613,6 +25622,33 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
             differences.extend(line for line in blocked if line not in differences)
             # Next reference.
             continue
+        # What each Dolby conversion cannot carry (#515) and the speaker layouts the encoder cannot hold (#516).
+        phrases, refusals = [], []
+        # Each change whose target is Dolby.
+        for i, track, target in changes:
+            # PCM targets keep every setting and every speaker.
+            if target['codec_name'] not in JOIN_DOLBY_BIT_RATES:
+                # Next change.
+                continue
+            # Plan it as the join will.
+            try:
+                # The settings are not needed here, only what the person must agree to.
+                lost = join_dolby_plan(sources[reference], target, track, target['codec_name'],
+                                       join_track_signature(target)['channel_layout'], target['sample_rate'])[1]
+            # A refusal is shown as a difference and this choice is not offered.
+            except ValueError as error:
+                # Name the clip.
+                refusals.append(f'{sources[i].name}: {error}')
+                # Next change.
+                continue
+            # One loss item per phrase, tied to the clip that is converted.
+            phrases.extend((phrase, sources[i].name) for phrase in lost)
+        # A choice that cannot be made safely is not offered.
+        if refusals:
+            # Say why, once for each line.
+            differences.extend(line for line in refusals if line not in differences)
+            # Next reference.
+            continue
         # A key made of which tracks change, so the same set is not offered twice.
         key = tuple(sorted((i, track['index']) for i, track, _ in changes))
         # Nothing to convert, or already offered.
@@ -25664,7 +25700,9 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
                             else f'Convert to match {sources[reference].name}'),
                   'summary': reencoded_summary({i for i, _, _ in changes}, durations),
                   'button': f'{"Convert Anyway" if warning else "Convert"} to {made or "Match"}',
-                  'recommended': False}
+                  'recommended': False,
+                  # Details this choice cannot carry, which the person must agree to before it is used (D-113).
+                  'losses': [loss_items.make_item(phrase, movies[reference], 'MKV', name) for phrase, name in phrases]}
         # Add the option.
         matches.append(option)
         # Remember the option that matches the majority format and has no warning.
@@ -25855,113 +25893,65 @@ def verify_filled_samples(expected, written, lead_bytes):
         raise ValueError('The lossless audio does not match the decoded original.')
 
 
-# Read the fixed settings stored at the start of a Dolby frame. E-AC-3 yields the dialogue level only.
-# dolby_settings: reads settings from the start of a Dolby frame. Inputs: frame bytes and codec ('ac3' or 'eac3').
-# Output: dict of ffmpeg option names to values; {} when the frame is not valid. For E-AC-3 only the dialogue level.
-# Bit layout is in the Dolby AC-3 and E-AC-3 specifications (ATSC A/52).
+# dolby_settings: the Dolby encoder options that keep the settings stated at the start of one frame. Inputs: frame bytes
+# and codec ('ac3' or 'eac3'). Output: dict of ffmpeg option names to values; {} when the frame cannot be read.
+# This is a thin wrapper: the one full reader lives in audio_reencode (read_frame and carried, D-307, #515), so a join
+# keeps the same settings a re-encode does (the downmix levels, Surround EX, Dolby Headphone and the E-AC-3 details).
 def dolby_settings(frame, codec):
-    # A frame starts with the sync word 0x0B77 and needs at least 12 bytes.
-    if len(frame) < 12 or frame[:2] != b'\x0b\x77':
-        # Not a valid frame: no settings.
-        return {}
-    # The first 16 bytes as a text of 0 and 1 characters, so fields can be cut by bit position.
-    bits = ''.join(f'{byte:08b}' for byte in frame[:16])
-    # Bit position where the fields start being read (45 for E-AC-3, 51 for AC-3).
-    position = 45 if codec == 'eac3' else 51
-
-    # take: reads the next count bits as a number and moves on.
-    def take(count):
-        # nonlocal lets this inner function change position in the outer one.
-        nonlocal position
-        # Cut the bits and read them as base 2; 'or 0' avoids an error on an empty cut.
-        value = int(bits[position:position + count] or '0', 2)
-        # Move on.
-        position += count
-        # Return the value.
-        return value
-
-    # E-AC-3: only the dialogue level.
-    if codec == 'eac3':
-        # Dialnorm is stored as 1..31 (0 means 31) and is negative in dB.
-        return {'dialnorm': -(take(5) or 31)}
-    # AC-3 audio coding mode: which channels are present.
-    mode = int(bits[48:51], 2)
-    # Settings found.
-    found = {}
-    # Service type, such as commentary or description. Zero is the ordinary main programme.
-    # Bits 45 to 47 are the service type (0 is main, 7 is a special case, so only 1 to 6 are copied).
-    if 0 < (service := int(bits[45:48], 2)) < 7:
-        # Store it.
-        found['audio_service_type'] = service
-    # Centre mix level is present when there is a centre channel but not mode 1 (mono).
-    if mode & 1 and mode != 1:
-        # Pick the value from a table by the two bits read.
-        found['center_mixlev'] = ('0.707', '0.595', '0.500', '0.595')[take(2)]
-    # Surround mix level is present when there are surround channels.
-    if mode & 4:
-        # Pick it from its table.
-        found['surround_mixlev'] = ('0.707', '0.500', '0.000', '0.500')[take(2)]
-    # Mode 2 (stereo) carries a surround mode.
-    if mode == 2:
-        # Store it.
-        found['dsur_mode'] = take(2)
-    # Skip the low-frequency flag bit.
-    take(1)
-    # Dialogue level, as for E-AC-3.
-    found['dialnorm'] = -(take(5) or 31)
-    # If a compression value is present...
-    if take(1):
-        # ...skip its 8 bits.
-        take(8)
-    # If a language code is present...
-    if take(1):
-        # ...skip its 8 bits.
-        take(8)
-    # If production information is present...
-    if take(1):
-        # ...the mixing level in dB (80 plus the 5 bit value)...
-        found['mixing_level'] = 80 + take(5)
-        # ...and the room type.
-        found['room_type'] = take(2)
-    # Dual mono (mode 0) repeats the dialogue level, compression, language and production fields for its second channel.
-    # They sit before the copyright flag, so they are read past (not stored) to keep D-044: no flag is lost on conversion.
-    if mode == 0:
-        # Second channel dialogue level (5 bits).
-        take(5)
-        # Second channel compression value: a present flag, then 8 bits.
-        if take(1):
-            # Skip the second channel's compression value (8 bits) when its present flag is set; the bits are read
-            # only to move on.
-            take(8)
-        # Second channel language code: a present flag, then 8 bits.
-        if take(1):
-            # Skip the second channel's language code (8 bits) when its present flag is set.
-            take(8)
-        # Second channel production information: a present flag, then 7 bits (mixing level 5, room type 2).
-        if take(1):
-            # Skip the second channel's production information (7 bits: mixing level 5, room type 2) when its present
-            # flag is set.
-            take(7)
-    # Copyright flag.
-    found['copyright'] = take(1)
-    # Original bitstream flag.
-    found['original'] = take(1)
-    # Return the settings.
-    return found
+    # The full reader gives None for a frame it cannot read.
+    found = reencode.read_frame(frame, codec)
+    # No readable frame: no settings. Otherwise keep the ones the encoder can be given.
+    return reencode.carried(found, codec) if found else {}
 
 
 # read_dolby_settings: reads the settings of a Dolby track by extracting its first frame with ffmpeg. Inputs: path
 # and track dict. Output: settings dict, or {} when ffmpeg fails. Side effect: runs ffmpeg.
 def read_dolby_settings(path, track):
-    # Codec name ('ac3' or 'eac3').
-    codec = track['codec_name']
-    # Copy the first audio frame as raw bytes to the output pipe, quietly.
-    result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map',
-                             f'0:{track["index"]}', '-frames:a', '1', '-c', 'copy', '-f', codec, 'pipe:1'),
-                            # Capture the output bytes instead of printing them.
-                            capture_output=True)
-    # No settings when ffmpeg failed (non-zero return code), otherwise parse the frame.
-    return {} if result.returncode else dolby_settings(result.stdout, codec)
+    # The first frame is read with the full reader; None means it could not be read.
+    found = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), path, track['index'], track['codec_name'])
+    # Keep only what the encoder can be given.
+    return reencode.carried(found, track['codec_name']) if found else {}
+
+
+# join_dolby_loss: the loss phrase for one Dolby detail a join cannot carry. Inputs: the clip's track and the detail in
+# plain words. Output: a phrase of the form the loss list reads ('audio track N: ...'), whose id is what an approval is
+# matched on. The detail never starts with a word that the loss list reads as another kind of detail.
+def join_dolby_loss(track, detail):
+    # Track numbers are shown from 1.
+    return f'audio track {track["index"] + 1}: Dolby {detail}'
+
+
+# join_dolby_plan: works out the Dolby settings a join must keep for one converted track, before anything is encoded.
+# Inputs: the file holding the reference track, the reference track, the clip's own track, and the target codec,
+# speaker layout and sample rate. Output: (settings to pass to the encoder, loss phrases the person must agree to).
+# Raises ValueError when the encoder cannot hold the speaker layout (the sound would be folded down in silence, #516)
+# or cannot be run for these settings. Side effects: runs ffmpeg and ffprobe briefly.
+def join_dolby_plan(reference_path, reference, track, codec, layout, sample_rate):
+    # The encoder's own list of speaker layouts: ffmpeg's ac3 and eac3 fold 7.1 down to 5.1 without saying so.
+    if not layout or layout not in encoder_layouts(codec):
+        # Refuse before anything is encoded.
+        raise ValueError(f'The {JOIN_AUDIO_TARGETS[codec]} encoder cannot hold the speaker layout {layout or "of this track"}, '
+                         'so it would drop channels. Nothing was joined.')
+    # Every setting of the reference's first frame.
+    found = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), reference_path, reference['index'],
+                                    reference['codec_name'])
+    # The settings are never dropped silently: an unreadable frame is a loss the person must agree to.
+    phrases = [] if found else [join_dolby_loss(track, 'settings that could not be read from the matched file')]
+    # What the encoder can be given.
+    wanted = reencode.carried(found, codec) if found else {}
+    # The names the encoder refuses for these speakers, found with a tenth of a second of silence.
+    refused = reencode.refused_settings(tool('ffmpeg'), codec, JOIN_DOLBY_BIT_RATES[codec] // 1000, layout,
+                                        int(sample_rate), wanted)
+    # None means the encoder fails even without the refusable setting.
+    if refused is None:
+        # Refuse with a plain message.
+        raise ValueError(f'The {JOIN_AUDIO_TARGETS[codec]} encoder cannot be given the Dolby settings of the matched file. '
+                         'Nothing was joined.')
+    # Each refused setting is a loss to agree to, and is not passed to the encoder.
+    phrases += [join_dolby_loss(track, f'{reencode.WORDS.get(name, name.replace("_", " "))} '
+                                       '(the new format cannot hold it for these speakers)') for name in refused]
+    # Return what to pass, and what to agree to.
+    return {name: value for name, value in wanted.items() if name not in refused}, phrases
 
 
 # Re-encode only the approved audio tracks of one clip and prove everything else was copied.
@@ -26057,8 +26047,11 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         if rate:
             # ...set the bit rate...
             command.extend((f'-b:{number}', str(rate)))
-            # ...read the settings from the matched file...
-            settings = read_dolby_settings(reference_path, target)
+            # ...work out the settings from the matched file with the full reader, refusing speakers the encoder cannot
+            # hold (#515, #516)...
+            settings, lost = join_dolby_plan(reference_path, target, track, codec, layout, target['sample_rate'])
+            # ...and stop unless the person agreed to each setting the encoder cannot carry (D-044, D-113).
+            agree_to_losses(lost, progress, JOIN_SOUND_ADVICE)
             # ...remember them for the final check...
             wanted_settings[track['index']] = settings
             # ...and pass each as an ffmpeg option.
@@ -26094,6 +26087,11 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         if any(str(written.get(key)) != str(target.get(key)) for key in ('codec_name', 'channels', 'sample_rate')):
             # Refuse.
             raise ValueError(f'{source.name}: the converted track does not have the approved format.')
+        # The speaker layout must be as approved too: a layout that was folded down is refused before it is published.
+        if (join_track_signature(target)['channel_layout']
+                and join_track_signature(written)['channel_layout'] != join_track_signature(target)['channel_layout']):
+            # Refuse.
+            raise ValueError(f'{source.name}: the converted track does not have the approved speaker layout.')
         # Encoders add up to a frame of lead-in and padding at each end.
         # There must be some audio.
         if not new:
@@ -26117,10 +26115,12 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         codec = target['codec_name']
         # If Dolby settings were copied...
         if index in wanted_settings:
-            # ...read them back...
-            written_settings = read_dolby_settings(output, written)
-            # ...and list any that were lost.
-            if lost := [name for name, value in wanted_settings[index].items() if written_settings.get(name) != value]:
+            # ...read them back with the full reader (every setting the encoder was given, not only part of them)...
+            written_settings = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), output, written['index'],
+                                                       codec) or {}
+            # ...and list any that were lost (compared as text, as the re-encode check does).
+            if lost := [name for name, value in wanted_settings[index].items()
+                        if str(written_settings.get(name)) != str(value)]:
                 # Refuse.
                 raise ValueError(f'{source.name}: the converted audio did not keep its Dolby {", ".join(lost)}.')
         # For filled PCM...
@@ -31142,6 +31142,11 @@ def run_join_check(job):
         # The same details as items, which the app shows and sends back as acceptedLosses (D-113).
         # The same details as items for the app to approve.
         result['losses'] = join_loss_items(job, sources, movies, trees)
+        # Add what each offered sound conversion cannot carry, so it is listed and agreed to, never dropped (#515).
+        result['losses'] = loss_items.sort_items(
+            [*result['losses'], *(item for option in result.get('options', []) for item in option.get('losses', [])
+                                  if (item['id'], item['file']) not in {(have['id'], have['file'])
+                                                                        for have in result['losses']})])
         # Which other formats would keep every detail.
         result['keepsAll'] = join_formats_keeping_all(job, sources, movies, trees)
         # A join across shapes tells the user so when it would otherwise be ready.
