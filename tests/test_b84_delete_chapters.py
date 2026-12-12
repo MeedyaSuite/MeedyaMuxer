@@ -1,0 +1,79 @@
+# Deleting chapters and the "Some chapter details would not be kept" box (build 84, packages P14 and P15, D-346, D-347).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+# Test framework: https://docs.python.org/3/library/unittest.html
+"""Source-rule tests (the Swift files are read as text) plus a worker check that a list shaped like the result of a
+delete has no gap problem. The Swift behaviour itself is tested in tests/chapter_session_check.swift (modes `delete`
+and `losses`, run by tests/test_chapter_editor_session.py). Nothing here opens the app."""
+# Path builds file paths.
+from pathlib import Path
+# sys extends the import path.
+import sys
+# unittest is the test framework.
+import unittest
+
+# The repository root.
+ROOT = Path(__file__).resolve().parents[1]
+# The worker source folder is not a package, so add it to the import path first.
+sys.path.insert(0, str(ROOT / 'src'))
+# The code under test.
+import chapters
+
+
+# Reads one source file as text.
+def source(name):
+    # UTF-8 text of src/<name>.
+    return (ROOT / 'src' / name).read_text(encoding='utf-8')
+
+
+# Protects P14 (D-346): the delete path uses the one pure rule, once, and the worker sees no gap afterwards.
+class DeleteRules(unittest.TestCase):
+    # Scenario: read the model. A failure means the single delete no longer goes through the gap-closing rule.
+    def test_the_document_removal_uses_the_list_rules(self):
+        # The model source.
+        text = source('ChapterModel.swift')
+        # The pure rule exists.
+        self.assertIn('enum ChapterListRules', text)
+        # Both the several-at-once removal and the single removal use it.
+        self.assertIn('ChapterListRules.removing(', text)
+        self.assertIn('return removeChapters([path])', text)
+        # An ordered set is cut only (the rule is told it is not plain).
+        self.assertIn('plain: !ordered', text)
+
+    # Scenario: read the session. A failure means a several-chapter delete may take more than one Undo step.
+    def test_the_session_removes_chapters_in_one_change(self):
+        # The session source.
+        text = source('ChapterEditor.swift')
+        # The several-chapter entry exists.
+        start = text.index('func remove(chapters paths: [ChapterPath])')
+        # Its body is cut at the next function.
+        body = text[start:text.index('/// Copy a chapter or a set next to itself.', start)]
+        # Exactly one change(...) call, so exactly one Undo step.
+        self.assertEqual(body.count('change('), 1)
+
+    # Scenario: a list as the delete leaves it, checked by the worker for MKV and MP4. A failure means the delete result
+    # would raise an overlap, same-start or "gap closed" note.
+    def test_a_list_after_a_delete_has_no_gap_problem(self):
+        # One chapter in the worker's shape.
+        def chapter(start, end=None):
+            # A plain generated-name chapter.
+            return {'uid': 0, 'start': start, 'end': end, 'hidden': False, 'enabled': True,
+                    'names': [{'name': 'Chapter 1', 'language': 'en'}], 'children': []}
+        # The owner's case: 0.083 s and 1.626 s, the first deleted, so the next one starts at 0.083 s.
+        edition = {'uid': 0, 'default': True, 'hidden': False, 'ordered': False, 'names': [], 'readOnly': False,
+                   'chapters': [chapter(83_000_000, 5_000_000_000), chapter(5_000_000_000)]}
+        # The document in the worker's shape.
+        document = {'editions': [edition], 'origin': 'mkv'}
+        # The worker's own check for a ten second file.
+        codes = [p['code'] for p in chapters.check(document, 'mkv', duration=10 * 10 ** 9)]
+        # Nothing about overlap or the same start.
+        self.assertNotIn('overlap', codes)
+        self.assertNotIn('same-start', codes)
+        # MP4 notes: no "gap" line.
+        phrases, notes = chapters.losses_for(document, 'mp4')
+        self.assertFalse([n for n in notes if 'gap' in n.lower()], notes)
+
+
+# Run the tests when the file is started directly.
+if __name__ == '__main__':
+    # unittest.main discovers and runs the classes above.
+    unittest.main()

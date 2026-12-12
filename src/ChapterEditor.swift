@@ -1413,6 +1413,20 @@ final class ChapterSession: ObservableObject, Identifiable {
         if let up = path.parent, document.exists(up) { selection = up } else if !path.isEdition { selection = ChapterPath(edition: path.edition) }
     }
 
+    /// Remove several chapters in ONE undo step. In a plain list the gaps close and generated "Chapter N" names are
+    /// counted again; an ordered or linked list is only cut (D-346, `ChapterListRules`).
+    /// - Parameter paths: the chapters to remove (sets are not accepted here).
+    func remove(chapters paths: [ChapterPath]) {
+        // Nothing to do for an empty list, a set, or a path in a read-only set.
+        guard !paths.isEmpty, paths.allSatisfy({ !$0.isEdition && document.isEditable($0) }) else { return }
+        // One undo step for the whole removal.
+        change(paths.count == 1 ? "Remove Chapter" : "Remove \(paths.count) Chapters") { $0.removeChapters(paths) }
+        // Keep the selection on something that still exists: the first removed chapter's holder, or its set.
+        if let first = paths.first, let up = first.parent {
+            selection = document.exists(up) ? up : ChapterPath(edition: first.edition)
+        }
+    }
+
     /// Copy a chapter or a set next to itself.
     /// - Parameter path: what to duplicate.
     func duplicate(_ path: ChapterPath) {
