@@ -724,8 +724,9 @@ def suggest(signals, settings=None, existing=()):
         # Where the first chapter begins: the first picture at or after the start (the start itself with no pictures).
         place = bisect_left(signals.times, start) if pictures else None
         origin = signals.times[place] if pictures and place < len(signals.times) else start
+        # The first chapter is measured from the first picture, not from the range start (#542 item 5).
         # The far edge: the end of the file, or the parent's end in sub-chapter mode (`end` already holds both).
-        rows = [row for row in rows if row['ns'] <= origin or (row['ns'] - start >= edge and end - row['ns'] >= edge)]
+        rows = [row for row in rows if row['ns'] <= origin or (row['ns'] - origin >= edge and end - row['ns'] >= edge)]
     # How close an existing chapter must be to count as 'already a chapter': one picture length, or 10 ms with no pictures.
     tolerance = (header.get('frameNs') or 0) if pictures else TOLERANCE_NO_PICTURES_NS
     # A zero or missing picture length also falls back to 10 ms.
