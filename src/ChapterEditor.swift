@@ -597,6 +597,9 @@ struct ChapterTarget: Identifiable {
     let script: URL
     /// Chapters chosen earlier for this remux, shown again when the editor is reopened.
     var existing: ChapterDocument? // optional: nil when no earlier choice exists and the file's own list is used
+    /// Asked at Save time for an in-place save: given the file, the sentence to show when a job in the queue needs that
+    /// file (so the save would replace it under the job), or nil when the way is clear. nil closure: no queue to ask (D-315, #506).
+    var queueClash: ((URL) -> String?)?
 }
 
 /// How the editor ended, passed back to whoever opened it.
@@ -669,6 +672,9 @@ final class ChapterSession: ObservableObject, Identifiable {
     let script: URL
     // Chapters chosen earlier for a remux, used instead of the file's own when the editor reopens.
     private let starting: ChapterDocument?
+    /// Asked when Save is pressed (the queue can change while the editor is open): the sentence to show when a waiting or
+    /// running job needs this file, or nil. Set by the editor model from the target; nil means nothing to ask (D-315, #506).
+    var queueClash: ((URL) -> String?)?
 
     // The working copy: what the person is changing. Starts empty until the first read finishes.
     @Published private(set) var document = ChapterDocument()
@@ -1854,6 +1860,15 @@ final class ChapterSession: ObservableObject, Identifiable {
     func save() async -> Bool {
         // Only an in-place edit of a file that has been read can be saved.
         guard purpose == .replaceFile, let info else { return false }
+        // A job in the queue that reads this file would find it replaced: refuse before anything is asked or changed.
+        if let words = queueClash?(source) {
+            // Say why, in the error colour; nothing is saved and the file is untouched.
+            message = words
+            // Show it as an error.
+            messageIsError = true
+            // Nothing was saved.
+            return false
+        }
         // Locked from the first check to the end: the list sent is the list kept, and nothing typed meanwhile is lost.
         // Hold the lock for the whole save.
         lock("saving the chapters of \(source.lastPathComponent)")
@@ -2133,6 +2148,8 @@ final class ChapterEditorModel: ObservableObject {
         Self.open.append(WeakEditor(self))
         // The first tab is the file the editor was opened for.
         let first = ChapterSession(source: target.source, purpose: target.purpose, script: target.script, starting: target.existing)
+        // Save asks the queue (see `queueClash`).
+        first.queueClash = target.queueClash
         // Start with only that tab.
         sessions = [first]
         // Make it the shown tab.
@@ -2230,6 +2247,8 @@ final class ChapterEditorModel: ObservableObject {
         if let found = sessions.first(where: { $0.source == url }) { activate(found); return }
         // A new tab for the file: edited in place and using the same helper script.
         let session = ChapterSession(source: url, purpose: .replaceFile, script: target.script)
+        // Save asks the queue, for this tab's file (see `queueClash`).
+        session.queueClash = target.queueClash
         // Give it a time resolver that uses the player.
         wire(session)
         // Add the tab to the window.

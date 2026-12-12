@@ -16046,6 +16046,15 @@ def app_message(name, payload):
     print(f'{name}=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(payload), flush=True)
 
 
+# Tell the app that a metadata save is now in place: MEEDYA_SAVED=<run token>:<path>. A Stop that reaches the app after this
+# line came after the job finished, so the app does not put the job back (D-315, #506). The token keeps a file's own text
+# from forging the line. Input: the saved file or folder. Returns None. Side effect: one flushed line on standard output.
+def announce_saved(path):
+    # One line; a path with a line break in it cannot pass for a second line, so it is made single-line.
+    text = str(path).replace('\r', ' ').replace('\n', ' ')
+    print('MEEDYA_SAVED=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + text, flush=True)
+
+
 # The Settings → Catalogs choices (sent by the app) and whether the
 # person chose to skip every uncertain file in this run.
 # Parsed catalog settings; the default values come from parse_settings(None).
@@ -33422,6 +33431,8 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
             write(staged)
             # Move the original to the Trash and publish the edited file at the original's path (checking the original is unchanged).
             trash_original_and_publish(staged / source.name, source, revision)
+        # The edited file is in place: a Stop after this line came after the job finished.
+        announce_saved(source)
         # Tell the user; this runs after the with-block, so the staging folder has been removed.
         progress(f'Replaced {source.name}. The original is in Trash.')
         # Nothing more to do in this mode.
@@ -33454,6 +33465,8 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
                 job_control.note_saved(output)
             # The stop goes on.
             raise
+    # The package folder is in place: a Stop after this line came after the job finished.
+    announce_saved(output)
     # Say where the package was saved, so the run log and the app show it.
     progress(f'Saved tagged copy and sidecars: {output}')
     # A queued save never stops the queue at a dialog (D-313); the line above already names the folder.

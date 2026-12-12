@@ -2450,6 +2450,9 @@ private struct JoinSetup {
     let typedName: String?
     // What the check said about the join, repeated in the Run Log when a queued join runs.
     let notes: [String]
+    // The Auro "protect tracks that cannot be checked" setting as it was when the join was added, so a change made
+    // while the job waits does not alter it (D-315, #506).
+    let protectsUnchecked: Bool
 }
 
 /// The set-up of a metadata save: the tags as read, the changes made to them, and the frozen request.
@@ -2462,6 +2465,8 @@ private struct MetadataSetup {
     let marks: [String: String]
     // The JSON the worker is given; it holds the revision of the file that was read, so a changed file is refused.
     let edits: String
+    // The Auro "protect tracks that cannot be checked" setting as it was when the job was added (D-315, #506).
+    let protectsUnchecked: Bool
 }
 
 /// Keeps an immutable snapshot of a job’s arguments and destination reservation.
@@ -3077,6 +3082,9 @@ final class Workflow: ObservableObject {
     private var stoppableWorker: Process?
     // Whether the last stoppable worker ended because it was asked to, not because it finished or failed.
     private var lastRunStopped = false
+    /// The file or folder the worker said (MEEDYA_SAVED, with this run's token) it had put in place during the latest run,
+    /// or nil. A Stop that arrives after it came after the job finished (D-315, #506).
+    private var savedByWorker: String?
     // True while files are being inspected; its didSet updates the keep-awake hold (refreshAwake) first.
     @Published private(set) var inspecting = false {
         didSet {
@@ -4711,7 +4719,17 @@ final class Workflow: ObservableObject {
                                           existing: editedChapters[source])
         } else {
             // In-place mode: saving rewrites the file itself (the original goes to Trash).
-            chapterTarget = ChapterTarget(source: source, purpose: .replaceFile, script: script, existing: nil)
+            var target = ChapterTarget(source: source, purpose: .replaceFile, script: script, existing: nil)
+            // Save replaces the file, so it asks the queue at Save time (a job may have been added since the editor opened).
+            // Weak self so the editor does not keep the workflow alive.
+            target.queueClash = { [weak self] file in
+                // No workflow, no queue to ask.
+                guard let self else { return nil }
+                // The file is read and replaced, as a queued job that replaces it would.
+                return QueueJobRules.clash(new: QueueFiles(inputs: [file], removes: [file]), existing: self.queuedFiles)
+                    .map(QueueJobRules.clashMessage)
+            }
+            chapterTarget = target
         }
     }
 
@@ -5212,7 +5230,8 @@ final class Workflow: ObservableObject {
                                        outputName: name, jobKind: .metadataSave,
                                        metadataSetup: MetadataSetup(document: document, fields: fields, tracks: tracks,
                                                                     trackProperties: trackProperties, custom: custom,
-                                                                    marks: marks, edits: request.edits)))
+                                                                    marks: marks, edits: request.edits,
+                                                                    protectsUnchecked: AudioSettings.protectsUnchecked)))
         // The changes are now with the job.
         metadataDraft.resetEdits()
         metadataStatus = "\(source.lastPathComponent): the changes were added to the queue."
@@ -7263,7 +7282,8 @@ final class Workflow: ObservableObject {
                            options["lookup"] as? Bool == true ? "catalog lookup" : nil,
                            agreed == 0 ? nil : LossNotice.agreedLine(agreed)].compactMap { $0 }.joined(separator: " · ")
             let setup = JoinSetup(clips: clips, ranges: ranges, unit: unit, auro: auro, format: format,
-                                  folder: chosenFolder, typedName: typedName, notes: joinInformation)
+                                  folder: chosenFolder, typedName: typedName, notes: joinInformation,
+                                  protectsUnchecked: AudioSettings.protectsUnchecked)
             proceed(script, QueuedRemux(source: sources[0], folder: planned.folder,
                                         destinationKey: OutputNamer.reservationKey(folder: planned.folder, name: planned.plan.name),
                                         trashesSourceAfterExport: false, settingsSummary: summary,
@@ -7661,7 +7681,8 @@ final class Workflow: ObservableObject {
                     self.estimator?.step(StepReport(step: $0.phase, kind: nil, inner: nil, bytes: nil, left: nil, later: nil),
                                          now: ProcessInfo.processInfo.systemUptime)
                 // Collect the unagreed-details list sent by the worker.
-                }, metadataEdits: job.metadataSetup?.edits, unagreed: { unagreedItems = $0 }, jobPosition: place) { fraction in
+                }, metadataEdits: job.metadataSetup?.edits, unagreed: { unagreedItems = $0 }, jobPosition: place,
+                protectUnchecked: job.joinSetup?.protectsUnchecked ?? job.metadataSetup?.protectsUnchecked) { fraction in
                     // Ignore progress values that are not finite numbers, or when progress tracking is gone.
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     // Move forward only, capped at 1, so the bar never goes backwards.
@@ -7683,6 +7704,13 @@ final class Workflow: ObservableObject {
                     if aloneJoin { joinedFile = job.folder.appendingPathComponent(job.outputName) }
                     outcome = .done
                 // The user stopped it.
+                } else if lastRunStopped, job.jobKind == .metadataSave, let savedPath = savedByWorker {
+                    // The save was already in place when Stop arrived: the job is done and is not put back, because running
+                    // it again would fail. The queue still stops.
+                    stopped = true
+                    outcome = .done
+                    finishedJobs.append(FinishedJob(name: job.name, state: .done,
+                                                    note: "Saved as \(URL(fileURLWithPath: savedPath).lastPathComponent); Stop came after it finished."))
                 } else if lastRunStopped {
                     // Mark the whole run as stopped.
                     stopped = true
@@ -7827,6 +7855,7 @@ final class Workflow: ObservableObject {
                      joinCheck: ((JoinCheck) -> Void)? = nil,
                      unagreed: (([LossItem]) -> Void)? = nil,
                      jobPosition: (number: Int, of: Int)? = nil,
+                     protectUnchecked: Bool? = nil,
                      update: (Double) -> Void) async -> Bool {
         // The worker is told this copy's number, launch ID and whether another copy is open (D-326).
         ThisCopy.exportEnvironment()
@@ -7857,7 +7886,8 @@ final class Workflow: ObservableObject {
         // App version text, for logs and tags the worker writes.
         environment["MEEDYA_APP_VERSION"] = appVersionDetail
         // Whether Auro-3D tracks that could not be examined are kept as they are.
-        environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = AudioSettings.protectsUnchecked ? "1" : "0"
+        // A queued job passes the value it froze when it was added; everything else reads the setting now.
+        environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = (protectUnchecked ?? AudioSettings.protectsUnchecked) ? "1" : "0"
         // Whether MP4 output is arranged for web streaming (moov box first).
         environment["MEEDYA_WEB_OPTIMISED"] = RemuxSettings.makesWebOptimised ? "1" : "0"
         // The second-eye check switch (D-298): "1" on, "0" off.
@@ -7880,6 +7910,8 @@ final class Workflow: ObservableObject {
         worker.standardError = pipe
         // Set when the worker reports unagreed details; only the first list counts.
         var sawUnagreed = false
+        // A new run has saved nothing yet.
+        savedByWorker = nil
         // Files whose catalogue lookup is held for review during this job.
         var heldByThisJob: [HeldLookup] = []
         // Create a time estimator that learns from past runs stored in UserDefaults.
@@ -8054,6 +8086,10 @@ final class Workflow: ObservableObject {
                         // Hand it to the caller.
                         statistics(value)
                     }
+                // A metadata save is in place; only this run's token counts, so a file's own text cannot forge it.
+                } else if line.hasPrefix("MEEDYA_SAVED=\(runToken):") {
+                    // Keep the path for the queue loop.
+                    savedByWorker = String(line.dropFirst("MEEDYA_SAVED=\(runToken):".count))
                 // Stopped-job line without this run's token: not the worker's, so it is ignored (and said so).
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") && !line.hasPrefix("MEEDYA_UNAGREED_LOSSES=\(runToken):") {
                     // No token: this is text from a file's own tags or names, not the worker's list.
