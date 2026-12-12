@@ -350,3 +350,4 @@ machine-detectable:
 | [D-342](342-when-a-job-writes-to-the-time-machine-drive-the-app-asks-before-stopping-the-running-backup.md) | 2026-12-11 | When a job writes to the Time Machine drive, the app asks before stopping the running backup | in force |
 | [D-343](343-suggest-chapters-sheet-shows-a-simple-view-with-advanced-settings-behind-a-button-and-build-84-updates-all-help.md) | 2026-12-11 | Suggest Chapters shows a simple view with the tuning behind Advanced, and build 84 updates all in-app help | in force |
 | [D-344](344-suggest-chapters-adds-a-picture-to-each-new-chapter-where-the-output-can-keep-it.md) | 2026-12-11 | Suggest Chapters adds a picture to each new chapter where the output can keep it | in force |
+| [D-345](345-suggest-chapters-never-makes-a-chapter-shorter-than-a-shortest-length-at-the-start-or-end-of-a-file.md) | 2026-12-12 | Suggest Chapters never makes a chapter shorter than a shortest length at the start or end of a file | in force |
