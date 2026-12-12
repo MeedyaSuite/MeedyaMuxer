@@ -4821,6 +4821,8 @@ final class Workflow: ObservableObject {
     private func chapterFolderInUse(_ folder: URL) -> Bool {
         func uses(_ document: ChapterDocument?) -> Bool { ChapterPictureFolder.folder(of: document)?.path == folder.path }
         return editedChapters.values.contains { uses($0) } || pendingJobs.contains { uses($0.chapters) } || uses(activeJob?.chapters)
+            // A job stopped for review is held only in this list until Run Again puts it back in the queue, so its pictures must stay.
+            || stoppedReviews.contains { uses($0.job.chapters) }
     }
 
     /// Removes the picture folder a chapter list carried, unless an edit or a job still uses it (a queued job is never left without its pictures).
