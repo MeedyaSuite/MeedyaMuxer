@@ -1435,8 +1435,8 @@ final class ChapterSession: ObservableObject, Identifiable {
         guard !locked, document.exists(path), document.isEditable(path) else { return }
         // One undo step through the same path as the name boxes.
         change("Rename") { document in
-            if path.isEdition { document.updateEdition(path.edition) { $0.names = ChapterListRules.renamed($0.names, to: text) } }
-            else { document.update(path) { $0.names = ChapterListRules.renamed($0.names, to: text) } }
+            if path.isEdition { document.updateEdition(path.edition) { $0.names = ChapterListRules.renamed($0.names, to: text, newLanguage: ChapterLanguages.common.first?.code ?? "und") } }
+            else { document.update(path) { $0.names = ChapterListRules.renamed($0.names, to: text, newLanguage: ChapterLanguages.common.first?.code ?? "und") } }
         }
     }
 

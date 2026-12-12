@@ -2791,10 +2791,11 @@ enum ChapterListRules {
     /// - Parameters:
     ///   - names: the row's names now.
     ///   - text: the new main name.
+    ///   - newLanguage: the language of the one name a row with no names gets (the caller passes the first common language).
     /// - Returns: the new names.
-    static func renamed(_ names: [ChapterName], to text: String) -> [ChapterName] {
-        // No names yet: one new name in the first common language.
-        guard !names.isEmpty else { return [ChapterName(name: text, language: ChapterLanguages.common.first?.code ?? "und")] }
+    static func renamed(_ names: [ChapterName], to text: String, newLanguage: String = "und") -> [ChapterName] {
+        // No names yet: one new name in the language given.
+        guard !names.isEmpty else { return [ChapterName(name: text, language: newLanguage)] }
         var result = names
         // The name the list shows, else the first.
         let index = result.firstIndex { !$0.name.isEmpty } ?? 0
