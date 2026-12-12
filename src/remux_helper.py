@@ -8055,8 +8055,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 delay = Fraction(stream.get('start_time') or '0')
                 # A positive start means audio begins later than the video.
                 if delay > 0:
-                    # Remember it (no priming value).
-                    audio_start_edits[index] = delay, None
+                    # The new encoder adds its own start-up samples (2048 for Fraunhofer, 2112 for Apple), as in the
+                    # re-encode branch above; without that value the repair step cannot tell the lead-in was lost (#522).
+                    samples = 2048 if aac_encoder == 'libfdk_aac' else 2112
+                    # Remember the delay together with the start-up samples counted at this track's own rate.
+                    audio_start_edits[index] = delay, Fraction(samples, int(targets[index]['rate']))
             # The track's tags as the user set them.
             source_tags = user_tags(stream)
             # A re-encoded track's name must not go on saying the old format or rate.
