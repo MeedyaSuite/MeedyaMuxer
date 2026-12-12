@@ -178,12 +178,18 @@ enum ChapterThumbnails {
 /// Where the setting that adds first-frame pictures at a save is kept (Settings, Chapters).
 /// Role: the names under which two chapter-picture preferences are stored in UserDefaults (the app's saved settings).
 enum ChapterPictureSettings {
-    // Setting: add each chapter's first-frame picture automatically at a save (off unless the person turns it on).
+    // Setting: make a picture for each chapter that has none, when the file becomes an MP4, M4V or MOV (on unless the person turns it off, D-370).
     static let automaticKey = "ChapterAutomaticPictures"
+    // The default of that setting: on. A stored false was set by the person and stays off.
+    static let automaticDefault = true
     // Setting: show the picture column in the chapter tree.
     static let showKey = "ChapterShowPictures"
-    // Whether automatic pictures are on; bool(forKey:) gives false when the setting was never saved.
-    static var automatic: Bool { UserDefaults.standard.bool(forKey: automaticKey) }
+    // Whether automatic pictures are on; a setting never saved counts as on, so it reads the value as an optional first.
+    static var automatic: Bool { automatic(in: UserDefaults.standard) }
+    // Whether the per-file picture choice is offered: a video file whose output keeps chapter pictures (MP4, M4V or MOV; D-373).
+    static func offersChoice(output: String, hasVideo: Bool) -> Bool { hasVideo && ["mp4", "m4v", "mov"].contains(output.lowercased()) }
+    // The same read from any store, so tests can use a memory store and never the real preferences.
+    static func automatic(in defaults: SettingsStore) -> Bool { defaults.object(forKey: automaticKey) as? Bool ?? automaticDefault }
     // Whether the picture column is shown; a missing setting counts as true (shown), so it reads the value as an optional first.
     static var showColumn: Bool { UserDefaults.standard.object(forKey: showKey) as? Bool ?? true }
 }
@@ -642,7 +648,7 @@ struct ChapterPictureSection: View {
                         Button("Remove Picture") { session.removePicture(at: path) }.disabled(picture == nil)
                         // Offer a way back to the automatic picture when it is on, there is a video, and the picture is not already automatic.
                         // Its tooltip says what the button does.
-                        if ChapterPictureSettings.automatic, session.hasVideo, let picture, picture.origin != "automatic" {
+                        if session.makesPictures, session.hasVideo, let picture, picture.origin != "automatic" {
                             // Reset button.
                             Button("Reset to Automatic") { session.useAutomatic(at: path) }
                                 .help("Take this picture away, so that the first frame of the chapter is added when the file is saved.") // tooltip

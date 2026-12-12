@@ -331,7 +331,7 @@ enum SuggestRules {
         if let fileReason, !fileReason.isEmpty { return fileReason }
         // MP4, M4V and MOV (the worker's video MP4 family; M4A has no video, so it is refused above) keep pictures for all chapters or none (S10): a new chapter with a picture next to old ones without would not save.
         if ["mp4", "m4v", "mov"].contains(name), !replaces, !firstFrameSetting, existing.contains(where: { $0.picture == nil }) {
-            return "In this kind of file every chapter has a picture or none does. Some chapters already there have none, so new pictures would stop the save. Turn on \"Give chapters without a picture the first frame of the chapter\" in Settings, or choose Replace."
+            return "In this kind of file every chapter has a picture or none does. Some chapters already there have none, so new pictures would stop the save. Turn on \"Make chapter pictures automatically\" in Settings, or choose Replace."
         }
         return nil
     }

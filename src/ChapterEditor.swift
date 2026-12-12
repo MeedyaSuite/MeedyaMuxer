@@ -597,6 +597,8 @@ struct ChapterTarget: Identifiable {
     let script: URL
     /// Chapters chosen earlier for this remux, shown again when the editor is reopened.
     var existing: ChapterDocument? // optional: nil when no earlier choice exists and the file's own list is used
+    /// This file's earlier choice about making pictures for chapters without one (D-370); nil: the setting applies.
+    var pictureChoice: Bool? = nil
     /// Asked at Save time for an in-place save: given the file, the sentence to show when a job in the queue needs that
     /// file (so the save would replace it under the job), or nil when the way is clear. nil closure: no queue to ask (D-315, #506).
     var queueClash: ((URL) -> String?)?
@@ -611,7 +613,8 @@ enum ChapterOutcome {
     case saved([URL])
     /// The chapters a remux should write, or nil for the file's own.
     // The associated value is the chosen list.
-    case use(ChapterDocument?)
+    /// The second value is this file's choice about making pictures for chapters without one (D-370): nil means the setting applies.
+    case use(ChapterDocument?, pictures: Bool? = nil)
 }
 
 // MARK: - One file's chapter list
@@ -717,6 +720,11 @@ final class ChapterSession: ObservableObject, Identifiable {
     let pictureFolder: URL
     // True while a chapter picture is being made; also holds the Mac awake.
     @Published var picturesWorking = false { didSet { refreshAwake() } }
+    /// This file's choice about making a picture for each chapter that has none (D-370): nil means the Settings choice applies.
+    /// It belongs to this file and is not remembered for others.
+    @Published var pictureChoice: Bool?
+    /// Whether pictures are made for chapters without one: the per-file choice, else the setting.
+    var makesPictures: Bool { pictureChoice ?? ChapterPictureSettings.automatic }
     // Held while a save, a check or a chapter picture is being made, so that the Mac does not sleep in the middle (D-148).
     // The "stay awake" request, held only while busy.
     private var awakeHold: AwakeKeeper.Hold?
@@ -1054,7 +1062,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         // The job: file, list, output format, whether picture numbers can be checked (only with video), and the picture settings.
         let job = ChapterCheckJob(source: source.path, document: sent, output: output, checkFrames: hasVideo,
                                   // The picture folder and the automatic-pictures setting, which the helper needs for picture checks.
-                                  pictureFolder: pictureFolder.path, automaticPictures: ChapterPictureSettings.automatic)
+                                  pictureFolder: pictureFolder.path, automaticPictures: makesPictures)
         do {
             // Hand the helper the job and wait for the checked list; call() decodes the JSON reply into ChapterCheckReply.
             let reply: ChapterCheckReply = try await ChapterWorker.call(ChapterCheckReply.self, script: script,
@@ -1980,7 +1988,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         do {
             // The job: file, checked list, file identity, and the settings.
             let job = ChapterSaveJob(source: source.path, document: reply.document, revision: info.revision, replaceOriginal: true,
-                                     pictureFolder: pictureFolder.path, automaticPictures: ChapterPictureSettings.automatic,
+                                     pictureFolder: pictureFolder.path, automaticPictures: makesPictures,
                                      agreedTagLoss: reply.tagLost)
             // Ask the helper to save; the reply is not needed.
             let _: ChapterSaveReply = try await ChapterWorker.call(ChapterSaveReply.self, script: script,
@@ -2212,6 +2220,8 @@ final class ChapterEditorModel: ObservableObject {
         Self.open.append(WeakEditor(self))
         // The first tab is the file the editor was opened for.
         let first = ChapterSession(source: target.source, purpose: target.purpose, script: target.script, starting: target.existing)
+        // The per-file picture choice made earlier for this file.
+        first.pictureChoice = target.pictureChoice
         // Save asks the queue (see `queueClash`).
         first.queueClash = target.queueClash
         // Start with only that tab.
@@ -4023,6 +4033,19 @@ private struct ChapterChecksView: View {
             }
             // The summary line.
             Text(summary).font(.caption).foregroundStyle(.secondary)
+            // The per-file choice about pictures for chapters without one, for a video file that can keep them (D-370, D-373).
+            if ChapterPictureSettings.offersChoice(output: session.output, hasVideo: session.hasVideo) {
+                // On or off for this file only; matching the setting clears the choice, so nothing is remembered for other files.
+                Toggle("Make pictures for chapters without one (this file)", isOn: Binding(
+                    get: { session.makesPictures },
+                    set: { value in
+                        session.pictureChoice = value == ChapterPictureSettings.automatic ? nil : value
+                        // The check promises the count and the size, so it is asked again.
+                        Task { await session.check() }
+                    }))
+                    .controlSize(.small).font(.caption)
+                    .help("Applies to this file only. Pictures already there are kept. About 0.3 MB each.")
+            }
             // A scrolling area, because there can be many problems.
             ScrollView {
                 // One column of rows.
@@ -4457,20 +4480,20 @@ struct ChapterEditorBody: View {
     private func use(own: Bool) {
         Task { // run without blocking the screen
             if own { // the person chose the file's own chapters
-                finish(.use(nil)) // report that no list is chosen (nil)
+                finish(.use(nil, pictures: session.pictureChoice)) // report that no list is chosen (nil)
                 return // nothing more to do
             }
             // Run the check that is needed before using the list; nil means it failed or was refused.
             guard let reply = await session.approve(goOnTitle: "Use These Chapters") else { return }
             // Chapters equal to the file's own are not sent: the remux then copies them as it always did.
-            if reply.document == session.fileDocument { finish(.use(nil)); return }
+            if reply.document == session.fileDocument { finish(.use(nil, pictures: session.pictureChoice)); return }
             // The pictures are copied into a folder that outlives this editor (its own folder is deleted when it closes), or the remux would find none.
             guard let kept = ChapterPictureFolder.preserve(reply.document, from: session.pictureFolder) else {
                 session.messageIsError = true
                 session.message = "The chapter pictures could not be kept for the remux, so the chapters were not used. Try again."
                 return
             }
-            finish(.use(kept))
+            finish(.use(kept, pictures: session.pictureChoice))
         }
     }
 
