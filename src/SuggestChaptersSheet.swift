@@ -214,7 +214,24 @@ struct SuggestAddJob: Encodable {
     var endNs: Int64?
     // The length of one picture, so a sub-chapter is never shorter than one (nil for a sound-only file).
     var frameNs: Int64?
+    // True to give each NEW chapter the first frame of its start as a picture (D-344); the file and the folder are then needed.
+    var pictures = false
+    // The file the frames are taken from (sent only with `pictures`).
+    var source: String?
+    // The editor tab's own picture folder, where the pictures are stored (sent only with `pictures`).
+    var pictureFolder: String?
 }
+
+/// `--chapter-suggest` with `action` "pictures": can this file give chapters a picture at all?
+struct SuggestPicturesJob: Encodable {
+    // Always "pictures".
+    var action = "pictures"
+    // The file to look at.
+    var source: String
+}
+
+/// The reply to the pictures check: the plain reason none can be made (Dolby Vision profile 5, HDR that cannot be converted, no pictures), or nil.
+struct SuggestPicturesReply: Decodable { var reason: String? }
 
 /// The reply to the add action.
 struct SuggestAddReply: Decodable {
@@ -225,6 +242,10 @@ struct SuggestAddReply: Decodable {
     var endsMoved: Int?
     // How many chosen rows were left out because a chapter already starts at that time.
     var skipped: Int?
+    // How many new chapters got a picture, the chapters (named) whose picture could not be taken, and why none could be made at all.
+    var pictures: Int?
+    var pictureProblems: [String]?
+    var pictureReason: String?
 }
 
 /// `--chapter-suggest` with `action` "clear": empty the analysis cache.
@@ -288,6 +309,37 @@ enum SuggestRules {
     static let oneListSentence = "This kind of file keeps only one chapter list, so a new set or sub-chapters would be left out when you save. Add the chapters to the main list instead."
     // File formats that keep one chapter list and no nesting (the worker's MP4 family).
     static let oneListFormats: Set<String> = ["mp4", "m4a", "m4v", "mov"]
+
+    /// Why new chapters cannot get a picture, or nil when they can (D-344, S10). Pure: every fact is passed in.
+    /// - Parameters:
+    ///   - output: the worker's output name (`mkv`, `webm`, `mp4`, `m4a`, `mov`, `mp3`, `flac`, `ogg`).
+    ///   - hasVideo: whether the file has pictures to take frames from.
+    ///   - fileReason: the worker's reason for this file (Dolby Vision profile 5, HDR that cannot be converted), or nil.
+    ///   - existing: the chapters the target list already has.
+    ///   - replaces: whether Replace removes them first.
+    ///   - firstFrameSetting: the setting "give chapters without a picture the first frame" (it fills the gaps when saving).
+    static func picturesRefusal(output: String, hasVideo: Bool, fileReason: String?, existing: [Chapter], replaces: Bool, firstFrameSetting: Bool) -> String? {
+        let name = output.lowercased()
+        // Matroska can keep pictures only through the attachment setting, which is not built yet (D-251, #419).
+        if name == "mkv" { return "Matroska keeps chapter pictures only through a setting that is not built yet, so new chapters get no picture." }
+        // These formats keep no chapter pictures at all.
+        if ["webm", "flac", "ogg"].contains(name) { return "This kind of file keeps no chapter pictures." }
+        // Sound only: there is no frame to take.
+        if !hasVideo { return "This file has no pictures, so there is no frame to use as a chapter picture." }
+        // Dolby Vision profile 5, or HDR that cannot be shown in normal colours (D-127).
+        if let fileReason, !fileReason.isEmpty { return fileReason }
+        // MP4 and MOV keep pictures for all chapters or none (S10): a new chapter with a picture next to old ones without would not save.
+        if ["mp4", "mov"].contains(name), !replaces, !firstFrameSetting, existing.contains(where: { $0.picture == nil }) {
+            return "In this kind of file every chapter has a picture or none does. Some chapters already there have none, so new pictures would stop the save. Turn on \"Give chapters without a picture the first frame of the chapter\" in Settings, or choose Replace."
+        }
+        return nil
+    }
+
+    /// The sentence naming the chapters whose picture could not be taken, or nil when there were none (S11).
+    static func pictureProblemsSentence(_ problems: [String]) -> String? {
+        guard !problems.isEmpty else { return nil }
+        return "The chapters were added. No picture could be taken for: " + problems.joined(separator: "; ") + "."
+    }
 
     /// Why a target cannot be used, or nil when it can.
     /// - Parameters:
@@ -518,6 +570,14 @@ final class SuggestChaptersModel: ObservableObject {
     @Published private(set) var preview: NSImage?
     // A plain message for the person (a failed list or picture).
     @Published private(set) var message = ""
+    // "Add a picture to each new chapter" (D-344): the person's wish. It counts only while `picturesRefusal` is nil.
+    @Published var addPictures = true
+    // The worker's reason this file cannot give chapters a picture (Dolby Vision profile 5, HDR that cannot be converted), found once when the list is ready.
+    @Published private(set) var pictureFileReason: String?
+    // While Add is taking pictures: the words and the fraction shown beside the buttons, and whether Add is running at all.
+    @Published private(set) var addStatus = ""
+    @Published private(set) var addFraction = 0.0
+    @Published private(set) var addRunning = false
 
     // The checked chapter list the sheet works from; it cannot change while the sheet is open.
     private(set) var base: ChapterDocument?
@@ -587,6 +647,8 @@ final class SuggestChaptersModel: ObservableObject {
             analysis = answer
             // A track the file does not have falls back to the worker's choice.
             if soundTrack == nil { soundTrack = answer.summary.soundTrack }
+            await checkPictures()
+            guard !closed, !Task.isCancelled else { return }
             phase = .ready
             refresh(after: 0)
         } catch {
@@ -594,6 +656,18 @@ final class SuggestChaptersModel: ObservableObject {
             guard !closed else { return }
             // A Stop with nothing read, or a failure: the plain reason, and Analyse Again is offered.
             phase = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Ask the worker once whether this file can give chapters a picture (one probe and one colour check, D-344). A failed
+    /// question changes nothing: the save still checks, and a failed grab is reported when Add runs.
+    private func checkPictures() async {
+        pictureFileReason = nil
+        // Only a file with pictures, in a format that keeps chapter pictures, is worth asking about.
+        guard session.hasVideo, !["mkv", "webm", "flac", "ogg"].contains(session.output) else { return }
+        let job = SuggestPicturesJob(source: session.source.path)
+        if let answer = try? await ChapterWorker.call(SuggestPicturesReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self) {
+            pictureFileReason = answer.reason
         }
     }
 
@@ -629,7 +703,7 @@ final class SuggestChaptersModel: ObservableObject {
     /// Ask for a new list after the pause; a newer request replaces an older one, and an older answer is dropped.
     func refresh(after milliseconds: UInt64 = SuggestChaptersModel.pause) {
         // Only when there is an analysis to work from.
-        guard !closed, phase == .ready, let key = analysis?.key else { return }
+        guard !closed, phase == .ready, !addRunning, let key = analysis?.key else { return }
         waiting?.cancel()
         // Stop a list still being worked out for the old settings.
         ChapterWorker.stop(owner: self)
@@ -704,6 +778,19 @@ final class SuggestChaptersModel: ObservableObject {
         return SuggestRules.refusal(target, in: base, format: session.output)
     }
 
+    /// Why new chapters cannot get a picture (shown under the tick box), or nil when they can (D-344, S10).
+    var picturesRefusal: String? {
+        SuggestRules.picturesRefusal(output: session.output, hasVideo: session.hasVideo, fileReason: pictureFileReason,
+                                     existing: base.map { SuggestRules.list(target, in: $0) } ?? [], replaces: replaces,
+                                     firstFrameSetting: ChapterPictureSettings.automatic)
+    }
+
+    /// True when Add will give each new chapter a picture.
+    var picturesOn: Bool { addPictures && picturesRefusal == nil }
+
+    /// Stop the whole Add (S9): no chapter is added; pictures already taken stay unused in the tab's picture folder.
+    func stopAdd() { if addRunning { ChapterWorker.stop(owner: self) } }
+
     /// How many chapters Replace would remove (shown when Replace is chosen).
     var removedCount: Int { base.map { SuggestRules.removedByReplace(target, in: $0) } ?? 0 }
 
@@ -736,19 +823,52 @@ final class SuggestChaptersModel: ObservableObject {
         var endNs = session.info?.duration
         if case .inside(let path) = target { endNs = document.chapter(at: path)?.end?.knownNanoseconds }
         let rows = chosen.map { SuggestAddRow(ns: $0.ns, name: name(of: $0)) }
+        let withPictures = picturesOn
         let job = SuggestAddJob(document: document, edition: edition, rows: rows, mode: replaces ? "replace" : "keep",
-                                language: session.mainLanguage, parentPath: parent, endNs: endNs, frameNs: session.info?.frameNs)
+                                language: session.mainLanguage, parentPath: parent, endNs: endNs, frameNs: session.info?.frameNs,
+                                pictures: withPictures, source: withPictures ? session.source.path : nil,
+                                pictureFolder: withPictures ? session.pictureFolder.path : nil)
+        addRunning = true
+        addFraction = 0
+        addStatus = withPictures ? "Taking the chapter pictures…" : ""
+        defer { addRunning = false; addStatus = "" }
         do {
-            let done = try await ChapterWorker.call(SuggestAddReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self)
+            let done: SuggestAddReply
+            if withPictures {
+                // One picture at a time is reported, so the person sees the work and can Stop it.
+                let text = String(decoding: try JSONEncoder().encode(job), as: UTF8.self)
+                let data = try await ChapterWorker.stream(script: session.script, mode: "--chapter-suggest", argument: text, owner: self) { [weak self] batch in
+                    let lines = (progress: batch.progress, step: batch.step)
+                    Task { @MainActor in self?.absorbAdd(progress: lines.progress, step: lines.step) }
+                }
+                do { done = try JSONDecoder().decode(SuggestAddReply.self, from: data) } catch { throw ChapterWorker.Failure(message: "The helper's answer could not be read.") }
+            } else {
+                done = try await ChapterWorker.call(SuggestAddReply.self, script: session.script, mode: "--chapter-suggest", job: job, owner: self)
+            }
             // The sheet was closed (Cancel) while the worker was busy: nothing is applied.
             guard !closed, !Task.isCancelled else { return false }
             session.addSuggestedChapters(done.document, count: rows.count - (done.skipped ?? 0), select: select)
+            // A chapter whose picture could not be taken, or a file that could give none, is said plainly (S11).
+            if let reason = done.pictureReason, !reason.isEmpty {
+                session.messageIsError = false
+                session.message = "The chapters were added without pictures. " + reason
+            } else if let sentence = SuggestRules.pictureProblemsSentence(done.pictureProblems ?? []) {
+                session.messageIsError = false
+                session.message = sentence
+            }
             return true
         } catch {
             guard !closed else { return false }
             message = error.localizedDescription
             return false
         }
+    }
+
+    // Show the newest picture step while Add runs.
+    private func absorbAdd(progress line: String?, step stepLine: String?) {
+        let read = SuggestRules.progress(line, step: stepLine)
+        if let fraction = read.fraction { addFraction = fraction }
+        if let words = read.step, !words.isEmpty { addStatus = words }
     }
 
     // MARK: Picture preview
@@ -871,6 +991,13 @@ struct SuggestChaptersSheet: View {
             HStack(alignment: .firstTextBaseline) {
                 footerText // what Add will do, or why it cannot
                 Spacer()
+                // While Add takes the pictures: the words, a bar, and a Stop that cancels the whole Add (S9).
+                if model.addRunning, !model.addStatus.isEmpty {
+                    Text(model.addStatus).font(.caption).foregroundStyle(.secondary)
+                    ProgressView(value: model.addFraction).frame(width: 120)
+                    Button("Stop") { model.stopAdd() }
+                        .help("Stop taking pictures. No chapter is added.")
+                }
                 // Cancel is also bound to Escape.
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                     .help("Close without adding anything. Nothing in the chapter list changes.")
@@ -945,6 +1072,13 @@ struct SuggestChaptersSheet: View {
                     }
                     .pickerStyle(.radioGroup)
                     .help("Keep is the default. Replace removes the chapters of that list first; you can still undo it.")
+                    // A picture for each new chapter (D-344): ticked where the file keeps them, greyed with the reason where it cannot.
+                    Toggle("Add a picture to each new chapter", isOn: Binding(get: { model.picturesOn }, set: { model.addPictures = $0 }))
+                        .disabled(model.picturesRefusal != nil)
+                        .help(model.picturesRefusal ?? "Each new chapter gets the first picture of its part of the film. Chapters already there are not changed. The pictures are taken when you press Add.")
+                    if let reason = model.picturesRefusal {
+                        Text(reason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(4)
             }

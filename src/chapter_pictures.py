@@ -22,6 +22,8 @@ automatic_first_frames() (a first-frame picture for each chapter), bars_preview(
 load() (the picture folder), and format_plan() / unify_formats() (keeping one picture format per file). They are called
 from chapter_files.py and the chapter editor's worker; errors are ValueError with a plain message.
 """
+# bisect finds a chapter's picture among the sorted picture times without a scan.
+import bisect
 # hashlib.sha256 names every stored picture by its content: the file name is the SHA-256 hex digest of the bytes.
 import hashlib
 # json reads FFprobe's JSON output.
@@ -599,6 +601,11 @@ AUTOMATIC_HDR = ('Automatic chapter pictures cannot be made for HDR video with t
                  'or turn the automatic setting off.')
 
 
+# The sentence shown when automatic pictures cannot be made for Dolby Vision profile 5 video; shared like AUTOMATIC_HDR.
+AUTOMATIC_DV5 = ('Automatic chapter pictures cannot be made for Dolby Vision profile 5 video (its colours cannot be shown '
+                 'correctly without its own processing), so none are added. Choose an image file for each chapter instead.')
+
+
 def automatic_unavailable(path, tools, info=None):
     """A plain sentence when the automatic first-frame pictures cannot be made for this video (HDR that this FFmpeg cannot
     convert, or Dolby Vision profile 5), else None. The check and the save both ask this, so that a promise made before
@@ -622,8 +629,7 @@ def automatic_unavailable(path, tools, info=None):
     # Dolby Vision profile 5 needs its own colour processing.
     if 5 in profiles:
         # Return the plain sentence.
-        return ('Automatic chapter pictures cannot be made for Dolby Vision profile 5 video (its colours cannot be shown '
-                'correctly without its own processing), so none are added. Choose an image file for each chapter instead.')
+        return AUTOMATIC_DV5
     # HDR (PQ, smpte2084; or HLG, arib-std-b67) needs zscale to convert to normal colours.
     if transfer in ('smpte2084', 'arib-std-b67') and not tonemapping_available(tools):
         # Return the message.
@@ -680,6 +686,14 @@ def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
     at = float(times[frame])
     # Container start time.
     start = _container_start(path, tools)
+    # The FFmpeg work is shared with grab_frames, which prepares the facts above once for a whole batch.
+    return _grab_at(path, frame, at, start, tone, info, folder, tools, kind)
+
+
+def _grab_at(path, frame, at, start, tone, info, folder, tools, kind):
+    """Take the picture at `at` seconds (picture number `frame`) with one FFmpeg run per quality tried, check that FFmpeg gave
+    exactly that picture, and store it. `start` is the container start time and `tone` the HDR filter chain (empty for normal
+    video); both are worked out by the caller. Returns the stored picture's description; ValueError when it cannot be taken."""
     # FFmpeg adds the file's own start time to an input seek, and the packet times above include it, so the seek is the
     # picture's time minus that start. -copyts keeps the file's times, and the filter lets through only a picture at or
     # after this time; the first one is then checked against the time asked for, so a wrong picture is never stored.
@@ -782,6 +796,99 @@ def first_frames(document, path, folder, tools, only_missing=True, origin='autom
         added += 1
     # Return the count.
     return added
+
+
+# The filter chain that turns HDR (PQ or HLG) pictures into normal colours; used by grab_frame and grab_frames alike.
+TONE_CHAIN = ('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,'
+              'zscale=t=bt709:m=bt709:r=tv')
+
+
+def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None):
+    """Give each of `new_chapters` (chapter dicts that have a start) the first-frame picture of its start (D-344): the last
+    picture at or before the start, as `first_frames` chooses. The file is probed ONCE, the picture times are read ONCE and
+    the HDR and Dolby Vision facts are checked ONCE; then each chapter costs one quick FFmpeg run that jumps to its time.
+    Chapters that already have a picture are left exactly as they are.
+
+    `progress(done, total)` is called before each grab. Returns (number added, [one phrase for each chapter whose frame could
+    not be taken, naming it], reason), where the reason is a plain sentence when NO picture can be made for this file (sound
+    only, Dolby Vision profile 5, HDR that this FFmpeg cannot convert) and otherwise None. A failed grab never stops the rest."""
+    # chapter_files and chapters imported here (as in grab_frame).
+    import chapter_files
+    import chapters
+    # The chapters that need a picture, in the order given.
+    wanted = [chapter for chapter in new_chapters if not chapter.get('picture')]
+    # Nothing to do.
+    if not wanted:
+        # Zero added, nothing failed.
+        return 0, [], None
+    # Make the path absolute.
+    path = Path(path).expanduser().absolute()
+    # One probe for the whole Add.
+    info = chapter_files.probe_summary(path, tools)
+    # A sound-only file has no frame to take.
+    if not info.get('hasVideo') or info.get('videoIndex') is None:
+        # No picture can be made.
+        return 0, [], 'This file has no pictures, so no frame can be used as a chapter picture.'
+    # One read of the picture times.
+    times = chapter_files.frame_times(path, tools, info['videoIndex'])
+    # No pictures at all.
+    if not times:
+        # No picture can be made.
+        return 0, [], 'This file has no pictures, so no frame can be used as a chapter picture.'
+    # One reading of the colour facts.
+    transfer, profiles = _video_facts(path, tools, info['videoIndex'])
+    # Dolby Vision profile 5 cannot be shown correctly.
+    if 5 in profiles:
+        # Refuse for the whole Add.
+        return 0, [], AUTOMATIC_DV5
+    # The HDR filter chain, empty for normal video.
+    tone = ''
+    # HDR video needs zscale to be shown in normal colours.
+    if transfer in ('smpte2084', 'arib-std-b67'):
+        # Without it every picture would have wrong colours.
+        if not tonemapping_available(tools):
+            # Refuse for the whole Add.
+            return 0, [], AUTOMATIC_HDR
+        # The conversion chain.
+        tone = TONE_CHAIN
+    # One read of the container start time.
+    start = _container_start(path, tools)
+    # The times as plain numbers, in order, so each chapter's picture is found by bisection.
+    seconds = [float(t) for t in times]
+    # How many pictures were added, and the phrases for those that failed.
+    added, failed = 0, []
+    # Go through the chapters in the order given.
+    for position, chapter in enumerate(wanted):
+        # Tell the caller which picture is next.
+        if progress:
+            # Before the grab, so the bar moves while FFmpeg works.
+            progress(position, len(wanted))
+        # The last picture at or before the chapter start (0.5 ms of slack), or picture 0: the choice first_frames makes.
+        number = max(bisect.bisect_right(seconds, chapter['start'] / chapters.NS + 0.0005) - 1, 0)
+        # Try it.
+        try:
+            # One quick grab at that picture's time.
+            picture = _grab_at(path, number, seconds[number], start, tone, info, folder, tools, kind)
+        # This one could not be taken: the chapter stays without a picture and is named.
+        except ValueError as error:
+            # The first name of the chapter for the message.
+            name = next((e['name'] for e in chapter.get('names', []) if e.get('name')), 'no name')
+            # Record the reason.
+            failed.append(f'{name} ({error})')
+            # Next chapter.
+            continue
+        # Mark as automatic and label it as first_frames does.
+        picture['origin'], picture['label'] = 'automatic', f'first frame, picture {number}'
+        # Attach it.
+        chapter['picture'] = picture
+        # Count it.
+        added += 1
+    # Final progress.
+    if progress:
+        # All done.
+        progress(len(wanted), len(wanted))
+    # The result.
+    return added, failed, None
 
 
 def automatic_first_frames(document, path, folder, tools):

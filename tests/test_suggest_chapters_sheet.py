@@ -154,7 +154,9 @@ class AddingAndCancelling(unittest.TestCase):
     def test_the_preview_picture_is_kept_only_in_the_sheets_own_folder(self):
         # It uses the picture command with the sheet's own folder, and never the editor's picture folder.
         self.assertIn('pictureFolder: self.previewFolder.path', SHEET)
-        self.assertNotIn('session.pictureFolder', SHEET)
+        # The editor's folder is used in exactly one place, the Add job that gives NEW chapters their pictures (D-344, build 84 P12).
+        self.assertEqual(SHEET.count('session.pictureFolder'), 1)
+        self.assertIn('pictureFolder: withPictures ? session.pictureFolder.path : nil', SHEET)
         # Nothing in the preview code sets a chapter's picture.
         self.assertNotIn('setPicture', SHEET)
 

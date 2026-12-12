@@ -808,7 +808,7 @@ def check_target(edition):
 
 # Insert rows into one chapter set of `document` in place. Raises ValueError for a bad set, mode, path, row or size.
 # Side effect: modifies `document`. Returns the number of chapters removed by 'replace'.
-def add_to_document(document, edition_number, rows, mode='keep', language='und', parent_path=(), end_ns=None, moved=None, skipped=None, frame_ns=None):
+def add_to_document(document, edition_number, rows, mode='keep', language='und', parent_path=(), end_ns=None, moved=None, skipped=None, frame_ns=None, created=None):
     """Put the chosen rows ([{'ns', 'name'}]) into one chapter set of a document, in place. Returns how many existing
     chapters were replaced.
 
@@ -818,7 +818,8 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     The set must be a plain one (check_target). An existing chapter whose explicit end would run past the start of a new
     chapter right after it gets its end moved to that start (the check's own fix `end-at-next-start`); no other chapter is
     touched. `moved`, when a list, receives one item per end moved, so the caller can say how many. A row at exactly the time an existing chapter of
-    that list starts is skipped (never made a second chapter there); `skipped`, when a list, receives one item for each."""
+    that list starts is skipped (never made a second chapter there); `skipped`, when a list, receives one item for each.
+    `created`, when a list, receives the new chapter dicts themselves (so the caller can give only them a picture)."""
     # The list of chapter sets (editions) in the document.
     editions = document.get('editions')
     # Reject a non-integer (or bool) set number, a missing list, or a number out of range.
@@ -918,6 +919,10 @@ def add_to_document(document, edition_number, rows, mode='keep', language='und',
     # Build new chapter objects in time order, each with one display (name and language) and a fresh UID.
     fresh = [chapters.new_chapter(row['ns'], [{'name': row['name'], 'language': language}], chapters.new_uid(used))
              for row in sorted(rows, key=lambda item: item['ns'])]
+    # The caller may want the new chapters themselves.
+    if created is not None:
+        # In time order, the order they were built in.
+        created.extend(fresh)
     # Append, then re-sort the list so the new chapters take their places in time order.
     target.extend(fresh)
     # Keep the list in time order.
@@ -959,6 +964,23 @@ def _set_ends(target, fresh, limit, moved=None):
             chapter['end'] = following
 
 
+# The plain reason new chapters cannot get a picture from this file, or None when they can. Looks at the file only: whether the
+# format keeps pictures is the app's rule. `pictures` is the chapter_pictures module (passed so it is imported only when needed).
+def picture_reason(source, tools, pictures):
+    """The sentence saying why no chapter picture can be taken from `source` (sound only, Dolby Vision profile 5, HDR that this
+    FFmpeg cannot convert), else None."""
+    # chapter_files is imported here, as chapter_pictures does.
+    import chapter_files
+    # One probe.
+    info = chapter_files.probe_summary(source, tools)
+    # A sound-only file has no frame to take.
+    if not info.get('hasVideo') or info.get('videoIndex') is None:
+        # The plain reason.
+        return 'This file has no pictures, so no frame can be used as a chapter picture.'
+    # Dolby Vision profile 5 and HDR the FFmpeg cannot convert, from the same check the save uses.
+    return pictures.automatic_unavailable(source, tools, info)
+
+
 # Worker entry point for --chapter-suggest. Two jobs: 'add' puts rows into a document; otherwise it loads a stored
 # analysis and runs suggest(). No media is read and no program started. Raises ValueError for malformed jobs.
 def suggest_job(job):
@@ -967,7 +989,10 @@ def suggest_job(job):
     job: {'cache', 'key', 'settings', 'existing' (start times in ns)} returns the suggestions and, with the stored
     summary, what the file holds. With 'action': 'clear' ({'cache': folder}) it removes the stored analyses and returns
     {'removed': n}. With 'action': 'add' it instead puts chosen rows into a document:
-    {'document', 'edition', 'rows', 'mode', 'language', 'parentPath', 'endNs'} returns {'document', 'replaced'}."""
+    {'document', 'edition', 'rows', 'mode', 'language', 'parentPath', 'endNs'} returns {'document', 'replaced'}; with
+    'pictures': true (and 'source', 'pictureFolder') the NEW chapters also get a first-frame picture and the reply adds
+    'pictures', 'pictureProblems' and 'pictureReason'. With 'action': 'pictures' ({'source'}) it returns {'reason'}: why new
+    chapters could not get a picture from this file, or None."""
     # The job must be a dict decoded from JSON.
     if not isinstance(job, dict):
         # A job that is not a dict is refused.
@@ -991,13 +1016,47 @@ def suggest_job(job):
             # 'add' needs a document.
             raise ValueError('The chapter document is missing.')
         # All fields are optional with defaults; parentPath arrives as a list and is turned into a tuple.
-        moved, skipped = [], []
-        # Existing chapter ends that ran past a new chapter are moved to its start (counted in `moved`).
+        moved, skipped, created = [], [], []
+        # A picture for each new chapter (D-344) needs the file and the folder the pictures go in.
+        pictures = job.get('pictures') is True
+        # Refuse a picture request that cannot be carried out, before anything is changed.
+        if pictures and (not isinstance(job.get('source'), str) or not job['source']
+                         or not isinstance(job.get('pictureFolder'), str) or not job['pictureFolder']):
+            # The file and the folder are both needed.
+            raise ValueError('Chapter pictures need the file and the picture folder.')
+        # Existing chapter ends that ran past a new chapter are moved to its start (counted in `moved`). The chapters are
+        # placed first: Keep, Replace and the end moves never touch a picture.
         replaced = add_to_document(document, job.get('edition', 0), job.get('rows') or [], job.get('mode', 'keep'),
                                    job.get('language', 'und'), tuple(job.get('parentPath') or ()), job.get('endNs'),
-                                   moved, skipped, job.get('frameNs'))
+                                   moved, skipped, job.get('frameNs'), created)
         # The edited document, the count of replaced chapters and the count of existing ends moved.
-        return {'document': document, 'replaced': replaced, 'endsMoved': len(moved), 'skipped': len(skipped)}
+        result = {'document': document, 'replaced': replaced, 'endsMoved': len(moved), 'skipped': len(skipped)}
+        # Then the pictures, for the NEW chapters only.
+        if pictures and created:
+            # Imported here: only this path starts a program (FFmpeg), and only through chapter_pictures.
+            import chapter_pictures
+            # One line of progress for each picture, in words and as a fraction (the app shows both and lets the person Stop).
+            def say(done, total):
+                # A plain step line, then the fraction; flush so the app sees them now.
+                print('MEEDYA_STEP=' + (f'Taking the picture for chapter {min(done + 1, total)} of {total}' if done < total else 'Pictures taken'), flush=True)
+                print(f'MEEDYA_PROGRESS={done / total:.3f}', flush=True)
+            # PNG beside the PNG pictures the file already holds, else JPEG.
+            added, failed, reason = chapter_pictures.grab_frames(created, job['source'], job['pictureFolder'], job['tools'],
+                                                                 chapter_pictures.document_format(document), say)
+            # How many pictures were added, which chapters got none, and why none could be made at all.
+            result.update({'pictures': added, 'pictureProblems': failed, 'pictureReason': reason})
+        # The reply.
+        return result
+    # 'pictures' mode: can this file give new chapters a picture at all? One probe and one colour check (D-344).
+    if job.get('action') == 'pictures':
+        # The file to look at.
+        if not isinstance(job.get('source'), str) or not job['source']:
+            # No file named.
+            raise ValueError('The file for the chapter pictures was not named.')
+        # Imported here, like the other picture path.
+        import chapter_pictures
+        # The reason none can be made (sound only, Dolby Vision profile 5, HDR that cannot be converted), or None.
+        return {'reason': picture_reason(job['source'], job['tools'], chapter_pictures)}
     # Imported here, not at the top: only the suggesting path needs it, and it is not needed for 'add' jobs.
     import chapter_signals
     # `cache` is the folder holding stored analyses; `key` names one (letters and digits only).
