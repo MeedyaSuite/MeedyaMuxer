@@ -140,11 +140,11 @@ class QueueRows(unittest.TestCase):
 
 
 class QuitWithWaitingJobs(unittest.TestCase):
-    # Scenario: quitting with waiting jobs asks first, the safe button first; a power-off is not held up.
+    # Scenario: quitting with waiting jobs asks first (the jobs are kept, D-315), the safe button first; a power-off is not held up.
     def test_quit_asks_when_jobs_wait(self):
         quit = function('func applicationShouldTerminate(')
         self.assertIn('if waiting > 0 && !Workflow.shared.running && !Workflow.shared.powerOffRequested {', quit)
-        self.assertLess(quit.index('"Keep Jobs"'), quit.index('"Quit").hasDestructiveAction'))
+        self.assertLess(quit.index('"Stay"'), quit.index('"Quit")'))
         self.assertEqual(quit.count('QueueJobRules.waitingWords(waiting)'), 2)
 
 
@@ -159,7 +159,7 @@ class QueuedMetadataSave(unittest.TestCase):
             self.assertNotIn('NSAlert', text)
         ask = function('private func askMetadataSave(')
         self.assertIn('"Replace the original file?"', ask)
-        self.assertIn('metadataEdits: job.metadataSetup?.edits', function('private func startRun('))
+        self.assertIn('metadataEdits: job.workerEdits', function('private func startRun('))
         self.assertIn('guard canChangeWaitingJobs', function('fileprivate func queueMetadataSave('))
 
     # Scenario: a queued package export shows no completion dialog, which would hold the queue up; one run by hand does.
