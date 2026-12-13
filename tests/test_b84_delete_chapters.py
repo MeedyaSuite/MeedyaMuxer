@@ -113,3 +113,14 @@ class FilledEndsSource(unittest.TestCase):
         self.assertIn('document = starting ?? fresh', text)
         # The rule itself is pure and lives in the model.
         self.assertIn('static func fillingEnds(', source('ChapterModel.swift'))
+
+
+# Protects the review of #555: a stale automatic picture is dropped by the per-file effective value, not the global setting.
+class StalePictureUsesPerFileSwitch(unittest.TestCase):
+    # Scenario: read the session's move rule. A failure means the message could promise a picture the per-file 'off' will not make.
+    def test_setTimes_uses_makesPictures(self):
+        text = source('ChapterEditor.swift')
+        start = text.index('var droppedAutomatic = false')
+        rule = text[start:start + 400]
+        self.assertIn('makesPictures', rule)
+        self.assertNotIn('ChapterPictureSettings.automatic', rule)

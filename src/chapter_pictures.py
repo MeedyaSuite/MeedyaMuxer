@@ -28,6 +28,8 @@ import bisect
 import hashlib
 # json reads FFprobe's JSON output.
 import json
+# logging: the retry of a picture that could not be taken is logged.
+import logging
 
 # Maths for the HDR conversion chain.
 import math
@@ -45,6 +47,8 @@ import tempfile
 import threading
 # time: a monotonic clock for waiting on a picture file.
 import time
+
+LOG = logging.getLogger(__name__)
 
 # image_rules is the module that holds the picture limits and the picture helper (D-129 to D-132).
 import image_rules
@@ -1367,14 +1371,32 @@ def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None, o
             # One quick grab at that picture's time.
             picture = _grab_at(path, number, seconds[number], source['start'], source['tone'], source['info'], folder, tools,
                                kind, source['approximate'])
-        # This one could not be taken: the chapter stays without a picture and is named.
+        # This one could not be taken: try once with the picture shown at the chapter's start, else the chapter stays without one and is named.
         except ValueError as error:
+            # The picture on screen at the chapter's start (at or before it, half a millisecond of slack), when it is another one.
+            nearest = max(bisect.bisect_right(seconds, moments[position] + 0.0005) - 1, 0)
             # The first name of the chapter for the message.
             name = next((e['name'] for e in chapter.get('names', []) if e.get('name')), 'no name')
-            # Record the reason.
-            failed.append(f'{name} ({error})')
-            # Next chapter.
-            continue
+            # Second try (a mixed list of pictures would be refused only after the whole remux, so one more attempt is cheap).
+            picture = None
+            if nearest != number:
+                # Log it.
+                LOG.warning('Chapter picture %s could not be taken at picture %s (%s); trying picture %s.', name, number, error, nearest)
+                # try: this one may fail too.
+                try:
+                    # The same grab, at the other picture's time.
+                    picture = _grab_at(path, nearest, seconds[nearest], source['start'], source['tone'], source['info'], folder,
+                                       tools, kind, source['approximate'])
+                    # The label names the picture really taken.
+                    number = nearest
+                except ValueError:
+                    # Still none.
+                    picture = None
+            # Neither worked: record the reason.
+            if picture is None:
+                failed.append(f'{name} ({error})')
+                # Next chapter.
+                continue
         # Mark where it came from and label it.
         picture['origin'] = origin
         # The picture number when the whole list was read, else the time it was taken at.
@@ -1429,7 +1451,7 @@ def automatic_first_frames(document, path, folder, tools):
 
 
 # Make the missing chapter pictures of a remux from the source file or files (D-370, D-373).
-def fill_missing(chapters_list, sources, folder, tools, say, kind='jpeg', progress=None):
+def fill_missing(chapters_list, sources, folder, tools, say, kind='jpeg', progress=None, failed_out=None):
     """Give every chapter of `chapters_list` (chapter dicts on the OUTPUT's timeline, with 'start' in nanoseconds) that has no
     picture the frame at its start, taken from the SOURCE (D-370, D-373), never from the new output. `sources` is a list of
     (output start, output end or None, file, shift) in seconds: a chapter that starts at time t of the output lies in the entry
@@ -1437,7 +1459,8 @@ def fill_missing(chapters_list, sources, folder, tools, say, kind='jpeg', progre
 
     All or none: if any frame cannot be taken, or a refusal applies (Dolby Vision profile 5, a file with no pictures), every new
     picture is discarded and ONE `say` line names the chapters, because MP4 keeps pictures for every chapter or none (D-127).
-    Pictures that already exist are never touched. `progress(done, total)` is called as in `grab_frames`."""
+    Pictures that already exist are never touched. `progress(done, total)` is called as in `grab_frames`. When `failed_out` is a
+    list, the phrases of the chapters whose frame could not be taken are appended to it (the caller may refuse a mixed list)."""
     # chapters imported here.
     import chapters
     # The chapters that need a picture.
@@ -1497,6 +1520,9 @@ def fill_missing(chapters_list, sources, folder, tools, say, kind='jpeg', progre
         approximate = approximate or any((stand.get('picture') or {}).get('approximate') for _, stand in pairs)
     # A refusal or a failed frame: discard all, one line.
     if reason or failed:
+        # Tell the caller which chapters failed.
+        if failed_out is not None:
+            failed_out.extend(failed if failed else [reason])
         # The line.
         say('No chapter pictures were added to the new file: ' + (reason if reason else
             'the frame could not be taken for ' + '; '.join(failed) + '. The pictures are all added or none are.'))

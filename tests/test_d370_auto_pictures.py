@@ -240,6 +240,81 @@ class AutomaticPicturesInRemux(unittest.TestCase):
         self.assertEqual(held[0]['picture']['sha256'], picture['sha256'])
         self.assertTrue(all(c.get('picture') for c in held))
 
+    # A document of the three chapters where only the first holds a picture the person chose.
+    def mixed_document(self, folder):
+        document = {'editions': [chapters.new_edition(
+            [{'start': ms * 1_000_000, 'names': [{'name': title, 'language': 'und'}], 'children': [], 'extra': [],
+              'enabled': True, 'hidden': False, 'uid': 0, 'end': None} for ms, _, title in CHAPTERS], True, 1)],
+            'pictureFolder': str(folder / 'p')}
+        (folder / 'p').mkdir()
+        grey = folder / 'grey.jpg'
+        media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=64x36', '-frames:v', '1', grey)
+        chapters.plain_chapters(document)[0]['picture'] = pictures.store(str(folder / 'p'), grey.read_bytes(), 'file', 'grey', 'jpeg')
+        return document
+
+    # Scenario A: edited chapters where only chapter 1 has a picture, the job says no automatic pictures, the output is MP4.
+    # Expects an immediate plain refusal before any remux work (no output, no frame taken), and success with it on.
+    # A failure means the person waits for a whole remux that is refused at the very end.
+    def test_mixed_pictures_with_automatic_off_are_refused_at_the_start(self):
+        folder = self.place()
+        document = self.mixed_document(folder)
+        out = folder / 'off.mp4'
+        with patch.object(worker, 'remux', side_effect=AssertionError('the remux must not start')):
+            printed, failed, taken = self.remux_with_spy(remux_job(self.source, out, chapters=document, chapterPictures=False))
+        self.assertTrue(failed)
+        self.assertIn('Make chapter pictures automatically', printed)
+        self.assertIn('Nothing was changed', printed)
+        self.assertEqual(taken, [])
+        self.assertFalse(out.exists())
+        # The same list is fine when pictures will be made.
+        out = folder / 'on.mp4'
+        printed, failed, taken = self.remux_with_spy(remux_job(self.source, out, chapters=document, chapterPictures=True))
+        self.assertFalse(failed, printed[-2000:])
+        self.assertTrue(all(c.get('picture') for c in read_back(out, folder / 'read')))
+
+    # Scenario B1: the frame chosen for a chapter cannot be taken exactly, but the picture at or before its start can. Expects
+    # one retry, every chapter pictured and the job to succeed.
+    def test_a_failed_frame_is_tried_once_more_at_the_start_picture(self):
+        folder = self.place()
+        out = folder / 'retry.mp4'
+
+        # Fails the second call (the chapter at 3 s) only.
+        def fake(count, real, path, frame, at, *rest, **more):
+            if count == 2:
+                raise ValueError('FFmpeg gave the picture at another time')
+            return real(path, frame, at, *rest, **more)
+        # The second chapter's choice is a picture 10 later than its start picture (as a clear-picture choice may be).
+        real_choice, calls = pictures.choose_frame, []
+
+        def later(source, start_s, limit_s=None):
+            number, why = real_choice(source, start_s, limit_s)
+            calls.append(number)
+            return (number + 10, 'later') if len(calls) == 2 else (number, why)
+        with patch.object(pictures, 'choose_frame', later):
+            printed, failed, taken = self.remux_with_spy(remux_job(self.source, out), fake)
+        self.assertFalse(failed, printed[-2000:])
+        self.assertEqual(len(taken), 4)
+        self.assertAlmostEqual(taken[2][1], 3.0, delta=0.01)
+        self.assertTrue(all(c.get('picture') for c in read_back(out, folder / 'read')))
+
+    # Scenario B2: one frame cannot be taken at all, chapter 1 holds the person's picture. Expects the chapter step to fail
+    # with the chapter named and "Nothing was changed", not the generic 'edited chapters have a problem'.
+    def test_a_frame_that_cannot_be_taken_names_the_chapter_for_a_mixed_list(self):
+        folder = self.place()
+        document = self.mixed_document(folder)
+        out = folder / 'fail.mp4'
+
+        # Every frame at 3 s fails, also on the retry.
+        def fake(count, real, path, frame, at, *rest, **more):
+            if abs(at - 3.0) < 0.01:
+                raise ValueError('no frame')
+            return real(path, frame, at, *rest, **more)
+        printed, failed, taken = self.remux_with_spy(remux_job(self.source, out, chapters=document), fake)
+        self.assertTrue(failed)
+        self.assertIn('Nothing was changed', printed)
+        self.assertIn('B', printed)
+        self.assertNotIn('edited chapters have a problem', printed)
+
     # Scenario: a trim from 1 s to 3 s of a 4 s clip with chapters at 0, 1.5 and 3 s. Expects the chapter in force at the
     # cut (the first) to get the frame at the cut start (1 s), the second the frame at its own start (1.5 s) in the
     # ORIGINAL, and the third, which starts at the cut end, to be dropped. A failure means pictures are taken from the cut

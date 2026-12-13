@@ -19760,6 +19760,34 @@ def _carry_chapter_pictures(source, partial, report, folder):
     report(f'Carried {held} chapter picture(s) into the new file ({written} chapters checked).')
 
 
+# Refuse at the start of a job when the edited chapters hold pictures for some chapters and not others, the output keeps pictures
+# for all chapters or none (MP4, M4V, M4A, MOV) and no picture will be made for this job, so the writer would refuse the file only
+# after the whole remux (#555 review, scenario A). Input: edited chapters (or None), the output extension, whether pictures will be made.
+# Output: none. Raises RuntimeError with a plain sentence; nothing has been changed yet.
+def refuse_mixed_chapter_pictures(edited_chapters, extension, make_pictures):
+    # Only edited chapters going into a file that keeps all or none.
+    if edited_chapters is None or extension.lower() not in ('.mp4', '.m4v', '.mov', '.m4a'):
+        return
+    # Pictures will be made for the gaps (never for sound only).
+    if make_pictures and extension.lower() != '.m4a':
+        return
+    # The chapters the writer counts: the first ordinary set, shown and enabled.
+    edition = chapters.plain_edition(edited_chapters)[1]
+    # No set.
+    if edition is None:
+        return
+    # Those that are shown.
+    top = [chapter for chapter in edition['chapters'] if not (chapter.get('hidden') or not chapter.get('enabled', True))]
+    # How many hold a picture.
+    held = sum(1 for chapter in top if chapter.get('picture'))
+    # Some but not all.
+    if top and 0 < held < len(top):
+        raise RuntimeError(
+            f'{held} of the {len(top)} chapters have a picture and the others do not, and no picture will be made for the '
+            'others in this job. A movie file keeps pictures for every chapter or for none. Turn on "Make chapter pictures '
+            'automatically", give every chapter a picture, or remove the pictures, then queue the file again. Nothing was changed.')
+
+
 # The one chapter step of a remux (D-370, D-373): choose the chapter document, make the pictures it lacks, write it once.
 # Input: source (what the remux read), partial (the new file), extension, report, edited_chapters (the person's, or None), picture_source (a list of (output start, output end or None, file, shift) in seconds saying where each stretch of the output's pictures come from; None means the source from time 0), make_pictures (the job's choice), update_progress and report_statistics (or None).
 # Output: none. Frames come from the source files, never from the new output; the document written never carries `automaticPictures`.
@@ -19840,8 +19868,17 @@ def chapter_picture_step(source, partial, extension, report, edited_chapters, pi
                 # Where the frames come from: the source from its start unless the job says otherwise.
                 places = picture_source if picture_source is not None else [(0, None, source, 0)]
                 # Take them; all or none, and it says why when none.
+                unfilled = []
                 added = chapter_picture_store.fill_missing(top, places, folder_in_use, tools, report,
-                                                           chapter_picture_store.document_format(document), counted)
+                                                           chapter_picture_store.document_format(document), counted,
+                                                           failed_out=unfilled)
+                # A mixed list (the person's own pictures on some chapters, none on the rest) cannot be written to an MP4 family
+                # file, and the writer would refuse it only now. Say so plainly and name the chapters (#555 review, scenario B).
+                if unfilled and any(chapter.get('picture') for chapter in top):
+                    raise RuntimeError(
+                        'Some chapters have a picture you chose and a picture could not be made for the others: '
+                        + '; '.join(unfilled) + '. A movie file keeps pictures for every chapter or for none. Give every '
+                        'chapter a picture, or remove the pictures, then try again. Nothing was changed.')
                 # Say what was added.
                 if added:
                     # The count.
@@ -22508,6 +22545,8 @@ def run_native_job(job, batch=False):
                                    'Nothing was saved.')
             elif iamf_in_movie is True:
                 iamf_in_movie = {}
+            # A mixed list of pictures with none to be made would fail only after the whole remux: refuse now.
+            refuse_mixed_chapter_pictures(edited_chapters, extension, job.get('chapterPictures') is not False)
             # Stage.
             stage_name = 'Remuxing and verifying tracks'
             # Tell the app.

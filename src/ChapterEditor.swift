@@ -2093,10 +2093,10 @@ extension ChapterSession {
         // The UID, so the chapter can be found again after sorting.
         let uid = document.chapter(at: path)?.uid
         // An automatic picture means "the frame where this chapter starts", so it is stale once the start moves (#541). With the
-        // automatic setting on, the save takes it again at the new start, so it is dropped here and the person is told. A picture
-        // the person chose (any other origin) is never touched, and with the setting off nothing is dropped (nothing would re-take it).
+        // pictures on for THIS file (`makesPictures`, the per-file switch else the setting), the save takes it again at the new start, so it is dropped here and the person is told. A picture
+        // the person chose (any other origin) is never touched, and with pictures off for this file nothing is dropped (nothing would re-take it).
         var droppedAutomatic = false
-        if let start, let old = document.chapter(at: path), old.picture?.origin == "automatic", ChapterPictureSettings.automatic,
+        if let start, let old = document.chapter(at: path), old.picture?.origin == "automatic", makesPictures,
            hasVideo, holdsPictures {
             // Moved only when the new start is a different time (both known), or the times cannot be compared.
             let before = knownNs(old.start), after = knownNs(start)
