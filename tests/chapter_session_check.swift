@@ -810,9 +810,44 @@ func running(_ word: String) -> Int {
     expect(output.document.editions[0].chapters.count == 2 && output.document.editions[0].chapters[0].start.knownNanoseconds == 0, "the session removed the first chapter and the next starts at 0")
     output.undoManager.undo()
     expect(output.document.editions[0].chapters.count == 3, "one Undo puts the chapter back")
+    // After Undo the same chapter is not removed again: not by a second Generate, and not when the editor is reopened.
+    var again: String?
+    act(output) { again = output.removeBlankChapters(ids: [1]) }
+    expect(again == nil && output.document.editions[0].chapters.count == 3, "after Undo a second Generate leaves the chapter")
+    let reopened = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/blank-out.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"), blankMemory: output.blankMemory)
+    reopened.undoManager.groupsByEvent = false
+    reopened.adopt(reply)
+    var reopenedSaid: String?
+    act(reopened) { reopenedSaid = reopened.removeBlankChapters(ids: [1]) }
+    expect(reopenedSaid == nil && reopened.document.editions[0].chapters.count == 3, "after Undo a reopened editor leaves the chapter")
+    // Redo forgets the memory (the person wanted it removed), so it is also true that the memory is only the undone ids.
+    expect(output.blankMemory.undone == [1], "the undone id is remembered")
+    // A session that never had the removal undone (its own memory) still removes it.
+    let fresh = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/blank-fresh.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"))
+    fresh.undoManager.groupsByEvent = false
+    fresh.adopt(reply)
+    var freshSaid: String?
+    act(fresh) { freshSaid = fresh.removeBlankChapters(ids: [1]) }
+    expect(freshSaid != nil, "another file's memory is separate")
+    // In-place edits are never touched.
+    let inPlace = make("blank-in-place")
+    inPlace.adopt(reply)
+    var inPlaceSaid: String?
+    act(inPlace) { inPlaceSaid = inPlace.removeBlankChapters(ids: [1]) }
+    expect(inPlaceSaid == nil && inPlace.document.editions[0].chapters.count == 3, "an in-place edit is never changed")
+    // Undo then Redo: the removal is back and the memory forgets the id.
+    fresh.undoManager.undo()
+    expect(fresh.blankMemory.undone == [1], "Undo remembers the chapter")
+    fresh.undoManager.redo()
+    expect(fresh.document.editions[0].chapters.count == 2 && fresh.blankMemory.undone.isEmpty, "Redo removes it again and forgets the memory")
     // A chapter the person changed since the file was read is never removed.
-    act(output) { output.change("Rename") { $0.editions[0].chapters[0].end = .nanoseconds(1_500_000_000) } }
-    expect(output.removeBlankChapters(ids: [1]) == nil, "a chapter the person changed is kept")
+    let edited = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/blank-edited.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"))
+    edited.undoManager.groupsByEvent = false
+    edited.adopt(reply)
+    act(edited) { edited.change("Shorten") { $0.editions[0].chapters[0].end = .nanoseconds(1_500_000_000) } }
+    var editedSaid: String?
+    act(edited) { editedSaid = edited.removeBlankChapters(ids: [1]) }
+    expect(editedSaid == nil, "a chapter the person changed is kept")
 }
 
 /// The remux picture folder: `preserve` copies the pictures a chapter list uses and names the folder, `restore` puts them back into an

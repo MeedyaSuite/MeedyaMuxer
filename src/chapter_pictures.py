@@ -965,8 +965,6 @@ BLANK_DARK_LEVEL, BLANK_DARK_SHARE = 24, 0.98
 FADE_RATIO = 1.25
 # The size of the grey copy used to judge blankness, and the width of the copy used to look for text.
 GREY_WIDTH, GREY_HEIGHT, LOOK_PICTURE_WIDTH = 160, 90, 640
-# How far into a chapter (seconds) the samples must reach before every-picture-blank is believed (D-394).
-BLANK_REACH_SECONDS = 5.0
 # The longest the picture-judging FFmpeg run may take, in seconds, before it is stopped (the grab still falls back to the start frame).
 JUDGE_SECONDS = 180
 
@@ -1298,7 +1296,7 @@ def choose_frame(source, start_s, limit_s=None, report=None):
     the file's end; half a millisecond of slack) is dropped. The pick is the first that is not blank and has no text, else the
     non-blank one with the least text, else the picture at the chapter's start. It never fails: any trouble gives the start picture.
     When `report` is a dict it gets 'allBlank' (D-394): True only when every sampled picture was blank AND the samples reached
-    the chapter's end, or the first 5 seconds of it (within a second), so a long dark stretch with a bright end is not mistaken."""
+    the chapter's END (within a second). A chapter with no known end is never called blank."""
     # The picture times.
     seconds = source['seconds']
     # Today's start picture: the last at or before the start (half a millisecond of slack), or picture 0.
@@ -1341,8 +1339,8 @@ def choose_frame(source, start_s, limit_s=None, report=None):
             report['allBlank'] = False
     # Blank only counts when the samples reached the chapter's end or its first 5 seconds (D-394).
     if report is not None and report.get('allBlank'):
-        # The time the samples must have reached: the chapter's end (ceiling) or 5 seconds in, whichever is first.
-        reach = min(ceiling, start_s + BLANK_REACH_SECONDS)
+        # The time the samples must have reached: the chapter's end (never reached when it is unknown, so nothing is called blank).
+        reach = ceiling
         # The last sampled picture's time must be within a second of it.
         if seconds[picks[-1]] < reach - 1.0:
             # Not far enough: do not call it blank.
@@ -1574,9 +1572,11 @@ def fill_missing(chapters_list, sources, folder, tools, say, kind='jpeg', progre
 def blank_chapter_ids(chapters_list, path, tools, limit_s, context=None):
     """The ids (uid) of the chapters in `chapters_list` (top-level chapter dicts of one file's own set) in which EVERY sampled
     picture is blank and which are no longer than `limit_s` seconds (D-394). The samples are the ones `choose_frame` takes
-    (D-374), so a chapter costs one short FFmpeg run and only chapters within the limit are looked at. A chapter with sub-chapters,
-    with no uid, with no known end, or that cannot be judged is never reported. `context` is the whole list (for the next
-    chapter's start); `path` is the media file. Returns a list of uids, in order; an empty list when pictures cannot be read."""
+    (D-374), so a chapter costs one short FFmpeg run. A chapter is judged only when its whole length is no more than the limit
+    AND no more than the look window the samples cover, and the samples must reach within a second of its end: a longer chapter
+    is never called blank, because pictures after the sampled seconds were not seen. A chapter with sub-chapters, with no uid,
+    or with no known end is never reported. `context` is the whole list (for the next chapter's start); `path` is the media
+    file. Returns a list of uids, in order; an empty list when pictures cannot be read."""
     # chapters imported here for the nanosecond unit.
     import chapters
     # Setting 0 (or less) is off.
@@ -1585,15 +1585,34 @@ def blank_chapter_ids(chapters_list, path, tools, limit_s, context=None):
         return []
     # The whole list limits the look.
     context = context if context is not None else chapters_list
-    # The starts that are exact times, to find each chapter's length without reading the file's pictures first.
-    candidates = [chapter for chapter in chapters_list if not chapter.get('children') and chapter.get('uid')
-                  and isinstance(chapter.get('start'), int)]
+    # The look window the samples cover; no chapter longer than it (or than the limit) is judged.
+    look = look_seconds()
+    # The longest chapter that may be judged, in seconds.
+    longest = min(float(limit_s), float(look))
+    # The chapters that are short enough, found BEFORE any picture time is read: (chapter, start in seconds).
+    candidates = []
+    # Each chapter in turn.
+    for chapter in chapters_list:
+        # Not with sub-chapters, nor without an id or an exact start.
+        if chapter.get('children') or not chapter.get('uid') or not isinstance(chapter.get('start'), int):
+            # Skip.
+            continue
+        # Where it must stop: its end or the next start; unknown means it is left alone.
+        stop = _chapter_limit(chapter, context, None)
+        # The start in seconds.
+        start_s = chapter['start'] / chapters.NS
+        # Unknown, empty or too long: leave it.
+        if stop is None or stop <= start_s or stop - start_s > longest:
+            # Skip.
+            continue
+        # Keep it.
+        candidates.append((chapter, start_s))
     # Nothing to look at.
     if not candidates:
         # None found.
         return []
     # One probe for the batch; the picture times are read only around the candidates' starts.
-    source = frame_source(path, tools, [chapter['start'] / chapters.NS for chapter in candidates], True)
+    source = frame_source(path, tools, [start for _chapter, start in candidates], True, look)
     # No pictures can be made for this file.
     if source['reason']:
         # Nothing is judged.
@@ -1601,19 +1620,9 @@ def blank_chapter_ids(chapters_list, path, tools, limit_s, context=None):
     # The ids found.
     found = []
     # Each candidate in turn.
-    for chapter in candidates:
+    for chapter, start_s in candidates:
         # Where it must stop looking: its end, the next start, or the file's end.
         stop = _chapter_limit(chapter, context, source['end'])
-        # The start in seconds.
-        start_s = chapter['start'] / chapters.NS
-        # No end is known: leave it.
-        if stop is None:
-            # Skip.
-            continue
-        # Too long, or empty: leave it.
-        if stop - start_s > limit_s or stop <= start_s:
-            # Skip.
-            continue
         # Sample it, and ask whether every picture was blank.
         report = {}
         # The same choice every automatic picture uses.

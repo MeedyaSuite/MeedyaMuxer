@@ -43,7 +43,23 @@ def chapter(uid, start, end):
 
 @unittest.skipUnless(HAVE, 'FFmpeg is needed')
 class BlankChapters(unittest.TestCase):
-    # Makes the clip once: 1.6 s black, 5 s bars, 5 s black, 5 s bars.
+    # Joins lavfi parts (black or bars, 640 by 360 at 25 a second) into one H.264 clip.
+    @staticmethod
+    def make_clip(path, parts):
+        # One input for each part.
+        inputs = [item for part in parts for item in ('-f', 'lavfi', '-i', part)]
+        # Join them.
+        count = len(parts)
+        graph = ''.join(f'[{n}:v]format=yuv420p,setsar=1[v{n}];' for n in range(count)) \
+            + ''.join(f'[v{n}]' for n in range(count)) + f'concat=n={count}:v=1[v]'
+        # Run FFmpeg.
+        done = subprocess.run([media.FFMPEG, '-v', 'error', '-nostdin', '-y', *inputs, '-filter_complex', graph, '-map', '[v]',
+                               '-c:v', 'libx264', '-g', '25', '-pix_fmt', 'yuv420p', str(path)], capture_output=True)
+        # A failure shows FFmpeg's message.
+        if done.returncode:
+            raise RuntimeError(done.stderr.decode(errors='replace'))
+
+    # Makes the clips once: 1.6 s black, 5 s bars, 5 s black, 5 s bars; and the reviewer's 5 s bars, 6 s black, 19 s bars.
     @classmethod
     def setUpClass(cls):
         # The scratch folder.
@@ -51,19 +67,16 @@ class BlankChapters(unittest.TestCase):
         cls.addClassCleanup(holder.cleanup)
         # The clip's path.
         cls.clip = Path(holder.name) / 'blank.mp4'
-        # The four parts, all 640 by 360 at 25 a second.
-        parts = ['color=c=black:s=640x360:r=25:d=1.6', 'smptebars=s=640x360:r=25:d=5', 'color=c=black:s=640x360:r=25:d=5',
-                 'smptebars=s=640x360:r=25:d=5']
-        # One input for each part.
-        inputs = [item for part in parts for item in ('-f', 'lavfi', '-i', part)]
-        # Join them.
-        graph = ''.join(f'[{n}:v]format=yuv420p,setsar=1[v{n}];' for n in range(4)) + '[v0][v1][v2][v3]concat=n=4:v=1[v]'
-        # Run FFmpeg.
-        done = subprocess.run([media.FFMPEG, '-v', 'error', '-nostdin', '-y', *inputs, '-filter_complex', graph, '-map', '[v]',
-                               '-c:v', 'libx264', '-g', '25', '-pix_fmt', 'yuv420p', str(cls.clip)], capture_output=True)
-        # A failure shows FFmpeg's message.
-        if done.returncode:
-            raise RuntimeError(done.stderr.decode(errors='replace'))
+        # The four parts.
+        cls.make_clip(cls.clip, ['color=c=black:s=640x360:r=25:d=1.6', 'smptebars=s=640x360:r=25:d=5',
+                                 'color=c=black:s=640x360:r=25:d=5', 'smptebars=s=640x360:r=25:d=5'])
+        # Bars, then black, then bars again.
+        cls.long_clip = Path(holder.name) / 'long.mp4'
+        cls.make_clip(cls.long_clip, ['smptebars=s=640x360:r=25:d=5', 'color=c=black:s=640x360:r=25:d=6',
+                                      'smptebars=s=640x360:r=25:d=19'])
+        # Three seconds of black, then bars.
+        cls.three_clip = Path(holder.name) / 'three.mp4'
+        cls.make_clip(cls.three_clip, ['color=c=black:s=640x360:r=25:d=3', 'smptebars=s=640x360:r=25:d=5'])
         # The chapters: short black, bars, long black, bars.
         cls.chapters = [chapter(1, 0, 1.6), chapter(2, 1.6, 6.6), chapter(3, 6.6, 11.6), chapter(4, 11.6, 16.6)]
 
@@ -75,6 +88,21 @@ class BlankChapters(unittest.TestCase):
         self.assertEqual(pictures.blank_chapter_ids(self.chapters, self.clip, TOOLS, 5), [1, 3])
         # Limit 0 is off.
         self.assertEqual(pictures.blank_chapter_ids(self.chapters, self.clip, TOOLS, 0), [])
+
+    # A long chapter whose first seconds are black is never called blank, whatever the limit (the pictures after them were not seen).
+    def test_a_long_chapter_is_never_judged_blank(self):
+        # 5 s of bars (chapter 1), then a 25 s chapter that starts with 6 s of black and then has bars.
+        both = [chapter(1, 0, 5), chapter(2, 5, 30)]
+        self.assertEqual(pictures.blank_chapter_ids(both, self.long_clip, TOOLS, 30), [])
+        # A chapter of 6 s that is all black is longer than the default look window (5 s), so it is not judged either.
+        black_six = [chapter(1, 0, 5), chapter(2, 5, 11), chapter(3, 11, 30)]
+        self.assertEqual(pictures.blank_chapter_ids(black_six, self.long_clip, TOOLS, 30), [])
+
+    # A 3 s chapter that is all black is found with the default look window.
+    def test_a_three_second_black_chapter_is_found(self):
+        # Chapters 0 to 3 (black) and 3 to 8 (bars).
+        three = [chapter(1, 0, 3), chapter(2, 3, 8)]
+        self.assertEqual(pictures.blank_chapter_ids(three, self.three_clip, TOOLS, 5), [1])
 
     # A chapter with some pictures that are not black is not reported, even when it starts in black.
     def test_a_chapter_with_some_non_black_picture_is_kept(self):

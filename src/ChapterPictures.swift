@@ -588,7 +588,11 @@ extension ChapterSession {
     /// Never removes a chapter the person added or changed since the file was read, one with a picture they chose, or one they renamed.
     /// - Parameter ids: the ids the worker reported as entirely blank.
     /// - Returns: the sentence to show, or nil when nothing was removed.
-    func removeBlankChapters(ids: [UInt64]) -> String? {
+    func removeBlankChapters(ids found: [UInt64]) -> String? {
+        // Only for a new output file: an in-place edit writes into the file itself (D-394).
+        guard case .newOutput = purpose else { return nil }
+        // Chapters whose removal the person undid are never removed again.
+        let ids = found.filter { !blankMemory.undone.contains($0) }
         // Only a plain, editable first set, and only when there is something to look at.
         guard !ids.isEmpty, let edition = document.editions.first, !edition.ordered, !edition.readOnly else { return nil }
         // Chapters the person added or changed since the file was read: not the file's own, so never removed.
@@ -609,9 +613,20 @@ extension ChapterSession {
             guard !result.removed.isEmpty else { return }
             document.editions[0].chapters = result.chapters
             done = result
+            // Undo of this step is remembered, so the same chapters are not removed again (D-394); it is part of the same undo step.
+            noteBlankRemoved(Set(result.removed.map { $0.uid }))
         }
         // The sentence, or nil.
         return done.map { ChapterListRules.blankSentence($0) }
+    }
+
+    /// Registers, inside the undo step of a removal, that Undo means "keep these" (and Redo means "remove them again") (D-394).
+    private func noteBlankRemoved(_ uids: Set<UInt64>) {
+        // Undo: remember them, and let Redo forget them again.
+        undoManager.registerUndo(withTarget: self) { target in
+            target.blankMemory.undone.formUnion(uids)
+            target.undoManager.registerUndo(withTarget: target) { $0.noteBlankRemoved(uids); $0.blankMemory.undone.subtract(uids) }
+        }
     }
 
     /// When the editor opens a file's own chapters (D-394): asks the worker which short chapters are entirely blank and removes them.

@@ -3007,7 +3007,7 @@ enum ChapterListRules {
         // One chapter, or several.
         let count = result.removed.count
         let one = count == 1
-        return "Removed \(count) blank chapter\(one ? "" : "s"), \(ranges.joined(separator: "; ")), because every picture in \(one ? "it was" : "them was") blank. Undo puts \(one ? "it" : "them") back."
+        return "Removed \(count) blank chapter\(one ? "" : "s"), \(ranges.joined(separator: "; ")), because every picture in \(one ? "it was" : "them were") blank. Undo puts \(one ? "it" : "them") back."
     }
 
     /// The list with the chapters at `positions` taken out.

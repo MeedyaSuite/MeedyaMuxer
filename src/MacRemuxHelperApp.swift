@@ -3073,6 +3073,8 @@ final class Workflow: ObservableObject {
     @Published fileprivate var editedChapters: [URL: ChapterDocument] = [:]
     // The per-file choice "make pictures for chapters without one" from the chapter editor (D-370); absent means the setting. Not remembered for other files.
     @Published fileprivate var chapterPictureChoice: [URL: Bool] = [:]
+    // For each file, the chapters whose automatic blank removal the person undid (D-394); not shown, so not published.
+    fileprivate var blankMemories: [URL: BlankRemovalMemory] = [:]
     // The file whose metadata is shown on the Metadata tab.
     @Published fileprivate var metadataSource: URL?
     // Status line under the Metadata tab.
@@ -5095,9 +5097,13 @@ final class Workflow: ObservableObject {
             // The output format decides which chapter kinds can be written.
             let format = (overrides[source] ?? options).format
             // Setting this value opens the editor sheet; existing carries chapters edited earlier for this file.
+            let memory = blankMemories[source] ?? BlankRemovalMemory()
+            blankMemories[source] = memory
             chapterTarget = ChapterTarget(source: source, purpose: .newOutput(format), script: script,
                                           // earlier edits, if any.
-                                          existing: editedChapters[source], pictureChoice: chapterPictureChoice[source])
+                                          existing: editedChapters[source], pictureChoice: chapterPictureChoice[source],
+                                          // The chapters whose removal was undone stay.
+                                          blankMemory: memory)
         } else {
             // In-place mode: saving rewrites the file itself (the original goes to Trash).
             var target = ChapterTarget(source: source, purpose: .replaceFile, script: script, existing: nil)

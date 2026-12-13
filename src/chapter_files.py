@@ -1529,8 +1529,8 @@ def _blank_ids(job, chapter_list, source, chapter_pictures):
     try:
         # The look itself.
         return chapter_pictures.blank_chapter_ids(chapter_list, source, _tools(job), limit)
-    # FFmpeg or the file could not be read.
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+    # Anything at all (FFmpeg, the file, a bad chapter): none found.
+    except Exception:
         # None found.
         return []
 
