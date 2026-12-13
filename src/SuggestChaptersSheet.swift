@@ -25,6 +25,12 @@ struct SuggestAnalyseJob: Encodable {
     var cache: String
     // The sound track to listen to (a stream number), or nil for the worker's own choice (left out of the JSON when nil).
     var soundTrack: Int?
+    // The settings now in use: the worker only answers from the summary in the .meedyameta file when it covers these (#539).
+    var settings: SuggestSettings?
+    // Keep a summary of the analysis in the .meedyameta file after a full scan (off unless the person turns it on, #539).
+    var keepSummary: Bool
+    // Look for a summary in the .meedyameta file first; follows the "Read .meedyameta files beside media" setting (#539).
+    var readSummary: Bool
 }
 
 /// What the stored analysis holds, as the worker's summary says.
@@ -151,6 +157,24 @@ enum SuggestPicturesChoice {
 
     /// Remember the choice.
     static func save(_ on: Bool, to store: SettingsStore = UserDefaults.standard) { store.set(on, forKey: key) }
+}
+
+/// "Keep a summary of the analysis in the .meedyameta file" (#539, D-348, D-386). OFF unless the person turns it on, because it writes a
+/// file beside their media. It has its OWN setting name. Reading a summary follows the existing "Read .meedyameta files beside media"
+/// setting (ON when nothing is saved, spec 18.3); turning the keep switch off never removes a summary that is already there.
+enum SuggestSummaryChoice {
+    // The settings keys: keeping, and the existing switch for reading .meedyameta files beside media.
+    static let key = "SuggestChaptersKeepSummary"
+    static let readKey = "ReadMeedyametaBesideMedia"
+
+    /// Whether a summary is kept after a full scan; OFF when nothing is saved or the saved value is not a yes/no.
+    static func keeps(from store: SettingsStore = UserDefaults.standard) -> Bool { (store.object(forKey: key) as? Bool) ?? false }
+
+    /// Remember the choice.
+    static func save(_ on: Bool, to store: SettingsStore = UserDefaults.standard) { store.set(on, forKey: key) }
+
+    /// Whether a summary beside the media may be read; ON when nothing is saved (the setting of spec 18.3).
+    static func reads(from store: SettingsStore = UserDefaults.standard) -> Bool { (store.object(forKey: readKey) as? Bool) ?? true }
 }
 
 /// `--chapter-suggest`: the list for the stored analysis and these settings.
@@ -696,7 +720,8 @@ final class SuggestChaptersModel: ObservableObject {
         defer { if mine == analysisRun { awake = nil } }
         do {
             try? FileManager.default.createDirectory(at: Self.cacheFolder, withIntermediateDirectories: true)
-            let job = SuggestAnalyseJob(source: session.source.path, cache: Self.cacheFolder.path, soundTrack: soundTrack)
+            let job = SuggestAnalyseJob(source: session.source.path, cache: Self.cacheFolder.path, soundTrack: soundTrack, settings: settings,
+                                        keepSummary: SuggestSummaryChoice.keeps(), readSummary: SuggestSummaryChoice.reads())
             let text = String(decoding: try JSONEncoder().encode(job), as: UTF8.self)
             // The helper's lines reach `absorb` on the main thread, a few times a second.
             let data = try await ChapterWorker.stream(script: session.script, mode: "--chapter-analyse", argument: text, owner: self) { [weak self] batch in
@@ -1363,6 +1388,8 @@ struct SuggestChaptersSettingsGroup: View {
     @State private var settings = SuggestSettingsStore.load()
     // The answer to the last Clear Analysis Cache.
     @State private var cleared = ""
+    // Whether a summary is kept in the .meedyameta file after a full scan (off by default).
+    @State private var keepSummary = SuggestSummaryChoice.keeps()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1396,6 +1423,9 @@ struct SuggestChaptersSettingsGroup: View {
                         in: 0...255, step: 1)
                     .help("Brief bright flashes are not scene changes. This is how different two pictures must be (0 to 255) before a change counts.")
             }
+            // Off unless turned on: it writes a small file beside the media (#539). Turning it off removes nothing already kept.
+            Toggle("Keep a summary of the analysis in the .meedyameta file", isOn: Binding(get: { keepSummary }, set: { keepSummary = $0; SuggestSummaryChoice.save($0) }))
+                .help("After looking through a whole file, keep a short summary (numbers only, no names) in the .meedyameta file beside it, so the file need not be looked through again. Off by default. Turning it off does not remove a summary already kept.")
             HStack {
                 // Back to the safe defaults.
                 Button("Reset to Defaults") { SuggestSettingsStore.reset(); settings = .defaults; cleared = "" }

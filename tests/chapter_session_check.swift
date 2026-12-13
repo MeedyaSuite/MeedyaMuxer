@@ -262,6 +262,19 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(!SuggestPicturesChoice.load(from: ticks), "saving the other settings leaves the tick box alone")
     SuggestSettingsStore.reset(in: ticks)
     expect(!SuggestPicturesChoice.load(from: ticks), "Reset to Defaults leaves the tick box alone")
+    // The summary in the .meedyameta file (#539): keeping is OFF when nothing is saved, reading follows the existing setting (ON when nothing is saved).
+    let summary = MemorySettings()
+    expect(!SuggestSummaryChoice.keeps(from: summary), "keeping a summary is OFF when nothing is saved")
+    expect(SuggestSummaryChoice.reads(from: summary), "reading a summary is ON when nothing is saved")
+    SuggestSummaryChoice.save(true, to: summary)
+    expect(SuggestSummaryChoice.keeps(from: summary), "an ON choice is remembered")
+    summary.set("not a yes or no", forKey: SuggestSummaryChoice.key)
+    expect(!SuggestSummaryChoice.keeps(from: summary), "an unreadable value gives OFF")
+    summary.set(false, forKey: SuggestSummaryChoice.readKey)
+    expect(!SuggestSummaryChoice.reads(from: summary), "reading follows the existing switch when it is off")
+    SuggestSettingsStore.reset(in: summary)
+    expect(!SuggestSummaryChoice.reads(from: summary), "Reset to Defaults leaves the reading switch alone")
+    expect(SuggestSummaryChoice.key != SuggestSettingsStore.key, "the summary switch has its own setting name")
 }
 
 /// Checks that a locked session (one being saved) ignores changes, and how it adopts a re-read file.

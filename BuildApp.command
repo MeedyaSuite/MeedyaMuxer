@@ -177,6 +177,38 @@ for hdr_tool in dovi_tool hdr10plus_tool; do
     # Run the signed program once as a smoke test and show its version.
     "$hdr_binary" --version
 done
+# The helper that seals and opens the chapter-analysis summary (D-389). It is built from MeedyaSuite-core's Rust code, with the
+# key that is kept outside the repository, and MEEDYA_ANALYSIS_HELPER_BUILD names the finished program. Without the variable the
+# build still works: the app then has no helper and the "Keep a summary" feature reports that and does nothing.
+analysis_helper=${MEEDYA_ANALYSIS_HELPER_BUILD:-}
+# A path was given.
+if [[ -n "$analysis_helper" ]]; then
+    # It must be a runnable file; anything else is a mistake that would silently ship an app without the feature.
+    if [[ ! -x "$analysis_helper" || -d "$analysis_helper" ]]; then
+        # Explain the refusal.
+        print -u2 "MEEDYA_ANALYSIS_HELPER_BUILD must name a built meedya-analysis-block program."
+        # Abort.
+        exit 1
+    fi
+    # Path of the copy inside the app, beside the other bundled tools.
+    helper_binary="$bundle/Contents/MacOS/meedya-analysis-block"
+    # Copy the real file (-L follows a link).
+    cp -L "$analysis_helper" "$helper_binary"
+    # Fail unless the program contains code for this Mac's CPU (uname -m).
+    /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$helper_binary"
+    # Only libraries supplied by macOS may be needed (awk exits 1 for any other).
+    if ! /usr/bin/otool -L "$helper_binary" | /usr/bin/awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// { exit 1 }'; then
+        # Explain the refusal.
+        print -u2 "meedya-analysis-block depends on libraries outside macOS and cannot be bundled as-is."
+        # Abort.
+        exit 1
+    fi
+    # Sign the copy like the other bundled tools (hardened runtime for a real certificate), replacing any signature it had.
+    "${sign[@]}" --force "$helper_binary"
+else
+    # Say plainly that this build has no helper.
+    print 'No MEEDYA_ANALYSIS_HELPER_BUILD set: this build has no analysis-summary helper, so the summary in the .meedyameta file is off.'
+fi
 # Prefer the explicit staging payload, then reuse the packaged MediaInfo binary and notice.
 # Folder given by MEEDYA_MEDIAINFO_BUILD, or empty.
 mediainfo_stage=${MEEDYA_MEDIAINFO_BUILD:-}
@@ -518,7 +550,7 @@ if [[ "$release_build" == false ]]; then
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
 # Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.
-cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_summary.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 # Create the notices folder.
