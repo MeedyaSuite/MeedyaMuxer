@@ -19,8 +19,8 @@ class StaleAutomaticPicture(unittest.TestCase):
         text = self.body()
         # Only the automatic origin counts.
         self.assertIn('old.picture?.origin == "automatic"', text)
-        # The setting that makes the save take it again must be on.
-        self.assertIn('ChapterPictureSettings.automatic', text)
+        # The per-file choice (which follows the setting unless the person overrode it) that makes the save take it again must be on.
+        self.assertIn('makesPictures', text)
         # The picture is cleared inside the one change that moves the start.
         self.assertLess(text.index('chapter.picture = nil'), text.index('chapter.start = start'))
         # The person is told.
