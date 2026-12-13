@@ -2617,6 +2617,10 @@ private struct QueuedRemux: Identifiable {
     var joinSetup: JoinSetup? = nil
     /// The chapters edited for this remux, given back with the file if the job returns to the list.
     var chapters: ChapterDocument? = nil
+    /// For a job read back from the saved queue: the chapter-picture folder its request names (its chapters are not kept).
+    var restoredPictureFolder: URL? = nil
+    /// The chapter-picture folder this job needs, from its chapters or, after a restart, from the saved request.
+    var pictureFolder: URL? { ChapterPictureFolder.folder(of: chapters) ?? restoredPictureFolder }
     /// The per-file choice about chapter pictures made in the chapter editor (nil: none made, the setting applies), given back with the file.
     var chapterPictures: Bool? = nil
     /// A queued metadata save: what the editor held, and the edits as the worker reads them.
@@ -2678,6 +2682,11 @@ extension QueuedRemux {
                   timeMachineAnswer: record.timeMachineAnswer.flatMap(TimeMachineAnswer.init(rawValue:)),
                   jobKind: kind, joinInputs: kind == .join ? urls : [], protectsUncheckedFrozen: record.protectsUnchecked,
                   savedEdits: record.metadataEdits, savedRecord: record)
+        // The pictures its chapters use must survive: keep the folder on the job and tell the sweep it is in use.
+        if let path = QueueRestore.pictureFolder(of: record) {
+            restoredPictureFolder = URL(fileURLWithPath: path, isDirectory: true)
+            ChapterPictureFolder.markOpen(named: restoredPictureFolder!.lastPathComponent)
+        }
     }
 }
 
@@ -5040,14 +5049,21 @@ final class Workflow: ObservableObject {
     /// True when an edit or a queued or running job still refers to this picture folder.
     private func chapterFolderInUse(_ folder: URL) -> Bool {
         func uses(_ document: ChapterDocument?) -> Bool { ChapterPictureFolder.folder(of: document)?.path == folder.path }
-        return editedChapters.values.contains { uses($0) } || pendingJobs.contains { uses($0.chapters) } || aloneNext.contains { uses($0.chapters) } || uses(activeJob?.chapters)
+        // A job counts by its own folder, which for a job read back from the saved queue is not in `chapters`.
+        func usesJob(_ job: QueuedRemux?) -> Bool { job?.pictureFolder?.path == folder.path }
+        return editedChapters.values.contains { uses($0) } || pendingJobs.contains { usesJob($0) } || aloneNext.contains { usesJob($0) } || usesJob(activeJob)
             // A job stopped for review is held only in this list until Run Again puts it back in the queue, so its pictures must stay.
-            || stoppedReviews.contains { uses($0.job.chapters) }
+            || stoppedReviews.contains { usesJob($0.job) }
     }
 
     /// Removes the picture folder a chapter list carried, unless an edit or a job still uses it (a queued job is never left without its pictures).
     fileprivate func releaseChapterFolder(of document: ChapterDocument?) {
-        guard let folder = ChapterPictureFolder.folder(of: document), !chapterFolderInUse(folder) else { return }
+        releaseChapterFolder(at: ChapterPictureFolder.folder(of: document))
+    }
+
+    /// The same for a known folder (a job read back from the saved queue knows its folder, not its chapters).
+    fileprivate func releaseChapterFolder(at folder: URL?) {
+        guard let folder, !chapterFolderInUse(folder) else { return }
         ChapterPictureFolder.release(folder)
     }
 
@@ -5907,7 +5923,7 @@ final class Workflow: ObservableObject {
         // The per-file picture choice comes back with it, unless a newer one is there.
         if chapterPictureChoice[job.source] == nil { chapterPictureChoice[job.source] = job.chapterPictures }
         // Its pictures folder is still in use (the sweep must keep it).
-        if let folder = ChapterPictureFolder.folder(of: job.chapters) { ChapterPictureFolder.markOpen(named: folder.lastPathComponent) }
+        if let folder = job.pictureFolder { ChapterPictureFolder.markOpen(named: folder.lastPathComponent) }
         // The trim comes back too: without it the file would be queued whole, and a replace option could then replace the original.
         // The section comes back only in the unit it was typed in (#440): the shared rule decides.
         switch TrimUnitSwitch.restore(jobUnit: job.trimUnit, currentUnit: joinUnit, hasSection: job.trimRange != nil,
@@ -8504,7 +8520,7 @@ final class Workflow: ObservableObject {
                 activeJob = nil
                 // A job that finished and saved no longer needs its chapter pictures; they are let go unless an edit or another job still uses them (#553 item 1, #558 item 6).
                 // A failed, stopped or review job keeps them, because it can be put back or run again.
-                if outcome == .done { releaseChapterFolder(of: job.chapters) }
+                if outcome == .done { releaseChapterFolder(at: job.pictureFolder) }
                 // Clear the job timer.
                 jobStartedAt = nil
                 // Clear the statistics.

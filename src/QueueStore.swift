@@ -180,6 +180,19 @@ enum QueueRestore {
         "Failed. Source missing: \(URL(fileURLWithPath: file.path).lastPathComponent) is no longer where it was, so the job was not run."
     }
 
+    /// The sentence for a job whose chapter pictures were cleared away.
+    static let picturesGoneSentence = "Failed. The chapter pictures for this job were removed, so it cannot run; open the file again to redo the chapters."
+
+    /// The chapter-picture folder a saved job's request names (the "pictureFolder" inside its "chapters"), or nil when it has none.
+    static func pictureFolder(of job: SavedJob) -> String? {
+        // The request is the text after "--job" in the arguments.
+        guard let at = job.arguments.firstIndex(of: "--job"), job.arguments.indices.contains(at + 1),
+              let object = try? JSONSerialization.jsonObject(with: Data(job.arguments[at + 1].utf8)) as? [String: Any],
+              let chapters = object["chapters"] as? [String: Any],
+              let folder = chapters["pictureFolder"] as? String, !folder.isEmpty else { return nil }
+        return folder
+    }
+
     /// The files of a saved job for the clash rule.
     static func files(_ job: SavedJob) -> QueueFiles {
         let urls = job.inputs.map { URL(fileURLWithPath: $0.path) }
@@ -201,8 +214,13 @@ enum QueueRestore {
             } else if names.contains(job.destinationKey) {
                 failed.append(Failure(job: job, sentence: "Failed. Another waiting job saves under the same name (\(job.outputName)).",
                                       canPutBack: false))
-            } else if let file = QueueJobRules.clash(new: files(job), existing: waiting.map(files)) {
-                failed.append(Failure(job: job, sentence: "Failed. \(file.lastPathComponent) is needed by another job in a way that clashes.",
+            } else if let folder = pictureFolder(of: job), !facts.exists(folder) {
+                // The pictures its chapters carry were cleared away, so it could only fail later; say so now.
+                failed.append(Failure(job: job, sentence: picturesGoneSentence, canPutBack: false))
+            } else if let file = QueueJobRules.orderProblem((waiting + [job]).map(files)) {
+                // The saved order was approved when the jobs were added, so only "a later job reads a file an earlier one
+                // removed" is refused here; an IAMF copy saved just before its file's own job is fine.
+                failed.append(Failure(job: job, sentence: "Failed. \(file.lastPathComponent) is moved to the Trash or replaced by a job before it, so this job could not read it.",
                                       canPutBack: false))
             } else {
                 names.insert(job.destinationKey)
@@ -212,6 +230,8 @@ enum QueueRestore {
         if let job = queue.running {
             if let gone = missing(job, facts) {
                 failed.insert(Failure(job: job, sentence: missingSentence(gone), canPutBack: false), at: 0)
+            } else if let folder = pictureFolder(of: job), !facts.exists(folder) {
+                failed.insert(Failure(job: job, sentence: picturesGoneSentence, canPutBack: false), at: 0)
             } else {
                 failed.insert(Failure(job: job, sentence: "Failed. MeedyaMuxer closed while this job was running. "
                                       + "Nothing was checked afterwards: look at the output folder, then put it back in the queue to run it again.",

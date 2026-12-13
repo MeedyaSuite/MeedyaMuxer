@@ -89,10 +89,34 @@ struct QueueStoreCheck {
         let twin = job(b, name: "a-out.mkv")
         let twins = QueueRestore.settle(SavedQueue(version: 1, waiting: [one, twin], running: nil), facts: facts)
         check(twins.waiting == [one] && twins.failed.count == 1 && twins.failed[0].sentence.contains("same name"), "same output name refused with a reason")
-        // A job that moves a file another waiting job reads is refused, as for a new job.
+        // A job that reads a file an earlier job moves to the Trash is refused: the earlier one would have taken it first.
         let trashA = job(a, name: "t-out.mkv", trash: true)
-        let clashing = QueueRestore.settle(SavedQueue(version: 1, waiting: [one, trashA], running: nil), facts: facts)
-        check(clashing.waiting == [one] && clashing.failed.count == 1, "a clashing job is a failure row")
+        let clashing = QueueRestore.settle(SavedQueue(version: 1, waiting: [trashA, one], running: nil), facts: facts)
+        check(clashing.waiting == [trashA] && clashing.failed.count == 1, "a reader after a trash job is a failure row")
+        // The other way round (reader first, then the job that trashes the file) is a safe order, so both wait. This replaces the
+        // old expectation that [one, trashA] fails: the saved order is the approved one, and only a later reader is a problem.
+        let readThenTrash = QueueRestore.settle(SavedQueue(version: 1, waiting: [one, trashA], running: nil), facts: facts)
+        check(readThenTrash.waiting == [one, trashA] && readThenTrash.failed.isEmpty, "a reader before the trash job restores both")
+        // An IAMF copy queued just before its file's own (trashing) job comes back with both waiting, the order kept.
+        let copy = job(a, name: "a-iamf.iamf", kind: "iamfCopy")
+        let iamf = QueueRestore.settle(SavedQueue(version: 1, waiting: [copy, trashA], running: nil), facts: facts)
+        check(iamf.waiting == [copy, trashA] && iamf.failed.isEmpty, "an IAMF copy then the remux that trashes the file both wait")
+
+        // Chapter pictures: the folder is read from the saved request, and a job whose folder is gone fails with a plain sentence.
+        let pics = data.appendingPathComponent("remux-pics", isDirectory: true)
+        try fm.createDirectory(at: pics, withIntermediateDirectories: true)
+        func withPictures(_ folder: URL) -> SavedJob {
+            var made = job(b, name: "p-out.mkv")
+            made.arguments = ["--job", "{\"chapters\":{\"pictureFolder\":\"\(folder.path)\"}}"]
+            return made
+        }
+        check(QueueRestore.pictureFolder(of: withPictures(pics)) == pics.path, "the picture folder is read from the request")
+        check(QueueRestore.pictureFolder(of: one) == nil, "a job without chapters has no picture folder")
+        let held = QueueRestore.settle(SavedQueue(version: 1, waiting: [withPictures(pics)], running: nil), facts: facts)
+        check(held.waiting.count == 1 && held.failed.isEmpty, "a job whose picture folder exists waits")
+        let lost = QueueRestore.settle(SavedQueue(version: 1, waiting: [withPictures(data.appendingPathComponent("remux-gone"))], running: nil), facts: facts)
+        check(lost.waiting.isEmpty && lost.failed.first?.sentence == QueueRestore.picturesGoneSentence && lost.failed.first?.canPutBack == false,
+              "a job whose pictures are gone fails with the plain sentence")
 
         // 6. The re-check when a job runs: unchanged passes; changed, missing and taken output are refused.
         check(QueueRestore.recheck(one, facts: facts) == nil, "an unchanged job may run")
