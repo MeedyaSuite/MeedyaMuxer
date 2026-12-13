@@ -360,10 +360,18 @@ enum SuggestRules {
     static func picturesNote(output: String, approximateNote: String?) -> String? {
         var parts: [String] = []
         // MKV and WebM have no place for chapter pictures: they are shown here and listed as left out when saving.
-        if ["mkv", "webm"].contains(output.lowercased()) { parts.append("Not kept in MKV files; they are shown in the editor and listed as left out when you save.") }
+        // A WebM file is named as WebM (#553 item 5), not as MKV.
+        if ["mkv", "webm"].contains(output.lowercased()) { parts.append("Not kept in \(output.lowercased() == "webm" ? "WebM" : "MKV") files; they are shown in the editor and listed as left out when you save.") }
         // HDR pictures made without the exact filter.
         if let approximateNote, !approximateNote.isEmpty { parts.append(approximateNote) }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// The editor message when some pictures could not be taken: the problems sentence, then the not-kept or approximate note when at least one picture was made (#553 item 7).
+    static func problemsMessage(_ sentence: String, added: Int, note: String?) -> String {
+        // With no picture made there is nothing for the note to describe.
+        guard added > 0, let note, !note.isEmpty else { return sentence }
+        return sentence + " " + note
     }
 
     /// The editor message after Add (D-367): what the pictures are like, or why none were added. Nil when there is nothing to say.
@@ -921,7 +929,9 @@ final class SuggestChaptersModel: ObservableObject {
                 session.message = "The chapters were added without pictures. " + reason
             } else if let sentence = SuggestRules.pictureProblemsSentence(done.pictureProblems ?? []) {
                 session.messageIsError = false
-                session.message = sentence
+                // The not-kept or approximate-colours note still applies to the pictures that were made, so it follows the problems (#553 item 7).
+                session.message = SuggestRules.problemsMessage(sentence, added: done.pictures ?? 0,
+                                                               note: SuggestRules.picturesNote(output: session.output, approximateNote: done.pictureNote ?? pictureFileNote))
             } else if let said = SuggestRules.addMessage(added: done.pictures ?? 0, refusal: withPictures ? nil : refusalAtAdd,
                                                          note: SuggestRules.picturesNote(output: session.output, approximateNote: done.pictureNote ?? pictureFileNote)) {
                 // The editor always says what happened to the pictures (D-367).

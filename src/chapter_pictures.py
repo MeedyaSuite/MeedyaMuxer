@@ -269,6 +269,10 @@ def unify_formats(document, tools):
         data = to_png(load(folder, old), tools)
         # Store the PNG and get its description (same origin and label).
         new = store(folder, data, old['origin'], old.get('label', ''), 'png')
+        # The colours are as approximate as they were before the conversion, so the flag travels with the picture (#553 item 4).
+        if old.get('approximate'):
+            # Keep the flag.
+            new['approximate'] = True
         # Replace the description on the chapter.
         chapter['picture'] = new
     # How many were converted.
