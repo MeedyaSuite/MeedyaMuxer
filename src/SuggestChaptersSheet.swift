@@ -136,6 +136,23 @@ enum SuggestSettingsStore {
     static func reset(in store: SettingsStore = UserDefaults.standard) { store.removeObject(forKey: key) }
 }
 
+/// The "Add a picture to each new chapter" tick box, remembered between sessions (D-379). It has its OWN setting name,
+/// outside the saved Suggest Chapters settings above, so older saved settings stay readable.
+enum SuggestPicturesChoice {
+    // The settings key, separate from SuggestSettingsStore.key.
+    static let key = "SuggestChaptersAddPictures"
+
+    /// The remembered choice; ON when nothing is saved or the saved value is not a yes/no (D-344).
+    /// - Parameter store: where the settings live (a test passes its own).
+    static func load(from store: SettingsStore = UserDefaults.standard) -> Bool {
+        // Only a real yes/no counts; anything else means the default, ON.
+        (store.object(forKey: key) as? Bool) ?? true
+    }
+
+    /// Remember the choice.
+    static func save(_ on: Bool, to store: SettingsStore = UserDefaults.standard) { store.set(on, forKey: key) }
+}
+
 /// `--chapter-suggest`: the list for the stored analysis and these settings.
 struct SuggestJob: Encodable {
     // The cache folder and the analysis key.
@@ -598,7 +615,8 @@ final class SuggestChaptersModel: ObservableObject {
     // A plain message for the person (a failed list or picture).
     @Published private(set) var message = ""
     // "Add a picture to each new chapter" (D-344): the person's wish. It counts only while `picturesRefusal` is nil.
-    @Published var addPictures = true
+    // Remembered between sessions under its own setting name (D-379); ON until the person turns it off.
+    @Published var addPictures = SuggestPicturesChoice.load() { didSet { if addPictures != oldValue { SuggestPicturesChoice.save(addPictures) } } }
     // The worker's reason this file cannot give chapters a picture (Dolby Vision profile 5), found once when the list is ready.
     @Published private(set) var pictureFileReason: String?
     // The worker's sentence when this file's pictures would have approximate colours (HDR), found with the reason.

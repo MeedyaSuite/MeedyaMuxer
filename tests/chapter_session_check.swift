@@ -247,6 +247,21 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(SuggestSettingsStore.load(from: store).sensitivity == 0.7, "settings are remembered")
     SuggestSettingsStore.reset(in: store)
     expect(SuggestSettingsStore.load(from: store) == SuggestSettings.defaults, "reset brings the defaults back")
+    // The picture tick box (D-379): ON when nothing is saved, remembered either way, kept apart from the saved settings.
+    let ticks = MemorySettings()
+    expect(SuggestPicturesChoice.load(from: ticks), "the picture tick box is ON when nothing is saved")
+    SuggestPicturesChoice.save(false, to: ticks)
+    expect(!SuggestPicturesChoice.load(from: ticks), "an OFF choice is remembered")
+    SuggestPicturesChoice.save(true, to: ticks)
+    expect(SuggestPicturesChoice.load(from: ticks), "an ON choice is remembered")
+    ticks.set("not a yes or no", forKey: SuggestPicturesChoice.key)
+    expect(SuggestPicturesChoice.load(from: ticks), "an unreadable value gives ON")
+    expect(SuggestPicturesChoice.key != SuggestSettingsStore.key, "the tick box has its own setting name")
+    SuggestPicturesChoice.save(false, to: ticks)
+    SuggestSettingsStore.save(.defaults, to: ticks)
+    expect(!SuggestPicturesChoice.load(from: ticks), "saving the other settings leaves the tick box alone")
+    SuggestSettingsStore.reset(in: ticks)
+    expect(!SuggestPicturesChoice.load(from: ticks), "Reset to Defaults leaves the tick box alone")
 }
 
 /// Checks that a locked session (one being saved) ignores changes, and how it adopts a re-read file.
