@@ -8,4 +8,5 @@
 **Rules out:** more than one IAMF track per file; choosing a track from another language while a usable main-language track exists; choosing a lossy track while a usable lossless one exists in the same language.
 **Where:** build 85, `src/iamf_create.py` (track choice), `src/remux_helper.py` (planning and the Run Log line), the guide; GitHub #561.
 **Refines:** [D-309](309-eclipsa-audio-iamf-creation-in-build-81-is-a-tick-box-that-makes-a-separate-copy-and-the-reference-decoder-is-bundled-for-checking.md), [D-356](356-iamf-sound-as-an-extra-track-inside-the-mp4-movie-is-a-per-job-tick-box-off-by-default-mp4-only-never-the-default-sound.md).
+**Refined by:** [D-393](393-iamf-track-order-is-lossless-then-lossy-each-by-most-channels-including-spatial-main-role-only-and-per-language-tracks-wait-for-a-writer-that-can-make-them.md) (order, main role, per-language later)
 **Supersedes:** part of [D-387](387-build-85-queue-iamf-and-loudness-details-applied-from-the-principles.md) (point 3, one IAMF track per language and type).
