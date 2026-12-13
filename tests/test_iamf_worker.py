@@ -12,6 +12,8 @@ import io
 import os
 # Path for the test folders.
 from pathlib import Path
+# shutil finds MediaInfo.
+import shutil
 # subprocess makes the sources.
 import subprocess
 # sys edits the import path.
@@ -30,7 +32,7 @@ import remux_helper as worker
 import iamf_create
 # The shared FFmpeg tools.
 import media_fixtures as media
-from test_iamf_create import READY, FFMPEG
+from test_iamf_create import READY, FFMPEG, FFPROBE
 
 
 # The worker's IAMF job and plan.
@@ -200,6 +202,28 @@ class IamfWorkerTests(unittest.TestCase):
         self.assertIsNone(code, text)
         self.assertIn('Opus compression at 104 kbit/s', text)
         self.assertTrue(target.exists())
+
+    # Scenario: a real dialogue level in the source is copied into the IAMF file and logged; the default -31 is never copied
+    # (#561). The written field is read back with FFprobe (-27 dB reads as -6912/256).
+    @unittest.skipUnless(shutil.which('mediainfo'), 'MediaInfo is needed')
+    def test_dialogue_level_copied_only_when_real(self):
+        steady = self.make('dn27.mka', 'ac3', ('-dialnorm', '-27'))
+        target = self.folder / 'dn27_IAMF.mp4'
+        code, text = self.run_job({'source': str(steady), 'destination': str(target), 'iamf': {'agreed': True}})
+        self.assertIsNone(code, text)
+        self.assertIn('measured', text)
+        self.assertIn("dialogue level -27 LKFS copied from the source's dialogue normalisation", text)
+        shown = subprocess.run([FFPROBE, '-v', 'error', '-show_stream_groups', '-of', 'json', str(target)],
+                               capture_output=True, text=True, check=True).stdout
+        self.assertIn('-6912/256', shown)
+        # The default (-31) means "never set": nothing is copied and the log says so.
+        target = self.folder / 'dn31_IAMF.mp4'
+        code, text = self.run_job({'source': str(self.ac3), 'destination': str(target), 'iamf': {'agreed': True}})
+        self.assertIsNone(code, text)
+        self.assertIn('no dialogue level was copied (the dialogue normalisation is -31 dB, which means it was never set)', text)
+        shown = subprocess.run([FFPROBE, '-v', 'error', '-show_stream_groups', '-of', 'json', str(target)],
+                               capture_output=True, text=True, check=True).stdout
+        self.assertNotIn('-6912/256', shown)
 
     # Scenario: when the check fails, nothing is kept: no output, no working folder (D-309: never a silent success).
     def test_failed_check_keeps_nothing(self):

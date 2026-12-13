@@ -510,8 +510,12 @@ def iamf_arguments(plan, loudness, first=0, source_input=0):
     label = safe_label(plan['label'])
     def loud(entry):
         # The three measured numbers of one layout.
-        return (f"integrated_loudness={clamp_loudness(entry['integrated']):.2f}:"
+        text = (f"integrated_loudness={clamp_loudness(entry['integrated']):.2f}:"
                 f"digital_peak={clamp_loudness(entry['sample_peak']):.2f}:true_peak={clamp_loudness(entry['true_peak']):.2f}")
+        # The source's dialogue level (only when it has a real one) goes in the optional dialogue-anchored loudness field (#561).
+        if loudness.get('dialogue') is not None:
+            text += f":dialog_anchored_loudness={loudness['dialogue']:.2f}"
+        return text
     layouts = f"layout=sound_system=stereo:{loud(loudness['stereo'])}"
     if not plan['scene']:
         layouts += f"|layout=sound_system={LAYOUTS[plan['layout']]['system']}:{loud(loudness['native'])}"
@@ -630,6 +634,60 @@ def measure_loudness(ffmpeg, source, plan):
             raise RuntimeError('The loudness of the sound could not be measured: ' + done.stderr.strip()[-300:])
         results[key] = parse_loudness(done.stderr)
     return results
+
+
+# --- The source's dialogue level (#561, D-387) ---------------------------------------------------------------------------
+
+# The dialogue level a Dolby Digital, Digital Plus or TrueHD track states about itself ("dialnorm"), from MediaInfo's JSON.
+# Inputs: MediaInfo's JSON as a dict, and the number of the sound track counted from 0 among the sound tracks. Output:
+# (value, reason): a whole number of dB from -30 to -1 when the track states a real, steady one; otherwise None and a plain
+# reason (no value, -31 which means "never set", or a value that changes). No side effects.
+def parse_dialnorm(info, ordinal):
+    # The sound tracks, in file order.
+    tracks = [item for item in (info.get('media') or {}).get('track', []) if item.get('@type') == 'Audio']
+    if ordinal < 0 or ordinal >= len(tracks):
+        return None, 'MediaInfo did not list this sound track'
+    extra = tracks[ordinal].get('extra') or {}
+    raw = extra.get('dialnorm')
+    # DTS has no such value in MediaInfo, and plain TrueHD showed none either.
+    if raw is None:
+        return None, 'the track states no dialogue normalisation'
+    try:
+        value = int(float(raw))
+        lowest = int(float(extra.get('dialnorm_Minimum', raw)))
+        average = float(extra.get('dialnorm_Average', raw))
+    except (TypeError, ValueError):
+        return None, 'the dialogue normalisation could not be read'
+    # -31 is the "not set" default and is never copied.
+    if value <= -31 or value >= 0:
+        return None, 'the dialogue normalisation is -31 dB, which means it was never set'
+    # A value that changes along the track is not one dialogue level.
+    if lowest != value or abs(average - value) > 0.01:
+        return None, 'the dialogue normalisation changes along the track'
+    return float(value), ''
+
+
+# Reads the chosen track's dialogue level into the loudness dict and says what was done in one plain line for the Run Log.
+# Inputs: the loudness dict (changed in place: 'dialogue' becomes a number or None), the MediaInfo program path, the source,
+# the source's probe dict and the plan. Output: the Run Log line. Runs MediaInfo once; any failure only means "no value", so
+# the copy is still made with the measured numbers.
+def add_dialogue_level(loudness, mediainfo, source, movie, plan):
+    # The track's place among the sound tracks.
+    ordinal = [stream['index'] for stream in audio_streams(movie)].index(plan['track'])
+    try:
+        done = subprocess.run([mediainfo, '--Output=JSON', str(source)], capture_output=True, text=True, errors='replace',
+                              timeout=300)
+        if done.returncode:
+            value, reason = None, 'MediaInfo could not read the file'
+        else:
+            value, reason = parse_dialnorm(json.loads(done.stdout), ordinal)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        value, reason = None, 'MediaInfo could not read the file'
+    loudness['dialogue'] = value
+    measured = f"IAMF loudness: measured {loudness['stereo']['integrated']} LKFS integrated"
+    if value is None:
+        return f'{measured}; no dialogue level was copied ({reason}).'
+    return f"{measured}; dialogue level {value:g} LKFS copied from the source's dialogue normalisation."
 
 
 # --- Checking --------------------------------------------------------------------------------------------------------

@@ -248,6 +248,36 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(command[command.index('-b:a:3') + 1], '26k')
 
 
+    # Scenario: a real dialogue level is passed as the dialogue-anchored loudness on every layout entry; none is passed
+    # when there is no value (#561).
+    def test_dialogue_level_only_when_present(self):
+        plan = ic.classify_track(stream(layout='5.1', channels=6), facts())
+        loud = {'stereo': {'integrated': -23, 'sample_peak': -3, 'true_peak': -2},
+                'native': {'integrated': -22, 'sample_peak': -4, 'true_peak': -3}}
+        self.assertNotIn('dialog_anchored_loudness', ' '.join(ic.build_command('ffmpeg', 'in.mka', plan, 'out.mp4', loud)))
+        loud['dialogue'] = None
+        self.assertNotIn('dialog_anchored_loudness', ' '.join(ic.build_command('ffmpeg', 'in.mka', plan, 'out.mp4', loud)))
+        loud['dialogue'] = -27.0
+        joined = ' '.join(ic.build_command('ffmpeg', 'in.mka', plan, 'out.mp4', loud))
+        self.assertEqual(joined.count('dialog_anchored_loudness=-27.00'), 2)
+        # The in-movie form carries it too.
+        pieces = ic.iamf_arguments(plan, loud, first=2)
+        self.assertEqual(' '.join(pieces['groups']).count('dialog_anchored_loudness=-27.00'), 2)
+
+    # Scenario: reading the dialogue level out of MediaInfo's JSON copies a real steady value, and never -31, a missing value,
+    # a changing value or a track that is not listed.
+    def test_parse_dialnorm_rules(self):
+        def info(**extra):
+            return {'media': {'track': [{'@type': 'General'}, {'@type': 'Audio', 'extra': extra}]}}
+        self.assertEqual(ic.parse_dialnorm(info(dialnorm='-27', dialnorm_Average='-27', dialnorm_Minimum='-27'), 0)[0], -27.0)
+        self.assertEqual(ic.parse_dialnorm(info(dialnorm='-1'), 0)[0], -1.0)
+        for case in (info(dialnorm='-31', dialnorm_Average='-31', dialnorm_Minimum='-31'), info(), info(dialnorm='0'),
+                     info(dialnorm='-27', dialnorm_Average='-25.5', dialnorm_Minimum='-27'), info(dialnorm='x')):
+            with self.subTest(case=case):
+                self.assertIsNone(ic.parse_dialnorm(case, 0)[0])
+        self.assertIsNone(ic.parse_dialnorm(info(dialnorm='-27'), 1)[0])
+
+
 # Generated files made with real FFmpeg.
 @unittest.skipUnless(READY, 'FFmpeg with the IAMF writer and libopus is needed')
 class GeneratedFileTests(unittest.TestCase):
@@ -302,6 +332,22 @@ class GeneratedFileTests(unittest.TestCase):
                     result = self.check(source, target, plan)
                     self.assertEqual(result['problems'], [])
                     self.assertTrue(result['ok'])
+
+    # Scenario: a dialogue level goes through a real FFmpeg write, is read back by FFprobe (as a fraction of 1/256 dB), and the
+    # checks still pass (#561). The measured value, not FFmpeg's default of zero, is what the integrated field holds.
+    def test_dialogue_level_is_written_and_read_back(self):
+        source = self.source('5.1', 6, 'dial.wav')
+        plan = ic.classify_track(self.describe(source), facts())
+        loudness = ic.measure_loudness(FFMPEG, source, plan)
+        loudness['dialogue'] = -27.0
+        target = self.folder / 'dial.mp4'
+        done = subprocess.run(ic.build_command(FFMPEG, source, plan, target, loudness), capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.check(source, target, plan)['problems'], [])
+        text = json.dumps(ic.read_file(FFPROBE, target)['stream_groups'])
+        # -27 dB in 1/256 steps.
+        self.assertIn('-6912/256', text)
+        self.assertNotIn('"integrated_loudness": "0/1"', text)
 
     # Scenario: the written file's layer text is exactly the table's order (the order IAMF stores).
     def test_written_order_matches_the_table(self):
