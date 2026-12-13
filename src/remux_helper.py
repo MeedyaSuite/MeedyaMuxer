@@ -20471,6 +20471,8 @@ def prepare_iamf_in_movie(options, source, movie, report):
     loudness = iamf_create.measure_loudness(tool('ffmpeg'), source, plan)
     stereo = loudness['stereo']
     report(f"IAMF: loudness measured on FFmpeg's own mix: stereo {stereo['integrated']} LUFS, true peak {stereo['true_peak']} dBTP.")
+    # The source's own dialogue level, copied into the optional dialogue-anchored loudness field when it is a real one (#561).
+    report(iamf_create.add_dialogue_level(loudness, tool('mediainfo'), source, movie, plan))
     return {'plan': plan, 'loudness': loudness, 'decoder': decoder}
 
 
@@ -20530,6 +20532,8 @@ def run_iamf_job(job, source, destination, movie, statistics):
         stereo = loudness['stereo']
         progress(f"IAMF: loudness measured on FFmpeg's own mix: stereo {stereo['integrated']} LUFS, "
                  f"true peak {stereo['true_peak']} dBTP.")
+        # The source's own dialogue level, copied into the optional dialogue-anchored loudness field when it is a real one (#561).
+        progress(iamf_create.add_dialogue_level(loudness, tool('mediainfo'), source, movie, plan))
         statistics('Writing the IAMF file')
         run(*iamf_create.build_command(tool('ffmpeg'), source, plan, partial, loudness))
         statistics('Checking the IAMF file')
