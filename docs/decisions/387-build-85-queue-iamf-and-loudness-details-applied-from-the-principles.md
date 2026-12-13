@@ -9,3 +9,4 @@
 **Where:** build 85, packages P4 and P7; GitHub #503, #561.
 **Refines:** [D-315](315-queued-joins-and-metadata-jobs-run-one-at-a-time-are-set-up-before-the-queue-runs-and-everything-is-asked-when-the-job-is-added.md), [D-378](378-a-failed-job-can-be-put-back-in-the-queue-with-the-answers-it-was-added-with.md), [D-356](356-iamf-sound-as-an-extra-track-inside-the-mp4-movie-is-a-per-job-tick-box-off-by-default-mp4-only-never-the-default-sound.md).
 **Supersedes:** none.
+**Superseded in part by:** [D-392](392-one-iamf-track-per-file-from-the-main-or-original-language-lossless-first-then-lossy.md) (point 3: one IAMF track per language and type is not possible with FFmpeg 9.1).

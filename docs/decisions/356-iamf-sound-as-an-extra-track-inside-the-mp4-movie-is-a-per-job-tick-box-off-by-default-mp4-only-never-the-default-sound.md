@@ -9,4 +9,5 @@
 **Where:** Build 84. Plan P8 (the measurement) and P9 (`iamf_create.build_command` with the movie form; `remux_helper`; `verify_file`). GitHub #345 and #502.
 **Refines:** [D-309](309-eclipsa-audio-iamf-creation-in-build-81-is-a-tick-box-that-makes-a-separate-copy-and-the-reference-decoder-is-bundled-for-checking.md).
 **Supersedes:** none.
+**Refined by:** [D-392](392-one-iamf-track-per-file-from-the-main-or-original-language-lossless-first-then-lossy.md) (one IAMF track per file, from the main language, lossless first).
 **Refined by:** [D-387](387-build-85-queue-iamf-and-loudness-details-applied-from-the-principles.md) (one IAMF track per language and type).
