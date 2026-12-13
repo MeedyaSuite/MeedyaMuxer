@@ -13,7 +13,7 @@ Everything is one format: JPEG, baseline, sRGB, no transparency (D-126). A JPEG 
 for byte as given (minus the place it was taken and the camera's serial number, D-131); anything else is read by the picture
 helper in its own process (`image_rules.prepare`, D-129 to D-132), which shrinks it WHILE decoding it, so that a huge picture
 never needs a huge amount of memory, turns it, flattens transparency onto black and writes one JPEG at quality 90. A larger
-picture is scaled down to at most 2160 pixels on the longest side (the person's setting may lower that), never cropped,
+picture is scaled down to at most 2160 pixels on the longest side (the person's setting may lower or raise that, up to 4320), never cropped,
 stretched or enlarged. Refuses plainly (D-092); runs only the fixed programs `ffmpeg` and `ffprobe`, with an argument list,
 and the picture helper.
 
@@ -22,10 +22,19 @@ automatic_first_frames() (a first-frame picture for each chapter), bars_preview(
 load() (the picture folder), and format_plan() / unify_formats() (keeping one picture format per file). They are called
 from chapter_files.py and the chapter editor's worker; errors are ValueError with a plain message.
 """
+# bisect finds a chapter's picture among the sorted picture times without a scan.
+import bisect
 # hashlib.sha256 names every stored picture by its content: the file name is the SHA-256 hex digest of the bytes.
 import hashlib
 # json reads FFprobe's JSON output.
 import json
+# logging: the retry of a picture that could not be taken is logged.
+import logging
+
+# Maths for the HDR conversion chain.
+import math
+# os: the person's settings arrive as environment variables; SEEK_END for reading a PNG's last bytes.
+import os
 # Path builds picture-folder and temporary paths.
 from pathlib import Path
 # re validates digests and reads text from FFmpeg's output.
@@ -34,6 +43,12 @@ import re
 import subprocess
 # tempfile.TemporaryDirectory makes scratch folders that are deleted when the with-block ends, even after an error.
 import tempfile
+# threading: a watchdog timer that stops an FFmpeg run that takes too long.
+import threading
+# time: a monotonic clock for waiting on a picture file.
+import time
+
+LOG = logging.getLogger(__name__)
 
 # image_rules is the module that holds the picture limits and the picture helper (D-129 to D-132).
 import image_rules
@@ -41,7 +56,6 @@ import image_rules
 MAX_SOURCE_BYTES = image_rules.MAX_FILE_BYTES   # a picture file larger than this is refused (D-129)
 MAX_BYTES = 2_000_000             # each stored picture
 CHAPTER_SIDE = image_rules.CHAPTER_SIDE   # longest side of a chapter picture: 2160 for every file (D-129; D-127's 1920 and 3000 are replaced)
-GRAB_SIDE = 1280                  # a grabbed frame is scaled down to this (or to the person's lower setting)
 # The only values a picture's 'origin' field may hold; check_picture refuses anything else.
 ORIGINS = ('kept', 'file', 'frame', 'automatic')
 # Seconds a run of ffmpeg or ffprobe may take before it is stopped (see _run).
@@ -270,7 +284,7 @@ def to_png(data, tools):
         source, out = Path(scratch) / 'in.jpg', Path(scratch) / 'out.png'
         # Write the picture bytes for FFmpeg to read.
         source.write_bytes(data)
-        # The chapter picture size limit: 2160 pixels on the longest side unless the person set it lower (D-129).
+        # The chapter picture size limit: 2160 pixels on the longest side unless the person set it otherwise, up to 4320 (D-129, D-377).
         cap = image_rules.side_limit('chapter')
         # Run FFmpeg: -frames:v 1 takes one frame; -vf scales down only (min with the original size) keeping the aspect ratio, and format=rgb24 gives plain RGB; -y overwrites the output. See https://ffmpeg.org/ffmpeg-filters.html
         done = _run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-y', '-i', str(source), '-frames:v', '1', '-vf',
@@ -312,6 +326,10 @@ def check_picture(picture):
     if picture.get('origin') not in ORIGINS:
         # Refuse otherwise.
         raise ValueError('A chapter picture has an unknown origin.')
+    # 'approximate' is an optional yes/no: the colours were converted from HDR without the exact filter (D-368).
+    if not isinstance(picture.get('approximate', False), bool):
+        # Refuse anything else.
+        raise ValueError('A chapter picture has an unclear colour flag.')
     # A label is optional text.
     label = picture.get('label', '')
     # At most 300 characters.
@@ -551,11 +569,12 @@ def convert_image(path, folder, has_video=None, tools=None):
 
 # ---------------------------------------------------------------- frame grabs
 
-# Ask FFprobe about the first video stream of a file: (transfer curve name, list of Dolby Vision profile numbers). ValueError when FFprobe gives nothing usable; raises ValueError from _run when FFprobe cannot be started.
+# Ask FFprobe about the first video stream of a file. Returns a dict: 'transfer' (curve name), 'profiles' (Dolby Vision profile numbers), 'matrix' (colour matrix name), 'range' ('tv' or 'pc'), 'primaries' and 'peak' (the brightest the film goes, in nits: the content light level or the mastering display maximum from the file, else 1000, held between 400 and 6400). ValueError when FFprobe gives nothing usable; raises ValueError from _run when FFprobe cannot be started.
 def _video_facts(path, tools, index):
-    # Ask FFprobe for the transfer curve (how brightness is encoded; PQ and HLG mean HDR) and any Dolby Vision profile, as JSON. See https://ffmpeg.org/ffprobe.html
+    # Ask FFprobe for the colour facts and all side data (Dolby Vision profile, mastering display, content light level), as JSON. See https://ffmpeg.org/ffprobe.html
     done = _run([tools['ffprobe'], '-v', 'error', '-select_streams', str(index), '-show_entries',
-                 'stream=color_transfer,codec_name:stream_side_data=dv_profile', '-of', 'json', str(path)], 'FFprobe')
+                 'stream=color_transfer,color_space,color_range,color_primaries,codec_name:stream_side_data', '-of', 'json',
+                 str(path)], 'FFprobe')
     # Parse the answer.
     try:
         # First stream in the answer.
@@ -564,10 +583,37 @@ def _video_facts(path, tools, index):
     except (ValueError, KeyError, IndexError):
         # Plain message.
         raise ValueError('The picture track of this file could not be read.') from None
+    # The side data items.
+    side = [item for item in stream.get('side_data_list', []) if isinstance(item, dict)]
     # Dolby Vision profile numbers in the stream's side data.
-    profiles = [item.get('dv_profile') for item in stream.get('side_data_list', []) if 'dv_profile' in item]
-    # Return the transfer name and the profiles.
-    return stream.get('color_transfer', ''), profiles
+    profiles = [item.get('dv_profile') for item in side if 'dv_profile' in item]
+    # The brightest the film goes: the content light level first, else the mastering display maximum (a fraction as text).
+    peak = 0.0
+    # Look at each item.
+    for item in side:
+        # Content light level (whole nits).
+        if isinstance(item.get('max_content'), (int, float)) and item['max_content'] > 0:
+            # Use it.
+            peak = float(item['max_content'])
+            # It wins over the mastering display.
+            break
+        # Mastering display maximum, written like '10000000/10000'.
+        if peak == 0.0 and isinstance(item.get('max_luminance'), str):
+            # Read the fraction.
+            try:
+                # Numerator and denominator.
+                top, _, bottom = item['max_luminance'].partition('/')
+                # Divide.
+                peak = float(top) / float(bottom or 1)
+            # An unusable fraction counts as unknown.
+            except (ValueError, ZeroDivisionError):
+                # Leave it unknown.
+                peak = 0.0
+    # Unknown means 1000 nits; the answer is held between 400 and 6400.
+    peak = min(max(peak or 1000.0, 400.0), 6400.0)
+    # The facts.
+    return {'transfer': stream.get('color_transfer', ''), 'profiles': profiles, 'matrix': stream.get('color_space', ''),
+            'range': stream.get('color_range', ''), 'primaries': stream.get('color_primaries', ''), 'peak': peak}
 
 
 def tonemapping_available(tools):
@@ -593,16 +639,118 @@ def _container_start(path, tools):
         return 0.0
 
 
-# The sentence shown when automatic first-frame pictures cannot be made for HDR video with the FFmpeg in use; shared so the check and the save say the same thing.
-AUTOMATIC_HDR = ('Automatic chapter pictures cannot be made for HDR video with the FFmpeg in use (it cannot convert HDR '
-                 'colours to normal ones), so none are added. To give chapters pictures, choose an image file for each one, '
-                 'or turn the automatic setting off.')
+# The sentence shown when automatic pictures cannot be made for Dolby Vision profile 5 video; shared so the check and the save say the same thing.
+AUTOMATIC_DV5 = ('Automatic chapter pictures cannot be made for Dolby Vision profile 5 video (its colours cannot be shown '
+                 'correctly without its own processing), so none are added. Choose an image file for each chapter instead.')
+
+# The sentence the editor shows beside pictures taken from HDR video with approximate colours (D-368); the app and the worker say the same thing.
+APPROXIMATE_NOTE = 'Colours approximate: this film is HDR and the FFmpeg in use cannot convert HDR colours exactly.'
+
+# The transfer curves that mean HDR: PQ (smpte2084) and HLG (arib-std-b67).
+HDR_TRANSFERS = ('smpte2084', 'arib-std-b67')
+
+
+def _lut(expression):
+    """A `lutrgb` filter applying `expression` (written in terms of `v`, the 0..1 input) to all three channels, with the result
+    clipped to 0..1 and scaled back to the full range. Commas are escaped for the filtergraph."""
+    # Replace v by the normalised value, then escape the commas for the filtergraph.
+    body = expression.replace('v', '(val/maxval)')
+    # One expression for each channel.
+    one = ("'clip(" + body + ",0,1)*maxval'").replace(',', '\\,')
+    # The filter.
+    return f'lutrgb=r={one}:g={one}:b={one}'
+
+
+def _exposure_stops(stops):
+    """Up to two `exposure` filters whose stops add up to `stops` (each is held to +-3, the most the filter takes)."""
+    # Split the stops between two filters, each held to +-3.
+    first = max(-3.0, min(3.0, stops))
+    # The rest.
+    second = max(-3.0, min(3.0, stops - first))
+    # The filters.
+    return f'exposure=exposure={first:.4f},exposure=exposure={second:.4f}'
+
+
+def hdr_approx_chain(facts):
+    """The filter chain that turns HDR (PQ or HLG) pictures into normal colours WITHOUT zscale (D-368): approximate, but
+    close for grey and for most colours. Steps: (1) make full-range RGB with the file's own matrix; (2) turn the PQ or HLG
+    curve into linear light with 65535 meaning the film's peak brightness; (3) BT.2020 (or P3) primaries to BT.709;
+    (4) float; (5) exposure so 100 nits is 1.0; (6) the 'hable' tone map; (7) the sRGB curve."""
+    # Peak brightness in nits (HLG is a relative scale, 1000 nits at its reference).
+    hlg = facts.get('transfer') == 'arib-std-b67'
+    # HLG pictures are shown at 1000 nits peak; PQ at the film's own peak.
+    peak = 1000.0 if hlg else float(facts.get('peak') or 1000.0)
+    # The colour matrix swscale uses to make RGB from the video's own colours.
+    matrix = {'bt2020nc': 'bt2020', 'bt2020c': 'bt2020', 'bt709': 'bt709', 'smpte170m': 'smpte170m',
+              'bt470bg': 'bt470bg'}.get(facts.get('matrix'), 'bt2020')
+    # Studio range unless the file says full.
+    in_range = 'pc' if facts.get('range') == 'pc' else 'tv'
+    # Step 1: RGB straight from the video (still PQ or HLG coded), full range, 16 bits.
+    first = f'scale=in_color_matrix={matrix}:in_range={in_range}:out_range=pc,format=rgb48le'
+    # Step 2: the curve to linear light, scaled so that 1.0 is the peak.
+    if hlg:
+        # HLG: inverse curve, then the 1.2 system gamma of the reference display (1.0 = 1000 nits).
+        a = 0.17883277
+        # Constants of the HLG curve.
+        b = 1 - 4 * a
+        # The curve's join point.
+        c = 0.5 - a * math.log(4 * a)
+        # Inverse HLG then 1.2 gamma.
+        curve = (f'pow(if(lt(v,0.5),v*v/3,(exp((v-{c:.8f})/{a:.8f})+{b:.8f})/12),1.2)')
+    else:
+        # PQ constants (SMPTE ST 2084).
+        m1, m2 = 2610 / 16384, 2523 / 4096 * 128
+        # More PQ constants.
+        c1, c2, c3 = 3424 / 4096, 2413 / 4096 * 32, 2392 / 4096 * 32
+        # The inverse PQ curve gives nits/10000; times 10000/peak makes 1.0 the peak.
+        root = f'pow(v,{1 / m2:.10f})'
+        # The expression.
+        curve = f'pow(max({root}-{c1:.10f},0)/({c2:.10f}-{c3:.10f}*{root}),{1 / m1:.10f})*{10000 / peak:.6f}'
+    # Step 2 as a filter.
+    linear = _lut(curve)
+    # Step 3: primaries to BT.709 (none when already BT.709, P3 D65 for DCI-P3 films, BT.2020 otherwise).
+    if facts.get('primaries') == 'bt709':
+        # Nothing to do.
+        mix = ''
+    elif facts.get('primaries') == 'smpte432':
+        # P3 D65 to BT.709.
+        mix = ('colorchannelmixer=rr=1.2249:rg=-0.2247:rb=0:gr=-0.0420:gg=1.0419:gb=0:br=-0.0197:bg=-0.0786:bb=1.0979')
+    else:
+        # BT.2020 to BT.709.
+        mix = ('colorchannelmixer=rr=1.6605:rg=-0.5876:rb=-0.0728:gr=-0.1246:gg=1.1329:gb=-0.0083:br=-0.0182:bg=-0.1006:bb=1.1187')
+    # Steps 4 to 6: float, exposure so that 100 nits is 1.0, tell the tone mapper the light is linear, tone map.
+    mapped = (f'format=gbrpf32le,{_exposure_stops(math.log2(peak / 100.0))},setparams=color_trc=linear,'
+              f'tonemap=tonemap=hable:peak={peak / 100.0:.4f}:desat=0')
+    # Step 7: back to 16-bit and the sRGB curve.
+    srgb = _lut('if(lt(v,0.0031308),12.92*v,1.055*pow(v,1/2.4)-0.055)')
+    # The chain.
+    return ','.join(filter(None, [first, linear, mix, mapped, 'format=rgb48le', srgb]))
+
+
+def tone_plan(facts, tools):
+    """How HDR pictures are made for this file: (filter chain, approximate, refusal). The chain is empty for normal video;
+    `approximate` is True when the app's own chain is used because this FFmpeg has no `zscale`; `refusal` is a plain sentence
+    when no picture can be made (Dolby Vision profile 5 only)."""
+    # Dolby Vision profile 5 cannot be shown correctly.
+    if 5 in facts['profiles']:
+        # Refuse.
+        return '', False, AUTOMATIC_DV5
+    # Normal video needs nothing.
+    if facts['transfer'] not in HDR_TRANSFERS:
+        # No chain.
+        return '', False, None
+    # With zscale the exact chain is used and nothing is marked.
+    if tonemapping_available(tools):
+        # Exact.
+        return TONE_CHAIN, False, None
+    # Otherwise the app's own chain, and the pictures are marked approximate.
+    return hdr_approx_chain(facts), True, None
 
 
 def automatic_unavailable(path, tools, info=None):
-    """A plain sentence when the automatic first-frame pictures cannot be made for this video (HDR that this FFmpeg cannot
-    convert, or Dolby Vision profile 5), else None. The check and the save both ask this, so that a promise made before
-    saving is never one the save then breaks."""
+    """A plain sentence when the automatic first-frame pictures cannot be made for this video (Dolby Vision profile 5), else
+    None. HDR is no longer refused (D-368): its pictures are approximate. The check and the save both ask this, so that a
+    promise made before saving is never one the save then breaks."""
     # chapter_files imported here (probably to avoid a circular import; reason not recorded).
     import chapter_files
     # If the facts cannot be read, assume pictures can be made.
@@ -613,28 +761,40 @@ def automatic_unavailable(path, tools, info=None):
         if info.get('videoIndex') is None:
             # Allowed.
             return None
-        # Read the transfer and Dolby Vision profiles.
-        transfer, profiles = _video_facts(path, tools, info['videoIndex'])
+        # Read the colour facts.
+        facts = _video_facts(path, tools, info['videoIndex'])
     # Could not read them.
     except ValueError:
         # Allowed (the save will report real errors).
         return None
-    # Dolby Vision profile 5 needs its own colour processing.
-    if 5 in profiles:
-        # Return the plain sentence.
-        return ('Automatic chapter pictures cannot be made for Dolby Vision profile 5 video (its colours cannot be shown '
-                'correctly without its own processing), so none are added. Choose an image file for each chapter instead.')
-    # HDR (PQ, smpte2084; or HLG, arib-std-b67) needs zscale to convert to normal colours.
-    if transfer in ('smpte2084', 'arib-std-b67') and not tonemapping_available(tools):
-        # Return the message.
-        return AUTOMATIC_HDR
-    # Allowed.
-    return None
+    # Only Dolby Vision profile 5 is refused.
+    return tone_plan(facts, tools)[2]
+
+
+def automatic_approximate(path, tools, info=None):
+    """True when pictures taken from this video would have approximate colours (HDR and no `zscale`), so the check and the
+    editor can say so before anything is saved."""
+    # chapter_files imported here.
+    import chapter_files
+    # Unreadable facts mean no claim.
+    try:
+        # Use the given summary or read one.
+        info = info or chapter_files.probe_summary(path, tools)
+        # No video: nothing approximate.
+        if info.get('videoIndex') is None:
+            # No.
+            return False
+        # The plan for this file.
+        return tone_plan(_video_facts(path, tools, info['videoIndex']), tools)[1]
+    # Could not read them.
+    except ValueError:
+        # No claim.
+        return False
 
 
 def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
     """Store picture number `frame` (counting from 0) of the file as a chapter picture. The frame is found by its exact
-    presentation time, made square, turned as the file says, and scaled to at most 1280 pixels, or the person's lower chapter picture size (D-126). Refuses HDR
+    presentation time, made square, turned as the file says, and scaled to at most the chapter picture size setting (2160 by default, D-377). Refuses HDR
     pictures unless this FFmpeg can tone-map them, and Dolby Vision profile 5."""
     # chapter_files is imported here.
     import chapter_files
@@ -656,41 +816,34 @@ def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
     if frame >= len(times):
         # Refuse with the count.
         raise ValueError(f'This file has {len(times)} pictures; there is no picture number {frame}.')
-    # Colour facts.
-    transfer, profiles = _video_facts(path, tools, info['videoIndex'])
+    # Colour facts and the plan for them: the filter chain (empty unless HDR), whether colours are approximate, and any refusal.
+    tone, approximate, refusal = tone_plan(_video_facts(path, tools, info['videoIndex']), tools)
     # Dolby Vision profile 5 cannot be shown correctly.
-    if 5 in profiles:
+    if refusal:
         # Refuse.
         raise ValueError('This is Dolby Vision profile 5, whose colours cannot be shown correctly without its own '
                          'processing, so no picture is taken from it.')
-    # Tone mapping filter chain, empty unless the video is HDR.
-    tone = ''
-    # HDR video.
-    if transfer in ('smpte2084', 'arib-std-b67'):
-        # Without zscale the colours would be wrong.
-        if not tonemapping_available(tools):
-            # Refuse.
-            raise ValueError('This picture is HDR, and the FFmpeg in use cannot convert HDR to normal colours '
-                             '(it has no zscale filter), so a picture taken from it would have wrong colours. Choose an '
-                             'image file instead.')
-        # The chain: make colours linear (zscale), convert to BT.709 primaries, tonemap with the 'hable' curve, convert to BT.709 for normal video.
-        tone = ('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,'
-                'zscale=t=bt709:m=bt709:r=tv')
     # Exact time of the picture in seconds.
     at = float(times[frame])
     # Container start time.
     start = _container_start(path, tools)
+    # The FFmpeg work is shared with grab_frames, which prepares the facts above once for a whole batch.
+    return _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximate)
+
+
+def _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximate=False):
+    """Take the picture at `at` seconds (picture number `frame`) with one FFmpeg run per quality tried, check that FFmpeg gave
+    exactly that picture, and store it. `start` is the container start time and `tone` the HDR filter chain (empty for normal
+    video); both are worked out by the caller; `approximate` marks the stored picture as having approximate colours. Returns the stored picture's description; ValueError when it cannot be taken."""
     # FFmpeg adds the file's own start time to an input seek, and the packet times above include it, so the seek is the
     # picture's time minus that start. -copyts keeps the file's times, and the filter lets through only a picture at or
     # after this time; the first one is then checked against the time asked for, so a wrong picture is never stored.
     # The seek is the picture's time minus the start, and a little earlier (0.4 ms) so the wanted picture is not skipped.
     seek = max(at - start - 0.0004, 0.0)
-    # The size limit is the smaller of the grab size and the person's setting.
-    grab_side = min(GRAB_SIDE, image_rules.side_limit('chapter'))
+    # A grabbed frame follows the person's chapter picture size (2160 by default, up to 4320; D-377).
+    grab_side = image_rules.side_limit('chapter')
     # Make pixels square: widen by the sample aspect ratio, rounded to an even width, then set the ratio to 1.
     square = "scale=w='trunc(iw*sar/2)*2':h=ih,setsar=1"
-    # Join the non-empty filters with commas.
-    filters = ','.join(filter(None, [tone, square]))
     # Scratch folder.
     with tempfile.TemporaryDirectory(prefix='.chapter-picture-') as scratch:
         # PNG or JPEG.
@@ -699,145 +852,691 @@ def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
         out = Path(scratch) / ('frame.png' if png else 'frame.jpg')
         # Result bytes.
         data = None
-        # A JPEG is tried at increasing quality numbers (-q:v: larger is smaller file) until it is small enough; a PNG is tried once.
-        for quality in ((None,) if png else (3, 5, 8, 12, 16)):
-            # One FFmpeg run: -copyts keeps file times, -ss seeks, select passes only a picture at or after the time, showinfo prints its time, then scale (never enlarging) and the pixel format (yuvj420p, full-range JPEG colour, or rgb24 for PNG). See https://ffmpeg.org/ffmpeg-filters.html
-            command = [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
-                       '-i', str(path), '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
-                       f"select='gte(t\\,{at - 0.0004:.6f})',showinfo,{filters},"
-                       f"scale=w='min({grab_side},iw)':h='min({grab_side},ih)':force_original_aspect_ratio=decrease,"
-                       + ('format=rgb24' if png else 'format=yuvj420p'), *(() if png else ('-q:v', str(quality))), str(out)]
-            # Run it.
-            done = _run(command, 'FFmpeg')
-            # Its message text (showinfo writes to stderr).
-            text = done.stderr.decode(errors='replace')
-            # FFmpeg failed or wrote nothing.
-            if done.returncode or not out.exists():
-                # Keep error lines, not showinfo lines.
-                lines = [line for line in text.splitlines() if 'showinfo' not in line and line.strip()]
-                # Refuse with the end of the message.
-                raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken from the file: '
-                                 + (' '.join(lines)[-200:] or 'FFmpeg found no picture at that time.'))
-            # The time FFmpeg reports for the picture it gave.
-            shown = re.search(r'pts_time:(-?[0-9.]+)', text)
-            # It must match the time asked for within 0.6 ms, so a neighbouring picture is never stored.
-            if not shown or abs(float(shown.group(1)) - at) > 0.0006:
-                # Refuse with the times.
-                raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken exactly: FFmpeg gave the '
-                                 f'picture at {shown.group(1) if shown else "an unknown time"} seconds instead, so none '
-                                 'was stored. Choose an image file instead.')
-            # Read the picture.
-            data = out.read_bytes()
-            # Small enough: stop.
-            if len(data) <= (MAX_NEW_PNG_BYTES if png else MAX_BYTES):
+        # The most bytes the picture may have.
+        most = MAX_NEW_PNG_BYTES if png else MAX_BYTES
+        # The picture is shrunk to 80 percent of the side, up to six times, when even the lowest quality is too large.
+        for shrink in range(7):
+            # The longest side for this round.
+            side = max(round(grab_side * 0.8 ** shrink), 1)
+            # The picture is made small BEFORE the colour conversion, so the HDR chain works on few pixels.
+            filters = ','.join(filter(None, [
+                square, f"scale=w='min({side},iw)':h='min({side},ih)':force_original_aspect_ratio=decrease", tone]))
+            # A JPEG is tried at increasing quality numbers (-q:v: larger is smaller file) until it is small enough; a PNG is tried once.
+            for quality in ((None,) if png else (3, 5, 8, 12, 16)):
+                # One FFmpeg run: -copyts keeps file times, -ss seeks, select passes only a picture at or after the time, showinfo prints its time, then the pixel format (yuvj420p, full-range JPEG colour, or rgb24 for PNG). See https://ffmpeg.org/ffmpeg-filters.html
+                command = [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
+                           '-i', str(path), '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
+                           f"select='gte(t\\,{at - 0.0004:.6f})',showinfo,{filters},"
+                           + ('format=rgb24' if png else 'format=yuvj420p'), *(() if png else ('-q:v', str(quality))), str(out)]
+                # Run it.
+                done = _run(command, 'FFmpeg')
+                # Its message text (showinfo writes to stderr).
+                text = done.stderr.decode(errors='replace')
+                # FFmpeg failed or wrote nothing.
+                if done.returncode or not out.exists():
+                    # Keep error lines, not showinfo lines.
+                    lines = [line for line in text.splitlines() if 'showinfo' not in line and line.strip()]
+                    # Refuse with the end of the message.
+                    raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken from the file: '
+                                     + (' '.join(lines)[-200:] or 'FFmpeg found no picture at that time.'))
+                # The time FFmpeg reports for the picture it gave.
+                shown = re.search(r'pts_time:(-?[0-9.]+)', text)
+                # It must match the time asked for within 0.6 ms, so a neighbouring picture is never stored.
+                if not shown or abs(float(shown.group(1)) - at) > 0.0006:
+                    # Refuse with the times.
+                    raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken exactly: FFmpeg gave the '
+                                     f'picture at {shown.group(1) if shown else "an unknown time"} seconds instead, so none '
+                                     'was stored. Choose an image file instead.')
+                # Read the picture.
+                data = out.read_bytes()
+                # Small enough: stop trying qualities.
+                if len(data) <= most:
+                    # Done with this round.
+                    break
+                # Too large: remove it and try the next quality.
+                out.unlink()
+            # Small enough: no more shrinking.
+            if data is not None and len(data) <= most:
                 # Done.
                 break
-            # Too large: remove it and try the next quality.
-            out.unlink()
-        # Store the picture and return its description.
-        return store(folder, data, 'frame', f'picture {frame}', kind)
+        # Even six shrinks were not enough (a picture this noisy is unusual): refuse in plain words.
+        if data is None or len(data) > most:
+            # Say so.
+            raise ValueError(f'Picture {frame} (at {at:.3f} seconds) cannot be made small enough to be a chapter picture.')
+        # Store the picture.
+        picture = store(folder, data, 'frame', f'picture {frame}', kind)
+        # Mark approximate colours (HDR without zscale), so the editor can say so.
+        if approximate:
+            # The flag.
+            picture['approximate'] = True
+        # Return the description.
+        return picture
 
 
 def first_frames(document, path, folder, tools, only_missing=True, origin='automatic'):
     """Give each top-level chapter of the first set that has no picture the frame at its start. Returns the number
-    added. Video files only."""
-    # chapter_files imported here.
-    import chapter_files
+    added. Video files only. A thin wrapper on `grab_frames` (one probe and one read of the picture times for the whole
+    call); a chapter whose frame cannot be taken raises ValueError, as before."""
     # chapters imported here.
     import chapters
-    # Facts about the file.
-    info = chapter_files.probe_summary(path, tools)
-    # Needs video.
-    if not info.get('hasVideo'):
-        # Refuse otherwise.
-        raise ValueError('This file has no pictures, so chapters cannot get a first-frame picture.')
-    # Picture times.
-    times = chapter_files.frame_times(path, tools, info['videoIndex'])
-    # No chapters or no pictures: nothing to do.
-    if not document['editions'] or not times:
+    # No chapter sets: nothing to do (and no need to look at the file).
+    if not document['editions']:
         # Zero added.
         return 0
-    kind = document_format(document)   # PNG beside the PNG pictures of the file, so that a chapter can be added
-    # Counter.
-    added = 0
-    # Go through the top-level chapters.
-    for chapter in chapters.plain_chapters(document):
-        # Skip chapters that already have a picture.
-        if only_missing and chapter.get('picture'):
-            # Next chapter.
+    # PNG beside the PNG pictures of the file, so that a chapter can be added.
+    kind = document_format(document)
+    # The chapters to work on; with only_missing off every chapter is given a new picture.
+    wanted = [chapter for chapter in chapters.plain_chapters(document) if not (only_missing and chapter.get('picture'))]
+    # Take the frames.
+    added, failed, reason = grab_frames(wanted, path, folder, tools, kind, origin=origin, replace=not only_missing,
+                                        context=chapters.plain_chapters(document))
+    # No picture can be made for this file at all.
+    if reason:
+        # Refuse with the reason.
+        raise ValueError(reason)
+    # One frame could not be taken.
+    if failed:
+        # Refuse with the first.
+        raise ValueError(failed[0])
+    # The count.
+    return added
+
+
+# The filter chain that turns HDR (PQ or HLG) pictures into normal colours; used by grab_frame and grab_frames alike.
+TONE_CHAIN = ('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,'
+              'zscale=t=bt709:m=bt709:r=tv')
+
+
+# ---------------------------------------------------------------- the smarter choice (D-366, D-374)
+
+# How far into a chapter the choice looks, in seconds: the setting "Look up to N seconds into each chapter" (default 5, 1 to 15).
+LOOK_DEFAULT, LOOK_MIN, LOOK_MAX = 5, 1, 15
+# The first moments looked at, in seconds into the chapter; later moments follow one second apart (3, 4, 5 ...).
+EARLY_MOMENTS = (0.0, 0.5, 1.0, 1.5, 2.0)
+# A picture counts as blank when its grey copy varies less than this (standard deviation on 0 to 255)...
+BLANK_SPREAD = 8.0
+# ...or when at least this share of its pixels is this dark or darker.
+BLANK_DARK_LEVEL, BLANK_DARK_SHARE = 24, 0.98
+# A picture is "still fading in" when the next candidate is this much brighter AND this much more varied (a ratio).
+FADE_RATIO = 1.25
+# The size of the grey copy used to judge blankness, and the width of the copy used to look for text.
+GREY_WIDTH, GREY_HEIGHT, LOOK_PICTURE_WIDTH = 160, 90, 640
+# The longest the picture-judging FFmpeg run may take, in seconds, before it is stopped (the grab still falls back to the start frame).
+JUDGE_SECONDS = 180
+
+
+def look_seconds(environ=None):
+    """How many seconds into a chapter the automatic choice looks: the person's setting (MEEDYA_CHAPTER_LOOK), held between 1 and
+    15; the default (5) when it is missing or not a whole number."""
+    # The real environment unless a test passes its own.
+    environ = os.environ if environ is None else environ
+    # A whole number or the default.
+    try:
+        # Setting text to number.
+        value = int(str(environ.get('MEEDYA_CHAPTER_LOOK', LOOK_DEFAULT)).strip())
+    # Not a number.
+    except ValueError:
+        # The default.
+        return LOOK_DEFAULT
+    # Held to the allowed range.
+    return max(LOOK_MIN, min(LOOK_MAX, value))
+
+
+def candidate_offsets(look):
+    """The moments, in seconds into the chapter, that the choice looks at: 0, 0.5, 1, 1.5 and 2, then 3, 4, 5 and so on up to `look`."""
+    # The early moments that fit, then one a second after that.
+    return [moment for moment in EARLY_MOMENTS if moment <= look] + [float(second) for second in range(3, int(look) + 1)]
+
+
+def frame_source(path, tools, moments=(), near=False, look=None):
+    """Everything the choice needs to know about a file, found once for a whole batch: a dict with 'path', 'info' (the probe
+    summary), 'seconds' (the picture times as floats, in order), 'numbered' (True when the list is the whole file's, so a
+    position is the picture number), 'tone' and 'approximate' (the HDR plan), 'start' (the container start), 'end' (the file's
+    end in seconds or None), 'look' (the look window) and 'reason'. `reason` is a plain sentence when no picture can be made
+    for this file at all (sound only, no pictures, Dolby Vision profile 5), else None. `moments` and `near` read the picture times
+    only around the chapter starts (and the look window after them), which is quicker for a long film."""
+    # chapter_files imported here (as in grab_frame).
+    import chapter_files
+    # Make the path absolute.
+    path = Path(path).expanduser().absolute()
+    # One probe for the whole batch.
+    info = chapter_files.probe_summary(path, tools)
+    # The result so far.
+    source = {'path': path, 'info': info, 'seconds': [], 'numbered': True, 'tone': '', 'approximate': False, 'start': 0.0,
+              'end': None, 'look': look or look_seconds(), 'reason': None, 'tools': tools}
+    # The sentence for a file with no pictures.
+    no_pictures = 'This file has no pictures, so no frame can be used as a chapter picture.'
+    # A sound-only file has no frame to take.
+    if not info.get('hasVideo') or info.get('videoIndex') is None:
+        # Say so.
+        source['reason'] = no_pictures
+        # Nothing more to read.
+        return source
+    # The picture times: around the moments when asked and found (the window reaches past the look window), else every picture.
+    times = (chapter_files.frame_times_near(path, tools, info['videoIndex'], list(moments), after=source['look'] + 1.5)
+             if near and moments else None)
+    # Not read that way: the full read, whose positions are the picture numbers.
+    if times is None:
+        # One read of the picture times.
+        times = chapter_files.frame_times(path, tools, info['videoIndex'])
+        # The whole list is numbered from 0.
+        source['numbered'] = True
+    # Read in windows: the positions are not the file's own numbers.
+    else:
+        # The label names the time instead.
+        source['numbered'] = False
+    # No pictures at all.
+    if not times:
+        # Say so.
+        source['reason'] = no_pictures
+        # Nothing more to read.
+        return source
+    # One reading of the colour facts and the plan for them.
+    source['tone'], source['approximate'], refusal = tone_plan(_video_facts(path, tools, info['videoIndex']), tools)
+    # Dolby Vision profile 5 cannot be shown correctly.
+    if refusal:
+        # The reason.
+        source['reason'] = refusal
+        # Nothing more to read.
+        return source
+    # One read of the container start time.
+    source['start'] = _container_start(path, tools)
+    # The file's end in seconds, when known.
+    source['end'] = info['duration'] / 1e9 if info.get('duration') else None
+    # The times as plain numbers, in order.
+    source['seconds'] = [float(t) for t in times]
+    # The source.
+    return source
+
+
+def _chapter_limit(chapter, context, file_end):
+    """The time, in seconds, a chosen picture must stay BEFORE: the earliest of the chapter's own end, the start of the next
+    chapter (the earliest start after this one among `context`, a list of chapter dicts) and the end of the file. None when
+    nothing limits it. A chapter dict that carries 'lookLimit' (seconds, on the file's own timeline) uses that instead."""
+    # chapters imported here for the nanosecond unit.
+    import chapters
+    # A limit already worked out by the caller (the remux path, whose chapters are on the output's timeline).
+    if chapter.get('lookLimit') is not None:
+        # It, and never past the end of the file.
+        return min(float(chapter['lookLimit']), file_end) if file_end is not None else float(chapter['lookLimit'])
+    # Every limit that applies.
+    limits = []
+    # The chapter's own end.
+    if chapter.get('end') is not None:
+        # In seconds.
+        limits.append(chapter['end'] / chapters.NS)
+    # The next chapter's start.
+    later = [other['start'] for other in context if other['start'] > chapter['start']]
+    # The earliest of them.
+    if later:
+        # In seconds.
+        limits.append(min(later) / chapters.NS)
+    # The end of the file.
+    if file_end is not None:
+        # In seconds.
+        limits.append(file_end)
+    # The earliest, or none.
+    return min(limits) if limits else None
+
+
+def _grey_numbers(data):
+    """(mean, spread, share of dark pixels) of one grey copy (bytes, one byte a pixel, 0 to 255)."""
+    # The count.
+    count = len(data)
+    # The mean grey level.
+    mean = sum(data) / count
+    # The standard deviation (the square root of the mean of the squares minus the square of the mean).
+    spread = math.sqrt(max(sum(value * value for value in data) / count - mean * mean, 0.0))
+    # The share of pixels at or below the dark level.
+    dark = sum(1 for value in data if value <= BLANK_DARK_LEVEL) / count
+    # The three numbers.
+    return mean, spread, dark
+
+
+def _is_blank(entry):
+    """True for a grey copy that is almost flat (a colour, black or white) or almost all very dark."""
+    # Flat or nearly all dark.
+    return entry['spread'] < BLANK_SPREAD or entry['dark'] >= BLANK_DARK_SHARE
+
+
+def _png_ready(path, wait=10.0):
+    """True when the PNG at `path` has been written completely (it ends with the PNG end marker), waiting up to `wait` seconds."""
+    # The latest time to give up.
+    deadline = time.monotonic() + wait
+    # Poll in small steps.
+    while time.monotonic() < deadline:
+        # The file may not exist yet.
+        try:
+            # Read the last 12 bytes: the end chunk of every complete PNG.
+            with open(path, 'rb') as handle:
+                # To the end.
+                handle.seek(-12, os.SEEK_END)
+                # Complete?
+                if handle.read(12)[4:8] == b'IEND':
+                    # Yes.
+                    return True
+        # Not there yet or too short.
+        except OSError:
+            # Try again shortly.
+            pass
+        # A short pause.
+        time.sleep(0.005)
+    # Never completed.
+    return False
+
+
+def _look_at(source, picks, tools):
+    """Look at the pictures numbered `picks` (ascending) with ONE FFmpeg run and return (number, why) for the first that is
+    not blank and has no text; else the non-blank one with the least text; None when there is no non-blank one. FFmpeg decodes
+    in software only (never the video chip), so the same file always gives the same pictures. For each wanted picture it makes
+    a small grey copy (judged here) and a 640-pixel PNG (text found with Apple's text recognition in the picture helper); HDR
+    is shrunk BEFORE the colour conversion, so the approximate chain costs almost nothing. FFmpeg is stopped at the first
+    acceptable picture. Only counts of text leave the helper (D-272); nothing is logged."""
+    # The times of the wanted pictures.
+    at = [source['seconds'][number] for number in picks]
+    # Only the exact pictures are let through (0.4 ms each way).
+    keep = '+'.join(f'between(t\\,{moment - 0.0004:.6f}\\,{moment + 0.0004:.6f})' for moment in at)
+    # The seek: the first picture's time minus the container start, and a little earlier so it is not skipped.
+    seek = max(at[0] - source['start'] - 0.0004, 0.0)
+    # Pixels made square, then shrunk to the look width (never enlarged), then HDR made normal, then split in two.
+    square = "scale=w='trunc(iw*sar/2)*2':h=ih,setsar=1"
+    # The shrink.
+    shrink = (f"scale=w='min({LOOK_PICTURE_WIDTH},iw)':h='min({LOOK_PICTURE_WIDTH},ih)':force_original_aspect_ratio=decrease:"
+              'force_divisible_by=2')
+    # The whole graph: one branch to a tiny grey copy, one to an RGB picture for the text check.
+    graph = (f"[0:{source['info']['videoIndex']}]select='{keep}',showinfo,"
+             + ','.join(filter(None, [square, shrink, source['tone'], 'split[a][b]']))
+             + f';[a]scale={GREY_WIDTH}:{GREY_HEIGHT}:flags=area,format=gray[g];[b]format=rgb24[p]')
+    # The entries, one for each picture that arrived, and the pool of pictures that have text.
+    entries, pool, fading = [], [], []
+    # Whether the text check works on this Mac (turned off for the rest of the run when it fails).
+    text_works = True
+    # The answer, once found.
+    answer = None
+
+    # Judge one entry, given the one after it (or None): True when it is the answer.
+    def consider(entry, after):
+        # The names are those of the enclosing function.
+        nonlocal text_works, answer
+        # Judged once only.
+        entry['done'] = True
+        # A blank picture is skipped.
+        if _is_blank(entry):
+            # Not this one.
+            return False
+        # Still fading in: the next one is both brighter and more varied.
+        if after is not None and after['mean'] > FADE_RATIO * entry['mean'] and after['spread'] > FADE_RATIO * entry['spread']:
+            # Kept only as a last resort.
+            fading.append(entry)
+            # Not this one.
+            return False
+        # Without a text check the first picture that is not blank is the answer.
+        if not text_works:
+            # This one.
+            answer = (entry['number'], 'first picture that is not blank')
+            # Done.
+            return True
+        # The text check needs the whole PNG.
+        png = entry['png']
+        # Ask the helper, with only two numbers coming back.
+        try:
+            # One picture.
+            found = image_rules.text_check([png])[0] if _png_ready(png) else {'failed': True}
+        # No helper or no text recognition here.
+        except image_rules.PictureRefused:
+            # Treat as failed.
+            found = {'failed': True}
+        # The check did not work: stop using it.
+        if found.get('failed'):
+            # From now on the first picture that is not blank is used.
+            text_works = False
+            # This one.
+            answer = (entry['number'], 'first picture that is not blank')
+            # Done.
+            return True
+        # No text: the answer.
+        if found['lines'] == 0:
+            # This one.
+            answer = (entry['number'], 'first clear picture')
+            # Done.
+            return True
+        # Has text: remembered, the least text wins later (earlier on a tie, because the pool is in order).
+        pool.append((found['area'], entry['number']))
+        # Not this one.
+        return False
+
+    # A scratch folder for the pictures and FFmpeg's messages, removed afterwards.
+    with tempfile.TemporaryDirectory(prefix='.chapter-look-') as scratch:
+        # Where the 640-pixel pictures go.
+        folder = Path(scratch)
+        # FFmpeg's messages go to a file, so a full pipe can never stop it.
+        with open(folder / 'ffmpeg.log', 'wb') as log:
+            # One FFmpeg run. -copyts keeps the file's times; software decoding (no -hwaccel); each output stops after the wanted pictures.
+            process = subprocess.Popen(
+                [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}', '-i',
+                 str(source['path']), '-an', '-sn', '-dn', '-filter_complex', graph,
+                 '-map', '[g]', '-frames:v', str(len(picks)), '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1',
+                 '-map', '[p]', '-frames:v', str(len(picks)), '-fps_mode', 'passthrough', '-start_number', '0',
+                 str(folder / 'c%03d.png')], stdout=subprocess.PIPE, stderr=log, stdin=subprocess.DEVNULL)
+            # A watchdog that stops the run if it takes too long.
+            watchdog = threading.Timer(JUDGE_SECONDS, process.kill)
+            # Start it.
+            watchdog.start()
+            # Whatever happens, FFmpeg and the watchdog must end.
+            try:
+                # One grey copy arrives for each wanted picture.
+                for position, number in enumerate(picks):
+                    # Read exactly one copy.
+                    data = b''
+                    # A read can return less than asked.
+                    while len(data) < GREY_WIDTH * GREY_HEIGHT:
+                        # The next piece.
+                        piece = process.stdout.read(GREY_WIDTH * GREY_HEIGHT - len(data))
+                        # End of the stream.
+                        if not piece:
+                            # No more pictures.
+                            break
+                        # Add it.
+                        data += piece
+                    # An incomplete copy ends the run.
+                    if len(data) < GREY_WIDTH * GREY_HEIGHT:
+                        # Stop reading.
+                        break
+                    # The numbers of this picture.
+                    mean, spread, dark = _grey_numbers(data)
+                    # Remember it (the PNG is c000.png for the first and so on).
+                    entries.append({'number': number, 'mean': mean, 'spread': spread, 'dark': dark,
+                                    'png': folder / f'c{position:03d}.png'})
+                    # The picture before this one can now be judged (it needed this one to see a fade).
+                    if len(entries) > 1 and consider(entries[-2], entries[-1]):
+                        # Found: stop.
+                        break
+                # Nothing found yet: the last picture has no next one, so it is judged on its own.
+                if answer is None and entries and not entries[-1].get('done'):
+                    # Judge it.
+                    consider(entries[-1], None)
+            # FFmpeg and the watchdog are always ended.
+            finally:
+                # Stop the watchdog.
+                watchdog.cancel()
+                # Stop FFmpeg (it may already be done).
+                process.kill()
+                # Collect it so no zombie remains.
+                process.communicate()
+    # The first clear picture.
+    if answer is not None:
+        # With its reason.
+        return answer
+    # The one with the least text (the first on a tie).
+    if pool:
+        # min keeps the first of equals.
+        return min(pool, key=lambda item: item[0])[1], 'least text'
+    # A picture that was still fading in is better than the start picture's blank.
+    if fading:
+        # The first.
+        return fading[0]['number'], 'still fading in'
+    # Nothing usable.
+    return None
+
+
+def choose_frame(source, start_s, limit_s=None):
+    """The picture a chapter that starts at `start_s` seconds gets: (picture position in source['seconds'], why). One place for
+    every automatic picture (Suggest Chapters, the automatic pictures of a remux, the Generate button and the fix for the others,
+    D-374). Candidate moments are 0, 0.5, 1, 1.5 and 2 seconds into the chapter and then each second up to the look window; for
+    each the first picture at or after it is taken, and any at or after `limit_s` (the chapter's end, the next chapter's start or
+    the file's end; half a millisecond of slack) is dropped. The pick is the first that is not blank and has no text, else the
+    non-blank one with the least text, else the picture at the chapter's start. It never fails: any trouble gives the start picture."""
+    # The picture times.
+    seconds = source['seconds']
+    # Today's start picture: the last at or before the start (half a millisecond of slack), or picture 0.
+    fallback = max(bisect.bisect_right(seconds, start_s + 0.0005) - 1, 0)
+    # The ceiling: nothing at or after it.
+    ceiling = float('inf') if limit_s is None else limit_s - 0.0005
+    # The candidate pictures, in order, each once.
+    picks = []
+    # Each moment.
+    for offset in candidate_offsets(source['look']):
+        # The first picture at or after the moment (half a millisecond of slack).
+        number = bisect.bisect_left(seconds, start_s + offset - 0.0005)
+        # None left in the file, or past the limit: drop it.
+        if number >= len(seconds) or seconds[number] >= ceiling:
+            # Next moment.
             continue
-        # Chapter start in seconds (nanoseconds divided by chapters.NS).
-        start = chapter['start'] / chapters.NS
-        # The last picture at or before the chapter start (0.5 ms of slack), or picture 0.
-        number = max((i for i, t in enumerate(times) if float(t) <= start + 0.0005), default=0)
-        # Grab it.
-        picture = grab_frame(path, number, folder, tools, info, kind)
-        # Mark where it came from.
+        # Not twice.
+        if not picks or picks[-1] != number:
+            # Keep it.
+            picks.append(number)
+    # Nothing to look at: the start picture.
+    if not picks:
+        # With the reason.
+        return fallback, 'start picture'
+    # Look at them; any trouble means the start picture (never a failure).
+    try:
+        # One FFmpeg run.
+        found = _look_at(source, picks, source['tools'])
+    # FFmpeg or the helper could not run.
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Nothing found.
+        found = None
+    # A picture, or the start picture.
+    return found if found else (fallback, 'start picture')
+
+
+def grab_frames(new_chapters, path, folder, tools, kind='jpeg', progress=None, origin='automatic', replace=False, near=False, context=None):
+    """Give each of `new_chapters` (chapter dicts that have a start) its automatic picture (D-344, D-374): the picture
+    `choose_frame` picks, which is the first clear picture (not blank, no text) in the first seconds of the chapter and
+    otherwise the chapter's first frame. The file is probed ONCE (`frame_source`); then each chapter costs one FFmpeg run to
+    look at its candidate pictures and one quick run that takes the chosen one. Chapters that already have a picture are left
+    exactly as they are (unless `replace`). `context` is the whole list of the file's chapters (for the next chapter's start);
+    without it `new_chapters` is used. With `near` the picture times are read only around the chapter starts, which is much
+    quicker for a long film, and the label then names the time, not the number.
+
+    `progress(done, total)` is called before each grab. Returns (number added, [one phrase for each chapter whose frame could not
+    be taken, naming it], reason), where the reason is a plain sentence when NO picture can be made for this file (sound
+    only, Dolby Vision profile 5) and otherwise None. A failed grab never stops the rest."""
+    # chapters imported here.
+    import chapters
+    # The chapters that need a picture, in the order given.
+    wanted = [chapter for chapter in new_chapters if replace or not chapter.get('picture')]
+    # Nothing to do.
+    if not wanted:
+        # Zero added, nothing failed.
+        return 0, [], None
+    # The chapter starts in seconds, in the order of `wanted`.
+    moments = [chapter['start'] / chapters.NS for chapter in wanted]
+    # One probe, one read of the picture times and one check of the colour facts for the whole Add.
+    source = frame_source(path, tools, moments, near)
+    # No picture can be made for this file.
+    if source['reason']:
+        # Say why.
+        return 0, [], source['reason']
+    # The path as the source holds it.
+    path = source['path']
+    # The seconds, for the labels.
+    seconds = source['seconds']
+    # The chapters that limit the look (all of the file's, else the ones given).
+    context = context if context is not None else new_chapters
+    # How many pictures were added, and the phrases for those that failed.
+    added, failed = 0, []
+    # Go through the chapters in the order given.
+    for position, chapter in enumerate(wanted):
+        # Tell the caller which picture is next.
+        if progress:
+            # Before the grab, so the bar moves while FFmpeg works.
+            progress(position, len(wanted))
+        # The picture this chapter gets: the one place the choice is made.
+        number, _why = choose_frame(source, moments[position], _chapter_limit(chapter, context, source['end']))
+        # Try it.
+        try:
+            # One quick grab at that picture's time.
+            picture = _grab_at(path, number, seconds[number], source['start'], source['tone'], source['info'], folder, tools,
+                               kind, source['approximate'])
+        # This one could not be taken: try once with the picture shown at the chapter's start, else the chapter stays without one and is named.
+        except ValueError as error:
+            # The picture on screen at the chapter's start (at or before it, half a millisecond of slack), when it is another one.
+            nearest = max(bisect.bisect_right(seconds, moments[position] + 0.0005) - 1, 0)
+            # The first name of the chapter for the message.
+            name = next((e['name'] for e in chapter.get('names', []) if e.get('name')), 'no name')
+            # Second try (a mixed list of pictures would be refused only after the whole remux, so one more attempt is cheap).
+            picture = None
+            if nearest != number:
+                # Log it.
+                LOG.warning('Chapter picture %s could not be taken at picture %s (%s); trying picture %s.', name, number, error, nearest)
+                # try: this one may fail too.
+                try:
+                    # The same grab, at the other picture's time.
+                    picture = _grab_at(path, nearest, seconds[nearest], source['start'], source['tone'], source['info'], folder,
+                                       tools, kind, source['approximate'])
+                    # The label names the picture really taken.
+                    number = nearest
+                except ValueError:
+                    # Still none.
+                    picture = None
+            # Neither worked: record the reason.
+            if picture is None:
+                failed.append(f'{name} ({error})')
+                # Next chapter.
+                continue
+        # Mark where it came from and label it.
         picture['origin'] = origin
-        # Label it.
-        picture['label'] = f'first frame, picture {number}'
+        # The picture number when the whole list was read, else the time it was taken at.
+        picture['label'] = f'first frame, picture {number}' if source['numbered'] else f'first frame, at {seconds[number]:.3f} s'
         # Attach it.
         chapter['picture'] = picture
         # Count it.
         added += 1
-    # Return the count.
-    return added
+    # Final progress.
+    if progress:
+        # All done.
+        progress(len(wanted), len(wanted))
+    # The result.
+    return added, failed, None
 
 
 def automatic_first_frames(document, path, folder, tools):
     """The automatic setting: (number added, [one phrase for each chapter whose frame could not be taken exactly]). Every
     chapter gets its picture or none does (a chapter list with some pictures and not others is refused), so when any frame
-    cannot be taken the document is left as it was and the phrases say which. The check runs this on a copy, the save on the
-    document, so what the check says is what the save does."""
+    cannot be taken the document is left as it was and the phrases say which. A thin wrapper on `grab_frames`."""
     # chapter_files imported here.
     import chapter_files
     # chapters imported here.
     import chapters
     # Facts about the file.
     info = chapter_files.probe_summary(path, tools)
-    # Picture times, or an empty list without video.
-    times = chapter_files.frame_times(path, tools, info['videoIndex']) if info.get('hasVideo') else []
-    # Nothing to do.
-    if not document['editions'] or not times:
+    # No chapters, or no video: nothing to do.
+    if not document['editions'] or not info.get('hasVideo') or info.get('videoIndex') is None:
         # No pictures added, no failures.
         return 0, []
-    # PNG or JPEG.
-    kind = document_format(document)
-    # Pictures grabbed and the reasons for any failure.
-    found, failed = [], []
-    # Count chapters from 1 for messages.
-    for position, chapter in enumerate(chapters.plain_chapters(document), 1):
-        # Skip chapters that already have a picture.
-        if chapter.get('picture'):
-            # Next chapter.
-            continue
-        # The last picture at or before the chapter start.
-        number = max((i for i, t in enumerate(times) if float(t) <= chapter['start'] / chapters.NS + 0.0005), default=0)
-        # Try it.
-        try:
-            # Grab it.
-            picture = grab_frame(path, number, folder, tools, info, kind)
-        # Refused.
-        except ValueError as error:
-            # First non-empty chapter name for the message.
-            name = next((e['name'] for e in chapter.get('names', []) if e.get('name')), 'no name')
-            # Record the reason.
-            failed.append(f'chapter {position} ({name}): {error}')
-            # Next chapter.
-            continue
-        # Mark as automatic.
-        picture['origin'] = 'automatic'
-        # Label it.
-        picture['label'] = f'first frame, picture {number}'
-        # Remember the pair.
-        found.append((chapter, picture))
+    # The chapters without a picture, in order.
+    wanted = [chapter for chapter in chapters.plain_chapters(document) if not chapter.get('picture')]
+    # Work on stand-ins, so a failure leaves the document exactly as it was (the end is kept: it limits how far the choice looks).
+    stand_ins = [{'start': chapter['start'], 'end': chapter.get('end'), 'names': chapter.get('names', [])} for chapter in wanted]
+    # Take the frames; every chapter of the file limits the look, not only the ones without a picture.
+    added, failed, reason = grab_frames(stand_ins, path, folder, tools, document_format(document),
+                                        context=chapters.plain_chapters(document))
+    # Nothing can be made for this file.
+    if reason:
+        # Not added; the reason says why.
+        return 0, [reason]
     # Any failure: change nothing and return the reasons.
     if failed:
         # Zero added.
         return 0, failed
     # All succeeded: attach every picture.
-    for chapter, picture in found:
+    for chapter, stand_in in zip(wanted, stand_ins):
         # Attach it.
-        chapter['picture'] = picture
+        chapter['picture'] = stand_in['picture']
     # Return the count and no failures.
-    return len(found), []
+    return added, []
+
+
+# Make the missing chapter pictures of a remux from the source file or files (D-370, D-373).
+def fill_missing(chapters_list, sources, folder, tools, say, kind='jpeg', progress=None, failed_out=None):
+    """Give every chapter of `chapters_list` (chapter dicts on the OUTPUT's timeline, with 'start' in nanoseconds) that has no
+    picture the frame at its start, taken from the SOURCE (D-370, D-373), never from the new output. `sources` is a list of
+    (output start, output end or None, file, shift) in seconds: a chapter that starts at time t of the output lies in the entry
+    whose range holds t and is taken at time t - shift of that file. Returns the number added.
+
+    All or none: if any frame cannot be taken, or a refusal applies (Dolby Vision profile 5, a file with no pictures), every new
+    picture is discarded and ONE `say` line names the chapters, because MP4 keeps pictures for every chapter or none (D-127).
+    Pictures that already exist are never touched. `progress(done, total)` is called as in `grab_frames`. When `failed_out` is a
+    list, the phrases of the chapters whose frame could not be taken are appended to it (the caller may refuse a mixed list)."""
+    # chapters imported here.
+    import chapters
+    # The chapters that need a picture.
+    missing = [chapter for chapter in chapters_list if not chapter.get('picture')]
+    # Nothing to do (so running twice adds nothing).
+    if not missing:
+        # Zero added.
+        return 0
+    # No place to take frames from.
+    if not sources:
+        # Nothing can be added.
+        return 0
+    # The work for each file: (file, [(chapter, stand-in)]), in the order the files first appear.
+    groups = {}
+    # Go through the chapters.
+    for chapter in missing:
+        # Where the chapter starts in the output, in seconds.
+        moment = chapter['start'] / chapters.NS
+        # The last entry that starts at or before the moment and has not ended; else the first entry.
+        entry = next((e for e in reversed(sources) if e[0] <= moment + 0.0005 and (e[1] is None or moment < e[1])), None) or sources[0]
+        # Time in the file, never before its start.
+        at = max(moment - float(entry[3]), 0.0)
+        # How far the choice may look, on the file's own timeline: the earliest of the chapter's end, the next chapter's start and the entry's end.
+        limits = [chapter['end'] / chapters.NS] if chapter.get('end') is not None else []
+        # The next chapter of the output.
+        later = [other['start'] / chapters.NS for other in chapters_list if other['start'] > chapter['start']]
+        # The earliest of them.
+        if later:
+            # Keep it.
+            limits.append(min(later))
+        # The end of the entry the chapter lies in.
+        if entry[1] is not None:
+            # Keep it.
+            limits.append(float(entry[1]))
+        # A stand-in with the file's time, so grab_frames works on the file's own timeline.
+        stand_in = {'start': round(at * chapters.NS), 'names': chapter.get('names', []),
+                    'lookLimit': (min(limits) - float(entry[3])) if limits else float('inf')}
+        # Remember it under its file.
+        groups.setdefault(str(entry[2]), []).append((chapter, stand_in))
+    # Pictures added so far, the phrases of the chapters that failed, and a reason that stops everything.
+    count, failed, reason, approximate = 0, [], None, False
+    # For the progress bar: how many pictures there are in all and how many are done.
+    total, done = len(missing), 0
+    # Go through the files.
+    for path, pairs in groups.items():
+        # Pass the progress on with the count of the earlier files added.
+        inner = (lambda n, _t, base=done: progress(base + n, total)) if progress else None
+        # Take the frames for this file's chapters, reading the picture times near them only.
+        added, bad, reason = grab_frames([stand for _, stand in pairs], path, folder, tools, kind, inner, near=True)
+        # A refusal stops everything.
+        if reason:
+            # Leave the loop.
+            break
+        # Count and keep the failures.
+        count, failed, done = count + added, failed + bad, done + len(pairs)
+        # Any approximate picture.
+        approximate = approximate or any((stand.get('picture') or {}).get('approximate') for _, stand in pairs)
+    # A refusal or a failed frame: discard all, one line.
+    if reason or failed:
+        # Tell the caller which chapters failed.
+        if failed_out is not None:
+            failed_out.extend(failed if failed else [reason])
+        # The line.
+        say('No chapter pictures were added to the new file: ' + (reason if reason else
+            'the frame could not be taken for ' + '; '.join(failed) + '. The pictures are all added or none are.'))
+        # Nothing was attached.
+        return 0
+    # Attach every picture.
+    for pairs in groups.values():
+        # Each chapter gets its stand-in's picture.
+        for chapter, stand in pairs:
+            # Attach it.
+            chapter['picture'] = stand['picture']
+    # Say so once when colours are approximate (D-368).
+    if approximate:
+        # The shared sentence.
+        say(APPROXIMATE_NOTE)
+    # How many were added.
+    return count

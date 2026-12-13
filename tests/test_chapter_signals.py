@@ -727,15 +727,32 @@ class StopAndStall(Base):
         "    print('lavfi.scene_score=0.9' if number == 20 else 'lavfi.scene_score=0.0')\n"
         "    print('lavfi.blackframe.pblack=0')\n"
         "sys.stdout.flush()\n"
+        # Tell the test the frames are in the output file (stdout goes to a file, so a flush is enough).
+        "open(os.environ['PARTIAL_READY'], 'w').close()\n"
         "time.sleep(60)\n")
 
     # Scenario: stop 1.5 s into the PARTIAL run. The answer must be marked partial and hold 50 pictures with the 0.9 score at
     # picture 20; only a partial store may exist, never a finished one; no working folder may remain; and a later full
     # analysis must not be served the partial data. Failure means a stop loses work or a partial result passes as complete.
     def test_a_stop_keeps_what_was_read_as_a_named_partial_result(self):
-        # Stop after 1.5 s, once the fake has printed its frames.
-        # Set the stop flag 1.5 s into the run, after the fake has printed its frames.
-        threading.Timer(1.5, signals.stop_requested.set).start()
+        # The fake creates this file once its frames are flushed; the stop is set only then, so there is no timing guess.
+        ready = self.folder / 'partial-ready'
+        # The fake finds the file name in its environment.
+        os.environ['PARTIAL_READY'] = str(ready)
+        # Forget the variable when the test ends.
+        self.addCleanup(os.environ.pop, 'PARTIAL_READY', None)
+        # Waiter: sets the stop flag as soon as the marker file exists (gives up after 60 s so the test cannot hang).
+        def stop_when_ready():
+            # Look every 10 ms for the marker.
+            for _ in range(6000):
+                # Frames are flushed: stop now.
+                if ready.exists():
+                    break
+                time.sleep(0.01)
+            # Set the stop flag (also on timeout, so the run ends and the test fails instead of hanging).
+            signals.stop_requested.set()
+        # Run the waiter beside the analysis.
+        threading.Thread(target=stop_when_ready, daemon=True).start()
         # Run; a stop with data read returns an answer instead of raising.
         # Run; a stop with data read returns a partial answer.
         reply = self.run_fake(self.PARTIAL)

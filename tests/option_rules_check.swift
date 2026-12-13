@@ -457,6 +457,40 @@ struct OptionRulesCheck {
         var iamfTrimmed = iamfExact
         iamfTrimmed.trimmed = true
         expect(judge(.iamf, iamfTrimmed) == .doesNotApply(OptionRules.iamfNotTrimmed), "a trimmed file gets no IAMF copy")
+        // The IAMF sound inside the movie (#345): MP4 only, with the same conditions as the separate copy, and never sent when it cannot apply.
+        expect(judge(.iamfInMovie, iamfExact) == .applies, "IAMF inside the movie applies for an MP4 output")
+        for other in ["MKV", "MOV", "WEBM"] {
+            var wrongFormat = OptionChoice()
+            wrongFormat.format = other
+            expect(judge(.iamfInMovie, iamfExact, wrongFormat) == .doesNotApply(OptionRules.iamfInMovieMP4Only), "IAMF inside the movie is greyed for \(other)")
+            var wantsInside = wrongFormat
+            wantsInside.iamfInMovie = true
+            expect(!OptionRules.effective(wantsInside, facts: iamfExact).iamfInMovie, "a ticked IAMF-inside choice is not sent for \(other)")
+        }
+        expect(OptionRules.iamfInMovieMP4Only.contains("MP4") && OptionRules.iamfInMovieMP4Only.contains("separate IAMF copy"), "the reason names MP4 and the separate copy")
+        expect(judge(.iamfInMovie, iamfRefused) == .doesNotApply("track 1 cannot be converted: it is stereo, so an IAMF copy would add nothing."), "the worker's reason is shown for the in-movie sound too")
+        expect(judge(.iamfInMovie, iamfNoChecker) == .doesNotApply(OptionRules.iamfNeedsChecker), "no checker, no IAMF sound inside the movie")
+        expect(judge(.iamfInMovie, iamfTrimmed) == .doesNotApply(OptionRules.iamfNotTrimmed), "a trimmed file gets no IAMF sound inside the movie")
+        // Build 84 review: an MP4 source with the sound inside the movie and Replace Same-Format Sources on (the default) is a NEW file.
+        let mp4Source = facts(#"{"container":"MP4","capabilities":["audio","iamf-create","iamf-check","iamf-opus"],"iamfPlan":{"available":true,"track":1,"kind":"exact","statement":"S","layout":"5.1","coding":"24-bit uncompressed audio","estimatedBytes":1000,"refusals":[],"checker":"own read-back"}}"#)
+        var replaceMP4 = OptionChoice()
+        replaceMP4.format = "MP4"
+        replaceMP4.overwrite = true
+        expect(OptionRules.replacesInPlace(facts: mp4Source, choice: replaceMP4, isAudio: false, reencodesSound: false), "an MP4 source with Replace on and no IAMF replaces the original")
+        replaceMP4.iamfInMovie = true
+        expect(!OptionRules.replacesInPlace(facts: mp4Source, choice: replaceMP4, isAudio: false, reencodesSound: false), "MP4 in, IAMF inside the movie ticked, Replace on: a new file, not a replacement")
+        expect(judge(.replaceSources, mp4Source, replaceMP4) == .doesNotApply(OptionRules.iamfInMovieNewFile), "Replace is greyed with the plain reason when the IAMF sound goes inside the movie")
+        expect(judge(.trashSource, mp4Source, replaceMP4) == .doesNotApply(OptionRules.iamfInMovieNewFile), "Move to Trash is greyed with the plain reason too")
+        let mp4NoIAMF = facts(#"{"container":"MP4","capabilities":["audio"]}"#)
+        expect(OptionRules.replacesInPlace(facts: mp4NoIAMF, choice: replaceMP4, isAudio: false, reencodesSound: false), "ticked but impossible IAMF inside the movie does not stop a replacement")
+        expect(judge(.replaceSources, mp4NoIAMF, replaceMP4) == .applies, "Replace still applies when the IAMF sound cannot be made")
+        var insideChoice = OptionChoice()
+        expect(!insideChoice.iamfInMovie && !OptionChoice().iamf, "both IAMF choices are off until ticked")
+        insideChoice.iamfInMovie = true
+        expect(OptionRules.effective(insideChoice, facts: iamfExact).iamfInMovie, "a ticked IAMF-inside choice is sent for an MP4 when it applies")
+        expect(!OptionRules.effective(insideChoice, facts: iamfRefused).iamfInMovie, "a refused IAMF-inside choice is not sent")
+        // The two ways are separate choices: ticking one never ticks the other.
+        expect(!OptionRules.effective(insideChoice, facts: iamfExact).iamf, "the separate copy stays off when only the inside option is ticked")
         // The output name and the notice words.
         expect(IAMFCopy.stem(forOutput: "Film.mkv") == "Film_IAMF", "the copy is named <name>_IAMF")
         expect(IAMFCopy.stem(forOutput: "Film. Part 2.mp4") == "Film. Part 2_IAMF", "only the extension is replaced")
@@ -479,15 +513,89 @@ struct OptionRulesCheck {
 
         // --- HDR (rows 8 and 19) ----------------------------------------------------------------------------------------
         // Facts with one Dolby Vision stream that can have DV stripped but not be remade from HDR10+.
-        let dv = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv"],"reasons":{"dv-from-hdr10plus":"Already Dolby Vision."}}]}"#)
+        let dv = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv"],"reasons":{"dv-from-hdr10plus":"This video already has Dolby Vision."}}]}"#)
         // Removing DV applies.
         expect(judge(.hdr("strip-dv"), dv) == .applies, "DV can be removed")
         // The worker's own reason is shown for the other.
-        expect(judge(.hdr("dv-from-hdr10plus"), dv) == .doesNotApply("Already Dolby Vision."), "the worker's reason is shown")
+        expect(judge(.hdr("dv-from-hdr10plus"), dv) == .doesNotApply("This video already has Dolby Vision."), "the worker's reason is shown")
         // With no reason from the worker a general text is used.
         expect(judge(.hdr("strip-hdr10plus"), dv) == .doesNotApply(OptionRules.hdrNotApplicable), "no reason given: general text")
         // With no video at all HDR options do not apply.
         expect(judge(.hdr("strip-dv"), sameMP4) == .doesNotApply(OptionRules.noHDRVideo), "no video at all")
+        // A file shaped like the owner's film (build 84 P17): two video tracks. The first (main) has Dolby Vision and HDR10+,
+        // so only removals apply; the second is plain HDR10 and could take "add Dolby Vision from HDR10" on its own.
+        let twoVideos = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv","strip-hdr10plus"],"reasons":{"dv-from-hdr10plus":"This video already has Dolby Vision.","dv-from-hdr10":"This video already has Dolby Vision."}},{"stream":1,"track":2,"summary":"HDR10","eligible":["dv-from-hdr10"],"reasons":{"dv-from-hdr10plus":"Needs HDR10+ metadata with HDR10 mastering information.","strip-dv":"No Dolby Vision metadata.","strip-hdr10plus":"No HDR10+ metadata."}}]}"#)
+        // Add-from-HDR10 is judged on the main video, so it is off, and the reason names the track.
+        expect(judge(.hdr("dv-from-hdr10"), twoVideos) == .doesNotApply("Main video (track 1): This video already has Dolby Vision."), "add DV from HDR10 is off when the main video has DV")
+        // Add-from-HDR10+ is off with the same plain reason.
+        expect(judge(.hdr("dv-from-hdr10plus"), twoVideos) == .doesNotApply("Main video (track 1): This video already has Dolby Vision."), "add DV from HDR10+ says already has DV")
+        // Removing HDR10+ is offered because the main video has it, even though track 2 does not.
+        expect(judge(.hdr("strip-hdr10plus"), twoVideos) == .applies, "remove HDR10+ is on")
+        // Removing Dolby Vision is offered.
+        expect(judge(.hdr("strip-dv"), twoVideos) == .applies, "remove DV is on")
+        // A film whose main video is plain HDR10 still offers the add.
+        let plainFirst = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"HDR10","eligible":["dv-from-hdr10"],"reasons":{}},{"stream":1,"track":2,"summary":"DV","eligible":["strip-dv"],"reasons":{"dv-from-hdr10":"This video already has Dolby Vision."}}]}"#)
+        expect(judge(.hdr("dv-from-hdr10"), plainFirst) == .applies, "main video plain HDR10 offers the add")
+        // --- Where a batch-wide "Add Dolby Vision" reaches (build 84 P19, D-362) ---------------------------------------
+        var everyScope = OptionChoice() // the setting "Every video track that can take it"
+        everyScope.hdrAddScope = HDRAddScope.every
+        expect(OptionChoice().hdrAddScope == HDRAddScope.main, "the scope starts as the main video only")
+        // The film shaped like the owner's: under "every" the add applies, because track 2 can take it.
+        expect(judge(.hdr("dv-from-hdr10"), twoVideos, everyScope) == .applies, "every: add from HDR10 applies to the track that can take it")
+        expect(judge(.hdr("dv-from-hdr10"), twoVideos) == .doesNotApply("Main video (track 1): This video already has Dolby Vision."), "main: add stays greyed with the main-video reason")
+        // Under "every" with no track able: the shared reason (no track number), or the general one.
+        let bothDV = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv"],"reasons":{"dv-from-hdr10":"This video already has Dolby Vision."}},{"stream":1,"track":2,"summary":"DV","eligible":["strip-dv"],"reasons":{"dv-from-hdr10":"This video already has Dolby Vision."}}]}"#)
+        expect(judge(.hdr("dv-from-hdr10"), bothDV, everyScope) == .doesNotApply("This video already has Dolby Vision."), "every, none able: the shared reason")
+        let mixedReasons = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":[],"reasons":{"dv-from-hdr10":"This video already has Dolby Vision."}},{"stream":1,"track":2,"summary":"SDR","eligible":[],"reasons":{"dv-from-hdr10":"Needs HDR10 mastering information."}}]}"#)
+        expect(judge(.hdr("dv-from-hdr10"), mixedReasons, everyScope) == .doesNotApply(OptionRules.hdrNotApplicable), "every, none able, different reasons: the general sentence")
+        // A one-track file is judged the same under both.
+        for action in ["dv-from-hdr10plus", "dv-from-hdr10", "strip-dv", "strip-hdr10plus"] {
+            expect(judge(.hdr(action), dv, everyScope) == judge(.hdr(action), dv), "one-track file is the same under both scopes: \(action)")
+        }
+        // Removals are the same under both scopes.
+        for action in ["strip-dv", "strip-hdr10plus"] {
+            expect(judge(.hdr(action), twoVideos, everyScope) == judge(.hdr(action), twoVideos), "removals do not depend on the scope: \(action)")
+        }
+        // The resolver (the one rule the job, the row note and the per-track display share).
+        let wantAdd = HDRChoices(dolbyVisionFromHDR10Plus: false, dolbyVisionFromHDR10: true, removeDolbyVision: false, removeHDR10Plus: false)
+        let main1 = OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: true, scope: HDRAddScope.main)
+        let second1 = OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: false, scope: HDRAddScope.main)
+        let secondEvery = OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: false, scope: HDRAddScope.every)
+        expect(main1.dolbyVisionFromHDR10, "batch add reaches the main video under main")
+        expect(!second1.dolbyVisionFromHDR10, "batch add does not reach track 2 under main (no job for stream 1)")
+        expect(secondEvery.dolbyVisionFromHDR10, "batch add reaches track 2 under every")
+        expect(OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: false, scope: "nonsense") == second1, "an unknown scope means the main video only")
+        // A tick made on a track wins, whichever the scope.
+        let ownAdd = HDRChoices(dolbyVisionFromHDR10Plus: false, dolbyVisionFromHDR10: true, removeDolbyVision: false, removeHDR10Plus: false)
+        expect(OptionRules.resolvedHDR(fileWide: HDRChoices(), perTrack: ownAdd, isMain: false, scope: HDRAddScope.main) == ownAdd, "a per-track tick wins under main")
+        expect(OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: HDRChoices(), isMain: false, scope: HDRAddScope.every) == HDRChoices(), "a per-track untick wins under every")
+        // A batch removal reaches every track whatever the scope; the worker's checks keep it to tracks that have the layer.
+        let wantRemove = HDRChoices(dolbyVisionFromHDR10Plus: false, dolbyVisionFromHDR10: false, removeDolbyVision: true, removeHDR10Plus: true)
+        expect(OptionRules.resolvedHDR(fileWide: wantRemove, perTrack: nil, isMain: false, scope: HDRAddScope.main) == wantRemove, "removals reach track 2 under main")
+        expect(OptionRules.resolvedHDR(fileWide: wantRemove, perTrack: nil, isMain: false, scope: HDRAddScope.every) == wantRemove, "removals reach track 2 under every")
+        // The setting reads a stand-in store: missing and unknown mean the main video only.
+        let store = MemorySettings()
+        expect(HDRAddScope.setting(store) == HDRAddScope.main, "no saved scope: main")
+        store.set("every", forKey: HDRAddScope.key)
+        expect(HDRAddScope.setting(store) == HDRAddScope.every, "a saved scope is read")
+        store.set("bogus", forKey: HDRAddScope.key)
+        expect(HDRAddScope.setting(store) == HDRAddScope.main, "an unknown saved scope: main")
+        // The batch panel: judging this film together with a one-track HDR10 film.
+        let oneHDR10 = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"HDR10","eligible":["dv-from-hdr10"],"reasons":{}}]}"#)
+        let film = BatchFile(name: "film.mkv", usesDefaults: true, facts: twoVideos)
+        let hdrPlain = BatchFile(name: "plain.mkv", usesDefaults: true, facts: oneHDR10)
+        let underMain = OptionRules.batchApplicability(of: .hdr("dv-from-hdr10"), files: [film, hdrPlain], choice: OptionChoice())
+        expect(underMain.enabled && underMain.caption == "Applies to 1 of 2 files.", "batch under main: the add applies to the one-track film only")
+        let underEvery = OptionRules.batchApplicability(of: .hdr("dv-from-hdr10"), files: [film, hdrPlain], choice: everyScope)
+        expect(underEvery.enabled && underEvery.caption == nil, "batch under every: the add applies to both files")
+        // The picker is offered only when a file has two or more video tracks, and greyed when no later track can take either add.
+        expect(OptionRules.addScopeOffer(files: [hdrPlain]) == nil, "no picker for one-track files")
+        expect(OptionRules.addScopeOffer(files: [film, hdrPlain])?.enabled == true, "the picker is on when track 2 can take the add")
+        let bothDVFile = BatchFile(name: "dv.mkv", usesDefaults: true, facts: bothDV)
+        let greyed = OptionRules.addScopeOffer(files: [bothDVFile])
+        expect(greyed?.enabled == false && greyed?.caption == OptionRules.noSecondVideoForDV, "the picker is greyed with the reason when no later track can take it")
+        let ownFile = BatchFile(name: "own.mkv", usesDefaults: false, facts: twoVideos)
+        expect(OptionRules.addScopeOffer(files: [ownFile, hdrPlain]) == nil, "a file with its own options does not count for the picker")
         // A choice for MKV with 608 captions.
         var clash = OptionChoice()
         // Pick MKV.

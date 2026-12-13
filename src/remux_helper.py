@@ -101,6 +101,7 @@ import auro_detect
 import caption_tracks
 # chapter_files: reads the chapters of a file and saves changed chapters.
 import chapter_files
+import chapter_pictures as chapter_picture_store
 # chapter_mp4: writes the chapters of an MP4, M4A, M4V or MOV file by rewriting only its movie index.
 import chapter_mp4
 # chapter_signals: reads a file once for the numbers that suggest chapters (scene changes, black pictures, loudness) (#294).
@@ -289,10 +290,7 @@ def report_failure(stage, error):
     LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
     # The message and the traceback can carry text from a file, so they are cleaned like any progress line.
     print(defang(f'{stage} failed: {type(error).__name__}: {error}'), file=sys.stderr, flush=True)
-    # Print the whole formatted traceback to standard error (defang keeps file text from posing as a protocol line),
-    # minus the final newline.
-    print(defang(''.join(traceback.format_exception(type(error), error, error.__traceback__)).rstrip('\n')),
-          file=sys.stderr, flush=True)
+    # The full traceback stays in the saved log file only (LOG.error above); the Run Log shows the plain line.
 
 
 # Format a tool exit status and its stderr without treating a signal as a normal exit.
@@ -908,6 +906,7 @@ QUICKTIME_PICTURES = {'mjpeg', 'png', 'bmp'}
 # carried as covers after conversion to JPEG (D-131).
 CONVERTIBLE_COVER_MIMES = {'image/webp', 'image/tiff', 'image/avif', 'image/heic', 'image/jxl'}
 # The advice shown with a cover loss: either agree to the conversion or choose MKV.
+ATTACHMENT_ADVICE = 'Agree to the attached files being left out, or choose MKV, which keeps them.'
 COVER_ADVICE = 'Agree to the cover picture being converted, or choose MKV, which keeps it as it is.'
 
 
@@ -925,6 +924,41 @@ def converts_cover(stream, extension):
     # An attachment (MKV stores some pictures as attachments) counts when its MIME type is on the convertible list.
     return (stream.get('codec_type') == 'attachment'
             and str(stream.get('tags', {}).get('mimetype', '')).lower() in CONVERTIBLE_COVER_MIMES)
+
+
+# True when `stream` is an attached file (for example an XML note, a font or a text file) that MP4 and MOV have no place for and that is
+# not a picture they convert. It is not kept in the new file, and the person agrees to that first like any other lost detail (D-113, #543).
+def attachment_not_kept(stream, extension):
+    # Only MP4 and MOV leave attached files out; MKV keeps them.
+    return (extension in QUICKTIME_EXTENSIONS and stream.get('codec_type') == 'attachment'
+            and not stream.get('disposition', {}).get('attached_pic') and not converts_cover(stream, extension))
+
+
+# The loss phrases for the attached files an MP4 or MOV copy leaves out: 'attached file not kept: name (mime type, size)'.
+# The id of an item is the phrase without its last bracket, so the name has no round brackets and the details follow it.
+# The phrase is only the id: where the file is kept (the .meedyameta entry, D-371) is said by the item's text in loss_items.make_item, so the
+# agreed ids do not change with the sidecar setting.
+def attachment_losses(movie, extension):
+    found = []
+    # How many attachments have used each name so far; the second and later get a counter so each has its own id (#546).
+    used = {}
+    for stream in movie['streams']:
+        if not attachment_not_kept(stream, extension):
+            continue
+        tags = {key.lower(): value for key, value in stream.get('tags', {}).items()}
+        # The file's own name, one line, no round brackets, cut to 120 characters.
+        name = ' '.join(str(tags.get('filename') or f'attachment {stream["index"] + 1}').split()).replace('(', '[').replace(')', ']')[:120]
+        # The same name again: ' [2]', ' [3]' ... so two attachments never share one loss id.
+        used[name] = used.get(name, 0) + 1
+        if used[name] > 1:
+            name = f'{name} [{used[name]}]'
+        details = ' '.join(str(tags.get('mimetype') or 'unknown type').split()).replace('(', '[').replace(')', ']')[:60]
+        # FFprobe states the size of an attached file as the size of its stored data.
+        size = str(stream.get('extradata_size') or '')
+        if size.isdigit():
+            details += f', {int(size):,} bytes'
+        found.append(f'attached file not kept: {name} ({details})')
+    return found
 
 
 def cover_bytes(source, stream):
@@ -1600,6 +1634,11 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
             if tags.get(name) == value or (name == 'title' and value in (tags.get('handler_name'), tags.get('name'))):
                 # Skip: the title is kept in another place.
                 continue
+            # A MeedyaMeta: track mark is kept in MP4 under its plain name ('MeedyaMeta:isBinaural' becomes 'isBinaural'), so nothing is lost (#508).
+            if library.track_metadata_key(name) and any(library.track_metadata_key(found) == library.track_metadata_key(name)
+                                                        and found_value == value for found, found_value in tags.items()):
+                # Skip: the mark is kept under its canonical name.
+                continue
             # A creation time kept as 'source_creation_time' in an MKV...
             if (name == 'creation_time' and tags.get('source_creation_time') == value
                     and 'matroska' in after['format']['format_name'].split(',')):
@@ -1652,13 +1691,86 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
         # A chapter fails when its tags differ or its start or end moved by more than 2 milliseconds (0.002 seconds).
         if user_tags(source) != user_tags(output) or any(
                 abs(float(source[k]) - float(output[k])) > 0.002 for k in ('start_time', 'end_time')):
-            # Fail with the expected and found times and tags.
-            raise RuntimeError(
-                f'Chapter {number} timing or metadata changed. '
-                f'Expected {source["start_time"]}–{source["end_time"]} s {user_tags(source)!r}, '
-                f'found {output["start_time"]}–{output["end_time"]} s {user_tags(output)!r}.')
+            # Say it in plain words: which chapter, what it should run from and to, and what it came out as.
+            raise RuntimeError(chapter_mismatch_message(number, source, output))
     # Return the output's tracks, for the caller's further checks.
     return new
+
+
+# Write a chapter time as minutes, seconds and thousandths, for example 702.0 as '11:42.000'.
+def chapter_time_text(seconds):
+    # Round to whole milliseconds first so 59.9996 does not print as '0:60.000'.
+    milliseconds = int(round(float(seconds) * 1000))
+    # Split off the hours, minutes and seconds.
+    hours, rest = divmod(milliseconds, 3600000)
+    minutes, rest = divmod(rest, 60000)
+    # Show hours only when there are some.
+    if hours:
+        # Hours, then minutes padded to two digits.
+        return f'{hours}:{minutes:02d}:{rest // 1000:02d}.{rest % 1000:03d}'
+    # Minutes need no padding.
+    return f'{minutes}:{rest // 1000:02d}.{rest % 1000:03d}'
+
+
+# The plain-words message for a chapter that came out different from its source. 'Chapter N' stays at the start (the
+# tests and the app look for it).
+def chapter_mismatch_message(number, source, output):
+    # The chapter's name, when it has one.
+    name = user_tags(source).get('title')
+    # The label, such as "Chapter 5 'Chapter 05'".
+    label = f'Chapter {number}' + (f" '{name}'" if name else '')
+    # Where it should run and where it came out.
+    wanted = f'{chapter_time_text(source["start_time"])} to {chapter_time_text(source["end_time"])}'
+    found = f'{chapter_time_text(output["start_time"])} to {chapter_time_text(output["end_time"])}'
+    # A chapter with no length is the usual cause, so say so.
+    note = ' (no length)' if float(output['end_time']) <= float(output['start_time']) else ''
+    # The tags may differ even when the times match.
+    if user_tags(source) != user_tags(output) and wanted == found:
+        # Say the name or details changed.
+        return f'{label} timing is right ({wanted}) but its name or details came out different: ' \
+               f'{user_tags(output)!r} instead of {user_tags(source)!r}.'
+    # Otherwise it is the times.
+    return f'{label} should run {wanted} but came out {found}{note}.'
+
+
+# The movie clock (ticks a second) given to FFmpeg when its own choice could break the chapters of an MP4 or MOV. 48000 is the
+# clock the MKV route has always used; it holds a chapter of up to about 12 hours.
+SAFE_MOVIE_CLOCK = 48000
+
+
+def chapter_clock_overflows(movie):
+    """True when FFmpeg's automatic movie clock could not hold this movie's longest chapter.
+
+    FFmpeg 9.1 chooses the movie clock of an MP4 or MOV itself: the finest clock every track shares (the least common
+    multiple of their clocks, at least 1000). Its chapter track runs on that clock and stores each chapter's length in 32
+    bits, so a fine clock overflows: a subtitle track on millionths of a second with video on 1/16000 and sound on 1/48000
+    gives 6,000,000 ticks a second, and any chapter longer than about 358 seconds is then written broken (zero-length and
+    misnamed chapters; FFmpeg says 'Application provided duration ... is invalid'). Newer FFmpeg caps the chapter clock at
+    1000 itself. Every source track counts here (more than FFmpeg counts, so the answer errs towards True), except cover
+    pictures, which FFmpeg leaves out. Returns False for a movie with no chapters."""
+    # The chapters FFmpeg would write.
+    chapters = movie.get('chapters') or []
+    if not chapters:
+        return False
+    # FFmpeg's floor is 1000 ticks a second.
+    clock = 1000
+    for stream in movie.get('streams', []):
+        # A cover picture has no timeline, so FFmpeg does not count it.
+        if (stream.get('disposition') or {}).get('attached_pic'):
+            continue
+        try:
+            # The track's clock, such as 1/16000; its denominator is the ticks a second.
+            clock = math.lcm(clock, Fraction(stream.get('time_base') or '0/1').denominator)
+        except (ValueError, ZeroDivisionError):
+            # A missing or unreadable clock (such as 0/0) is skipped.
+            continue
+    # Each chapter lasts until the next one starts; the last until the later of its own end and the movie's end.
+    starts = sorted(float(chapter['start_time']) for chapter in chapters)
+    last_end = max([float(chapter['end_time']) for chapter in chapters]
+                   + [float(movie.get('format', {}).get('duration') or 0)])
+    longest = max(end - start for start, end in zip(starts, starts[1:] + [last_end]))
+    # The length is stored as a signed 32-bit number of ticks.
+    return longest * clock >= 2 ** 31
 
 
 def close_chapter_gaps(chapters):
@@ -2671,10 +2783,15 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=
             or (s['codec_type'] == 'attachment' or (s.get('disposition', {}).get('attached_pic')
                                                     and s.get('codec_name') not in QUICKTIME_PICTURES))
             and not converts_cover(s, extension)]
+        # An attached file that is not a picture is not a blocker: it is left out and listed as a loss to agree to (#543).
+        blockers = [s for s in blockers if not attachment_not_kept(s, extension)]
         # Anything found blocks the output.
         if blockers:
             # Describe each as 'number (codec)', counting from 1.
-            names = ', '.join(f'{s["index"]+1} ({s.get("codec_name", s["codec_type"])})' for s in blockers)
+            # An attached file also names its file, so the person can tell which one is meant.
+            names = ', '.join(f'{s["index"]+1} (attached file "{s.get("tags", {}).get("filename")}")'
+                              if s['codec_type'] == 'attachment' and s.get('tags', {}).get('filename')
+                              else f'{s["index"]+1} ({s.get("codec_name", s["codec_type"])})' for s in blockers)
             # Say which tracks and suggest MKV.
             raise RuntimeError(f'These tracks cannot be kept in {container}: {names}. Use MKV to retain them.')
         # MLP (Dolby TrueHD's older form) cannot be kept in MP4 or MOV.
@@ -3252,6 +3369,13 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
         if kept := covers_held_as_attachments(source, output):
             # Remove the names that are held as attachments from the list of losses.
             lost = [name for name in lost if name not in kept]
+        # An MKV package that was given a poster swaps the pictures it held for the large poster on purpose (D-381), so the
+        # source's cover pictures and their names are not a loss; the Run Log already says the old cover was replaced.
+        if cover is not None and Path(output).suffix.lower() == '.mkv':
+            # The detail names that stand for the source's cover pictures.
+            swapped = recording_details.cover_names(source)[0]
+            # Take them off the list of losses.
+            lost = [name for name in lost if name not in swapped]
     # A source or output that cannot be read properly, or a tool that failed.
     except (KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError) as error:
         # Log it with its stack trace for diagnosis.
@@ -6929,7 +7053,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
-          audio_reencode=None):
+          audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -6962,6 +7086,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     if replace_revision is None and (destination.exists() or destination.is_symlink()):
         # Ask for a new name.
         raise RuntimeError('That output already exists. Choose a new name.')
+    # The IAMF sound inside the movie (D-309, #345) is for a new MP4 only: MKV, MOV and WebM lose the IAMF structure without
+    # saying so (#336), and the original is never replaced.
+    if iamf_in_movie is not None:
+        if extension != '.mp4':
+            raise RuntimeError(f'The Eclipsa Audio (IAMF) sound can only go inside an MP4 file, not {extension[1:].upper()}: '
+                               'FFmpeg would lose the IAMF structure without saying so. Nothing was saved.')
+        if replace_revision is not None:
+            raise RuntimeError('The Eclipsa Audio (IAMF) sound is added to a new file only; the original is never replaced. '
+                               'Nothing was saved.')
     # 3D video with two views (one picture for each eye) is refused first, before any other check, so the person is told the
     # real reason (D-280, D-287). MKV and WebM cannot hold the second view.
     refuse_two_views(source, extension)
@@ -7148,6 +7281,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     # a tag and MP4 and MOV turn back into the track (F3, #77, P26).
     # Add them to the excluded set.
     excluded |= timecode_track_indices(before)
+    # Attached files that MP4 and MOV have no place for are left out of the new file, once the person has agreed (#543).
+    # The source is never changed.
+    excluded |= {stream['index'] for stream in before['streams'] if attachment_not_kept(stream, extension)}
+    agree_to_losses(attachment_losses(before, extension), report, ATTACHMENT_ADVICE, inventory=True)
     # Reel names to write back.
     reels = timecode_reels(before)
     # Ask the user to agree to anything lost from time codes (D-032).
@@ -7797,7 +7934,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if hdr_conversions and report_statistics:
             # Tell the progress display that the HDR step has begun.
             report_statistics('Preparing HDR video tracks')
-        # Stage each HDR conversion.
+        # The HDR conversions in track order, each with its progress reporter.
+        hdr_jobs = []
+        # Each HDR conversion.
         for position, (index, ops) in enumerate(sorted(hdr_conversions.items())):
             # Map one video track’s staging progress into the shared job fraction.
             # Inner function that maps one HDR track's progress to the job's whole progress (position is bound as a
@@ -7807,9 +7946,20 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 if update_progress:
                     # Scale this HDR track's progress into its share of the first part of the bar.
                     update_progress(hdr_share * (position + value) / len(hdr_conversions))
-            # Convert and stage the HDR video.
-            hdr_staged[index] = stage_hdr_video(source, source_streams[index], hdr_analysis[index], ops,
-                                                Path(stage, 'hdr', f'track-{index + 1}'), hdr_tools, report, hdr_update)
+            # Keep the track with what staging needs.
+            hdr_jobs.append((source_streams[index], hdr_analysis[index], ops, hdr_update))
+        # Convert and stage every HDR video: the source is read twice in total, however many tracks there are (D-363).
+        if hdr_jobs:
+            # Stage them all; a failure on any track stops the job, and the staging folder is removed.
+            # Name each track's stage just before its own conversion, for example "Changing the HDR data of video track 2 (1 of 2)" (D-362, #546).
+            def announce(position, index):
+                # Only when the caller asked for statistics.
+                if report_statistics:
+                    report_statistics(f'Changing the HDR data of video track {index + 1} ({position + 1} of {len(hdr_conversions)})')
+            hdr_staged = stage_hdr_videos(source, hdr_jobs, Path(stage, 'hdr'), hdr_tools, report,
+                                          duration=float(before['format'].get('duration') or 0), before_each=announce)
+        # Each staged video becomes a FFmpeg input, in track order.
+        for position, index in enumerate(sorted(hdr_staged)):
             # Its FFmpeg input number.
             hdr_inputs[index] = next_input + position
             # Add the staged video as a FFmpeg input.
@@ -8046,8 +8196,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 delay = Fraction(stream.get('start_time') or '0')
                 # A positive start means audio begins later than the video.
                 if delay > 0:
-                    # Remember it (no priming value).
-                    audio_start_edits[index] = delay, None
+                    # The new encoder adds its own start-up samples (2048 for Fraunhofer, 2112 for Apple), as in the
+                    # re-encode branch above; without that value the repair step cannot tell the lead-in was lost (#522).
+                    samples = 2048 if aac_encoder == 'libfdk_aac' else 2112
+                    # Remember the delay together with the start-up samples counted at this track's own rate.
+                    audio_start_edits[index] = delay, Fraction(samples, int(targets[index]['rate']))
             # The track's tags as the user set them.
             source_tags = user_tags(stream)
             # A re-encoded track's name must not go on saying the old format or rate.
@@ -8471,8 +8624,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # Set visual_impaired and clear descriptions.
                     flags.update(visual_impaired=1, descriptions=0)
                 # Track metadata keys that MP4 holds.
-                metadata = {key: value for key, value in user_tags(stream).items()
-                            if key in library.TRACK_METADATA_KEYS}
+                metadata = {canonical: value for key, value in user_tags(stream).items()
+                            if (canonical := library.track_metadata_key(key))}
                 # Only when some track metadata is present.
                 if metadata:
                     # ...remember them.
@@ -8484,12 +8637,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # The index is moved to the front, with a reserve, by optimise_layout after the last edit (D-116).
             # Allow FFmpeg to use metadata tags.
             command.extend(('-movflags', '+use_metadata_tags'))
-            # Chapters from MKV.
-            if before.get('chapters') and same_container(before, '.mkv'):
+            # Chapters from MKV, or chapters too long for FFmpeg's automatic clock (an MP4 whose subtitle track runs on
+            # millionths of a second broke every chapter longer than about six minutes: chapter_clock_overflows).
+            if before.get('chapters') and (same_container(before, '.mkv') or chapter_clock_overflows(before)):
                 # Avoid FFmpeg's automatic timescale overflowing signed chapter
                 # sample deltas when audio and video use different clocks.
                 # Use a fixed timescale of 48000.
-                command.extend(('-movie_timescale', '48000'))
+                command.extend(('-movie_timescale', str(SAFE_MOVIE_CLOCK)))
             # TrueHD needs experimental.
             if any(stream.get('codec_name') == 'truehd' for stream in before['streams']):
                 # FFmpeg treats TrueHD as experimental, so it must be switched on or the copy is refused.
@@ -8516,6 +8670,22 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 elif stream.get('codec_name') == 'h264':
                     # Add the H.264 setup-data removal filter.
                     command.extend((f'-bsf:{stream["index"]}', H264_SETUP_REMOVAL))
+        # The IAMF sound inside the movie (D-309, #345): cut from input 0, written LAST, never the default, and described in
+        # the expected list by placeholders that are replaced by the written streams once the file has been read back and the
+        # IAMF checks have passed.
+        iamf_added = None
+        if iamf_in_movie is not None:
+            iamf_added = prepare_iamf_in_movie(iamf_in_movie, source, before, report)
+            first_iamf = len(expected['streams'])
+            pieces = iamf_create.iamf_arguments(iamf_added['plan'], iamf_added['loudness'], first_iamf)
+            command.extend(pieces['filter'] + pieces['maps'] + pieces['codecs'] + pieces['groups'])
+            iamf_added['first'] = first_iamf
+            for number, part in enumerate(iamf_added['plan']['substreams']):
+                expected['streams'].append({'index': first_iamf + number, 'codec_type': 'audio',
+                                            'codec_name': iamf_added['plan']['coding']['encoder'].replace('libopus', 'opus'),
+                                            'channels': len(part['channels']), 'disposition': {'default': 0}})
+            report(f"IAMF: the Eclipsa Audio sound is added to the movie as the last sound track "
+                   f"({len(iamf_added['plan']['substreams'])} sound streams, never the default).")
         # The cover pictures found for the output, filled in below.
         cover_pictures = []
         # Only MP4 and MOV get the time code and cover handling below.
@@ -8936,9 +9106,21 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Check the container itself is valid.
         verify_container(after, extension)
         # IAMF (immersive audio) groups must be identical before and after.
-        if iamf_groups(before) != iamf_groups(after):
+        if iamf_added is None and iamf_groups(before) != iamf_groups(after):
             # Refuse to publish if they changed.
             raise RuntimeError('The IAMF audio groups did not survive the remux.')
+        # The IAMF sound added to the movie: its structure is checked now, and the written streams then stand in for the
+        # placeholders. The sound itself is read back at the end, when every other step has finished with the file.
+        if iamf_added is not None:
+            if iamf_groups(before):
+                raise RuntimeError('This file already holds IAMF sound, so another IAMF track was not added. Nothing was saved.')
+            problems = iamf_create.structure_problems(after, iamf_added['plan'], iamf_added['first'])
+            if problems:
+                raise RuntimeError(f"IAMF sound not added: {problems[0]}. Nothing was saved.")
+            written_iamf = {stream['index']: stream for stream in after['streams']}
+            for number in range(len(iamf_added['plan']['substreams'])):
+                position = iamf_added['first'] + number
+                expected['streams'][position] = dict(deepcopy(written_iamf[position]), index=position)
         # Plan positions of ALAC companions (used in the final message).
         alac_indices = {index for index, (_, codec, _) in enumerate(planned) if codec == 'alac'}
         # Chapter index tracks written in the output (QuickTime stores chapters as a hidden text track).
@@ -9582,16 +9764,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Write the manifest as JSON.
             (sidecars / 'manifest.json').write_text(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        # Edited chapters replace the source's chapters in the output.
-        if edited_chapters is not None:
-            # Remuxing, Chapters…: the output carries the edited chapters in place of the source's (plan section 6.4).
-            written = chapter_save.apply_to_output(partial, edited_chapters, chapter_tools(), report)
-            # Tell the user how many edited chapters were written and checked.
-            report(f'Wrote {written} edited chapters into the new file and checked them.')
-        # MP4 and MOV from a source with chapter pictures: carry them over.
-        elif extension in QUICKTIME_EXTENSIONS and source.suffix.lower() in CHAPTER_PICTURE_SOURCES:
-            # Carry the chapter pictures across into the new file.
-            carry_chapter_pictures(source, partial, report)
+        # Edited chapters, or the source's chapter pictures, or pictures made for chapters without one (D-370, D-373).
+        if edited_chapters is not None or extension in QUICKTIME_EXTENSIONS:
+            # One step does all three; the pictures always come from the source file, never from the new output.
+            chapter_picture_step(source, partial, extension, report, edited_chapters, picture_source, make_chapter_pictures,
+                                 update_progress, report_statistics)
         # Other outputs cannot hold chapter pictures: say how many are lost.
         elif source.suffix.lower() in CHAPTER_PICTURE_SOURCES and (kept := chapter_picture_losses(source)):
             # Say how many chapter pictures the chosen format cannot hold.
@@ -9613,6 +9790,17 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             if carry:
                 # Check the carried edit lists against the source, so the file plays the same pictures as before.
                 verify_hidden_pictures(source, partial, carried)
+        # The IAMF sound added to the movie is read back from the finished file, after every other step has finished with it.
+        if iamf_added is not None:
+            if report_statistics:
+                report_statistics('Checking the IAMF sound')
+            verdict = iamf_create.verify_file(tool('ffmpeg'), tool('ffprobe'), source, partial, iamf_added['plan'],
+                                              iamf_added['decoder'], first=iamf_added['first'],
+                                              loudness=iamf_added['loudness'])
+            if not verdict['ok']:
+                raise RuntimeError(f"IAMF sound not added: {verdict['problems'][0]}. Nothing was kept.")
+            report('IAMF: checked: ' + '; '.join(verdict['lines']) + f". Checker used: {verdict['method']}. Not checked: "
+                   'playback on a real IAMF device.')
         # Publish the output and its sidecars together.
         if pgs_tracks or text_sidecars:
             # Block stop requests while the files move.
@@ -12366,10 +12554,12 @@ VIDEO_FRAME_CODECS = {'hevc', 'av1', 'vp9', 'h264'}
 def sample_video_frames(path, index, count, timeout=None):
     """Return ffprobe frame data (transfer and side data) for the first frames of one video stream."""
     try:
-        # %+#N means 'read the first N frames' for ffprobe's -read_intervals.
+        # %+#N means 'read the first N packets' for ffprobe's -read_intervals. A film that starts on an open group of
+        # pictures (the first pictures lean on earlier ones that are not in the file) yields NO decoded frames from the
+        # first few packets, so read four times as many packets and keep the first `count` frames that did decode.
         output = run_with_timeout(
             tool('ffprobe'), '-v', 'error', '-select_streams', str(index),
-            '-read_intervals', f'%+#{count}', '-show_frames',
+            '-read_intervals', f'%+#{count * 4}', '-show_frames',
             '-show_entries', 'frame=color_transfer:frame_side_data',
             '-of', 'json', str(path), timeout=timeout)
     # subprocess.run raises TimeoutExpired when the time limit passes.
@@ -12377,7 +12567,7 @@ def sample_video_frames(path, index, count, timeout=None):
         # Turn it into the program's own error type with a plain message; 'from error' keeps the original as the cause.
         raise RuntimeError(f'Sampling video track {index + 1} timed out.') from error
     # Parse the JSON and return the frame list (empty if absent).
-    return json.loads(output).get('frames', [])
+    return json.loads(output).get('frames', [])[:count]
 
 
 # Limit an external probe so it cannot block inspection indefinitely.
@@ -12460,8 +12650,9 @@ def analyze_movie_hdr(path, movie):
             try:
                 # Sample the number of frames the HDR analysis wants, with a 60 second limit.
                 frames = sample_video_frames(path, stream['index'], hdr_metadata.HDR_SAMPLE_FRAMES, timeout=60)
-                # Mark the sample as complete.
-                complete = True
+                # The sample counts as complete only when at least one frame was really read; an empty sample says
+                # nothing about the per-frame metadata (a missing HDR10+ would otherwise read as "no HDR10+").
+                complete = bool(frames)
             # On failure use the stream metadata only.
             except (RuntimeError, ValueError, OSError) as error:
                 # Log it, and the analysis stays incomplete.
@@ -12642,7 +12833,7 @@ def auto_track_title(source, stream, encoded_codec, extended_language=None):
 
 # Classify codecs by their role in a QuickTime fallback relationship.
 # Group audio codecs into the kinds that QuickTime fallback links care about.
-# Input: an ffprobe audio stream. Output: 'eac3_atmos' for E-AC-3 with Atmos, 'dts_hd' for DTS-HD profiles, else the codec name. No side effects.
+# Input: an ffprobe audio stream. Output: 'eac3_atmos' for E-AC-3 with Atmos, 'dts_hd' for DTS-HD Master Audio only, else the codec name. No side effects.
 def audio_fallback_kind(track):
     # The codec name.
     codec = track.get('codec_name')
@@ -12652,8 +12843,8 @@ def audio_fallback_kind(track):
     if codec == 'eac3' and 'atmos' in profile:
         # Return its name.
         return 'eac3_atmos'
-    # DTS-HD profiles are separate from core DTS.
-    if codec == 'dts' and profile.startswith('dts-hd'):
+    # Only DTS-HD Master Audio (lossless) is its own kind; High Resolution Audio is lossy and follows the lossy DTS rule (D-310, D-311, #499).
+    if codec == 'dts' and profile.startswith('dts-hd') and re.search(r'\bma\b', profile):
         # Return its name.
         return 'dts_hd'
     # Everything else is just the codec.
@@ -14796,6 +14987,15 @@ def flac_removal_tools():
         return choice
 
 
+# The codec name shown for a stream: FFprobe's, or for DTS-UHD (FFmpeg 9.1 gives it no codec name) the DTS table's name, else 'unknown' (#498).
+def codec_display_name(stream):
+    if stream.get('codec_name'):
+        return stream['codec_name']
+    if dts_variant.is_dts_uhd(stream):
+        return dts_variant.classify(stream)['name']
+    return 'unknown'
+
+
 # Format a numbered track and chapter inventory for the app transcript.
 # Builds the text listing every track and the chapter count, for the app transcript. Input: the ffprobe result (movie).
 # Returns multi-line text such as '1. video · hevc · eng · title'. Pure apart from reading tags.
@@ -14807,7 +15007,7 @@ def describe(movie):
         # The user-visible tags such as language and title.
         tags = user_tags(stream)
         # The pieces shown: kind, codec (or 'unknown'), language (or 'und', undetermined), title and channel layout.
-        parts = [stream['codec_type'], stream.get('codec_name', 'unknown'),
+        parts = [stream['codec_type'], codec_display_name(stream),
                  tags.get('language', 'und'), tags.get('title', ''), stream.get('channel_layout', '')]
         # Add the name of each disposition flag that is switched on (default, forced and so on).
         parts.extend(k for k, value in stream.get('disposition', {}).items() if value)
@@ -15825,8 +16025,8 @@ def apply_tmdb_movie(record, entry):
         image = entry.get(key) or ''
         # Accept only a plain /name.jpg or /name.png path, so nothing odd is built into the address.
         if re.fullmatch(r'/[A-Za-z0-9_-]+\.(?:jpg|png)', image):
-            # Build the full image address at width 1280.
-            record.setdefault('catalog_artwork', {})[role] = 'https://image.tmdb.org/t/p/w1280' + image
+            # Build the full image address at TMDB's original (largest) size (D-376).
+            record.setdefault('catalog_artwork', {})[role] = 'https://image.tmdb.org/t/p/original' + image
 
 
 # Match a TV series before applying a confirmed episode record.
@@ -16044,6 +16244,15 @@ def batch_metadata_warning(source, reason):
 def app_message(name, payload):
     # The token is included only when set; json.dumps writes the payload as text.
     print(f'{name}=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(payload), flush=True)
+
+
+# Tell the app that a metadata save is now in place: MEEDYA_SAVED=<run token>:<path>. A Stop that reaches the app after this
+# line came after the job finished, so the app does not put the job back (D-315, #506). The token keeps a file's own text
+# from forging the line. Input: the saved file or folder. Returns None. Side effect: one flushed line on standard output.
+def announce_saved(path):
+    # One line; a path with a line break in it cannot pass for a second line, so it is made single-line.
+    text = str(path).replace('\r', ' ').replace('\n', ' ')
+    print('MEEDYA_SAVED=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + text, flush=True)
 
 
 # The Settings → Catalogs choices (sent by the app) and whether the
@@ -17419,7 +17628,11 @@ def library_ui(source, log_path, *, metadata_only=False):
             # A failed download should not stop the others.
             try:
                 # Fetch the picture; returns its extension and bytes.
-                extension, image = library.catalog_artwork(url)
+                extension, image, size_note = library.catalog_artwork_full(url)
+                # Say when only the small picture could be had.
+                if size_note:
+                    # Run Log line.
+                    progress(f'{role.capitalize()}: {size_note}')
                 # Fanart must be a JPEG.
                 if role == 'fanart' and extension != '.jpg':
                     # Skip it otherwise.
@@ -18976,28 +19189,188 @@ def verify_converted_samples(split, converted, ops, rpus, ranks, length_size):
     return count
 
 
+# The FFmpeg output options that copy one video stream, as it is, into a standalone MP4 (no re-encode, no metadata or chapters).
+# Input: index (the stream's number in the source), target (the MP4 to write). Output: the argument list for one FFmpeg output.
+def hdr_copy_arguments(index, target):
+    """FFmpeg output arguments that copy source stream `index` into the MP4 `target` without re-encoding."""
+    # "-n" never overwrites; timestamps are kept by the input option -copyts that comes before the outputs.
+    return ['-map', f'0:{index}', '-map_metadata', '-1', '-map_chapters', '-1', '-c', 'copy',
+            '-avoid_negative_ts', 'disabled', '-strict', 'unofficial', '-f', 'mp4', '-n', str(target)]
+
+
+# Reads the packet fingerprint and the packet timing of several video streams in ONE FFprobe run (one read of the source).
+# Input: source (file), indices (stream numbers wanted). Output: {index: (fingerprint, (time base, [(pts, dts, duration, flags)]))}.
+# The fingerprint is what stream_packet_digest returns and the timing is what packet_times returns for the same stream, so
+# the checks compare the same data as before. Errors: command_failure when FFprobe fails; RuntimeError when a stream is missing.
+def source_video_facts(source, indices):
+    """One pass over `source`: {index: (stream_packet_digest, packet_times)} for each wanted video stream."""
+    # FFprobe lists every video packet with its stream number, times, flags and a SHA-256 of its data, plus each stream's
+    # time base, as 'key=value|key=value' lines (compact=p=0 drops the section names). One line is read at a time.
+    command = [tool('ffprobe'), '-v', 'error', '-select_streams', 'v', '-show_packets',
+               '-show_entries', 'packet=stream_index,pts,dts,duration,flags,data_hash:stream=index,time_base',
+               '-show_data_hash', 'sha256', '-of', 'compact=p=0', str(source)]
+    # Running fingerprint, time base and packet list for each wanted stream.
+    digests, bases, packets = {}, {}, {}
+
+    # Turns the text FFprobe prints for a time or length into a whole number, or None when the packet has none.
+    def number(text):
+        # FFprobe prints N/A for a value the packet does not have; the JSON route of packet_times leaves such a value out.
+        return None if text in (None, 'N/A') else int(text)
+
+    # Keep FFprobe's error text in a temporary file (not a pipe) so a large amount of it cannot fill a pipe.
+    with tempfile.TemporaryFile(mode='w+t') as errors:
+        # Start FFprobe with its output on a pipe read line by line (little memory); the with-block waits for it.
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            # Each line describes one packet or one stream.
+            for line in process.stdout:
+                # Split "key=value|key=value" into a dict; pieces without "=" are ignored.
+                fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+                # A stream line: remember its time base under the stream's own number.
+                if 'time_base' in fields and 'stream_index' not in fields:
+                    # The stream's number is in 'index'.
+                    bases[int(fields['index'])] = Fraction(fields['time_base'])
+                    # Nothing more on this line.
+                    continue
+                # Only packets of the wanted streams count.
+                if 'stream_index' not in fields or int(fields['stream_index']) not in indices:
+                    # Another video stream, or a line that is not a packet.
+                    continue
+                # The stream this packet belongs to.
+                stream = int(fields['stream_index'])
+                # The packet hash arrives as 'SHA256:<hex>': feed its bytes to the stream's running hash exactly as
+                # stream_packet_digest does (a packet without a hash adds nothing, as there).
+                if 'data_hash' in fields:
+                    # Find or start the stream's running hash and add this packet's hash.
+                    digests.setdefault(stream, hashlib.sha256()).update(bytes.fromhex(fields['data_hash'].split(':', 1)[1]))
+                # The packet's timing and flags in the form packet_times gives them (missing values stay None).
+                packets.setdefault(stream, []).append((number(fields.get('pts')), number(fields.get('dts')),
+                                                       number(fields.get('duration')), fields.get('flags')))
+            # wait() returns the exit status; non-zero means FFprobe failed.
+            if status := process.wait():
+                # Go back to the start of the error file so it can be read.
+                errors.seek(0)
+                # Raise an error with FFprobe's own message.
+                raise command_failure(command[0], status, errors.read())
+    # The answer, one entry per wanted stream.
+    facts = {}
+    # Each wanted stream.
+    for index in indices:
+        # A stream FFprobe did not list cannot be checked.
+        if index not in bases:
+            # Say so plainly, counting tracks from 1 as the person does.
+            raise RuntimeError(f'Video track {index + 1} could not be read to check the HDR staging.')
+        # The same data stream_packet_digest and packet_times would have given for this stream on its own.
+        facts[index] = (digests.setdefault(index, hashlib.sha256()).hexdigest(), (bases[index], packets.get(index, [])))
+    # Return them all.
+    return facts
+
+
+# Runs an FFmpeg command and reports how far through `duration` seconds it has got (0 to 1) as it goes. The command must not
+# already ask for progress. Input: command (list), duration (seconds, 0 when unknown), on_fraction (callback or None). Errors:
+# command_failure with FFmpeg's own error text, as run() does. Side effects: starts FFmpeg; a stop passes straight through.
+def run_with_fraction(command, duration, on_fraction):
+    # Without a callback or a length there is nothing to report: the plain run is used.
+    if on_fraction is None or duration <= 0:
+        # Same as before.
+        return run(*command)
+    # FFmpeg's own errors go to a temporary file so a full pipe can never stall it.
+    with tempfile.TemporaryFile(mode='w+t') as errors:
+        # -progress goes to a pipe as key=value lines; -nostats keeps the usual status line out of the error text.
+        with subprocess.Popen((command[0], '-progress', 'pipe:1', '-nostats', *command[1:]), stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=errors, text=True) as process:
+            # Each line is key=value; out_time_us is how much has been written, in microseconds.
+            for line in process.stdout:
+                # Split at the first '='.
+                key, _, value = line.strip().partition('=')
+                # Only a whole (possibly negative) number counts.
+                if key == 'out_time_us' and value.lstrip('-').isdigit():
+                    # Fraction of the length, kept between 0 and 1.
+                    on_fraction(min(1.0, max(0.0, int(value) / 1_000_000 / duration)))
+            # Wait for FFmpeg; a failure carries its error text.
+            if status := process.wait():
+                # Back to the start of the error file.
+                errors.seek(0)
+                # Raise as run() does.
+                raise command_failure(command[0], status, errors.read())
+    # Nothing is read from standard output here.
+    return ''
+
+
+# Stages every HDR-converted video track of one source, reading the source twice in total however many tracks there are.
+# Input: source (file), jobs (list of (stream, analysis, ops, update), one per track, in track order), root (the 'hdr' staging
+# folder, which will hold the track-N folders), tools (paths of dovi_tool and hdr10plus_tool), report (message callback).
+# Output: {stream index: what stage_hdr_video returns}. Errors: RuntimeError naming the failing track; a failure on any track
+# stops them all (the caller's staging folder is then removed, so nothing is saved).
+# Side effects: one FFmpeg run copies every chosen track out; one FFprobe run fingerprints and times them; then each track is
+# rewritten and verified one at a time, with every check stage_hdr_video makes for a single track.
+def stage_hdr_videos(source, jobs, root, tools, report, duration=0, before_each=None):
+    """Stage several HDR-converted tracks: one copy run and one fingerprint-and-timing run over the source. `duration` (seconds of
+    the source, 0 when unknown) lets the copy run move the progress bar; `before_each(position, index)` is called just before each
+    track is rewritten, so the stage line names the track being worked on."""
+    # Each track's folder.
+    folders = {stream['index']: Path(root, f'track-{stream["index"] + 1}') for stream, _, _, _ in jobs}
+    # One FFmpeg run with one output per chosen track; -copyts is an input option, so it applies to every output.
+    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-copyts', '-i', str(source)]
+    # Make each folder, say what is being staged, and add the track's own output.
+    for stream, analysis, ops, _ in jobs:
+        # The track's folder (it must not exist yet).
+        folders[stream['index']].mkdir(parents=True)
+        # Tell the user which track is being staged and what changes.
+        report(f'Staging video track {stream["index"] + 1} for HDR changes ({hdr_metadata.describe_ops(ops, analysis)})…')
+        # Its copy.
+        command.extend(hdr_copy_arguments(stream['index'], folders[stream['index']] / 'split.mp4'))
+    # Run the single copy pass.
+    try:
+        # Copy every chosen track out in one read of the source; the bar moves through the first quarter of the first track's share.
+        run_with_fraction(command, duration, lambda fraction: jobs[0][3](0.25 * fraction))
+    # Ordinary failures only: a stop (Cancelled) is not an Exception and passes straight through.
+    except Exception as error:
+        # A failure of the shared run cannot be pinned on one track, so name them all.
+        names = ', '.join(str(stream['index'] + 1) for stream, _, _, _ in jobs)
+        # Stop with a plain-English message; the staging folder is removed by the caller, so nothing is saved.
+        raise RuntimeError(f'Copying video track{"s" if len(jobs) > 1 else ""} {names} out for HDR staging failed. {error}') from error
+    # One pass over the source for every converted track's packet fingerprint and timing.
+    facts = source_video_facts(source, [stream['index'] for stream, _, _, _ in jobs])
+    # Rewrite and verify each track in turn; the source is not read again (its failures name the track).
+    staged = {}
+    # In track order, each with its own stage line first.
+    for position, (stream, analysis, ops, update) in enumerate(jobs):
+        # Name this track as the one being worked on.
+        if before_each is not None:
+            before_each(position, stream['index'])
+        # Rewrite and verify it.
+        staged[stream['index']] = stage_hdr_video(source, stream, analysis, ops, folders[stream['index']], tools, report, update,
+                                                  prepared=facts[stream['index']])
+    # All tracks, by stream index.
+    return staged
+
+
 # Creates a video-only MP4 whose HEVC samples carry the requested HDR metadata (add, convert or remove Dolby Vision and HDR10+), then verifies it.
 # Input: source (file), stream (ffprobe video stream), analysis (HDR analysis of the video), ops (requested changes), folder (new working folder), tools (paths of dovi_tool and hdr10plus_tool), report (message callback), update (progress callback taking 0 to 1).
 # Output: dict with path, digest, source_times, side_data_list, result and record. Errors: RuntimeError on any mismatch or tool failure. Side effects: creates files in folder, runs ffmpeg and the HDR tools.
-def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update):
+def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update, prepared=None):
     """Write a video-only MP4 whose HEVC samples carry the requested HDR metadata.
 
-    The video is never re-encoded. Returns the staged file and what verification needs.
+    The video is never re-encoded. Returns the staged file and what verification needs. When several tracks are staged
+    together, stage_hdr_videos has already announced the track, copied it into folder / 'split.mp4' and read the
+    source's packet fingerprint and timing for every track in one pass; it hands those in as `prepared`, the pair
+    (fingerprint, timing).
     """
-    # Create the working folder (it must not exist yet; parents=True makes the path).
-    folder.mkdir(parents=True)
+    # Create the working folder (it must not exist yet; parents=True makes the path). A prepared track has it already.
+    if prepared is None:
+        folder.mkdir(parents=True)
     # Zero-based stream index and the 1-based track number shown to people.
     index, track = stream['index'], stream['index'] + 1
     # Two files: the plain copy of the video, and the rewritten result.
     split, converted = folder / 'split.mp4', folder / 'converted.mp4'
     # Path of the ffmpeg program, used below to copy the video into a plain file without re-encoding.
     ffmpeg = tool('ffmpeg')
-    # Tell the user what is being done.
-    report(f'Staging video track {track} for HDR changes ({hdr_metadata.describe_ops(ops, analysis)})…')
-    # Copy only the video stream into a standalone MP4 with no re-encode, keeping timestamps; no metadata or chapters; "-n" never overwrites.
-    run(ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', str(source), '-map', f'0:{index}',
-        '-map_metadata', '-1', '-map_chapters', '-1', '-c', 'copy', '-avoid_negative_ts', 'disabled',
-        '-strict', 'unofficial', '-f', 'mp4', '-n', str(split))
+    # A prepared track was announced and copied by stage_hdr_videos; a single track is announced and copied here.
+    if prepared is None:
+        # Tell the user what is being done.
+        report(f'Staging video track {track} for HDR changes ({hdr_metadata.describe_ops(ops, analysis)})…')
+        # Copy only the video stream into a standalone MP4 with no re-encode, keeping timestamps; no metadata or chapters; "-n" never overwrites.
+        run(ffmpeg, '-v', 'error', '-nostdin', '-copyts', '-i', str(source), *hdr_copy_arguments(index, split))
     # Probe the staging file's streams.
     staged = probe(split)['streams']
     # It must hold exactly one stream.
@@ -19008,12 +19381,15 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     source_record = dovi_side_data(stream)
     # The staging file must still match the source stream and its Dolby Vision record.
     check_staged_stream(f'staging file for video track {track}', stream, staged[0], source_record)
+    # The source's packet fingerprint and timing: from the shared single pass, or read now for a single track.
+    source_digest, source_times = prepared if prepared is not None else (
+        stream_packet_digest(source, index), packet_times(source, index))
     # The packet payloads must be byte-identical (compared by combined hash).
-    if stream_packet_digest(source, index) != stream_packet_digest(split, 0):
+    if source_digest != stream_packet_digest(split, 0):
         # Stop with a plain-English error shown to the user: the copy step must not change any video data.
         raise RuntimeError(f'The HDR staging file changed the packets of video track {track}.')
-    # Packet timing of the source and the staging file.
-    source_times, split_times = packet_times(source, index), packet_times(split, 0)
+    # Packet timing of the staging file (the source's is above).
+    split_times = packet_times(split, 0)
     # They must match.
     if not same_presentation_times(source_times, split_times):
         # Stop with a plain-English error shown to the user: the copy step must not change packet timing.
@@ -19340,6 +19716,8 @@ def predicted_inventory_loss(path, errors, for_join=False):
             found += track_note_losses(movie)
         # Add timecode losses for this container.
         found += timecode_losses(movie, extension)
+        # Attached files that MP4 and MOV leave out (#543).
+        found += attachment_losses(movie, extension)
         # MKV target.
         if extension == '.mkv':
             # Add the phrases for chapter pictures a Matroska file cannot keep.
@@ -19383,13 +19761,10 @@ def track_note_losses(movie):
 CHAPTER_PICTURE_SOURCES = ('.mp4', '.m4v', '.mov', '.m4a', '.m4b')
 
 
-# Starts the step that carries chapter pictures from the source into the remuxed file.
-# Input: source, partial, report. See the function body for the rest.
 # Carries chapter pictures (the small images some MP4/M4A/MOV chapters hold) from the source into a freshly remuxed file, because FFmpeg's copy leaves the hidden picture track out (D-125).
 # Input: source (original file), partial (the new file, edited in place), report (message callback). Output: none; problems are reported as messages, not raised for unreadable chapters.
 # Side effects: creates and then always deletes a temporary folder; may rewrite the chapters of partial.
 def carry_chapter_pictures(source, partial, report):
-    # A fresh working folder name starting "meedya-chapter-pictures-".
     # A private temporary folder to hold the extracted pictures.
     folder = tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
     # try/finally: the folder is removed even if carrying fails.
@@ -19401,9 +19776,9 @@ def carry_chapter_pictures(source, partial, report):
         shutil.rmtree(folder, ignore_errors=True)   # the pictures are in the new file now (or were not carried)
 
 
-# Does the work for carry_chapter_pictures: reads the source chapters, and if they hold pictures and the new file has the same chapters, writes the pictures into the new file.
-# Input: as above plus folder, the working folder. Output: none. Unreadable source chapters are logged and reported, not raised.
-def _carry_chapter_pictures(source, partial, report, folder):
+# Reads the source's chapter pictures and gives them to the output's own chapters, when both have the same chapters.
+# Input: source, partial, report, folder (the working folder). Output: (the output's chapter document with the pictures, the number of pictures carried), or (None, 0) when there is nothing to carry or the chapters differ. Nothing is written.
+def _carried_document(source, partial, report, folder):
     # try: the source may not hold readable chapters.
     try:
         # Read the MP4 chapters and extract their pictures into folder; the second value is not needed.
@@ -19416,13 +19791,13 @@ def _carry_chapter_pictures(source, partial, report, folder):
         report('The chapters of the source could not be read again, so any chapter pictures it holds were not carried '
                'into the new file.')
         # Nothing more to do.
-        return
+        return None, 0
     # Chapters of the source that have a picture.
     held = [chapter for chapter in chapters.plain_chapters(document) if chapter.get('picture')]
     # No pictures means nothing to carry.
     if not held:
         # Return early: nothing to do.
-        return
+        return None, 0
     # Find the chapter writing tools.
     tools = chapter_tools()
     # Read the chapters of the new file.
@@ -19436,7 +19811,7 @@ def _carry_chapter_pictures(source, partial, report, folder):
         # Tell the user why nothing was carried.
         report(f'{len(held)} chapter picture(s) of the source were not carried: the new file has other chapters.')
         # Return early after telling the user why nothing was carried.
-        return
+        return None, 0
     # Pair each new chapter with its source chapter.
     for new, old in zip(got, wanted):
         # If the source chapter had a picture...
@@ -19445,10 +19820,174 @@ def _carry_chapter_pictures(source, partial, report, folder):
             new['picture'] = old['picture']
     # Tell the writer where the picture files are.
     output['pictureFolder'] = folder
+    # The document and how many pictures it carries.
+    return output, len(held)
+
+
+# Does the work for carry_chapter_pictures (kept for the audio path and the tests): carries the source's pictures, writes them.
+def _carry_chapter_pictures(source, partial, report, folder):
+    # The output's chapters with the source's pictures.
+    output, held = _carried_document(source, partial, report, folder)
+    # Nothing to carry.
+    if output is None:
+        # Done.
+        return
     # Write the chapters with pictures into the new file; returns the number of chapters checked.
-    written = chapter_save.apply_to_output(partial, output, tools, report)
+    written = chapter_save.apply_to_output(partial, output, chapter_tools(), report)
     # Tell the user it worked.
-    report(f'Carried {len(held)} chapter picture(s) into the new file ({written} chapters checked).')
+    report(f'Carried {held} chapter picture(s) into the new file ({written} chapters checked).')
+
+
+# Refuse at the start of a job when the edited chapters hold pictures for some chapters and not others, the output keeps pictures
+# for all chapters or none (MP4, M4V, M4A, MOV) and no picture will be made for this job, so the writer would refuse the file only
+# after the whole remux (#555 review, scenario A). Input: edited chapters (or None), the output extension, whether pictures will be made.
+# Output: none. Raises RuntimeError with a plain sentence; nothing has been changed yet.
+def refuse_mixed_chapter_pictures(edited_chapters, extension, make_pictures):
+    # Only edited chapters going into a file that keeps all or none.
+    if edited_chapters is None or extension.lower() not in ('.mp4', '.m4v', '.mov', '.m4a'):
+        return
+    # Pictures will be made for the gaps (never for sound only).
+    if make_pictures and extension.lower() != '.m4a':
+        return
+    # The chapters the writer counts: the first ordinary set, shown and enabled.
+    edition = chapters.plain_edition(edited_chapters)[1]
+    # No set.
+    if edition is None:
+        return
+    # Those that are shown.
+    top = [chapter for chapter in edition['chapters'] if not (chapter.get('hidden') or not chapter.get('enabled', True))]
+    # How many hold a picture.
+    held = sum(1 for chapter in top if chapter.get('picture'))
+    # Some but not all.
+    if top and 0 < held < len(top):
+        raise RuntimeError(
+            f'{held} of the {len(top)} chapters have a picture and the others do not, and no picture will be made for the '
+            'others in this job. A movie file keeps pictures for every chapter or for none. Turn on "Make chapter pictures '
+            'automatically", give every chapter a picture, or remove the pictures, then queue the file again. Nothing was changed.')
+
+
+# The one chapter step of a remux (D-370, D-373): choose the chapter document, make the pictures it lacks, write it once.
+# Input: source (what the remux read), partial (the new file), extension, report, edited_chapters (the person's, or None), picture_source (a list of (output start, output end or None, file, shift) in seconds saying where each stretch of the output's pictures come from; None means the source from time 0), make_pictures (the job's choice), update_progress and report_statistics (or None).
+# Output: none. Frames come from the source files, never from the new output; the document written never carries `automaticPictures`.
+def chapter_picture_step(source, partial, extension, report, edited_chapters, picture_source, make_pictures,
+                         update_progress=None, report_statistics=None):
+    # The working folder for pictures read from the source or taken from it.
+    folder = tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
+    # try/finally: the folder is removed even if the step fails.
+    try:
+        # The tools the chapter code needs.
+        tools = chapter_tools()
+        # How many source pictures were carried (none until the carrying case sets it).
+        carried = 0
+        # How many pictures were made from the source.
+        added = 0
+        # 1. The document: the person's edited chapters, or the output's own chapters with the source's pictures.
+        if edited_chapters is not None:
+            # A private copy, so a second run of the same job starts from the same chapters.
+            document = deepcopy(edited_chapters)
+            # The pictures are never taken from the output: a stray setting must not reach the writer.
+            document.pop('automaticPictures', None)
+            # Where its pictures are (none when the person added none).
+            folder_in_use = document.get('pictureFolder') or folder
+            # Tell the writer.
+            document['pictureFolder'] = folder_in_use
+        # Not edited: the source's own pictures, carried (MP4 family sources only).
+        elif source.suffix.lower() in CHAPTER_PICTURE_SOURCES:
+            # The carried document, or none.
+            document, carried = _carried_document(source, partial, report, folder)
+            # The folder the document uses.
+            folder_in_use = folder
+        # Neither: nothing yet.
+        else:
+            # No document yet.
+            document, folder_in_use = None, folder
+        # 2. Pictures for chapters without one: the job asks, the output is MP4, M4V or MOV and has a picture track.
+        if make_pictures and extension in ('.mp4', '.m4v', '.mov') and \
+                chapter_files.probe_summary(partial, tools).get('hasVideo'):
+            # No document yet: the output's own chapters, which FFmpeg wrote from the source's.
+            if document is None:
+                # Read them.
+                document, _ = chapter_files.read_document(partial, tools)
+                # The folder.
+                document['pictureFolder'] = folder_in_use
+                # The last chapter keeps the end FFmpeg wrote (D-056, D-057): a rewrite that only adds pictures must not
+                # stretch it to the length of the movie.
+                written_ends = chapter_times_ns(partial)
+                # The chapters that hold pictures, read in the same order as FFprobe lists them.
+                read_top = chapters.plain_chapters(document)
+                # Only when the two lists agree and the read chapter has no end of its own.
+                if written_ends and len(written_ends) == len(read_top) and read_top[-1].get('end') is None:
+                    # Keep that end.
+                    read_top[-1]['end'] = written_ends[-1][1]
+                # Only a document that was just read (not the person's) needs to be written when it gets pictures.
+                fresh = True
+            # Already a document.
+            else:
+                # It is written anyway.
+                fresh = False
+            # The chapters that hold pictures in the file.
+            top = chapters.plain_chapters(document)
+            # Only when some chapter lacks a picture.
+            if any(not chapter.get('picture') for chapter in top):
+                # Show the stage in the app.
+                if report_statistics:
+                    # The stage name.
+                    report_statistics('Making chapter pictures')
+                # One line for each picture and a bar that moves in the last slice of the bar.
+                def counted(done, total):
+                    # A plain line, shown in the Run Log (the number the person sees is 1-based).
+                    if done < total:
+                        # The line.
+                        report(f'Chapter picture {done + 1} of {total}')
+                    # The bar moves inside its small share, never backwards.
+                    if update_progress:
+                        # From 0.99 to 0.999.
+                        update_progress(0.99 + 0.009 * done / max(total, 1))
+                # Where the frames come from: the source from its start unless the job says otherwise.
+                places = picture_source if picture_source is not None else [(0, None, source, 0)]
+                # Take them; all or none, and it says why when none.
+                unfilled = []
+                added = chapter_picture_store.fill_missing(top, places, folder_in_use, tools, report,
+                                                           chapter_picture_store.document_format(document), counted,
+                                                           failed_out=unfilled)
+                # A mixed list (the person's own pictures on some chapters, none on the rest) cannot be written to an MP4 family
+                # file, and the writer would refuse it only now. Say so plainly and name the chapters (#555 review, scenario B).
+                if unfilled and any(chapter.get('picture') for chapter in top):
+                    raise RuntimeError(
+                        'Some chapters have a picture you chose and a picture could not be made for the others: '
+                        + '; '.join(unfilled) + '. A movie file keeps pictures for every chapter or for none. Give every '
+                        'chapter a picture, or remove the pictures, then try again. Nothing was changed.')
+                # Say what was added.
+                if added:
+                    # The count.
+                    report(f'Made {added} chapter picture(s) from the source.')
+            # A document that was only read, and got no new picture, is not written again.
+            if fresh and not any(chapter.get('picture') for chapter in top):
+                # Nothing to write.
+                return
+        # Nothing to write: no edited chapters and no pictures carried.
+        if document is None:
+            # Done.
+            return
+        # 3. Write once.
+        written = chapter_save.apply_to_output(partial, document, tools, report)
+        # Tell the user how many chapters were written and checked.
+        if edited_chapters is not None:
+            # Edited chapters.
+            report(f'Wrote {written} edited chapters into the new file and checked them.')
+        # Only the source's own pictures were carried.
+        elif not added:
+            # The message the carrying step has always given.
+            report(f'Carried {carried} chapter picture(s) into the new file ({written} chapters checked).')
+        # Pictures were made (and maybe carried too).
+        else:
+            # The count of the pictures now held.
+            held_now = sum(1 for chapter in chapters.plain_chapters(document) if chapter.get('picture'))
+            # The message.
+            report(f'Wrote {held_now} chapter picture(s) into the new file ({written} chapters checked).')
+    finally:
+        # Delete the working folder; ignore_errors avoids a second failure hiding the first.
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 # Output types whose chapter times FFmpeg rounds to a coarser unit than a Matroska file keeps (#390, D-235).
@@ -19893,6 +20432,46 @@ def iamf_report(movie, path):
             words.add('iamf-check')
     audio = any(stream['codec_type'] == 'audio' for stream in movie['streams'])
     return words, (iamf_plan(movie, path) if can_iamf and audio else None)
+
+
+# Gets the IAMF sound ready to go inside a movie (D-309, #345): the same choice, refusals, agreement, Auro-3D and checker rules as
+# the separate copy (`run_iamf_job`), then the loudness. Inputs: the job's `iamfInMovie` options (coding, lossy, approximate,
+# track, agreed), the source, its probe and the Run Log function. Output: {'plan', 'loudness', 'decoder'}. Raises RuntimeError with
+# a plain reason; nothing has been written by then. Measures the loudness (reads the sound once).
+def prepare_iamf_in_movie(options, source, movie, report):
+    options = options if isinstance(options, dict) else {}
+    can_write, has_opus = iamf_tool_support()
+    if not can_write:
+        raise RuntimeError('This FFmpeg cannot write IAMF files. Install FFmpeg 9.0 or newer. Nothing was saved.')
+    decoder = iamf_create.checked_decoder()
+    if decoder is None:
+        raise RuntimeError('The IAMF checker is missing, so the IAMF sound was not added. Nothing was saved.')
+    used = dict(iamf_settings, **{key: options[key] for key in ('coding', 'lossy', 'approximate') if key in options})
+    wanted = [stream for stream in iamf_create.audio_streams(movie)
+              if options.get('track') is None or stream['index'] == options.get('track')]
+    detect_auro('IAMF', source, movie, wanted)
+    choice = iamf_create.choose_track(iamf_candidates(movie, source, used, options.get('track')))
+    for line in choice['refusals']:
+        report('IAMF: ' + line)
+    if not choice['available']:
+        raise RuntimeError('No sound track in this file can be made into IAMF sound. ' +
+                           (choice['refusals'][0] if choice['refusals'] else 'It has no sound.') + ' Nothing was saved.')
+    plan = choice['chosen']
+    if not plan['coding']['lossless'] and not has_opus:
+        raise RuntimeError('This FFmpeg has no Opus encoder, which compressed IAMF sound needs. Nothing was saved.')
+    report(f"IAMF: adding IAMF sound made from track {plan['track'] + 1} ({plan['sourceLayout']}, {plan['layout']}, "
+           f"{plan['sourceBits'] or '?'}-bit, {plan['sourceRate']} Hz): {len(plan['substreams'])} sound streams of "
+           f"{plan['coding']['label']} ({plan['kind']}).")
+    report('IAMF: ' + plan['statement'])
+    if plan['renamed']:
+        report("IAMF: the rear pair of this 5.1 track is stored as IAMF's surround pair (the usual 5.1 equivalence).")
+    # A loss is stated first and must have been agreed (D-082 pattern); an exact copy is only stated.
+    if plan['kind'] != 'exact' and options.get('agreed') is not True:
+        raise RuntimeError(f"This IAMF sound is {plan['kind']} and was not agreed to, so it was not added. Nothing was saved.")
+    loudness = iamf_create.measure_loudness(tool('ffmpeg'), source, plan)
+    stereo = loudness['stereo']
+    report(f"IAMF: loudness measured on FFmpeg's own mix: stereo {stereo['integrated']} LUFS, true peak {stereo['true_peak']} dBTP.")
+    return {'plan': plan, 'loudness': loudness, 'decoder': decoder}
 
 
 # Makes the IAMF copy (D-309): chooses the track, measures loudness, writes into a working folder, checks the result by
@@ -20700,7 +21279,9 @@ def companion_mix(track, movie=None):
     title = ' '.join(tags.get(key, '') for key in ('title', 'handler_name', 'name'))
     # Labels of special mixes found in the title, by regular expression (case-insensitive).
     mix = tuple(label for label, pattern in (
-        ('binaural', r'\b(?:binaural|headphone mix|headphone[\s:]*x)\b'),
+        ('binaural', r'\bbinaural\b'),
+        # "Headphone mix" and "Headphone:X" are processed for headphones, not binaural (D-318, D-311, #508).
+        ('headphone processed', r'\b(?:headphone mix|headphone[\s:]*x)\b'),
         ('isolated score', r'\b(?:isolated score|music only)\b'),
         ('alternate mix', r'\b(?:alternate mix|original mix|theatrical mix|near.field|home theater mix)\b'),
     ) if re.search(pattern, title, re.I))
@@ -21549,6 +22130,8 @@ def run_native_job(job, batch=False):
         # ordinary remux of that file. A job with no trim, or a blank Start and End, takes none of these steps.
         # No cut yet.
         cut = None
+        # Where the chapter pictures come from: the source itself unless a trim cuts a copy first.
+        picture_source = None
         # A trim was asked for.
         if trim_request(job) is not None:
             # New stage.
@@ -21561,6 +22144,12 @@ def run_native_job(job, batch=False):
             staged, staged_movie, cut = cut_for_trim(job, source, movie, destination, extension, conversion)
             # Note Auro detection for the staged file.
             note_shown_auro(staged, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
+            # The chapter pictures are taken from the original file, not the cut copy: output time t is original time
+            # t + seen, so a chapter in force at the cut gets the frame at the cut start (D-373).
+            # The cut's end limits the search, so the last chapter's frame never comes from after it (#558 item 4).
+            cut_seen, cut_until = float(cut['sections'][0]['seen']), cut['sections'][0].get('until')
+            # The end on the new file's timeline, or None when the cut runs to the end of the source.
+            picture_source = [(0, None if cut_until is None else float(cut_until) - cut_seen, source, -cut_seen)]
             # From here on the staged file is the source.
             source, movie = staged, staged_movie
             # Back to the normal stage name.
@@ -22027,6 +22616,18 @@ def run_native_job(job, batch=False):
                 # Retime the chapter document to the section's start and end (deepcopy keeps the job's copy unchanged).
                 edited_chapters = remux_trim.retime_chapter_document(deepcopy(edited_chapters), section['seen'],
                                                                      section['until'])
+            # The IAMF sound inside the movie (D-309, #345): asked for by the job's `iamfInMovie` value (a dict of the same options as
+            # `iamf`, or true). It is made from the whole file, so a cut section is refused.
+            iamf_in_movie = job.get('iamfInMovie')
+            if iamf_in_movie in (None, False):
+                iamf_in_movie = None
+            elif cut:
+                raise RuntimeError('The IAMF sound is made from the whole file, so it cannot go inside a trimmed movie. '
+                                   'Nothing was saved.')
+            elif iamf_in_movie is True:
+                iamf_in_movie = {}
+            # A mixed list of pictures with none to be made would fail only after the whole remux: refuse now.
+            refuse_mixed_chapter_pictures(edited_chapters, extension, job.get('chapterPictures') is not False)
             # Stage.
             stage_name = 'Remuxing and verifying tracks'
             # Tell the app.
@@ -22045,7 +22646,10 @@ def run_native_job(job, batch=False):
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
                             replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice,
                             # With a package the working copy goes to the package and is never published itself (B81-b).
-                            package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes)
+                            package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes,
+                            iamf_in_movie=iamf_in_movie,
+                            # Pictures for chapters without one, unless the job says no (a missing value is on, D-370).
+                            make_chapter_pictures=job.get('chapterPictures') is not False, picture_source=picture_source)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
@@ -22115,6 +22719,8 @@ def run_native_job(job, batch=False):
                 artwork = library.local_artwork(source)
                 # Artwork URLs from the catalog (removed from the record).
                 catalog = record.pop('catalog_artwork', {})
+                # The roles this run really fetched from a fresh lookup; only those replace pictures saved earlier (D-376).
+                fetched_roles = set()
                 # When catalog artwork is wanted.
                 if job.get('catalog_artwork'):
                     # Each role and its address.
@@ -22122,7 +22728,11 @@ def run_native_job(job, batch=False):
                         # try: the download may fail.
                         try:
                             # Download the picture; get its extension and bytes.
-                            extension_art, image = library.catalog_artwork(url)
+                            extension_art, image, size_note = library.catalog_artwork_full(url)
+                            # Say when only the small picture could be had.
+                            if size_note:
+                                # Run Log line.
+                                progress(f'{role.capitalize()}: {size_note}')
                             # Fan art is used only as JPEG.
                             if role == 'fanart' and extension_art != '.jpg':
                                 # Skip.
@@ -22133,6 +22743,8 @@ def run_native_job(job, batch=False):
                                 artwork.pop(role + suffix, None)
                             # Add the downloaded one.
                             artwork[role + extension_art] = image
+                            # It came from a lookup done now.
+                            fetched_roles.add(role)
                         # Failures.
                         except (OSError, ValueError) as error:
                             # Tell the user.
@@ -22174,6 +22786,8 @@ def run_native_job(job, batch=False):
                                 faststart=layout_step() if quicktime else None,
                                 matroska_tools=matroska_tools,
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'),
+                                # An MKV's cover picture swap is reported in the Run Log (D-381).
+                                note=progress,
                                 update_progress=lambda value: fraction(0.60 + 0.30 * value))
                 # The packaged media file.
                 packaged = output / destination.name
@@ -22210,7 +22824,8 @@ def run_native_job(job, batch=False):
                 # Block stop requests while publishing.
                 with job_control.unstoppable():
                     # Move the package into the destination folder (with the replace step when overwriting).
-                    library.publish_flat_package(output, destination.parent, destination.name, publish)
+                    library.publish_flat_package(output, destination.parent, destination.name, publish, note=progress,
+                                                 replace_roles=fetched_roles)
                     # When replacing...
                     if overwrite:
                         # ...tell job control the save is done.
@@ -24150,6 +24765,9 @@ LOSSLESS_AUDIO = -1
 # The highest rate for each Dolby format used here, so a lossy target loses as little as possible.
 # Highest bit rate (bits per second) allowed by each Dolby format: 640 kbit/s for AC-3, 768 kbit/s for E-AC-3 here.
 JOIN_DOLBY_BIT_RATES = {'ac3': 640_000, 'eac3': 768_000}
+# What to tell the person when a join cannot carry a Dolby setting they have not agreed to leave out (#515).
+JOIN_SOUND_ADVICE = 'Agree to leave these out, or choose another way to match the sound.'
+
 
 
 # Object audio cannot survive decoding, so it is never converted.
@@ -24595,8 +25213,8 @@ def adds_second_loss(track, target):
 
 # join_audio_label: short label such as 'Dolby Digital 5.1 448 kbit/s' for a track. Input: track dict.
 def join_audio_label(track):
-    # Codec name.
-    codec = track.get('codec_name', 'unknown')
+    # Codec name; a DTS-UHD track has none, so it is named from the DTS table (#498).
+    codec = track.get('codec_name') or 'unknown'
     # Channel layout name, or the channel count if none.
     layout = join_track_signature(track)['channel_layout'] or f'{track.get("channels")} channels'
     # Bit rate in bits per second (0 when missing).
@@ -24604,7 +25222,8 @@ def join_audio_label(track):
     # Show the rate in kbit/s, except for PCM.
     detail = f' {rate // 1000} kbit/s' if rate and not codec.startswith('pcm') else ''
     # Friendly format name when known, then layout, then rate.
-    return f'{JOIN_AUDIO_TARGETS.get(codec, codec.upper())} {layout}{detail}'
+    name = dts_variant.is_dts_uhd(track) and dts_variant.classify(track)['name'] or JOIN_AUDIO_TARGETS.get(codec, codec.upper())
+    return f'{name} {layout}{detail}'
 
 
 # Speaker positions, used to decide whether one layout fits inside another.
@@ -25116,8 +25735,14 @@ def arrange_join_clip(number, sources, staged, movies, rows, folder):
                 if rate := JOIN_DOLBY_BIT_RATES.get(track['codec_name']):
                     # Set the bit rate for this output track.
                     options.extend((f'-b:{position}', str(rate)))
-                    # Also copy the Dolby settings read from the template's staged file.
-                    for name, value in read_dolby_settings(staged[i], original).items():
+                    # Also copy the Dolby settings of the template's staged file, read with the full reader. The speaker
+                    # layout must be one the encoder holds, and a setting it refuses must have been agreed to (#515, #516).
+                    settings, lost = join_dolby_plan(staged[i], original, original, track['codec_name'], layout,
+                                                     track['sample_rate'])
+                    # Stop unless each setting the encoder cannot carry was agreed to.
+                    agree_to_losses(lost, progress, JOIN_SOUND_ADVICE)
+                    # Pass each setting.
+                    for name, value in settings.items():
                         # Pass each setting.
                         options.extend((f'-{name}:{position}', str(value)))
             # One more input was added.
@@ -25502,6 +26127,33 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
             differences.extend(line for line in blocked if line not in differences)
             # Next reference.
             continue
+        # What each Dolby conversion cannot carry (#515) and the speaker layouts the encoder cannot hold (#516).
+        phrases, refusals = [], []
+        # Each change whose target is Dolby.
+        for i, track, target in changes:
+            # PCM targets keep every setting and every speaker.
+            if target['codec_name'] not in JOIN_DOLBY_BIT_RATES:
+                # Next change.
+                continue
+            # Plan it as the join will.
+            try:
+                # The settings are not needed here, only what the person must agree to.
+                lost = join_dolby_plan(sources[reference], target, track, target['codec_name'],
+                                       join_track_signature(target)['channel_layout'], target['sample_rate'])[1]
+            # A refusal is shown as a difference and this choice is not offered.
+            except ValueError as error:
+                # Name the clip.
+                refusals.append(f'{sources[i].name}: {error}')
+                # Next change.
+                continue
+            # One loss item per phrase, tied to the clip that is converted.
+            phrases.extend((phrase, sources[i].name) for phrase in lost)
+        # A choice that cannot be made safely is not offered.
+        if refusals:
+            # Say why, once for each line.
+            differences.extend(line for line in refusals if line not in differences)
+            # Next reference.
+            continue
         # A key made of which tracks change, so the same set is not offered twice.
         key = tuple(sorted((i, track['index']) for i, track, _ in changes))
         # Nothing to convert, or already offered.
@@ -25553,7 +26205,9 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
                             else f'Convert to match {sources[reference].name}'),
                   'summary': reencoded_summary({i for i, _, _ in changes}, durations),
                   'button': f'{"Convert Anyway" if warning else "Convert"} to {made or "Match"}',
-                  'recommended': False}
+                  'recommended': False,
+                  # Details this choice cannot carry, which the person must agree to before it is used (D-113).
+                  'losses': [loss_items.make_item(phrase, movies[reference], 'MKV', name) for phrase, name in phrases]}
         # Add the option.
         matches.append(option)
         # Remember the option that matches the majority format and has no warning.
@@ -25744,113 +26398,65 @@ def verify_filled_samples(expected, written, lead_bytes):
         raise ValueError('The lossless audio does not match the decoded original.')
 
 
-# Read the fixed settings stored at the start of a Dolby frame. E-AC-3 yields the dialogue level only.
-# dolby_settings: reads settings from the start of a Dolby frame. Inputs: frame bytes and codec ('ac3' or 'eac3').
-# Output: dict of ffmpeg option names to values; {} when the frame is not valid. For E-AC-3 only the dialogue level.
-# Bit layout is in the Dolby AC-3 and E-AC-3 specifications (ATSC A/52).
+# dolby_settings: the Dolby encoder options that keep the settings stated at the start of one frame. Inputs: frame bytes
+# and codec ('ac3' or 'eac3'). Output: dict of ffmpeg option names to values; {} when the frame cannot be read.
+# This is a thin wrapper: the one full reader lives in audio_reencode (read_frame and carried, D-307, #515), so a join
+# keeps the same settings a re-encode does (the downmix levels, Surround EX, Dolby Headphone and the E-AC-3 details).
 def dolby_settings(frame, codec):
-    # A frame starts with the sync word 0x0B77 and needs at least 12 bytes.
-    if len(frame) < 12 or frame[:2] != b'\x0b\x77':
-        # Not a valid frame: no settings.
-        return {}
-    # The first 16 bytes as a text of 0 and 1 characters, so fields can be cut by bit position.
-    bits = ''.join(f'{byte:08b}' for byte in frame[:16])
-    # Bit position where the fields start being read (45 for E-AC-3, 51 for AC-3).
-    position = 45 if codec == 'eac3' else 51
-
-    # take: reads the next count bits as a number and moves on.
-    def take(count):
-        # nonlocal lets this inner function change position in the outer one.
-        nonlocal position
-        # Cut the bits and read them as base 2; 'or 0' avoids an error on an empty cut.
-        value = int(bits[position:position + count] or '0', 2)
-        # Move on.
-        position += count
-        # Return the value.
-        return value
-
-    # E-AC-3: only the dialogue level.
-    if codec == 'eac3':
-        # Dialnorm is stored as 1..31 (0 means 31) and is negative in dB.
-        return {'dialnorm': -(take(5) or 31)}
-    # AC-3 audio coding mode: which channels are present.
-    mode = int(bits[48:51], 2)
-    # Settings found.
-    found = {}
-    # Service type, such as commentary or description. Zero is the ordinary main programme.
-    # Bits 45 to 47 are the service type (0 is main, 7 is a special case, so only 1 to 6 are copied).
-    if 0 < (service := int(bits[45:48], 2)) < 7:
-        # Store it.
-        found['audio_service_type'] = service
-    # Centre mix level is present when there is a centre channel but not mode 1 (mono).
-    if mode & 1 and mode != 1:
-        # Pick the value from a table by the two bits read.
-        found['center_mixlev'] = ('0.707', '0.595', '0.500', '0.595')[take(2)]
-    # Surround mix level is present when there are surround channels.
-    if mode & 4:
-        # Pick it from its table.
-        found['surround_mixlev'] = ('0.707', '0.500', '0.000', '0.500')[take(2)]
-    # Mode 2 (stereo) carries a surround mode.
-    if mode == 2:
-        # Store it.
-        found['dsur_mode'] = take(2)
-    # Skip the low-frequency flag bit.
-    take(1)
-    # Dialogue level, as for E-AC-3.
-    found['dialnorm'] = -(take(5) or 31)
-    # If a compression value is present...
-    if take(1):
-        # ...skip its 8 bits.
-        take(8)
-    # If a language code is present...
-    if take(1):
-        # ...skip its 8 bits.
-        take(8)
-    # If production information is present...
-    if take(1):
-        # ...the mixing level in dB (80 plus the 5 bit value)...
-        found['mixing_level'] = 80 + take(5)
-        # ...and the room type.
-        found['room_type'] = take(2)
-    # Dual mono (mode 0) repeats the dialogue level, compression, language and production fields for its second channel.
-    # They sit before the copyright flag, so they are read past (not stored) to keep D-044: no flag is lost on conversion.
-    if mode == 0:
-        # Second channel dialogue level (5 bits).
-        take(5)
-        # Second channel compression value: a present flag, then 8 bits.
-        if take(1):
-            # Skip the second channel's compression value (8 bits) when its present flag is set; the bits are read
-            # only to move on.
-            take(8)
-        # Second channel language code: a present flag, then 8 bits.
-        if take(1):
-            # Skip the second channel's language code (8 bits) when its present flag is set.
-            take(8)
-        # Second channel production information: a present flag, then 7 bits (mixing level 5, room type 2).
-        if take(1):
-            # Skip the second channel's production information (7 bits: mixing level 5, room type 2) when its present
-            # flag is set.
-            take(7)
-    # Copyright flag.
-    found['copyright'] = take(1)
-    # Original bitstream flag.
-    found['original'] = take(1)
-    # Return the settings.
-    return found
+    # The full reader gives None for a frame it cannot read.
+    found = reencode.read_frame(frame, codec)
+    # No readable frame: no settings. Otherwise keep the ones the encoder can be given.
+    return reencode.carried(found, codec) if found else {}
 
 
 # read_dolby_settings: reads the settings of a Dolby track by extracting its first frame with ffmpeg. Inputs: path
 # and track dict. Output: settings dict, or {} when ffmpeg fails. Side effect: runs ffmpeg.
 def read_dolby_settings(path, track):
-    # Codec name ('ac3' or 'eac3').
-    codec = track['codec_name']
-    # Copy the first audio frame as raw bytes to the output pipe, quietly.
-    result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map',
-                             f'0:{track["index"]}', '-frames:a', '1', '-c', 'copy', '-f', codec, 'pipe:1'),
-                            # Capture the output bytes instead of printing them.
-                            capture_output=True)
-    # No settings when ffmpeg failed (non-zero return code), otherwise parse the frame.
-    return {} if result.returncode else dolby_settings(result.stdout, codec)
+    # The first frame is read with the full reader; None means it could not be read.
+    found = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), path, track['index'], track['codec_name'])
+    # Keep only what the encoder can be given.
+    return reencode.carried(found, track['codec_name']) if found else {}
+
+
+# join_dolby_loss: the loss phrase for one Dolby detail a join cannot carry. Inputs: the clip's track and the detail in
+# plain words. Output: a phrase of the form the loss list reads ('audio track N: ...'), whose id is what an approval is
+# matched on. The detail never starts with a word that the loss list reads as another kind of detail.
+def join_dolby_loss(track, detail):
+    # Track numbers are shown from 1.
+    return f'audio track {track["index"] + 1}: Dolby {detail}'
+
+
+# join_dolby_plan: works out the Dolby settings a join must keep for one converted track, before anything is encoded.
+# Inputs: the file holding the reference track, the reference track, the clip's own track, and the target codec,
+# speaker layout and sample rate. Output: (settings to pass to the encoder, loss phrases the person must agree to).
+# Raises ValueError when the encoder cannot hold the speaker layout (the sound would be folded down in silence, #516)
+# or cannot be run for these settings. Side effects: runs ffmpeg and ffprobe briefly.
+def join_dolby_plan(reference_path, reference, track, codec, layout, sample_rate):
+    # The encoder's own list of speaker layouts: ffmpeg's ac3 and eac3 fold 7.1 down to 5.1 without saying so.
+    if not layout or layout not in encoder_layouts(codec):
+        # Refuse before anything is encoded.
+        raise ValueError(f'The {JOIN_AUDIO_TARGETS[codec]} encoder cannot hold the speaker layout {layout or "of this track"}, '
+                         'so it would drop channels. Nothing was joined.')
+    # Every setting of the reference's first frame.
+    found = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), reference_path, reference['index'],
+                                    reference['codec_name'])
+    # The settings are never dropped silently: an unreadable frame is a loss the person must agree to.
+    phrases = [] if found else [join_dolby_loss(track, 'settings that could not be read from the matched file')]
+    # What the encoder can be given.
+    wanted = reencode.carried(found, codec) if found else {}
+    # The names the encoder refuses for these speakers, found with a tenth of a second of silence.
+    refused = reencode.refused_settings(tool('ffmpeg'), codec, JOIN_DOLBY_BIT_RATES[codec] // 1000, layout,
+                                        int(sample_rate), wanted)
+    # None means the encoder fails even without the refusable setting.
+    if refused is None:
+        # Refuse with a plain message.
+        raise ValueError(f'The {JOIN_AUDIO_TARGETS[codec]} encoder cannot be given the Dolby settings of the matched file. '
+                         'Nothing was joined.')
+    # Each refused setting is a loss to agree to, and is not passed to the encoder.
+    phrases += [join_dolby_loss(track, f'{reencode.WORDS.get(name, name.replace("_", " "))} '
+                                       '(the new format cannot hold it for these speakers)') for name in refused]
+    # Return what to pass, and what to agree to.
+    return {name: value for name, value in wanted.items() if name not in refused}, phrases
 
 
 # Re-encode only the approved audio tracks of one clip and prove everything else was copied.
@@ -25946,8 +26552,11 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         if rate:
             # ...set the bit rate...
             command.extend((f'-b:{number}', str(rate)))
-            # ...read the settings from the matched file...
-            settings = read_dolby_settings(reference_path, target)
+            # ...work out the settings from the matched file with the full reader, refusing speakers the encoder cannot
+            # hold (#515, #516)...
+            settings, lost = join_dolby_plan(reference_path, target, track, codec, layout, target['sample_rate'])
+            # ...and stop unless the person agreed to each setting the encoder cannot carry (D-044, D-113).
+            agree_to_losses(lost, progress, JOIN_SOUND_ADVICE)
             # ...remember them for the final check...
             wanted_settings[track['index']] = settings
             # ...and pass each as an ffmpeg option.
@@ -25983,6 +26592,11 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         if any(str(written.get(key)) != str(target.get(key)) for key in ('codec_name', 'channels', 'sample_rate')):
             # Refuse.
             raise ValueError(f'{source.name}: the converted track does not have the approved format.')
+        # The speaker layout must be as approved too: a layout that was folded down is refused before it is published.
+        if (join_track_signature(target)['channel_layout']
+                and join_track_signature(written)['channel_layout'] != join_track_signature(target)['channel_layout']):
+            # Refuse.
+            raise ValueError(f'{source.name}: the converted track does not have the approved speaker layout.')
         # Encoders add up to a frame of lead-in and padding at each end.
         # There must be some audio.
         if not new:
@@ -26006,10 +26620,12 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         codec = target['codec_name']
         # If Dolby settings were copied...
         if index in wanted_settings:
-            # ...read them back...
-            written_settings = read_dolby_settings(output, written)
-            # ...and list any that were lost.
-            if lost := [name for name, value in wanted_settings[index].items() if written_settings.get(name) != value]:
+            # ...read them back with the full reader (every setting the encoder was given, not only part of them)...
+            written_settings = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), output, written['index'],
+                                                       codec) or {}
+            # ...and list any that were lost (compared as text, as the re-encode check does).
+            if lost := [name for name, value in wanted_settings[index].items()
+                        if str(written_settings.get(name)) != str(value)]:
                 # Refuse.
                 raise ValueError(f'{source.name}: the converted audio did not keep its Dolby {", ".join(lost)}.')
         # For filled PCM...
@@ -29159,20 +29775,60 @@ def write_joined_chapters(output, movies, timeline, sources, source_ids, tools, 
     return True
 
 
+# True when any MKV clip stores chapters that FFmpeg's list of that clip does not show (stored out of order, at the same
+# time, or more than FFmpeg lists). The clips' chapter lists the join plans from are FFmpeg's, so a chapter lost there is
+# lost from the plan too and the plan alone cannot show it (#529). Where the stored chapters cannot be read the answer is
+# also True: nothing then says that none are lost.
+# counts is how many chapters FFmpeg lists for each WHOLE clip, taken before any trim: a cut part keeps only the chapters
+# inside its section, so its own list is never compared with what the whole file stores.
+def clips_lose_chapters(sources, counts):
+    try:
+        tools = matroska_chapter_tools()
+        for source, count in zip(sources, counts):
+            if source.suffix.lower() != '.mkv':
+                continue
+            if not tools:
+                if count:
+                    return True
+                continue
+            tree = read_matroska_chapters(source, tools[0])
+            if matroska_chapter_loss(source.name, tree, count):
+                return True
+    except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError):
+        return True
+    return False
+
+
 # Write the final chapters on MKVToolNix's route before its check, so that the check need not run a second time after
-# them (#519). Only when MKVToolNix's own chapters are the planned ones by count and by name, as the check itself
-# demands: anything else is left alone, so that the check refuses it as before. The times kept are MKVToolNix's, which
-# the check then compares with where it finds each clip.
-def write_route_chapters(output, movies, parts, originals, source_ids, tools, scratch):
+# them (#519). Only when MKVToolNix's own chapters are the clips' chapters, by name and in order: anything else is left
+# alone, so that the check refuses it as before. The clips' own chapters keep MKVToolNix's times. The chapters the join
+# makes up (Opening, Part n, Closing) are not in MKVToolNix's file, so they are added here at the times they are expected
+# to have (#529); the check then compares every time with where it finds each clip, and the caller writes them again
+# from that finding when the guess was a little off.
+def write_route_chapters(output, movies, parts, originals, source_ids, tools, scratch, whole=None):
     found = join_probe(output).get('chapters', [])
     timeline = predicted_join_timeline(parts, output, movies)
     plan = join_chapter_plan(movies, *timeline)
-    if not plan or len(found) != len(plan) or any(
-            user_tags(old) != user_tags(new) for (old, _), new in zip(plan, found)):
+    # The planned chapters that come from the clips themselves; the made-up ones are not in MKVToolNix's file.
+    carried = [pair for pair in plan if not pair[0].get('added')]
+    if not plan or len(found) != len(carried) or any(
+            user_tags(old) != user_tags(new) for (old, _), new in zip(carried, found)):
+        return False
+    # A clip that stores a chapter FFmpeg does not list has lost it already: the plan cannot show that, so the chapters
+    # are left alone and the check refuses the join as before (#197).
+    if clips_lose_chapters(originals, whole if whole is not None else [len(m.get('chapters', [])) for m in movies]):
         return False
     progress('Keeping each source’s chapter languages, identifiers and flags…')
-    return write_joined_chapters(output, movies, timeline, originals, source_ids, tools, scratch,
-                                 [{key: chapter[key] for key in ('start_time', 'end_time')} for chapter in found])
+    # MKVToolNix's times for its own chapters, in plan order; the plan's times for the made-up ones.
+    own = iter(found)
+    written = []
+    for chapter, shift in plan:
+        if chapter.get('added'):
+            written.append({key: Fraction(chapter[key]) + shift for key in ('start_time', 'end_time')})
+        else:
+            mine = next(own)
+            written.append({key: mine[key] for key in ('start_time', 'end_time')})
+    return write_joined_chapters(output, movies, timeline, originals, source_ids, tools, scratch, written)
 
 
 # Check a join that FFmpeg appended and give it its chapters with as few full reads as can be (#519): the chapters are
@@ -31019,6 +31675,11 @@ def run_join_check(job):
         # The same details as items, which the app shows and sends back as acceptedLosses (D-113).
         # The same details as items for the app to approve.
         result['losses'] = join_loss_items(job, sources, movies, trees)
+        # Add what each offered sound conversion cannot carry, so it is listed and agreed to, never dropped (#515).
+        result['losses'] = loss_items.sort_items(
+            [*result['losses'], *(item for option in result.get('options', []) for item in option.get('losses', [])
+                                  if (item['id'], item['file']) not in {(have['id'], have['file'])
+                                                                        for have in result['losses']})])
         # Which other formats would keep every detail.
         result['keepsAll'] = join_formats_keeping_all(job, sources, movies, trees)
         # A join across shapes tells the user so when it would otherwise be ready.
@@ -31394,6 +32055,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     recorded, at = plan['recorded'], plan['at']
     # Chapter ids kept from each clip, so chapters can be matched later.
     source_ids = [[chapter.get('id', 0) for chapter in movie.get('chapters', [])] for movie in movies]
+    # How many chapters FFmpeg lists for each whole clip, before any trim (the lost-chapter guard compares with this).
+    whole = [len(movie.get('chapters', [])) for movie in movies]
     # The source track each output track takes its description from.
     templates = [(0, track['index']) for track in movies[0]['streams']]
     # Files fed to the later stages, starting as the sources themselves and replaced by cut or converted copies.
@@ -31650,16 +32313,35 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         # for the later report.
                         # The chapters go in before the check, which then covers them too.
                         chapters_written = bool(tools) and write_route_chapters(
-                            output, part_movies, parts, sources, source_ids, tools, attempt_folder)
+                            output, part_movies, parts, sources, source_ids, tools, attempt_folder, whole)
                         primed, ended = {}, {}
                         # Show that the checking step has begun, sized as twice the output (it is read twice).
                         job_progress.step('check', size=2 * file_bytes(output))
                         try:
                             # Compare the output with its parts (tracks, packets, chapters); chapters are not compared
                             # when a clip has a layered chapter structure.
-                            verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
-                                                          check_chapters=not layered, primed=primed, facts=facts,
-                                                          ended=ended, lined_up=lined_up)
+                            try:
+                                verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
+                                                              check_chapters=not layered, primed=primed, facts=facts,
+                                                              ended=ended, lined_up=lined_up)
+                            # The chapters were put in at the expected times, and the check found a clip a little
+                            # elsewhere (for example AAC's start-up samples). They are written again where each clip
+                            # landed and the file is checked again; the check itself is not loosened (#529).
+                            except ChapterMismatch as mismatch:
+                                # Never a rewrite when a clip's own chapters were lost before the plan was made (#197): the
+                                # plan would then agree with the file and the loss would pass.
+                                if not chapters_written or clips_lose_chapters(sources, whole):
+                                    raise
+                                progress('The chapter times are corrected to where each clip landed, and the file is '
+                                         'checked again…')
+                                facts.clear()
+                                primed.clear()
+                                ended.clear()
+                                write_joined_chapters(output, part_movies, mismatch.timeline, sources, source_ids, tools,
+                                                      attempt_folder)
+                                verified = verify_join_output(parts, output, part_movies, baseline, attempt_folder,
+                                                              check_chapters=not layered, primed=primed, facts=facts,
+                                                              ended=ended, lined_up=lined_up)
                             # Verified: leave the retry loop.
                             break
                         # MKVToolNix changed the packets of one track (changed.segment is the clip, changed.slot the
@@ -31724,12 +32406,12 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     # Remove the output; nothing may be published with chapters missing.
                     output.unlink(missing_ok=True)
                     # Look at each clip to say which one loses chapters.
-                    for source, movie in zip(sources, movies):
+                    for source, count in zip(sources, whole):
                         # Read the clip's own chapters with mkvextract (only for MKV clips and only when the tools exist).
                         tree = read_matroska_chapters(source, matroska_chapter_tools()[0]) \
                             if source.suffix.lower() == '.mkv' and matroska_chapter_tools() else None
                         # Walrus: reason is the plain-words description of the loss, None when this clip loses nothing.
-                        if reason := matroska_chapter_loss(source.name, tree, len(movie.get('chapters', []))):
+                        if reason := matroska_chapter_loss(source.name, tree, count):
                             # Stop with the reason and say nothing was written.
                             raise ValueError(reason + ' Nothing was written.') from error
                     # No clip explains it: report the original message.
@@ -32333,6 +33015,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             blamed = []
             # Holds the first staged file and its description from the latest attempt, for later use.
             joined_parts = []
+            # Where each stretch of the joined file gets its chapter pictures from (D-373), worked out when the MP4 or MOV is
+            # exported and used once the finished file is ready: pictures go in last, because the steps between the export and
+            # the end of the join expect a file with one picture track only.
+            picture_places = []
             # A copy of the starting methods, so a retry can tell what was changed.
             asked = list(methods)
 
@@ -32444,8 +33130,23 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                             progress('The keyframes keep a copy of the messages (SEI) from the video\'s setup data, '
                                      'because this video also carries messages of its own and the two cannot be told '
                                      'apart. Pictures are unchanged.')
+                        # Where each stretch of the joined file gets its chapter pictures from: the staged clips, never the new
+                        # file (D-373). Each entry is (start, end, clip, shift); a chapter at time t of the join is at time
+                        # t - shift of its clip, and the chapters the join made up take the clip they fall in.
+                        try:
+                            # The shifts and bounds the join was checked against, or the first guess when chapters were plain.
+                            spans = verified if layered else predicted_join_timeline(staged, output, movies)
+                            # One entry for each clip.
+                            places = [(float(spans[1][n][0]), float(spans[1][n][1]), staged[n], float(spans[0][n]))
+                                      for n in range(len(staged))]
+                        # Not worked out: no picture is made rather than one from the wrong place.
+                        except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError):
+                            # Nothing to take pictures from.
+                            places = []
+                        # Kept for the last step of the join.
+                        picture_places[:] = places
                         # Write the MP4 or MOV, with Apple-compatible HEVC and the options worked out above.
-                        remux(output, exported, progress, apple_hevc=True, remove_added_setup=remove_setup,
+                        remux(output, exported, progress, apple_hevc=True, make_chapter_pictures=False, remove_added_setup=remove_setup,
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
                               stream_hdr=False if hdr_skip else None,
                               update_progress=lambda fraction: job_progress.inner(fraction) or print(
@@ -32594,6 +33295,13 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             if not staged:
                 # Make the file start-playable (index at the front for MP4 and MOV).
                 optimise_layout(output, progress, job_progress.inner if extension in QUICKTIME_EXTENSIONS else None)
+            # Pictures for the joined file's chapters, from the staged clips, as the last change to the file (D-373). A file that
+            # is only a step in a larger job gets none: the larger job does it.
+            if extension in ('.mp4', '.m4v', '.mov') and not staged and picture_places and job.get('chapterPictures') is not False:
+                # Record the step name, so a failure message can say where the join stopped.
+                at('Making chapter pictures')
+                # The same step a plain remux takes; the joined file's chapters are read and the missing pictures made.
+                chapter_picture_step(output, output, extension, progress, None, picture_places, True, None, None)
             # What a caller needs from the cut: where each section really began and ended.
             cut_facts = {'sections': [{'seen': joined_parts[1].get('cut_seen'), 'until': joined_parts[1].get('cut_until')}],
                          'methods': list(methods), 'notes': list(early), 'destination': destination}
@@ -33407,7 +34115,7 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
         return library.package(source, output, record, probe, artwork, faststart=faststart,
                                matroska_tools=matroska_tools, track_names=track_names, edited_fields=edited_fields,
                                track_properties=track_properties, verify_track_properties=verify_properties,
-                               media_only=replace_original, custom=extras)
+                               media_only=replace_original, custom=extras, note=progress)
 
     # Remove leftover working files in the folder that will be written into.
     leftovers.tidy(source.parent if replace_original else Path(changes['destination']), progress)
@@ -33422,6 +34130,8 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
             write(staged)
             # Move the original to the Trash and publish the edited file at the original's path (checking the original is unchanged).
             trash_original_and_publish(staged / source.name, source, revision)
+        # The edited file is in place: a Stop after this line came after the job finished.
+        announce_saved(source)
         # Tell the user; this runs after the with-block, so the staging folder has been removed.
         progress(f'Replaced {source.name}. The original is in Trash.')
         # Nothing more to do in this mode.
@@ -33452,8 +34162,12 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
             if not existed and output.is_dir():
                 # Let the final message name it.
                 job_control.note_saved(output)
+                # The app must know it is finished too, or the job is put back and run again fails with "already in that folder" (#542).
+                announce_saved(output)
             # The stop goes on.
             raise
+    # The package folder is in place: a Stop after this line came after the job finished.
+    announce_saved(output)
     # Say where the package was saved, so the run log and the app show it.
     progress(f'Saved tagged copy and sidecars: {output}')
     # A queued save never stops the queue at a dialog (D-313); the line above already names the folder.

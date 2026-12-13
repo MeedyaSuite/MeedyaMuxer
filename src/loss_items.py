@@ -93,6 +93,10 @@ KINDS = {
     'tag-frames': ('Tag frame', COSMETIC,
                    'Not kept in {c}. The tag is written as version 2.3 so that players find the chapters, and 2.3 has no '
                    'form for this frame.'),
+    # An attached file (XML note, font, text file) that MP4 and MOV have no place for (#543).
+    'attachment-left-out': ('Attached file', PLAYBACK,
+                            'Not kept in {c}. MP4 and MOV have no place for attached files; the file is not copied into the '
+                            'new file. Your original is not changed, and only the original keeps it.'),
     # Chapters marked hidden or disabled.
     'chapter-hidden': ('Hidden or disabled chapters', COSMETIC,
                        'Not kept in {c}. The chapters you hid or disabled are left out, so players do not show them.'),
@@ -174,6 +178,7 @@ PREDICTION = {
                                       'image_rules.prepare (IL6, D-131)'),
     'chapter-pictures': ('predicted', 'chapters.losses_for: one for each chapter picture the output cannot hold (D-125)'),
     'tag-frames': ('predicted', 'chapter_files.check_job: each frame of a version 2.4 MP3 tag that has no 2.3 form (D-127)'),
+    'attachment-left-out': ('predicted', 'remux of an MKV with an attached file that is not a convertible picture, going to MP4 or MOV (#543)'),
     'chapter-hidden': ('predicted', 'chapters.losses_for: hidden or disabled chapters of the first set'),
     'chapter-ids': ('predicted', 'chapters.losses_for: when the chapters came from Matroska'),
     'chapter-parts': ('predicted', 'chapters.losses_for: pictures and links of MP3 chapter frames the output cannot hold'),
@@ -291,7 +296,7 @@ def classify(phrase):
         # This kind can never be approved.
         return 'video-track-count', 'video', None, text
     # Prefixes of the chapter and picture phrases, mapped to kinds. Several are tested by prefix because the text after them varies.
-    for start, kind in (('cover picture converted:', 'cover-converted'), ('chapter set ', 'chapter-sets'), ('chapter ordered:', 'chapter-ordered'), ('chapter nesting:', 'chapter-nesting'),
+    for start, kind in (('cover picture converted:', 'cover-converted'), ('attached file not kept:', 'attachment-left-out'), ('chapter set ', 'chapter-sets'), ('chapter ordered:', 'chapter-ordered'), ('chapter nesting:', 'chapter-nesting'),
                         ('chapter languages:', 'chapter-languages'), ('chapter picture:', 'chapter-pictures'), ('chapter language detail:', 'chapter-language-detail'),
                         ('chapter hidden:', 'chapter-hidden'),
                         ('chapter ids ', 'chapter-ids'), ('chapter pictures:', 'chapter-parts'), ('tag frame:', 'tag-frames')):
@@ -422,6 +427,28 @@ def _value(kind, rest, stream):
 # Kinds whose detail the .meedyameta file beside the saved file keeps when the sidecar is on (D-256, #410).
 # Table: kind -> sentence added to the effect text when the sidecar is on. Chapter pictures are the only entry so far.
 SIDECAR_KEPT = {'chapter-pictures': ' Kept in a .meedyameta file beside the saved file, not inside it.'}
+# An attached file the .meedyameta file keeps (D-371, D-256): the whole effect text replaces the one in KINDS, because the original
+# says that only the original keeps it. The file's own name is not known when the list is shown, so it says "the .meedyameta file".
+SIDECAR_ATTACHMENT_EFFECT = ('Not kept inside {c}: MP4 and MOV have no place for attached files. Kept in the .meedyameta file beside '
+                             'the saved file, not inside it. Your original is not changed.')
+
+
+def attachment_fits_sidecar(rest):
+    """False when the attached file's size, read from the phrase's last bracket ('type, N bytes'), is above the default size limit
+    of the .meedyameta file for its kind (a PDF booklet or any other item, spec 15.1), so it would be left out and only the original
+    keeps it. True when the size is below the limit or not stated. Pure."""
+    # The bracket at the end of the phrase: 'name (type, 1,234 bytes)'.
+    found = re.search(r'\(([^()]*?)(?:, ([\d,]+) bytes)?\)\s*$', rest)
+    # No bracket: assume it fits.
+    if not found or not found.group(2):
+        # Unknown size.
+        return True
+    # Imported here: the reader module does not import this one, but loading it at start would slow the list for nothing.
+    import meedyameta
+    # The class of the type: a PDF has its own limit.
+    limit = meedyameta.DEFAULT_LIMITS.pdf if found.group(1).strip().lower() == 'application/pdf' else meedyameta.DEFAULT_LIMITS.other
+    # Over it: left out.
+    return int(found.group(2).replace(',', '')) <= limit
 
 
 def make_item(phrase, movie=None, container='', file='', value=None, kind=None, sidecar=False):
@@ -457,6 +484,11 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None, 
     elif kind == 'timecode-tag' and shown:
         # Move the tag name into the detail and clear the value.
         detail, shown = f'Time code detail "{shown}"', ''
+    # An attached file: the detail names the file's name and the value gives its type and size.
+    elif kind == 'attachment-left-out':
+        # Text after the colon is 'name (type, size)'; the name goes in the detail, the bracket is the value.
+        name = rest.split(':', 1)[-1].strip()
+        detail, shown = f'Attached file "{predicted_name(name)}"', detail_in_brackets(name)
     # These kinds have no fixed detail wording: use the phrase itself, with its first letter in capitals (text is sliced, not title-cased, so the rest keeps its case).
     elif kind in ('chapter-sets', 'chapter-ordered', 'chapter-nesting', 'chapter-languages', 'chapter-language-detail', 'chapter-pictures',
                   'chapter-hidden', 'chapter-ids', 'chapter-parts', 'tag-frames',
@@ -470,6 +502,10 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None, 
              if number is not None else 'Whole file')
     # Fill the container name into the effect text and, with the sidecar on, add where the detail is kept.
     effect = effect.format(c=container or 'this format') + (SIDECAR_KEPT.get(kind, '') if sidecar else '')
+    # An attached file the .meedyameta file keeps says so; one over its size limit (or with the sidecar off) reads as before.
+    if kind == 'attachment-left-out' and sidecar and attachment_fits_sidecar(rest):
+        # The replacement text.
+        effect = SIDECAR_ATTACHMENT_EFFECT.format(c=container or 'this format')
     # The item: id for matching against approvals, then what the person sees and the severity used for sorting.
     item = {'id': predicted_name(phrase), 'file': file, 'scope': scope, 'track': number, 'trackLabel': label,
             'kind': kind, 'detail': detail, 'value': shown, 'effect': effect, 'severity': severity}

@@ -71,7 +71,7 @@ class Wiring(unittest.TestCase):
         # The job struct has the optional field named as the worker's key.
         self.assertIn('let stereoscopic: String?', APP)
         # It is filled from the rule's answer, never straight from the stored choice.
-        self.assertIn('stereoscopic: stereo.send)', APP)
+        self.assertIn('stereoscopic: stereo.send,', APP)
         # The rule is asked with the output format chosen now.
         self.assertIn('StereoChoice.resolve(choice: selected.stereoscopic', APP)
         # The key name matches the worker's.

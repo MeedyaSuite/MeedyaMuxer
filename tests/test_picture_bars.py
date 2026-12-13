@@ -214,12 +214,12 @@ class AppContract(unittest.TestCase):
         # The Remove Bars button line has no default-action shortcut, so Return cannot remove bars by accident.
         self.assertNotIn('keyboardShortcut(.defaultAction)', re.search(r'Button\("Remove Bars"\).*', self.pictures).group(0))
 
-    # Scenario: the size steppers stop at the owner's numbers (cover 600 to 5000, chapter 640 to 2160), both launches pass the settings to the worker, a hand-edited number is clamped, and the settings tab shows 'Pictures'. A failure means a limit moved or a setting is not passed on.
+    # Scenario: the size steppers stop at the ceilings (cover 600 to 10000, chapter 640 to 4320), both launches pass the settings to the worker, a hand-edited number is clamped, and the settings tab shows 'Pictures'. A failure means a limit moved or a setting is not passed on.
     def test_the_steppers_stop_at_the_owners_numbers_and_the_settings_reach_both_launches(self):
         # Cover size limits.
-        self.assertIn('static let coverCeiling = 5000, coverFloor = 600', self.pictures)
+        self.assertIn('static let coverDefault = 5000, coverCeiling = 10000, coverFloor = 600', self.pictures)
         # Chapter picture limits.
-        self.assertIn('static let chapterCeiling = 2160, chapterFloor = 640', self.pictures)
+        self.assertIn('static let chapterDefault = 2160, chapterCeiling = 4320, chapterFloor = 640', self.pictures)
         # The app's cover stepper uses the cover limits.
         self.assertIn('in: PictureSettings.coverFloor...PictureSettings.coverCeiling', self.app)
         # The app's chapter stepper uses the chapter limits.

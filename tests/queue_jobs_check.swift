@@ -35,6 +35,17 @@ struct QueueJobsCheck {
         check(QueueJobRules.canMove([join, trashC], from: 1, by: -1), "unrelated jobs change places")
         check(!QueueJobRules.canMove([join, trashC], from: 0, by: -1), "the first cannot go up")
         check(!QueueJobRules.canMove([join, trashC], from: 1, by: 1), "the last cannot go down")
+        // While a queue runs the list starts with the running job, which stays first (D-315 point 7).
+        check(!QueueJobRules.canMove([join, readA, trashC], from: 1, by: -1, running: true), "a waiting job cannot pass the running one")
+        check(QueueJobRules.canMove([join, readA, trashC], from: 1, by: -1), "the same move is fine when nothing runs")
+        check(!QueueJobRules.canMove([join, readA, trashC], from: 0, by: 1, running: true), "the running job cannot be moved down")
+        check(QueueJobRules.canMove([join, readA, trashC], from: 2, by: -1, running: true), "waiting jobs still change places")
+        check(!QueueJobRules.canMove([join, readA, trashC], from: 2, by: 1, running: true), "the last cannot go down")
+        // The running job's own files still count: a running remover cannot be put ahead of a waiting reader by a move.
+        check(!QueueJobRules.canMove([trashA, trashC, readA], from: 2, by: -1, running: true), "a reader cannot pass a waiting remover of its file")
+        // Removing a waiting job frees its files and its name: the clash it caused is gone.
+        check(QueueJobRules.clash(new: trashA, existing: [join]) == a, "a waiting join blocks a remover")
+        check(QueueJobRules.clash(new: trashA, existing: []) == nil, "after the join is removed the remover is accepted")
         check(QueueJobRules.moved([1, 2, 3], from: 0, by: 1) == [2, 1, 3], "move down")
         check(QueueJobRules.moved([1, 2, 3], from: 2, by: -1) == [1, 3, 2], "move up")
 
@@ -50,6 +61,18 @@ struct QueueJobsCheck {
         check(QueueJobRules.clashMessage(a).contains("a.mkv"), "the message names the file")
         check(QueueJobRules.waitingWords(1).hasPrefix("1 job is"), "one job")
         check(QueueJobRules.waitingWords(3).hasPrefix("3 jobs are"), "three jobs")
+
+        // Put Back in Queue (D-378): the same clash check, and the output name must be free.
+        check(PutBack.decide(files: trashA, destinationKey: "out-a", existing: [trashC], reservedKeys: ["out-c"]) == .allowed,
+              "a failed job with no clash goes back")
+        check(PutBack.decide(files: trashA, destinationKey: "out-a", existing: [join], reservedKeys: []) == .clash(a),
+              "a failed job is refused while a queued job needs its file")
+        check(PutBack.decide(files: readA, destinationKey: "out-a", existing: [trashA], reservedKeys: []) == .clash(a),
+              "a failed reader is refused while a queued job would remove its file")
+        check(PutBack.decide(files: readA, destinationKey: "out-a", existing: [readA], reservedKeys: ["out-a"]) == .nameTaken,
+              "a failed job is refused when another job saves to the same name")
+        check(PutBack.decide(files: readA, destinationKey: "out-a", existing: [], reservedKeys: []) == .allowed,
+              "an empty queue always takes it back")
 
         if failures > 0 { exit(1) }
         print("OK")

@@ -32,19 +32,35 @@ import sys
 FORBIDDEN = re.compile(r'(?<![A-Za-z])Q(?:Json|Cbor|Xml|Dom|BinaryJson)\w*')
 
 
+# The most seconds nm or c++filt may take for one program before the check fails instead of waiting.
+TOOL_SECONDS = 60
+
+
 # List the forbidden Qt symbols a program imports. Input: path to a program. Output: sorted list of unique readable
 # symbol lines (empty when none). Raises ValueError when nm or c++filt fails (for example, the file is not a program).
 # Side effects: starts two system programs; the program itself is never run.
 def imported_qt_readers(path):
     """The readable names of the forbidden Qt symbols that the program imports (empty when none)."""
     # Run nm -u on the file and capture its text output.
-    nm = subprocess.run(('/usr/bin/nm', '-u', path), capture_output=True, text=True)
+    # No standard input and a time limit, so a stuck tool can never hang the caller (it did, once, when started from Python).
+    try:
+        nm = subprocess.run(('/usr/bin/nm', '-u', path), capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                            timeout=TOOL_SECONDS)
+    # nm took too long.
+    except subprocess.TimeoutExpired:
+        # Same kind of failure as any other nm problem.
+        raise ValueError(f'nm took longer than {TOOL_SECONDS} seconds on {path}')
     # A non-zero exit means nm could not read the file (not an object file, missing, no permission).
     if nm.returncode != 0:
         # Report the first 200 characters of nm's complaint.
         raise ValueError(f'nm could not read {path}: {nm.stderr.strip()[:200]}')
     # Feed nm's output to c++filt on its standard input to get readable names.
-    filt = subprocess.run(('/usr/bin/c++filt',), input=nm.stdout, capture_output=True, text=True)
+    try:
+        filt = subprocess.run(('/usr/bin/c++filt',), input=nm.stdout, capture_output=True, text=True, timeout=TOOL_SECONDS)
+    # c++filt took too long.
+    except subprocess.TimeoutExpired:
+        # Fail instead of waiting for ever.
+        raise ValueError(f'c++filt took longer than {TOOL_SECONDS} seconds')
     # c++filt itself failing is also an error.
     if filt.returncode != 0:
         # Raise with a short fixed message.

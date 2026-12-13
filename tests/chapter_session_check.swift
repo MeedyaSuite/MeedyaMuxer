@@ -210,6 +210,26 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(SuggestRules.whole(SuggestRules.number(from: "1e19", in: 1...10_000)) == 10_000, "a whole number is made safely")
     expect(SuggestRules.whole(Double.infinity) == nil, "infinity is never made whole")
     expect(SuggestRules.endsSentence(2) == "2 existing chapter ends move to the start of the next chapter.", "the sentence says how many ends move")
+    // "How many chapters" (D-343, S8): the defaults are Normal, each step sets its three values, anything else is Custom, and Reset gives Normal.
+    var many = SuggestSettings.defaults
+    expect(SuggestRules.howMany(many) == .normal, "the defaults are Normal")
+    SuggestRules.apply(.fewer, to: &many)
+    expect(many.sensitivity == 0.55 && many.gapSceneSeconds == 300 && many.gapSilenceSeconds == 60 && SuggestRules.howMany(many) == .fewer, "Fewer sets 0.55, 300 s and 60 s")
+    SuggestRules.apply(.more, to: &many)
+    expect(many.sensitivity == 0.30 && many.gapSceneSeconds == 60 && many.gapSilenceSeconds == 15 && SuggestRules.howMany(many) == .more, "More sets 0.30, 60 s and 15 s")
+    // Stepping 0.05 at a time (as the slider does) reaches 0.55 with a tiny rounding error: still Fewer.
+    many.sensitivity = 0.0; many.gapSceneSeconds = 300; many.gapSilenceSeconds = 60
+    for _ in 0..<11 { many.sensitivity += 0.05 }
+    expect(SuggestRules.howMany(many) == .fewer, "0.05 steps up to 0.55 show Fewer, not Custom (sensitivity \(many.sensitivity))")
+    many.sensitivity = 0.56
+    expect(SuggestRules.howMany(many) == .custom, "0.56 is a different value: Custom")
+    SuggestRules.apply(.more, to: &many)
+    many.gapSilenceSeconds = 20
+    expect(SuggestRules.howMany(many) == .custom, "a value that matches no step shows Custom")
+    SuggestRules.apply(.custom, to: &many)
+    expect(many.gapSilenceSeconds == 20, "choosing Custom changes nothing")
+    many = SuggestSettings.defaults
+    expect(SuggestRules.howMany(many) == .normal && many.edgeSeconds == 10, "Reset to Defaults gives Normal and a 10 s edge")
     // An ordered set and a one-list output are refused with the fixed sentences; a plain set is not.
     var list = ChapterDocument()
     list.editions = [ChapterEdition(), ChapterEdition()]
@@ -217,6 +237,7 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(SuggestRules.refusal(.set(0), in: list, format: "mkv") == nil, "a plain set can take suggestions")
     expect(SuggestRules.refusal(.set(1), in: list, format: "mkv") == SuggestRules.orderedRefusal, "an ordered set is refused")
     expect(SuggestRules.refusal(.newSet, in: list, format: "mp4") == SuggestRules.oneListSentence, "a new set in an MP4 is refused")
+    for kind in ["mp3", "flac", "ogg"] { expect(SuggestRules.refusal(.newSet, in: list, format: kind) == SuggestRules.oneListSentence, "a new set in \(kind) is refused (#533)") }
     expect(SuggestRules.refusal(.set(0), in: list, format: "mp4") == nil, "the main list of an MP4 is fine")
     // The default settings round-trip through JSON and Reset to Defaults brings them back.
     let store = MemorySettings()
@@ -226,6 +247,21 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(SuggestSettingsStore.load(from: store).sensitivity == 0.7, "settings are remembered")
     SuggestSettingsStore.reset(in: store)
     expect(SuggestSettingsStore.load(from: store) == SuggestSettings.defaults, "reset brings the defaults back")
+    // The picture tick box (D-379): ON when nothing is saved, remembered either way, kept apart from the saved settings.
+    let ticks = MemorySettings()
+    expect(SuggestPicturesChoice.load(from: ticks), "the picture tick box is ON when nothing is saved")
+    SuggestPicturesChoice.save(false, to: ticks)
+    expect(!SuggestPicturesChoice.load(from: ticks), "an OFF choice is remembered")
+    SuggestPicturesChoice.save(true, to: ticks)
+    expect(SuggestPicturesChoice.load(from: ticks), "an ON choice is remembered")
+    ticks.set("not a yes or no", forKey: SuggestPicturesChoice.key)
+    expect(SuggestPicturesChoice.load(from: ticks), "an unreadable value gives ON")
+    expect(SuggestPicturesChoice.key != SuggestSettingsStore.key, "the tick box has its own setting name")
+    SuggestPicturesChoice.save(false, to: ticks)
+    SuggestSettingsStore.save(.defaults, to: ticks)
+    expect(!SuggestPicturesChoice.load(from: ticks), "saving the other settings leaves the tick box alone")
+    SuggestSettingsStore.reset(in: ticks)
+    expect(!SuggestPicturesChoice.load(from: ticks), "Reset to Defaults leaves the tick box alone")
 }
 
 /// Checks that a locked session (one being saved) ignores changes, and how it adopts a re-read file.
@@ -386,6 +422,135 @@ func running(_ word: String) -> Int {
     model.shutdown()
 }
 
+/// One chapter for the delete checks: a start in seconds, an optional end in seconds and one name.
+@MainActor func marker(_ start: Double, _ end: Double? = nil, _ name: String) -> Chapter {
+    var chapter = Chapter()
+    chapter.start = .nanoseconds(Int64((start * 1_000_000_000).rounded()))
+    if let end { chapter.end = .nanoseconds(Int64((end * 1_000_000_000).rounded())) }
+    chapter.names = [ChapterName(name: name, language: "en")]
+    return chapter
+}
+
+/// A session whose first set holds `list` (one set-up step, made before the check starts).
+@MainActor func session(with list: [Chapter], ordered: Bool = false, name: String) -> ChapterSession {
+    let session = make(name)
+    session.undoManager.beginUndoGrouping()
+    session.change("Set Up") { document in
+        var edition = ChapterEdition()
+        edition.ordered = ordered
+        edition.chapters = list
+        document.editions = [edition]
+    }
+    session.undoManager.endUndoGrouping()
+    return session
+}
+
+/// The starts, ends and first names (in nanoseconds and text) of the first set's top-level chapters, as one line.
+@MainActor func shape(_ session: ChapterSession) -> String {
+    session.document.editions[0].chapters.map { "\($0.start.knownNanoseconds ?? -1)|\($0.end?.knownNanoseconds.map(String.init) ?? "-")|\($0.names.first?.name ?? "")" }.joined(separator: ",")
+}
+
+/// Runs one change inside its own undo step.
+@MainActor func act(_ session: ChapterSession, _ body: () -> Void) {
+    session.undoManager.beginUndoGrouping()
+    body()
+    session.undoManager.endUndoGrouping()
+}
+
+/// Deleting chapters in a plain list closes the gap and keeps generated names in order; one Undo step (D-346, P14).
+@MainActor func deleteRules() {
+    let path = { (n: Int) in ChapterPath(edition: 0, chapter: [n]) }
+    // The owner's case: the first chapter is at 0.083 s, the second at 1.626 s. Deleting the first moves the second back to 0.083 s.
+    var s = session(with: [marker(0.083, nil, "Chapter 1"), marker(1.626, nil, "Chapter 2"), marker(5, nil, "Chapter 3")], name: "d1")
+    s.undoManager.beginUndoGrouping(); s.remove(path(0)); s.undoManager.endUndoGrouping()
+    expect(shape(s) == "83000000|-|Chapter 1,5000000000|-|Chapter 2", "first deleted: the next one starts at 0.083 s and the names count again: \(shape(s))")
+    expect(s.undoManager.undoActionName == "Remove Chapter", "the step is named Remove Chapter")
+    // One Undo restores starts and names, one Redo repeats the removal.
+    s.undoManager.undo()
+    expect(shape(s) == "83000000|-|Chapter 1,1626000000|-|Chapter 2,5000000000|-|Chapter 3", "undo restores starts and names: \(shape(s))")
+    expect(s.undoManager.undoActionName == "Set Up", "one Undo undid only the removal")
+    s.undoManager.redo()
+    expect(shape(s) == "83000000|-|Chapter 1,5000000000|-|Chapter 2", "redo repeats the removal")
+    // Middle: the explicit end of the one before stays and meets the moved start.
+    s = session(with: [marker(0, 10, "Chapter 1"), marker(10, 20, "Chapter 2"), marker(20, 30, "Chapter 3")], name: "d2")
+    act(s) { s.remove(path(1)) }
+    expect(shape(s) == "0|10000000000|Chapter 1,10000000000|30000000000|Chapter 2", "middle deleted: no gap, own end kept: \(shape(s))")
+    // Last: the one before runs to the end (its end is cleared).
+    s = session(with: [marker(0, 10, "Chapter 1"), marker(10, 20, "Chapter 2"), marker(20, 30, "Chapter 3")], name: "d3")
+    act(s) { s.remove(path(2)) }
+    expect(shape(s) == "0|10000000000|Chapter 1,10000000000|-|Chapter 2", "last deleted: the previous one runs to the end: \(shape(s))")
+    // Several at once (one step): the first and third of four, then two neighbours.
+    s = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2"), marker(20, nil, "Chapter 3"), marker(30, nil, "Chapter 4")], name: "d4")
+    s.undoManager.beginUndoGrouping(); s.remove(chapters: [path(0), path(2)]); s.undoManager.endUndoGrouping()
+    expect(shape(s) == "0|-|Chapter 1,20000000000|-|Chapter 2", "first and third deleted: \(shape(s))")
+    expect(s.undoManager.undoActionName == "Remove 2 Chapters", "several are one named step")
+    s.undoManager.undo()
+    expect(s.document.editions[0].chapters.count == 4 && s.undoManager.undoActionName == "Set Up", "one Undo brings all four back")
+    act(s) { s.remove(chapters: [path(1), path(2)]) }
+    expect(shape(s) == "0|-|Chapter 1,10000000000|-|Chapter 2", "two neighbours deleted: the next takes the first one's start: \(shape(s))")
+    // Zero-padded generated names stay padded when they are counted again (#542 item 4).
+    s = session(with: [marker(0, nil, "Chapter 01"), marker(10, nil, "Chapter 02"), marker(20, nil, "Chapter 03")], name: "d4pad")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Chapter 01,20000000000|-|Chapter 02", "padding is kept: \(shape(s))")
+    expect(ChapterListRules.renumberedName("Chapter 007", to: 8) == "Chapter 008" && ChapterListRules.renumberedName("Intro", to: 2) == "Intro", "the pure renumbering keeps width and leaves other names")
+    // Custom names are not touched.
+    s = session(with: [marker(0, nil, "Intro"), marker(10, nil, "Verse"), marker(20, nil, "Outro")], name: "d5")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Verse,20000000000|-|Outro", "custom names stay: \(shape(s))")
+    // Mixed names (one custom) are not touched either, and neither is a name like "Chapter 2b".
+    s = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Intro"), marker(20, nil, "Chapter 3")], name: "d6")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Intro,20000000000|-|Chapter 3", "mixed names stay: \(shape(s))")
+    s = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2b")], name: "d7")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Chapter 2b", "a name that is not exactly Chapter N is custom: \(shape(s))")
+    // An ordered set is only cut: times and names stay as they were.
+    s = session(with: [marker(0, 10, "Chapter 1"), marker(10, 20, "Chapter 2"), marker(20, 30, "Chapter 3")], ordered: true, name: "d8")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "10000000000|20000000000|Chapter 2,20000000000|30000000000|Chapter 3", "ordered set untouched: \(shape(s))")
+    // A linked chapter in the list keeps the list as it is too.
+    var linked = marker(10, nil, "Chapter 2")
+    linked.segmentUid = "aabbccdd"
+    s = session(with: [marker(0, nil, "Chapter 1"), linked], name: "d9")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "10000000000|-|Chapter 2", "linked list untouched: \(shape(s))")
+    // Sub-chapters: a list inside a chapter follows the same rules and does not touch the top level.
+    var parent = marker(0, nil, "Chapter 1")
+    parent.children = [marker(1, nil, "Chapter 1"), marker(2, nil, "Chapter 2")]
+    s = session(with: [parent, marker(10, nil, "Chapter 2")], name: "d10")
+    act(s) { s.remove(ChapterPath(edition: 0, chapter: [0, 0])) }
+    expect(s.document.editions[0].chapters[0].children.map { $0.start.knownNanoseconds ?? -1 } == [1_000_000_000] && shape(s) == "0|-|Chapter 1,10000000000|-|Chapter 2", "sub-list closes its own gap only")
+    // A deleted chapter's own sub-chapters go with it.
+    s = session(with: [parent, marker(10, nil, "Chapter 2")], name: "d11")
+    act(s) { s.remove(path(0)) }
+    expect(shape(s) == "0|-|Chapter 1" && s.document.editions[0].chapters[0].children.isEmpty, "children go with the deleted chapter: \(shape(s))")
+    // A path that does not exist changes nothing and makes no step.
+    s = session(with: [marker(0, nil, "Chapter 1")], name: "d12")
+    act(s) { s.remove(path(7)) }
+    expect(shape(s) == "0|-|Chapter 1" && s.undoManager.undoActionName != "Remove Chapter", "a missing path changes nothing: \(shape(s)) \(s.undoManager.undoActionName)")
+}
+
+/// "Use These Chapters" shows the "Some chapter details would not be kept" box unless every lost item is cosmetic (D-347, P15).
+@MainActor func lossRules() {
+    // The item the worker lists for chapters read from Matroska: cosmetic.
+    let ids = LossItem(itemID: "chapter-ids", kind: "chapter-ids", detail: "Chapter IDs", severity: .cosmetic)
+    // A picture loss rated as more than cosmetic (the worker rates chapter pictures cosmetic today; this stands in for a picture loss that is not).
+    let picture = LossItem(itemID: "chapter-pictures", kind: "chapter-pictures", detail: "Chapter picture", severity: .playback)
+    // A loss with a severity word this app does not know: counted as playback, so it must ask.
+    let unknown = LossItem(itemID: "chapter-new", kind: "chapter-new", detail: "New kind", severity: LossSeverity(worker: "mystery"))
+    expect(!ChapterSession.needsLossBox([ids]), "only Chapter IDs not kept: no box")
+    expect(ChapterSession.needsLossBox([ids, picture]), "cosmetic plus a picture loss: the box shows")
+    expect(!ChapterSession.needsLossBox([]), "nothing lost: no box")
+    expect(ChapterSession.needsLossBox([unknown]), "unknown severity: the box shows")
+    expect(ChapterSession.needsLossBox([ids, unknown]), "cosmetic plus unknown severity: the box shows")
+    expect(!ChapterSession.needsLossBox([ids, ids]), "several cosmetic items: no box")
+    expect(!ChapterSession.needsLossBox([ids], purpose: .newOutput("MP4")), "use chapters: only cosmetic items, no box")
+    expect(ChapterSession.needsLossBox([ids], purpose: .replaceFile), "save in place (replacing the file): even cosmetic items show the box")
+    expect(ChapterSession.needsLossBox([ids, ids], purpose: .replaceFile), "save in place: several cosmetic items show the box")
+    expect(!ChapterSession.needsLossBox([], purpose: .replaceFile), "save in place: nothing lost, no box")
+    expect(ChapterSession.needsLossBox([picture], purpose: .newOutput("MP4")), "use chapters: a real loss still shows the box")
+}
+
 /// The sweep of old picture folders never removes the folder of a tab that is still open, however old it is.
 @MainActor func sweepRules() {
     // The file manager.
@@ -416,6 +581,130 @@ func running(_ word: String) -> Int {
     expect(!manager.fileExists(atPath: folder.path), "closing the tab removes its folder")
 }
 
+/// Renaming a chapter from the list: only the main name changes, one Undo step, locked and read-only refuse (build 84, P16).
+@MainActor func renameRules() {
+    let path = ChapterPath(edition: 0, chapter: [0])
+    var s = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2")], name: "r1")
+    // Two names in two languages: the main one changes, the French one does not.
+    act(s) { s.change("Add French") { $0.update(path) { $0.names.append(ChapterName(name: "Chapitre 1", language: "fr")) } } }
+    act(s) { s.rename(path, to: "Opening") }
+    var names = s.document.editions[0].chapters[0].names
+    expect(names.map { $0.name } == ["Opening", "Chapitre 1"] && names.map { $0.language } == ["en", "fr"], "only the main name changed: \(names)")
+    expect(s.document.editions[0].chapters[1].names.first?.name == "Chapter 2", "the other chapter is untouched")
+    expect(s.undoManager.undoActionName == "Rename", "the step is named Rename")
+    // One Undo and one Redo.
+    s.undoManager.undo()
+    expect(s.document.editions[0].chapters[0].names.map { $0.name } == ["Chapter 1", "Chapitre 1"], "one Undo puts the old name back")
+    s.undoManager.redo()
+    expect(s.document.editions[0].chapters[0].names.first?.name == "Opening", "one Redo renames again")
+    // Build 84 review (P16): an open name box is closed whenever the list changes, so a late commit cannot rename another chapter.
+    s.beginRename(path)
+    expect(s.renaming == path, "the name box opens")
+    act(s) { s.change("Add French again") { $0.update(path) { $0.names.append(ChapterName(name: "Autre", language: "de")) } } }
+    expect(s.renaming == nil, "a change to the list closes the name box")
+    s.beginRename(path)
+    s.undoManager.undo()
+    expect(s.renaming == nil, "Undo closes the name box")
+    s.beginRename(path)
+    s.undoManager.redo()
+    expect(s.renaming == nil, "Redo closes the name box")
+    let gone = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2")], name: "r0")
+    gone.beginRename(path)
+    act(gone) { gone.remove(chapters: [path]) }
+    expect(gone.renaming == nil, "deleting closes the name box")
+    // The same name makes no Undo step.
+    act(s) { s.rename(path, to: "Opening") }
+    // (checked on a fresh list: renaming to the name it already has leaves the document and the Undo history as they were)
+    let same = session(with: [marker(0, nil, "Chapter 1")], name: "r1b")
+    let before = same.document
+    let steps = same.undoManager.undoActionName
+    same.rename(path, to: "Chapter 1") // no undo group around it: a step would be recorded outside any group and fail
+    expect(same.document == before && same.undoManager.undoActionName == steps, "an unchanged name changes nothing and makes no step")
+    // An empty name is kept as typed (the name boxes allow it); whitespace is kept as typed too.
+    s = session(with: [marker(0, nil, "Chapter 1")], name: "r2")
+    act(s) { s.rename(path, to: "") }
+    expect(s.document.editions[0].chapters[0].names.first?.name == "", "an empty name is allowed, as in the name boxes")
+    act(s) { s.rename(path, to: "  Intro ") }
+    expect(s.document.editions[0].chapters[0].names.first?.name == "  Intro ", "text is kept as typed, as in the name boxes")
+    // A chapter with no names gets one; a set can be renamed too.
+    var bare = Chapter(); bare.start = .nanoseconds(0)
+    s = session(with: [bare], name: "r3")
+    act(s) { s.rename(path, to: "First") }
+    names = s.document.editions[0].chapters[0].names
+    expect(names.count == 1 && names[0].name == "First", "a chapter with no names gets one: \(names)")
+    act(s) { s.rename(ChapterPath(edition: 0), to: "Main cut") }
+    expect(s.document.editions[0].names.first?.name == "Main cut", "a set is renamed")
+    // Pure rule: with an empty first name the first non-empty one is the main name.
+    let rule = ChapterListRules.renamed([ChapterName(name: "", language: "en"), ChapterName(name: "Kapitel", language: "de")], to: "X")
+    expect(rule.map { $0.name } == ["", "X"], "the shown (first non-empty) name is the one renamed: \(rule)")
+    // A "Chapter N" list that is renamed stops being all generated names, so a later delete does not count again (D-346).
+    s = session(with: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2"), marker(20, nil, "Chapter 3")], name: "r4")
+    act(s) { s.rename(ChapterPath(edition: 0, chapter: [1]), to: "Middle") }
+    act(s) { s.remove(ChapterPath(edition: 0, chapter: [0])) }
+    expect(shape(s) == "0|-|Middle,20000000000|-|Chapter 3", "after a rename the names are no longer counted again: \(shape(s))")
+    // Locked list: refused. Read-only (linked) set: refused.
+    s = session(with: [marker(0, nil, "Chapter 1")], name: "r5")
+    s.lock("saving")
+    act(s) { s.rename(path, to: "Nope") }
+    expect(s.document.editions[0].chapters[0].names.first?.name == "Chapter 1", "a locked list refuses a rename")
+    s.unlock()
+    act(s) { s.rename(ChapterPath(edition: 0, chapter: [5]), to: "Ghost") }
+    expect(shape(s) == "0|-|Chapter 1", "a row that does not exist changes nothing")
+    s.beginRename(path)
+    expect(s.renaming == path, "beginRename starts the in-place edit on an editable row")
+}
+
+/// D-369: the missing ends of a remux editor's list are filled from the next start; an in-place edit's are not.
+@MainActor func endsRules() {
+    // One text of a list: start|end per chapter, "-" for no end, children in brackets.
+    func text(_ list: [Chapter]) -> String {
+        list.map { "\($0.start.knownNanoseconds ?? -1)|\($0.end?.knownNanoseconds.map(String.init) ?? "-")" + ($0.children.isEmpty ? "" : "[" + text($0.children) + "]") }.joined(separator: ",")
+    }
+    // Starts without ends: each takes the next start, the last stays open.
+    expect(text(ChapterListRules.fillingEnds([marker(0, nil, "a"), marker(10, nil, "b"), marker(20, nil, "c")])) == "0|10000000000,10000000000|20000000000,20000000000|-", "plain starts")
+    // Mixed: an end kept (gap), an end kept (overlap), one filled.
+    expect(text(ChapterListRules.fillingEnds([marker(0, 5, "a"), marker(10, 30, "b"), marker(20, nil, "c"), marker(40, nil, "d")])) == "0|5000000000,10000000000|30000000000,20000000000|40000000000,40000000000|-", "mixed")
+    // A same-time or earlier next start is not used.
+    expect(text(ChapterListRules.fillingEnds([marker(10, nil, "a"), marker(10, nil, "b")])) == "10000000000|-,10000000000|-", "equal starts")
+    // Sub-chapters are matched among themselves; the last sub-chapter stays open even though the parent has a next sibling.
+    var parent = marker(0, nil, "p"); parent.children = [marker(0, nil, "x"), marker(4, nil, "y")]
+    expect(text(ChapterListRules.fillingEnds([parent, marker(10, nil, "q")])) == "0|10000000000[0|4000000000,4000000000|-],10000000000|-", "sub-chapters")
+    // D-382: with the file's end given, the last chapter runs to the end of the file (and only when that is later than its start).
+    expect(text(ChapterListRules.fillingEnds([marker(0, nil, "a"), marker(10, nil, "b")], lastEnd: 30_000_000_000)) == "0|10000000000,10000000000|30000000000", "last chapter ends at the file end")
+    expect(text(ChapterListRules.fillingEnds([marker(0, nil, "a"), marker(10, 20, "b")], lastEnd: 30_000_000_000)) == "0|10000000000,10000000000|20000000000", "an end the last chapter has is kept")
+    expect(text(ChapterListRules.fillingEnds([marker(0, nil, "a"), marker(40, nil, "b")], lastEnd: 30_000_000_000)) == "0|40000000000,40000000000|-", "a start after the file end is not given an earlier end")
+    // The last sub-chapter ends where its parent ends.
+    var endParent = marker(0, nil, "p"); endParent.children = [marker(0, nil, "x"), marker(4, nil, "y")]
+    expect(text(ChapterListRules.fillingEnds([endParent, marker(10, nil, "q")], lastEnd: 30_000_000_000)) == "0|10000000000[0|4000000000,4000000000|10000000000],10000000000|30000000000", "sub-chapters end at the parent end")
+    // An ordered set is untouched by the document rule.
+    var document = ChapterDocument()
+    var ordered = ChapterEdition(); ordered.ordered = true; ordered.chapters = [marker(0, nil, "a"), marker(10, nil, "b")]
+    var plain = ChapterEdition(); plain.chapters = [marker(0, nil, "a"), marker(10, nil, "b")]
+    document.editions = [ordered, plain]
+    let filled = ChapterListRules.filledEnds(in: document)
+    expect(text(filled.editions[0].chapters) == "0|-,10000000000|-", "an ordered set was changed")
+    expect(text(filled.editions[1].chapters) == "0|10000000000,10000000000|-", "a plain set was not filled")
+    // Through the session. The file's reply holds starts only.
+    let data = try! JSONEncoder().encode(document)
+    let json = "{\"document\":" + String(decoding: data, as: UTF8.self) + ",\"info\":{\"format\":\"mkv\"},\"problems\":[]}"
+    let reply = try! JSONDecoder().decode(ChapterReadReply.self, from: Data(json.utf8))
+    // In place: nothing filled.
+    let inPlace = make("ends-in-place")
+    inPlace.adopt(reply)
+    expect(text(inPlace.document.editions[1].chapters) == "0|-,10000000000|-", "an in-place edit was filled")
+    // New output: filled, not dirty, and Undo has nothing to remove.
+    let output = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/ends-out.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"))
+    output.undoManager.groupsByEvent = false
+    output.adopt(reply)
+    expect(text(output.document.editions[1].chapters) == "0|10000000000,10000000000|-", "a new output was not filled")
+    expect(!output.dirty, "the filled list counts as changed")
+    expect(!output.undoManager.canUndo, "the filled ends are an undo step")
+    // Chapters chosen earlier are shown as they were chosen, not refilled.
+    let earlier = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/ends-earlier.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"), starting: document)
+    earlier.adopt(reply)
+    expect(text(earlier.document.editions[1].chapters) == "0|-,10000000000|-", "earlier chosen chapters were refilled")
+}
+
 /// Entry point: runs the scenario named by the first command-line word (undo, generate, locked, stop or sweep), prints PASSED or
 /// FAILED, and exits with status 0 or 1.
 @MainActor func run() {
@@ -427,6 +716,10 @@ func running(_ word: String) -> Int {
     case "locked": lockedRules()
     case "stop": stopRules()
     case "sweep": sweepRules()
+    case "delete": deleteRules()
+    case "rename": renameRules()
+    case "losses": lossRules()
+    case "ends": endsRules()
     // An unknown word is itself a failure.
     default: expect(false, "unknown mode")
     }

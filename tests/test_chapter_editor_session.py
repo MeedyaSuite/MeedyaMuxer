@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SWIFTC = shutil.which('swiftc')
 # The app's Swift files the session code depends on; compiled together with the check program, no window is opened.
 FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift',
-         'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift')
+         'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
 # The CPU type (arm64 or x86_64) for the swiftc target triple.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 
@@ -99,6 +99,30 @@ class Sessions(unittest.TestCase):
     def test_the_sweep_of_old_picture_folders_leaves_the_folder_of_an_open_tab(self):
         # sweep mode: the old picture folder clean-up spares a folder in use.
         self.run_mode('sweep')
+
+    # Scenario: mode "delete" (D-346). A failure means deleting a chapter leaves a gap, renumbers custom names, touches an
+    # ordered or linked set, or takes more than one Undo step.
+    def test_deleting_chapters_closes_the_gap_and_keeps_generated_names_in_order(self):
+        # delete mode: the plain-list delete rules.
+        self.run_mode('delete')
+
+    # Scenario: mode "rename" (build 84, P16). A failure means renaming from the list changes other names, takes more than one
+    # Undo step, or works on a locked list.
+    def test_renaming_a_chapter_from_the_list_changes_only_its_main_name(self):
+        # rename mode: the in-place rename rules.
+        self.run_mode('rename')
+
+    # Scenario: mode "losses" (D-347). A failure means the loss box shows for cosmetic-only items, or is skipped for a
+    # non-cosmetic or unknown-severity item.
+    def test_the_loss_box_is_skipped_only_when_every_lost_item_is_cosmetic(self):
+        # losses mode: the box decision.
+        self.run_mode('losses')
+
+    # Scenario: mode "ends" (D-369). A failure means the remux editor stops filling a missing chapter end from the next start,
+    # fills an in-place edit or an ordered set, makes the filled list look changed, or lets Undo remove it.
+    def test_remux_editor_fills_missing_chapter_ends_and_in_place_does_not(self):
+        # ends mode: the rule and the two purposes.
+        self.run_mode('ends')
 
 
 # Run the tests when the file is started directly.

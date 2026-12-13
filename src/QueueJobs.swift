@@ -92,7 +92,10 @@ enum QueueJobRules {
     }
 
     /// Whether the item may be moved: it stays in the list, and no file is taken away before a job that still needs it.
-    static func canMove(_ jobs: [QueueFiles], from index: Int, by offset: Int) -> Bool {
+    /// `running` is true while a queue works and `jobs` starts with the job that is running (D-315 point 7): that job is
+    /// fixed in first place, so it cannot be moved, and nothing can be moved past it.
+    static func canMove(_ jobs: [QueueFiles], from index: Int, by offset: Int, running: Bool = false) -> Bool {
+        if running && (index < 1 || index + offset < 1) { return false }
         guard let changed = moved(jobs, from: index, by: offset) else { return false }
         return orderProblem(changed) == nil
     }
@@ -107,5 +110,32 @@ enum QueueJobRules {
     static func waitingWords(_ count: Int) -> String {
         count == 1 ? "1 job is waiting in the queue and will be lost."
             : "\(count) jobs are waiting in the queue and will be lost."
+    }
+}
+
+/// Whether a failed job may go back in the queue (D-378).
+enum PutBack {
+    /// The answer to "may it go back".
+    enum Decision: Equatable {
+        /// It may, and nothing runs until the person presses Run Queue.
+        case allowed
+        /// Another waiting or running job reads or replaces this file.
+        case clash(URL)
+        /// Another waiting job already saves under the same output name.
+        case nameTaken
+    }
+
+    /// The same clash check a new job gets, plus a check that its output name is still free.
+    /// - Parameters:
+    ///   - files: what the failed job reads and replaces.
+    ///   - destinationKey: the key of the output name it reserved.
+    ///   - existing: the files of the waiting jobs and of the running one.
+    ///   - reservedKeys: the output names kept by the waiting jobs and the running one.
+    static func decide(files: QueueFiles, destinationKey: String, existing: [QueueFiles], reservedKeys: Set<String>) -> Decision {
+        // The existing rule that stops two queued jobs from fighting over one file.
+        if let file = QueueJobRules.clash(new: files, existing: existing) { return .clash(file) }
+        // Two jobs may not save to one output name.
+        if reservedKeys.contains(destinationKey) { return .nameTaken }
+        return .allowed
     }
 }

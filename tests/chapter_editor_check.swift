@@ -365,7 +365,7 @@ struct ChapterEditorCheck {
         // The fields are read.
         expect(reply.picture.width == 10 && reply.picture.label == "x.png", "a picture reply is decoded")
         // Each fix code the worker may send must map to the button words below.
-        for (fix, title) in [("first-frames", "Use First Frame for the Others"), ("remove-pictures", "Remove All Pictures"), ("remove-picture", "Remove Picture")] {
+        for (fix, title) in [("first-frames", "Add Pictures for the Others"), ("remove-pictures", "Remove All Pictures"), ("remove-picture", "Remove Picture")] {
             // A problem message with that fix code, decoded.
             let problem = try! JSONDecoder().decode(ChapterProblem.self, from: Data(#"{"level": "error", "code": "x", "message": "m", "path": [], "fix": "\#(fix)"}"#.utf8))
             // The button title must match.

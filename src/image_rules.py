@@ -41,10 +41,12 @@ import tempfile
 import time
 
 # ---------------------------------------------------------------- limits (IR-1, IR-4, IR-9)
-# The longest side, in pixels, that a cover picture may have in the result; a person's setting can only lower it (IR-1).
-COVER_SIDE = 5000                 # cover art: longest side (owner, 3 December 2026)
+# The longest side, in pixels, that a cover picture has by default; a person's setting can raise it up to COVER_CEILING (D-377).
+COVER_SIDE = 5000                 # cover art: default longest side (owner, 3 December 2026)
 # The same for chapter pictures.
-CHAPTER_SIDE = 2160               # chapter pictures: longest side
+CHAPTER_SIDE = 2160               # chapter pictures: default longest side
+# The hard ceilings no setting can pass (D-377, owner, 12 December 2026): twice the defaults, so 8K chapter pictures fit.
+COVER_CEILING, CHAPTER_CEILING = 10000, 4320
 # The lowest values a person's setting may choose, so a setting can never make pictures uselessly small.
 COVER_FLOOR, CHAPTER_FLOOR = 600, 640   # the lowest a setting may be
 # The biggest picture FILE accepted, in bytes (50 MB); a larger file is refused before it is read.
@@ -72,9 +74,10 @@ MAX_REPLY = 1_000_000
 # JPEG quality values the helper tries in turn (best first) until the result fits the byte limit.
 QUALITIES = (90, 82, 74, 66, 58)
 # The largest result in bytes for each use of a picture: chapter picture, cover, and a cover in an Ogg file.
-BYTE_LIMIT = {'chapter': 2_000_000, 'cover': 8_000_000, 'ogg-cover': 1_000_000}
+# A sidecar picture file (poster, fanart, logo ...) is never shrunk (D-375): it may be as large as the safety limits allow.
+BYTE_LIMIT = {'chapter': 2_000_000, 'cover': 8_000_000, 'ogg-cover': 1_000_000, 'sidecar': MAX_FILE_BYTES}
 # The two uses a picture can be prepared for.
-ROLES = ('cover', 'chapter')
+ROLES = ('cover', 'chapter', 'sidecar')
 # The accepted formats as they are named in messages to the person.
 ACCEPTED_TEXT = 'PNG, JPEG, SVG, AVIF, HEIC, JPEG XL and WebP'
 # Short format codes used in this module mapped to the names shown to the person.
@@ -99,25 +102,30 @@ class PictureRefused(ValueError):
 
 # ---------------------------------------------------------------- settings (S2): only ever lowered
 def side_limit(role, environ=None):
-    """The longest side allowed for `role`: the owner's number, or lower when the person's setting says so. The setting
-    arrives as MEEDYA_COVER_SIDE or MEEDYA_CHAPTER_SIDE; a higher or unreadable value gives the owner's number.
+    """The longest side allowed for `role`: the default (5000 for covers, 2160 for chapter pictures) unless the person's setting
+    says otherwise, which may raise it up to the ceiling (10000 and 4320, D-377) or lower it to the floor. The setting arrives as
+    MEEDYA_COVER_SIDE or MEEDYA_CHAPTER_SIDE; an unreadable value gives the default and a value past the ceiling gives the ceiling.
 
     `environ` is the environment to read (a dict; None means the real one, so tests can pass their own). Returns a whole
-    number of pixels between the role's floor and the owner's ceiling. Anything that is not the cover role is treated as a chapter."""
+    number of pixels between the role's floor and ceiling. Anything that is not the cover role is treated as a chapter."""
     # Use the real environment unless a test passed its own.
     environ = os.environ if environ is None else environ
-    # Pick the ceiling, the floor and the setting name for this role (a conditional expression).
-    ceiling, floor, name = ((COVER_SIDE, COVER_FLOOR, 'MEEDYA_COVER_SIDE') if role == 'cover'
-                            else (CHAPTER_SIDE, CHAPTER_FLOOR, 'MEEDYA_CHAPTER_SIDE'))
+    # Pick the default, the ceiling, the floor and the setting name for this role (a conditional expression).
+    default, ceiling, floor, name = ((COVER_SIDE, COVER_CEILING, COVER_FLOOR, 'MEEDYA_COVER_SIDE') if role == 'cover'
+                                     else (CHAPTER_SIDE, CHAPTER_CEILING, CHAPTER_FLOOR, 'MEEDYA_CHAPTER_SIDE'))
+    # A sidecar picture file is never scaled down (D-375): only the safety limit on the longest side applies, and no setting changes it.
+    if role == 'sidecar':
+        # The safety limit (16384 pixels).
+        return MAX_SIDE
     # Read the setting, default to the ceiling, trim spaces and turn it into a whole number.
     try:
         # int() raises ValueError for text that is not a whole number; the setting arrives as text.
-        value = int(str(environ.get(name, ceiling)).strip())
-    # Not a number: ignore the setting and use the owner's ceiling.
+        value = int(str(environ.get(name, default)).strip())
+    # Not a number: ignore the setting and use the default.
     except ValueError:
-        # Fall back to the owner's number.
-        return ceiling
-    # Clamp: never above the ceiling (only lowering is allowed) and never below the floor.
+        # Fall back to the default.
+        return default
+    # Clamp: never above the ceiling and never below the floor.
     return max(floor, min(ceiling, value))
 
 
@@ -604,6 +612,24 @@ def inspect(path):
     return _call({'command': 'inspect', 'path': str(path)})
 
 
+def text_check(paths):
+    """Asks the helper how much printed text each small picture shows (D-374). Returns one dict for each path, in order:
+    {'lines': number of lines of text, 'area': share of the picture they cover, 0 to 1}, or {'failed': True} when that picture
+    could not be checked. Only the two numbers come back; the words are never read out. PictureRefused when the helper cannot
+    run or this Mac has no text recognition, so the caller can fall back to its plain choice."""
+    # Ask the helper (own process, time limit and memory watch like every other command).
+    reply = _call({'command': 'textCheck', 'paths': [str(path) for path in paths]})
+    # The answers must be a list of the right length.
+    results = reply.get('results')
+    # Anything else is not an answer.
+    if not isinstance(results, list) or len(results) != len(paths):
+        # Treated as unavailable.
+        raise PictureRefused(DAMAGED)
+    # Keep only the numbers.
+    return [{'lines': int(item['lines']), 'area': float(item['area'])} if isinstance(item, dict) and 'lines' in item
+            else {'failed': True} for item in results]
+
+
 def check_file(path, kind):
     """Refuses (PictureRefused) a picture file that is empty or larger than the limit for its kind (50 MB, or 5 MB for an SVG)."""
     # The file's size in bytes.
@@ -772,7 +798,7 @@ def prepare(path, role, fmt='jpeg', crop=None, detect_bars=False, kind=None, fac
     # Record the format name the person will be told about.
     reply['format'] = 'PNG' if fmt == 'png' else 'JPEG'
     # The words used in the 'Scaled down' line.
-    limit_text = 'the largest cover picture' if role == 'cover' else 'the largest chapter picture'
+    limit_text = {'cover': 'the largest cover picture', 'sidecar': 'the largest picture allowed'}.get(role, 'the largest chapter picture')
     # The returned dict.
     result = {'data': data, 'width': reply['width'], 'height': reply['height'], 'format': fmt, 'kind': kind,
               'facts': facts or {}, 'details': details(kind, facts or {}, reply, limit_text, notes)}
@@ -1129,7 +1155,7 @@ def jpeg_end(data):
 
 def front_cover(data):
     """(bytes, [plain lines]) for the picture to EMBED as a front cover (D-129, D-131). A JPEG or PNG within the cover limits (at
-    most 5000 pixels on the longest side, or the person's lower setting; JPEG at most 8 MB, PNG at most 16 MB; a JPEG with no
+    most 5000 pixels on the longest side (or the person's own setting, up to 10000); JPEG at most 8 MB, PNG at most 16 MB; a JPEG with no
     turn) is used as it is, after the place it was taken and the camera's serial number are taken out of it (a setting keeps
     them). Anything else is converted once to a JPEG by the picture helper. PictureRefused for what must not be read.
     Nothing here is decoded for a picture that is kept: only its header is read.
@@ -1147,7 +1173,7 @@ def front_cover(data):
         kind = sniff(path)
         # Size checks.
         check_file(path, kind)
-        # The cover side limit (the person's setting, never above 5000).
+        # The cover side limit (the person's setting, 5000 by default and never above the ceiling of 10000).
         side = side_limit('cover')
         # A malformed picture raises ValueError below; it is turned into a refusal.
         try:

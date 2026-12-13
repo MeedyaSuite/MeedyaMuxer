@@ -68,6 +68,13 @@ def make(pictures=0, scene=None, black=None, levels=None, signature=None, start=
     return chapter_signals.Signals(header, times, values, blacks, bytes(grey), list(levels or []))
 
 
+# Helper: suggest() with the D-345 edge rule switched off unless a test sets it, because these hand-made files are seconds long and
+# the older rules are tested on their own; the EdgeRule tests below call suggest.suggest directly with the real default.
+def plain(signals, settings=None, existing=()):
+    # The caller's settings win over the switched-off edge rule.
+    return suggest.suggest(signals, dict({'edgeSeconds': 0}, **(settings or {})), existing)
+
+
 # Helper: sound levels for `seconds` of near silence (-90 dB), one value per 10 ms.
 def quiet(seconds, level=-90.0):
     # One level value per 10 ms (100 a second); round() avoids a float like 299.99999 giving a short list.
@@ -106,7 +113,7 @@ class SceneRule(unittest.TestCase):
         # Hand-made signals with 100 pictures and the given scene scores.
         signals = make(pictures=100, scene=scene)
         # Merge the defaults (scene only, no gap, no start row) with the caller's overrides; dict(base, **settings) lets settings win.
-        return suggest.suggest(signals, dict({'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False}, **settings))
+        return plain(signals, dict({'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False}, **settings))
 
     # Scenario: scores 0.40 (equal to the default sensitivity), 0.39 and 0.30 (three quarters of it). Only 0.40 is shown; the
     # other two are counted as hidden weak and shown, as low confidence, with showWeak. Failure means the threshold edge moved.
@@ -159,9 +166,9 @@ class SceneRule(unittest.TestCase):
         # Settings: scene source only, no gap, no start row.
         base = {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False}
         # By default a low-confidence row is hidden, so the list is empty.
-        self.assertEqual(rows(suggest.suggest(signals, base)), [])
+        self.assertEqual(rows(plain(signals, base)), [])
         # The same signals with showWeak on, to reveal the hidden row.
-        shown = suggest.suggest(signals, dict(base, showWeak=True))
+        shown = plain(signals, dict(base, showWeak=True))
         # The shown row has low confidence, because it is a possible flash.
         self.assertEqual([row['confidence'] for row in shown['rows']], ['low'])
         # The reason says why confidence is low.
@@ -176,7 +183,7 @@ class SceneRule(unittest.TestCase):
         # Pictures 10 to 39 all have grey 200.
         signature = {index: 200 for index in range(10, 40)}
         # A single cut at picture 10 followed by a lasting grey change; shift=False stops make() adding grey steps of its own.
-        found = suggest.suggest(make(pictures=40, scene={10: 0.9}, signature=signature, shift=False),
+        found = plain(make(pictures=40, scene={10: 0.9}, signature=signature, shift=False),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False})
         # Because the grey stays changed, this is a real cut and the row is kept at picture 10.
         self.assertEqual(times(found), [10 * FRAME])
@@ -192,9 +199,9 @@ class SceneRule(unittest.TestCase):
         # Same with grey 110: a difference of exactly 10.
         edge = make(pictures=40, scene={10: 0.9}, signature={13: 110, 10: 110, 11: 110, 12: 110}, shift=False)
         # Difference 9: treated as a flash, nothing suggested.
-        self.assertEqual(rows(suggest.suggest(under, base)), [])
+        self.assertEqual(rows(plain(under, base)), [])
         # Difference 10: a real cut at picture 10.
-        self.assertEqual(times(suggest.suggest(edge, base)), [10 * FRAME])
+        self.assertEqual(times(plain(edge, base)), [10 * FRAME])
 
     # Scenario: cuts at pictures 10, 20 and 60 with a 0.4 s minimum gap (10 pictures). Pictures 10 and 20 are exactly 0.4 s
     # apart so both stay; at 0.41 s the weaker of the two goes. Failure means the gap edge moved or the strongest is not kept.
@@ -203,12 +210,12 @@ class SceneRule(unittest.TestCase):
         # Scores for pictures 10, 20 and 60 (0.4 s, 0.8 s and 2.4 s).
         scene = {10: 0.7, 20: 0.9, 60: 0.8}
         # Cuts at pictures 10, 20 and 60 with a 0.4 s minimum gap.
-        found = suggest.suggest(make(pictures=100, scene=scene),
+        found = plain(make(pictures=100, scene=scene),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0.4, 'startRow': False})
         # 10 and 20 are 0.4 s apart: both stay. 60 is far.
         self.assertEqual(times(found), [10 * FRAME, 20 * FRAME, 60 * FRAME])
         # A slightly larger gap of 0.41 s: 10 and 20 now conflict.
-        closer = suggest.suggest(make(pictures=100, scene=scene),
+        closer = plain(make(pictures=100, scene=scene),
                                  {'sources': ['scene'], 'gapSceneSeconds': 0.41, 'startRow': False})
         # The 0.41 s gap exceeds the 0.4 s between pictures 10 and 20, so only the stronger one (picture 20) stays.
         self.assertEqual(times(closer), [20 * FRAME, 60 * FRAME])
@@ -217,7 +224,7 @@ class SceneRule(unittest.TestCase):
     # says there are no pictures. Failure means the user would get silent emptiness with no explanation.
     def test_no_pictures_says_why(self):
         # Sound but no pictures, asked for the picture-based rules.
-        found = suggest.suggest(make(levels=loud(5)), {'sources': ['scene', 'black']})
+        found = plain(make(levels=loud(5)), {'sources': ['scene', 'black']})
         # The only row is the start-of-file row.
         self.assertEqual(found['rows'][0]['reasons'], ['Start of the file'])
         # A note explains the missing pictures.
@@ -229,7 +236,7 @@ class SceneRule(unittest.TestCase):
         # Scores rise from 0.501 to 0.539 with the picture number.
         scene = {index: 0.5 + index / 1000 for index in range(1, 40)}
         # Candidates that rise in strength with the picture number, capped at five.
-        found = suggest.suggest(make(pictures=60, scene=scene),
+        found = plain(make(pictures=60, scene=scene),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False, 'maxCandidates': 5})
         # Cap of five rows applied.
         self.assertEqual(len(found['rows']), 5)
@@ -244,7 +251,7 @@ class SceneRule(unittest.TestCase):
         # Same rising scores.
         scene = {index: 0.5 + index / 1000 for index in range(1, 40)}
         # The same rising candidates, now limited by maxRows rather than maxCandidates.
-        found = suggest.suggest(make(pictures=60, scene=scene),
+        found = plain(make(pictures=60, scene=scene),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False, 'maxRows': 3})
         # Cap of three rows applied.
         self.assertEqual(len(found['rows']), 3)
@@ -261,7 +268,7 @@ class BlackRule(unittest.TestCase):
         # Hand-made signals with the black-picture map and optional sound levels.
         signals = make(pictures=pictures, black=black, levels=levels)
         # Black source only, no gap, no start row, plus the caller's overrides.
-        return suggest.suggest(signals, dict({'sources': ['black'], 'gapSceneSeconds': 0, 'startRow': False}, **settings))
+        return plain(signals, dict({'sources': ['black'], 'gapSceneSeconds': 0, 'startRow': False}, **settings))
 
     # Helper: a black map saying pictures first..last are 100 percent black.
     def run_of(self, first, last):
@@ -351,7 +358,7 @@ class SilenceRule(unittest.TestCase):
         # Pull start and rate out of the settings (pop removes them) and give them to make(); the rest go to suggest().
         signals = make(levels=levels, **{key: settings.pop(key) for key in ('start', 'rate') if key in settings})
         # Silence source only, no gap, no start row, plus the remaining overrides.
-        return suggest.suggest(signals, dict({'sources': ['silence'], 'gapSilenceSeconds': 0, 'startRow': False}, **settings))
+        return plain(signals, dict({'sources': ['silence'], 'gapSilenceSeconds': 0, 'startRow': False}, **settings))
 
     # Scenario: 5 s loud, 3 s silent, 5 s loud. Silence ends at 8 s; with the 0.25 s lead-in the chapter is at 7.75 s and the
     # reason is 'Silence 3.0 s'. Failure means chapters land after the sound has already started.
@@ -440,7 +447,7 @@ class SilenceRule(unittest.TestCase):
         # 400 pictures (16 s) and the same sound.
         signals = make(pictures=400, levels=loud(5) + quiet(3) + loud(5))
         # Silence rule only, so only the silence-based time is tested.
-        found = suggest.suggest(signals, {'sources': ['silence'], 'gapSilenceSeconds': 0, 'startRow': False})
+        found = plain(signals, {'sources': ['silence'], 'gapSilenceSeconds': 0, 'startRow': False})
         # 7.75 s is exactly picture 193.75: the picture at or before is 193 = 7.72 s.
         # Picture 193 is at 7.72 s.
         self.assertEqual(times(found), [193 * FRAME])
@@ -449,7 +456,7 @@ class SilenceRule(unittest.TestCase):
     # answer with no reason.
     def test_no_sound_says_why(self):
         # Ten pictures and no sound at all.
-        found = suggest.suggest(make(pictures=10), {'sources': ['silence']})
+        found = plain(make(pictures=10), {'sources': ['silence']})
         # A note explains why nothing was suggested.
         self.assertTrue(any('silence cannot be suggested' in note for note in found['notes']))
 
@@ -463,7 +470,7 @@ class EveryRule(unittest.TestCase):
         # 1500 pictures of 40 ms is 60 seconds.
         signals = make(pictures=1500)
         # A mark every half minute.
-        found = suggest.suggest(signals, {'sources': ['every'], 'everyMinutes': 0.5, 'startRow': False})
+        found = plain(signals, {'sources': ['every'], 'everyMinutes': 0.5, 'startRow': False})
         # Marks at 0 s and 30 s.
         self.assertEqual(times(found), [0, 30 * NS])
         # Every time is a whole number of pictures.
@@ -473,7 +480,7 @@ class EveryRule(unittest.TestCase):
     # the division or the reason text is wrong.
     def test_equal_parts(self):
         # Three equal parts of a 60 s file.
-        found = suggest.suggest(make(pictures=1500), {'sources': ['every'], 'everyParts': 3, 'startRow': False})
+        found = plain(make(pictures=1500), {'sources': ['every'], 'everyParts': 3, 'startRow': False})
         # Part starts at 0, 20 and 40 s.
         self.assertEqual(times(found), [0, 20 * NS, 40 * NS])
         # The second part is named as such.
@@ -498,7 +505,7 @@ class Merging(unittest.TestCase):
         # Scene 0.5 at 4.0 s and sound silent from 1 s to 4 s.
         signals = make(pictures=300, scene={100: 0.5}, levels=loud(1) + quiet(3.0) + loud(8))
         # Scene and silence sources both on, with 2 s merge gaps.
-        found = suggest.suggest(signals, {'sources': ['scene', 'silence'], 'gapSceneSeconds': 2, 'gapSilenceSeconds': 2,
+        found = plain(signals, {'sources': ['scene', 'silence'], 'gapSceneSeconds': 2, 'gapSilenceSeconds': 2,
                                           'startRow': False, 'silenceSeconds': 2.0})
         # One merged row.
         self.assertEqual(len(found['rows']), 1)
@@ -517,7 +524,7 @@ class Merging(unittest.TestCase):
         # A scene change at picture 100 (4.0 s) and silence from 10 s to 13 s, far apart.
         signals = make(pictures=600, scene={100: 0.5}, levels=loud(10) + quiet(3.0) + loud(8))
         # Same two sources and 2 s gaps; the events are 9 s apart, so they stay separate.
-        found = suggest.suggest(signals, {'sources': ['scene', 'silence'], 'gapSceneSeconds': 2, 'gapSilenceSeconds': 2,
+        found = plain(signals, {'sources': ['scene', 'silence'], 'gapSceneSeconds': 2, 'gapSilenceSeconds': 2,
                                           'startRow': False})
         # Two separate rows.
         self.assertEqual(len(found['rows']), 2)
@@ -530,7 +537,7 @@ class Merging(unittest.TestCase):
         # Four candidates of different strength.
         scene = {10: 0.5, 30: 0.9, 50: 0.7, 70: 0.65}
         # Four candidates of different strength, asking for about two.
-        found = suggest.suggest(make(pictures=100, scene=scene),
+        found = plain(make(pictures=100, scene=scene),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False, 'aboutCount': 2})
         # The two strongest, in time order.
         self.assertEqual(times(found), [30 * FRAME, 50 * FRAME])
@@ -541,7 +548,7 @@ class Merging(unittest.TestCase):
         # A strong cut at picture 740 (29.6 s) in a 40 s file.
         signals = make(pictures=1000, scene={740: 0.9})
         # Scene and fixed-interval sources together, with a very wide scene gap.
-        found = suggest.suggest(signals, {'sources': ['scene', 'every'], 'everyMinutes': 0.5, 'gapSceneSeconds': 120,
+        found = plain(signals, {'sources': ['scene', 'every'], 'everyMinutes': 0.5, 'gapSceneSeconds': 120,
                                           'startRow': False})
         # The 30 s mark (picture 750) is within the 7.5 s every-gap of the cut at picture 740 (29.6 s): one row.
         # The real cut stays.
@@ -557,7 +564,7 @@ class StartRowAndExisting(unittest.TestCase):
     # Failure means files would start with no chapter at 0.
     def test_a_first_chapter_at_the_start_is_added(self):
         # Default settings except the source and gap, so the start row is on.
-        found = suggest.suggest(make(pictures=100, scene={50: 0.9}), {'sources': ['scene'], 'gapSceneSeconds': 0})
+        found = plain(make(pictures=100, scene={50: 0.9}), {'sources': ['scene'], 'gapSceneSeconds': 0})
         # A start row at 0 and the cut.
         self.assertEqual(times(found), [0, 50 * FRAME])
         # Reason of the start row.
@@ -569,7 +576,7 @@ class StartRowAndExisting(unittest.TestCase):
     # at 0.
     def test_not_added_when_a_suggestion_is_already_at_the_start(self):
         # Start row left on (the default).
-        found = suggest.suggest(make(pictures=1500), {'sources': ['every'], 'everyMinutes': 0.5})
+        found = plain(make(pictures=1500), {'sources': ['every'], 'everyMinutes': 0.5})
         # No separate start row.
         self.assertEqual(rows(found, 'start'), [])
         # Only the interval marks.
@@ -579,7 +586,7 @@ class StartRowAndExisting(unittest.TestCase):
     # would be suggested outside the analysed range.
     def test_not_added_for_a_range_that_does_not_start_the_file(self):
         # A range starting at 10 s.
-        found = suggest.suggest(make(pictures=100, scene={50: 0.9}, start=10 * NS),
+        found = plain(make(pictures=100, scene={50: 0.9}, start=10 * NS),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0})
         # No start row, because the range does not begin at the start of the file.
         self.assertEqual(rows(found, 'start'), [])
@@ -587,7 +594,7 @@ class StartRowAndExisting(unittest.TestCase):
     # Scenario: startRow=False removes the start row. Failure means the setting is ignored.
     def test_the_start_row_can_be_switched_off(self):
         # Start row switched off.
-        found = suggest.suggest(make(pictures=100, scene={50: 0.9}), {'sources': ['scene'], 'startRow': False})
+        found = plain(make(pictures=100, scene={50: 0.9}), {'sources': ['scene'], 'startRow': False})
         # startRow=False means no row from the start source.
         self.assertEqual(rows(found, 'start'), [])
 
@@ -598,7 +605,7 @@ class StartRowAndExisting(unittest.TestCase):
         # Two strong cuts at pictures 50 and 80.
         scene = {50: 0.9, 80: 0.9}
         # Two strong cuts; an existing chapter is passed in below.
-        found = suggest.suggest(make(pictures=100, scene=scene),
+        found = plain(make(pictures=100, scene=scene),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False},
                                 # Existing chapters: one inside the tolerance of the first row and one just outside the second.
                                 existing=[50 * FRAME + FRAME, 80 * FRAME + FRAME + 1])
@@ -615,9 +622,9 @@ class StartRowAndExisting(unittest.TestCase):
         # Silence rule only, no start row, shared by the cases below.
         base = {'sources': ['silence'], 'gapSilenceSeconds': 0, 'startRow': False}
         # Existing chapter exactly 10 ms away.
-        near = suggest.suggest(signals, base, existing=[round(7.75 * NS) + 10_000_000])
+        near = plain(signals, base, existing=[round(7.75 * NS) + 10_000_000])
         # Existing chapter 10 ms and 1 ns away.
-        far = suggest.suggest(signals, base, existing=[round(7.75 * NS) + 10_000_001])
+        far = plain(signals, base, existing=[round(7.75 * NS) + 10_000_001])
         # Counts as the same place.
         self.assertTrue(near['rows'][0]['alreadyChapter'])
         # Does not.
@@ -627,7 +634,7 @@ class StartRowAndExisting(unittest.TestCase):
     # guesses get added by default.
     def test_only_high_and_medium_rows_are_ticked(self):
         # A medium score 0.40 and a low score 0.35, with weak rows shown.
-        found = suggest.suggest(make(pictures=100, scene={10: 0.40, 20: 0.35}),
+        found = plain(make(pictures=100, scene={10: 0.40, 20: 0.35}),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False, 'showWeak': True})
         # Medium ticked, low not.
         self.assertEqual([row['ticked'] for row in found['rows']], [True, False])
@@ -640,7 +647,7 @@ class RangeAndPartial(unittest.TestCase):
     # range is ignored.
     def test_suggestions_outside_the_range_are_left_out(self):
         # Three strong cuts and a range that covers only the middle one.
-        found = suggest.suggest(make(pictures=100, scene={10: 0.9, 50: 0.9, 90: 0.9}),
+        found = plain(make(pictures=100, scene={10: 0.9, 50: 0.9, 90: 0.9}),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False,
                                  'rangeStartNs': 20 * FRAME, 'rangeEndNs': 60 * FRAME})
         # Only the cut inside the range.
@@ -650,7 +657,7 @@ class RangeAndPartial(unittest.TestCase):
     # a sub-chapter starting where its parent ends would be outside the parent. Failure means Save would be blocked.
     def test_a_cut_exactly_at_the_range_end_is_left_out(self):
         # Cuts at pictures 10, 15 and 20 with a range of pictures 10 to 20.
-        found = suggest.suggest(make(pictures=100, scene={10: 0.9, 15: 0.9, 20: 0.9}),
+        found = plain(make(pictures=100, scene={10: 0.9, 15: 0.9, 20: 0.9}),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False,
                                  'rangeStartNs': 10 * FRAME, 'rangeEndNs': 20 * FRAME})
         # The cut at the end is out; the cut at the start is in.
@@ -685,7 +692,7 @@ class RangeAndPartial(unittest.TestCase):
     # picture as the cut. Every row must have its own time. Failure means two chapters at one time.
     def test_two_rows_never_share_one_time(self):
         # 60 s of pictures at 25 a second and a cut at picture 214 (8.56 s).
-        found = suggest.suggest(make(pictures=1500, scene={214: 0.9}),
+        found = plain(make(pictures=1500, scene={214: 0.9}),
                                 {'sources': ['scene', 'every'], 'gapSceneSeconds': 0, 'everyParts': 7, 'startRow': False})
         # Every row's time is different.
         stamps = times(found)
@@ -698,7 +705,7 @@ class RangeAndPartial(unittest.TestCase):
     # think a partial answer covers the whole file.
     def test_a_partial_result_is_named_in_the_notes(self):
         # A partial analysis that reached 41 minutes.
-        found = suggest.suggest(make(pictures=100, scene={10: 0.9}, partial=True, until=41 * 60 * NS),
+        found = plain(make(pictures=100, scene={10: 0.9}, partial=True, until=41 * 60 * NS),
                                 {'sources': ['scene'], 'startRow': False})
         # The note says how far the analysis got.
         self.assertTrue(any('first 41 min' in note for note in found['notes']), found['notes'])
@@ -715,7 +722,7 @@ class SubChapterLimits(unittest.TestCase):
         # 130 seconds of pictures.
         signals = make(pictures=3100, frame=frame)
         # Four equal parts of the parent's times.
-        found = suggest.suggest(signals, {'sources': ['every'], 'everyParts': 4, 'startRow': False,
+        found = plain(signals, {'sources': ['every'], 'everyParts': 4, 'startRow': False,
                                           'rangeStartNs': 60 * NS, 'rangeEndNs': 120 * NS})
         # At least one mark.
         self.assertTrue(found['rows'])
@@ -727,7 +734,7 @@ class SubChapterLimits(unittest.TestCase):
     # suggest() drops it itself (not only the add step). Failure means a too-short last child.
     def test_suggest_leaves_one_picture_before_the_range_end(self):
         # Cuts at pictures 10 and 19; the range ends half a picture after picture 19.
-        found = suggest.suggest(make(pictures=100, scene={10: 0.9, 19: 0.9}),
+        found = plain(make(pictures=100, scene={10: 0.9, 19: 0.9}),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False,
                                  'rangeStartNs': 5 * FRAME, 'rangeEndNs': 19 * FRAME + FRAME // 2})
         # Only the early cut stays.
@@ -779,7 +786,7 @@ class SubChapterLimits(unittest.TestCase):
             # The settings dictionary; gaps may be 0.
             settings = {'sources': sources, 'gapSceneSeconds': rng.choice([0, 1, 5, 30]),
                         'gapSilenceSeconds': rng.choice([0, 1, 5, 30]), 'startRow': rng.choice([True, False]),
-                        'silenceSeconds': 2.0}
+                        'silenceSeconds': 2.0, 'edgeSeconds': rng.choice([0, 3, 10])}
             # Regular marks when that source is on.
             if 'every' in sources:
                 # Either every N minutes or N equal parts.
@@ -813,7 +820,7 @@ class SubChapterLimits(unittest.TestCase):
                 # No parent.
                 start = end = None
             # What the sheet would send: the suggestions, all ticked.
-            rows = suggest.suggest(signals, settings, existing)['rows']
+            rows = plain(signals, settings, existing)['rows']
             # The rows as the add action takes them.
             chosen = [{'ns': row['ns'], 'name': row['name']} for row in rows]
             # Build the existing chapters (each ending at the next start, the last at the limit).
@@ -855,13 +862,87 @@ class SubChapterLimits(unittest.TestCase):
             self.assertEqual(errors, [], f'run {run} {output} inside={inside} settings={settings} existing={existing}')
 
 
+# EdgeRule protects D-345: no chapter that would leave the first or last chapter shorter than the setting (default 10 s).
+class EdgeRule(unittest.TestCase):
+    # Scenario: the owner's file. The start row sits on the first picture (0.083 s) and a black run ends at 1.626 s.
+    def test_a_black_run_end_right_after_the_start_gives_no_chapter(self):
+        # Pictures 0 to 40 black (about 1.6 s), then ordinary pictures; the black chapter would go at about 1.7 s.
+        signals = make(pictures=2000, black={index: 100 for index in range(0, 41)})
+        # The file starts at 0 but its first picture is at 0.083 s, as in the owner's file.
+        signals.times[:] = [value + 83_000_000 for value in signals.times]
+        found = suggest.suggest(signals, {'sources': ['black'], 'blackSeconds': 0.3})
+        # Only the start row stays.
+        self.assertEqual([row['sources'] for row in found['rows']], [['start']])
+        # Switched off (0), the short chapter comes back, which shows the rule is what removed it.
+        off = suggest.suggest(signals, {'sources': ['black'], 'blackSeconds': 0.3, 'edgeSeconds': 0})
+        self.assertEqual(len(off['rows']), 2)
+
+    # Scenario: a cut near the end gives no last chapter shorter than the setting.
+    def test_a_fade_out_at_the_end_gives_no_chapter(self):
+        # 40 s of pictures; cuts at 20 s and 38.8 s (1.2 s before the end).
+        signals = make(pictures=1000, scene={970: 0.9, 500: 0.9})
+        found = suggest.suggest(signals, {'sources': ['scene'], 'gapSceneSeconds': 0})
+        self.assertEqual(times(found, 'scene'), [500 * FRAME])
+
+    # Scenario: a first chapter longer than the setting is not touched, and a cut exactly at the setting stays.
+    def test_a_long_first_chapter_is_unaffected_and_the_edge_is_inclusive(self):
+        signals = make(pictures=2000, scene={300: 0.9, 250: 0.9})
+        found = suggest.suggest(signals, {'sources': ['scene'], 'gapSceneSeconds': 0})
+        # 250 pictures x 40 ms is exactly 10 s: kept.
+        self.assertEqual(times(found, 'scene'), [250 * FRAME, 300 * FRAME])
+
+    # Scenario (#534): cuts on neighbouring pictures with the gap set to 0 give ONE row, so no chapter is shorter than a picture.
+    def test_cuts_on_neighbouring_pictures_become_one_row(self):
+        # Scene cuts at pictures 100 and 101.
+        signals = make(pictures=400, scene={100: 0.9, 101: 0.9})
+        # Real picture times are rounded: picture 101 is 1 ns less than one picture after picture 100 (41,666,666 against 41,666,667).
+        signals.times[101] -= 1
+        # Gap 0 lets both through the gap rule.
+        found = suggest.suggest(signals, {'sources': ['scene'], 'gapSceneSeconds': 0, 'edgeSeconds': 0})
+        # One row only.
+        self.assertEqual(len(times(found, 'scene')), 1)
+        # Two pictures apart is still fine and gives two rows.
+        signals = make(pictures=400, scene={100: 0.9, 102: 0.9})
+        found = suggest.suggest(signals, {'sources': ['scene'], 'gapSceneSeconds': 0, 'edgeSeconds': 0})
+        self.assertEqual(len(times(found, 'scene')), 2)
+
+    # Scenario (#542 item 5): the first picture is at 0.083 s. A cut at picture 249 is 9.96 s after the first picture but 10.043 s
+    # after the range start. The first chapter runs from the first picture, so it is under 10 s and the cut is dropped; picture 250
+    # (exactly 10 s) stays. Failure means the length is taken from the range start.
+    def test_the_first_chapter_is_measured_from_the_first_picture(self):
+        # The whole list is shifted by 83 ms as in the owner's file.
+        signals = make(pictures=2000, scene={249: 0.9, 250: 0.9})
+        signals.times[:] = [value + 83_000_000 for value in signals.times]
+        # Only the scene source, no gap.
+        found = suggest.suggest(signals, {'sources': ['scene'], 'gapSceneSeconds': 0})
+        # Picture 249 is too early, picture 250 is kept.
+        self.assertEqual(times(found, 'scene'), [250 * FRAME + 83_000_000])
+
+    # Scenario: in sub-chapter mode the edges are the parent's, not the file's.
+    def test_sub_chapter_mode_measures_from_the_parent(self):
+        signals = make(pictures=3000, scene={1000: 0.9, 1100: 0.9, 1250: 0.9, 1480: 0.9})
+        # The parent runs from 40 s to 60 s (pictures 1000 to 1500).
+        found = suggest.suggest(signals, {'sources': ['scene'], 'gapSceneSeconds': 0, 'rangeStartNs': 1000 * FRAME,
+                                          'rangeEndNs': 1500 * FRAME})
+        # 1100 is 4 s after the parent start and 1480 is 0.8 s before its end: both dropped.
+        self.assertEqual(times(found, 'scene'), [1000 * FRAME, 1250 * FRAME])
+
+    # Scenario: the setting is checked like every other one.
+    def test_the_setting_has_a_default_and_limits(self):
+        self.assertEqual(suggest.settings_from(None)['edgeSeconds'], 10.0)
+        with self.assertRaises(ValueError):
+            suggest.settings_from({'edgeSeconds': -1})
+        with self.assertRaises(ValueError):
+            suggest.settings_from({'edgeSeconds': 100000})
+
+
 # Naming protects the chapter names generated for suggestions.
 class Naming(unittest.TestCase):
     # Scenario: pattern 'Part {nn} of {nnn} ({n})' gives zero-padded and plain numbers in time order. Failure means the
     # placeholders are wrong.
     def test_patterns_and_numbers(self):
         # Two cuts, named with a pattern.
-        found = suggest.suggest(make(pictures=100, scene={10: 0.9, 20: 0.9}),
+        found = plain(make(pictures=100, scene={10: 0.9, 20: 0.9}),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0, 'startRow': False,
                                  'pattern': 'Part {nn} of {nnn} ({n})'})
         # {nn} is two digits, {nnn} three, {n} plain.
@@ -1037,7 +1118,7 @@ class AddingRows(unittest.TestCase):
         # An empty document with one empty set.
         document = {'editions': [chapters.new_edition([], True, 5)]}
         # Two cuts in a 20 s file.
-        found = suggest.suggest(make(pictures=500, scene={100: 0.9, 300: 0.9}),
+        found = plain(make(pictures=500, scene={100: 0.9, 300: 0.9}),
                                 {'sources': ['scene'], 'gapSceneSeconds': 0})
         # Add them, with the file end at the last picture.
         suggest.add_to_document(document, 0, found['rows'], 'keep', 'en', end_ns=500 * FRAME)
@@ -1096,7 +1177,7 @@ class JobAndLimits(unittest.TestCase):
         # Clock start.
         started = time.monotonic()
         # Run all three rules.
-        found = suggest.suggest(signals, {'sources': ['scene', 'black', 'silence'], 'gapSceneSeconds': 5})
+        found = plain(signals, {'sources': ['scene', 'black', 'silence'], 'gapSceneSeconds': 5})
         # Under five seconds.
         self.assertLess(time.monotonic() - started, 5)
         # And it still produced a real list.

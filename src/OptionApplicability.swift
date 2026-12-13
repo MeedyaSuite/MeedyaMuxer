@@ -210,8 +210,22 @@ enum IAMFNotice {
 struct HDRFacts: Decodable, Equatable {
     /// The worker's validated operation names (for example "dv-from-hdr10plus", "strip-dv").
     var eligible: Set<String> = [] // Set (not array): the rules only ask "does it contain this operation"
-    /// For each operation the track cannot take, why (for example "Already Dolby Vision.").
+    /// For each operation the track cannot take, why (for example "This video already has Dolby Vision.").
     var reasons: [String: String] = [:] // dictionary from operation name to reason; an operation missing here has no reason on file
+    /// The track number as people count it (the first video is track 1). Nil from an older worker.
+    var track: Int?
+}
+
+/// Holds editable HDR selections independently from the inspection that validates them.
+struct HDRChoices: Equatable {
+    /// Make Dolby Vision from HDR10+ metadata.
+    var dolbyVisionFromHDR10Plus = false
+    /// Make Dolby Vision from plain HDR10.
+    var dolbyVisionFromHDR10 = false
+    /// Strip Dolby Vision.
+    var removeDolbyVision = false
+    /// Strip HDR10+.
+    var removeHDR10Plus = false
 }
 
 /// Everything the rules need to know about one inspected file. Decodes straight from a worker inspection.
@@ -329,6 +343,8 @@ struct OptionChoice: Equatable {
     var addFLAC = false // default off
     /// Also make an Eclipsa Audio (IAMF) copy (D-309): a separate file, never on unless the person ticks it.
     var iamf = false // default off
+    /// Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track (D-309, #345): MP4 only, never on unless ticked.
+    var iamfInMovie = false // default off
     /// What to do when ALAC cannot hold the speakers (the effective setting: this file's own, or the global one).
     var speakerFallback = "flac-and-alac-wide" // raw setting value from the app's settings; "flac-and-alac-wide" is the default fallback
     /// Replace Same-Format Sources.
@@ -346,6 +362,8 @@ struct OptionChoice: Equatable {
     var musicLookup = true // default on; see the doc comment above for who owns the global switch
     /// Generate Jellyfin Trickplay.
     var trickplay = true // default on; only effective when the package is saved
+    /// Where a batch-wide "Add Dolby Vision" reaches (HDRAddScope): "main" or "every" (the effective value for this file).
+    var hdrAddScope = HDRAddScope.main // default: the main video only (D-362)
 }
 
 // MARK: - The answers
@@ -382,6 +400,7 @@ enum RemuxOption: Equatable {
     case format, renameVideo, renameAudio, renameSubtitles, keepSubtitles, cea608, cea708, hdr(String) // the first row of options; hdr carries an operation name as its associated value
     case aac, audioChanges, alac, flac, replaceSources, trashSource, package, lookup, catalogArtwork, musicLookup, trickplay // second group of rows (see the plan for the row numbers)
     case iamf // the Eclipsa Audio (IAMF) copy (D-309)
+    case iamfInMovie // the IAMF sound as an extra track inside the MP4 movie (D-309, #345)
     case channels, pictureShape, speakerFallback // third group: channels, picture shape and the speaker fallback setting
 }
 
@@ -453,6 +472,10 @@ enum OptionRules {
     static let iamfNeedsChecker = "The IAMF checker is missing, so no IAMF copy can be made safely."
     /// IAMF: a trimmed file.
     static let iamfNotTrimmed = "The IAMF copy is made from the whole file, so it is not offered for a trimmed file." // IAMF reason text
+    /// IAMF inside the movie: only an MP4 file can hold it.
+    static let iamfInMovieNewFile = "The IAMF sound inside the movie is always saved as a new file, so the original is never replaced or moved." // reason text for the replace and trash options
+    /// IAMF inside the movie: only an MP4 file can hold it.
+    static let iamfInMovieMP4Only = "The IAMF sound can only go inside an MP4 file: MKV and MOV would lose it without saying so. Choose MP4, or use the separate IAMF copy."
     /// IAMF: no track can be converted and the worker gave no reason.
     static let iamfNoTrack = "No sound track in this file can be made into an IAMF copy." // IAMF reason text
     /// ALAC: nothing to add.
@@ -553,10 +576,12 @@ enum OptionRules {
         case .replaceSources: // Replace Same-Format Sources
             if facts.trimmed { return .doesNotApply(trimmedReplace) } // a trim never replaces
             if facts.copiesWhole(choice.format) { return .doesNotApply(wholeCopyReplace) } // complete copies are new files
+            if inMovieApplies(facts, choice) { return .doesNotApply(iamfInMovieNewFile) } // the IAMF sound inside the movie is a new file (D-309, D-331)
             // The job replaces only when the worker's container name is exactly the output format (plannedOutput in the app).
             return sameContainer(facts, choice) ? .applies : .doesNotApply(replaceNeedsSameFormat) // same format only
         case .trashSource: // Move Source to Trash After Export
             if facts.trimmed { return .doesNotApply(trimmedReplace) } // the original stays with a trim
+            if inMovieApplies(facts, choice) { return .doesNotApply(iamfInMovieNewFile) } // the original is never moved with the IAMF sound inside the movie
             // A replacement already sends the original to the Trash, so this option adds nothing.
             let replacing = choice.overwrite && !facts.copiesWhole(choice.format) && sameContainer(facts, choice)
             return replacing ? .doesNotApply(alreadyReplaced) : .applies // Replacing already sends the original to the Trash, so the option has nothing left to do
@@ -586,6 +611,9 @@ enum OptionRules {
             guard let plan = facts.iamfPlan else { return .doesNotApply(iamfNoTrack) } // no plan, no copy: never guessed
             // The first refusal is the most useful reason: it names the track and says why in plain words.
             return plan.available ? .applies : .doesNotApply(plan.refusals.first ?? iamfNoTrack)
+        case .iamfInMovie: // the IAMF sound inside the MP4 movie: the same conditions as the separate copy, and an MP4 output
+            if choice.format != "MP4" { return .doesNotApply(iamfInMovieMP4Only) } // MKV, MOV, WebM and audio outputs lose or cannot hold it
+            return applicability(of: .iamf, facts: facts, choice: choice) // sound, FFmpeg, checker, whole file and a track that can be made
         case .channels: // Channels
             return facts.programmeCount > 1 ? .applies : .doesNotApply(oneChannel) // only recordings with several
         case .pictureShape: // Picture shape
@@ -593,6 +621,18 @@ enum OptionRules {
         case .speakerFallback: // Speaker fallback
             return speakerChoice(facts: facts, choice: choice) // rule 22
         }
+    }
+
+    /// True when "IAMF sound inside the movie" is ticked and really applies to this file (an MP4 output and a track that can be made).
+    static func inMovieApplies(_ facts: OptionFacts, _ choice: OptionChoice) -> Bool {
+        return choice.iamfInMovie && applicability(of: .iamfInMovie, facts: facts, choice: choice).isEnabled
+    }
+
+    /// Whether the job for this file replaces the original in its own folder: the one answer the queue row, the warning and the job
+    /// all use. Never for audio, a complete copy, a trim, a re-encoded sound or the IAMF sound inside the movie (a new file only).
+    static func replacesInPlace(facts: OptionFacts, choice: OptionChoice, isAudio: Bool, reencodesSound: Bool) -> Bool {
+        if isAudio || facts.copiesWhole(choice.format) || facts.trimmed || reencodesSound || inMovieApplies(facts, choice) { return false }
+        return choice.overwrite && sameContainer(facts, choice)
     }
 
     /// True when the output format is exactly the source container, which is the job's own test (`plannedOutput`). An
@@ -661,8 +701,14 @@ enum OptionRules {
     /// One HDR operation across the file's video tracks.
     private static func hdr(_ action: String, facts: OptionFacts, choice: OptionChoice) -> Applicability {
         if facts.videoHdr.isEmpty { return .doesNotApply(noHDRVideo) } // nothing to convert
-        // the file qualifies if any one video track can take the operation
-        if facts.videoHdr.contains(where: { $0.eligible.contains(action) }) {
+        // Adding Dolby Vision is judged on the MAIN video (the first video track, the one the picture comes from), so a
+        // file whose main video already has Dolby Vision is never offered "add Dolby Vision" because a second,
+        // plainer video track could take it. Removing a layer is judged on every track: a track that has it can lose it.
+        let adds = action.hasPrefix("dv-from-") // the two "add Dolby Vision" operations
+        // Under the setting "every video track" the add is judged on all of them (D-362).
+        let judged = adds && choice.hdrAddScope != HDRAddScope.every ? Array(facts.videoHdr.prefix(1)) : facts.videoHdr // the tracks that decide this operation
+        // the file qualifies if any one judged track can take the operation
+        if judged.contains(where: { $0.eligible.contains(action) }) {
             // Eligible. The existing clash with embedded MKV captions still applies.
             if choice.format == "MKV" && choice.keepSubtitles {
                 // wantsCEA: the person ticked a caption option that is actually offered for this file
@@ -673,9 +719,15 @@ enum OptionRules {
             return .applies // no clash found: the HDR change applies
         }
         // None of the tracks can take it: the common worker reason if they agree, else a general one.
-        let reasons = Set(facts.videoHdr.compactMap { $0.reasons[action] }) // the distinct reasons given
-        let silent = facts.videoHdr.contains { $0.reasons[action] == nil } // a track gave no reason
-        if reasons.count == 1 && !silent, let only = reasons.first { return .doesNotApply(only) } // everyone agrees
+        let reasons = Set(judged.compactMap { $0.reasons[action] }) // the distinct reasons given
+        let silent = judged.contains { $0.reasons[action] == nil } // a track gave no reason
+        if reasons.count == 1 && !silent, let only = reasons.first {
+            // With several video tracks, say which one the reason is about.
+            if adds && judged.count == 1 && facts.videoHdr.count > 1, let number = judged.first?.track {
+                return .doesNotApply("Main video (track \(number)): \(only)")
+            }
+            return .doesNotApply(only) // everyone agrees
+        }
         return .doesNotApply(hdrNotApplicable) // no common reason, so the general sentence is used
     }
 
@@ -764,6 +816,7 @@ enum OptionRules {
         gate(.alac, \.addALAC) // needs a lossless track that gets a copy
         gate(.flac, \.addFLAC) // as ALAC
         gate(.iamf, \.iamf) // needs FFmpeg's IAMF writer, a track that can be converted and a whole (untrimmed) file
+        gate(.iamfInMovie, \.iamfInMovie) // the same, and an MP4 output
         gate(.replaceSources, \.overwrite) // same format, no trim
         gate(.trashSource, \.trashSource) // a new file, no trim
         gate(.package, \.package) // no trim
@@ -784,6 +837,36 @@ enum OptionRules {
         let following = inspected.filter(\.usesDefaults) // those that follow the batch defaults
         return following.isEmpty ? inspected : following // fall back to all inspected files
     }
+
+    /// The HDR choices one video track really gets (D-362, D-113): the ONE rule used by the job, the row note and the
+    /// per-track display. A tick made on the track itself always wins. Otherwise the batch-wide choices apply, except
+    /// that "add Dolby Vision" reaches the main video only unless the scope is "every". Removals reach every track.
+    /// The worker's own checks still decide whether a track can really take a change.
+    static func resolvedHDR(fileWide: HDRChoices, perTrack: HDRChoices?, isMain: Bool, scope: String) -> HDRChoices {
+        if let own = perTrack { return own } // a tick made on this track wins
+        var choices = fileWide
+        if !isMain && scope != HDRAddScope.every { // a later track under "main video only": no add
+            choices.dolbyVisionFromHDR10Plus = false
+            choices.dolbyVisionFromHDR10 = false
+        }
+        return choices
+    }
+
+    /// Whether the "Add Dolby Vision to" picker is shown in the Batch Defaults panel, and whether it is enabled.
+    /// Nil: no counted file has two or more video tracks (nothing to choose). Otherwise enabled when some such file has a
+    /// later video track that can take either add, else greyed with the reason.
+    static func addScopeOffer(files: [BatchFile]) -> BatchApplicability? {
+        let multi = counted(files).compactMap(\.facts).filter { $0.videoHdr.count >= 2 } // files with a second video track
+        if multi.isEmpty { return nil } // nothing to choose
+        let usable = multi.contains { facts in // a later track that can take an add
+            facts.videoHdr.dropFirst().contains { $0.eligible.contains("dv-from-hdr10plus") || $0.eligible.contains("dv-from-hdr10") }
+        }
+        return usable ? BatchApplicability(enabled: true, caption: nil, tooltip: nil)
+            : BatchApplicability(enabled: false, caption: noSecondVideoForDV, tooltip: noSecondVideoForDV)
+    }
+
+    /// The picker's reason when no later video track can take Dolby Vision.
+    static let noSecondVideoForDV = "No second video track in these files can take Dolby Vision."
 
     /// Judges an option for the batch panel: every counted file is judged with the batch choice (its format included).
     static func batchApplicability(of option: RemuxOption, files: [BatchFile], choice: OptionChoice) -> BatchApplicability {

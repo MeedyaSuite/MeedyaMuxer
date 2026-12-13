@@ -1,0 +1,11 @@
+# D-370 · Chapter pictures are made automatically for an input file's chapters: a setting on by default, a per-file override, and a Generate button
+
+**Date:** 2026-12-12
+**Status:** in force
+
+**Question:** When a file with chapters is remuxed to a format that keeps chapter pictures, should the app make the pictures itself, by the same rules as for chapters made by Suggest Chapters, and how can the person turn that off?
+**Answer:** Yes. Owner's words, 12 December 2026: generate the image automatically "as we have just defined for chapter editor generated chapters (same criteria)"; "a configurable setting (on by default)"; allow an ad-hoc override from within the chapter editor; and the editor "maybe needs a button to auto-generate chapter thumbnails, that can be run on its own when chapters exist". So: (1) a setting, on by default, in Settings under Chapters (it replaces D-127 part 5's setting, which was off by default and only applied when saving a chapter edit); (2) with it on, a remux of a file that has chapters to MP4, M4V or MOV makes a picture for each chapter that has none, the same way Suggest Chapters does (D-344, D-367, D-368; same refusals: Dolby Vision profile 5, sound-only files, formats that cannot keep pictures); (3) in the chapter editor for the remux, a per-file choice overrides the setting for that file only; (4) the editor has a "Generate Chapter Pictures" button (Edit menu and toolbar) that makes pictures for the chapters that have none, on its own, with progress, Stop, and one Undo step. Chapters that already have a picture are never changed. Applied from the owner's principles, not asked, and listed for veto: the change of default affects only people who never set it; the per-file override is not remembered for other files.
+**Rules out:** changing a picture a chapter already has; making pictures for formats that cannot keep them; making the person run Suggest Chapters to get pictures.
+**Where:** not yet built. GitHub #551.
+**Refines:** [D-127](127-chapter-picture-rules-jpeg-only-size-limits-exact-frame-grabs-hdr-and-the-automatic-first-frame-setting.md) part (5), [D-344](344-suggest-chapters-adds-a-picture-to-each-new-chapter-where-the-output-can-keep-it.md).
+**Supersedes:** none.

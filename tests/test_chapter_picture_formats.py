@@ -127,7 +127,7 @@ class Formats(unittest.TestCase):
 
     # Scenario: the MEEDYA_CHAPTER_SIDE setting is 1280 (lowers the limit) and 9000 (tries to raise it).
     # A failure means the setting cannot lower the limit or can exceed the fixed 2160 maximum.
-    def test_the_setting_lowers_the_size_and_cannot_raise_it(self):
+    def test_the_setting_lowers_the_size_and_cannot_pass_the_ceiling(self):
         # A 2000x1000 picture.
         path = pf.make('mid.png', '2000x1000', folder=self.root)
         # Set the limit to 1280 for this block only.
@@ -136,14 +136,20 @@ class Formats(unittest.TestCase):
             picture = self.job(path)['picture']
         # Scaled to 1280 x 640.
         self.assertEqual((picture['width'], picture['height']), (1280, 640))
-        # A 4000x1000 picture.
-        big = pf.make('big.png', '4000x1000', folder=self.root)
+        # A 5000x1000 picture.
+        big = pf.make('big.png', '5000x1000', folder=self.root)
+        # Raise the limit to 4000 (allowed, D-377).
+        with mock.patch.dict('os.environ', {'MEEDYA_CHAPTER_SIDE': '4000'}):
+            # Import under the raised limit.
+            picture = self.job(big)['picture']
+        # The raised limit applies.
+        self.assertEqual(picture['width'], 4000)
         # Try to raise the limit to 9000.
         with mock.patch.dict('os.environ', {'MEEDYA_CHAPTER_SIDE': '9000'}):
             # Import under the "higher" limit.
             picture = self.job(big)['picture']
-        # The fixed 2160 maximum still applies.
-        self.assertEqual(picture['width'], 2160)
+        # The ceiling of 4320 applies.
+        self.assertEqual(picture['width'], 4320)
 
     # Scenario: a 640x360 JPEG with no location data.
     # A failure means a good JPEG is re-encoded (quality loss) instead of being kept exactly.
@@ -282,8 +288,9 @@ class StoreCap(unittest.TestCase):
     def test_the_grab_size_follows_a_lower_setting(self):
         # The worker source as text.
         source = (Path(__file__).resolve().parents[1] / 'src' / 'chapter_pictures.py').read_text()
-        # The grab size is the smaller of the grab constant and the chapter side limit.
-        self.assertIn("grab_side = min(GRAB_SIDE, image_rules.side_limit('chapter'))", source)
+        # The grab size is the chapter side limit itself (D-377); there is no fixed 1280 any more.
+        self.assertIn("grab_side = image_rules.side_limit('chapter')", source)
+        self.assertNotIn('GRAB_SIDE', source)
 
     # Scenario: names from the old sips-based code must no longer exist.
     # A failure means dead code or an old size rule has come back.

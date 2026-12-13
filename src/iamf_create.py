@@ -436,34 +436,52 @@ def audio_streams(movie):
     return [stream for stream in movie.get('streams', []) if stream.get('codec_type') == 'audio']
 
 
-# The command that writes the IAMF file. Inputs: the FFmpeg path, source path, a plan from classify_track, the destination
-# path, the loudness values {'stereo': {...}, 'native': {...}} from `measure_loudness`, and the settings dict. Output: list
-# of text arguments. No side effects. The streams are always written in the order of `plan['substreams']`.
-def build_command(ffmpeg, source, plan, destination, loudness):
+# The IAMF parts of an FFmpeg command, written so the first IAMF stream can sit at any output position (the "with movie" form,
+# D-309, #345). Inputs: a plan from classify_track, the loudness values, `first` (the output position of the first IAMF sound
+# stream: 0 when the file holds only IAMF, the number of the movie's own tracks otherwise) and `source_input` (the FFmpeg
+# input number the sound is cut from). Output: a dict of argument lists: 'filter' (the -filter_complex pair), 'maps' (one
+# -map per IAMF stream), 'codecs' (how each is stored), 'groups' (the audio element, the mix presentation and the substream
+# numbers). No side effects.
+def iamf_arguments(plan, loudness, first=0, source_input=0):
     coding = plan['coding']
     parts = plan['substreams']
     rate = coding['rate']
     # One filter chain per substream: cut the channels out, and for a compressed codec put them at 48 kHz.
     chains = []
     for number, part in enumerate(parts):
-        chain = f"[0:{plan['track']}]{part['pan']}"
+        chain = f"[{source_input}:{plan['track']}]{part['pan']}"
         # Opus needs 48 kHz; a lossless copy keeps the source rate.
         if coding['codec'] in ('opus', 'aac') and plan['sourceRate'] != rate:
             chain += f',aresample={rate}'
         chains.append(f'{chain}[s{number}]')
-    command = [ffmpeg, '-v', 'error', '-nostdin', '-y', '-i', str(source), '-filter_complex', ';'.join(chains)]
+    maps = []
     for number in range(len(parts)):
-        command += ['-map', f'[s{number}]']
-    command += ['-c:a', coding['encoder']]
-    if coding['codec'] == 'flac':
-        command += ['-sample_fmt', 's16']
-    elif coding['codec'] == 'opus':
-        # Different bit rates for pairs and single channels.
+        maps += ['-map', f'[s{number}]']
+    codecs = []
+    if first == 0:
+        # The plain form: every output stream is IAMF sound, so the audio-relative options are exact.
+        codecs += ['-c:a', coding['encoder']]
+        if coding['codec'] == 'flac':
+            codecs += ['-sample_fmt', 's16']
+        elif coding['codec'] == 'opus':
+            # Different bit rates for pairs and single channels.
+            for number, part in enumerate(parts):
+                kbps = OPUS_KBPS_PAIR if len(part['channels']) == 2 else OPUS_KBPS_SINGLE
+                codecs += [f'-b:a:{number}', f'{kbps}k']
+    else:
+        # The movie's own tracks come first and are copied, so each IAMF stream is named by its output position.
         for number, part in enumerate(parts):
-            kbps = OPUS_KBPS_PAIR if len(part['channels']) == 2 else OPUS_KBPS_SINGLE
-            command += [f'-b:a:{number}', f'{kbps}k']
+            position = first + number
+            codecs += [f'-c:{position}', coding['encoder']]
+            if coding['codec'] == 'flac':
+                codecs += [f'-sample_fmt:{position}', 's16']
+            elif coding['codec'] == 'opus':
+                kbps = OPUS_KBPS_PAIR if len(part['channels']) == 2 else OPUS_KBPS_SINGLE
+                codecs += [f'-b:{position}', f'{kbps}k']
+            # An IAMF stream is never the default sound of the movie.
+            codecs += [f'-disposition:{position}', '0']
     # The audio element lists its substreams by output position.
-    streams = ':'.join(f'st={number}' for number in range(len(parts)))
+    streams = ':'.join(f'st={first + number}' for number in range(len(parts)))
     if plan['scene']:
         element = (f"type=iamf_audio_element:id=1:{streams}:audio_element_type=scene,"
                    f"layer=ch_layout={plan['layout']}:ambisonics_mode=mono")
@@ -481,12 +499,46 @@ def build_command(ffmpeg, source, plan, destination, loudness):
     mix = (f"type=iamf_mix_presentation:id=2:stg=0:annotations=en-us={label},"
            f"submix=parameter_id=100:parameter_rate={rate}:default_mix_gain=0.0|"
            f"element=stg=0:parameter_id=101:parameter_rate={rate}:default_mix_gain=0.0:annotations=en-us=Bed|{layouts}")
-    command += ['-stream_group', element, '-stream_group', mix]
+    groups = ['-stream_group', element, '-stream_group', mix]
     for number in range(len(parts)):
-        command += [f'-streamid', f'{number}:{number}']
+        # Output position : the substream's own number (always counted from 0).
+        groups += ['-streamid', f'{first + number}:{number}']
+    return {'filter': ['-filter_complex', ';'.join(chains)], 'maps': maps, 'codecs': codecs, 'groups': groups}
+
+
+# The command that writes the IAMF file. Inputs: the FFmpeg path, source path, a plan from classify_track, the destination
+# path, the loudness values {'stereo': {...}, 'native': {...}} from `measure_loudness`, and `movie_tracks`: None for an
+# IAMF-only file, or the list of the source's own stream numbers to copy FIRST (the picture and the original sound). That is
+# the "with movie" form: the IAMF sound comes last and is not the default, inside one new MP4; the source is never changed
+# (D-309, D-331). Output: list of text arguments. No side effects. The IAMF streams are written in the order of
+# `plan['substreams']`.
+def build_command(ffmpeg, source, plan, destination, loudness, movie_tracks=None):
+    first = len(movie_tracks or [])
+    pieces = iamf_arguments(plan, loudness, first)
+    command = [ffmpeg, '-v', 'error', '-nostdin', '-y', '-i', str(source), *pieces['filter']]
+    for stream in movie_tracks or []:
+        command += ['-map', f'0:{stream}']
+    command += pieces['maps']
+    if first:
+        command += ['-c', 'copy']
+    command += pieces['codecs'] + pieces['groups']
     # Tags and chapters of the source go with the sound (pictures are not carried).
     command += ['-map_metadata', '0', '-map_chapters', '0', '-movflags', '+faststart', str(destination)]
     return command
+
+
+# The command that makes a TEMPORARY IAMF-only copy of the IAMF streams of a finished movie, with the groups written again, for
+# the reference decoder, which reads only the first sound track of an MP4 (measured in H0). The movie is never changed.
+# Inputs: FFmpeg path, the finished movie, the plan, the loudness values (None: neutral ones, which do not change the sound),
+# the number of the first IAMF stream and the copy's path. Output: argument list. No side effects.
+def extract_command(ffmpeg, finished, plan, loudness, first, destination):
+    neutral = {'integrated': -20.0, 'sample_peak': -6.0, 'true_peak': -6.0}
+    values = loudness or {'stereo': neutral, 'native': neutral}
+    pieces = iamf_arguments(plan, values, 0)
+    command = [ffmpeg, '-v', 'error', '-nostdin', '-y', '-i', str(finished)]
+    for number in range(len(plan['substreams'])):
+        command += ['-map', f'0:{first + number}']
+    return command + ['-c', 'copy'] + pieces['groups'] + ['-movflags', '+faststart', str(destination)]
 
 
 # --- Loudness -------------------------------------------------------------------------------------------------------
@@ -569,13 +621,21 @@ def bundled_decoder():
     return str(Path(__file__).resolve().parent.parent / 'MacOS' / DECODER_NAME)
 
 
-# The reference decoder (libiamf's iamfdec, built without AAC), when one can be found. MEEDYA_IAMFDEC (used by tests) wins;
-# then the extra places given; with none given, the copy bundled in the app. Inputs: an environment dict, and a list of other
-# places to look. Output: the path, or None. No side effects.
+# Whether this module runs from inside the finished app (Contents/Resources of a .app folder). The shipped worker then ignores
+# MEEDYA_IAMFDEC, which is a developer and test override only (#502): a stray environment variable must never swap the
+# checker that D-309 requires for something else.
+def inside_app():
+    return '.app/Contents/' in str(Path(__file__).resolve())
+
+
+# The reference decoder (libiamf's iamfdec, built without AAC), when one can be found. MEEDYA_IAMFDEC (tests and developer
+# runs from the source folder only, never inside the app) wins; then the extra places given; with none given, the copy
+# bundled in the app. Inputs: an environment dict, and a list of other places to look. Output: the path, or None. No side effects.
 def reference_decoder(environment=None, extra=None):
     environment = os.environ if environment is None else environment
     extra = (bundled_decoder(),) if extra is None else extra
-    for candidate in [environment.get(REFERENCE_ENVIRONMENT), *extra]:
+    override = None if inside_app() else environment.get(REFERENCE_ENVIRONMENT)
+    for candidate in [override, *extra]:
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
     return None
@@ -645,9 +705,10 @@ def check_plan(plan, decoder=None):
     return {'steps': steps, 'reference': bool(decoder), 'method': method}
 
 
-# Problems with the structure of a finished file. Inputs: FFprobe's JSON of the new file and the plan. Output: list of
-# plain sentences (empty when it is right). No side effects.
-def structure_problems(movie, plan):
+# Problems with the structure of a finished file. Inputs: FFprobe's JSON of the new file, the plan and `first`, the number of
+# the first IAMF stream (0 for an IAMF-only file; more when the IAMF sound sits inside a movie, where it must be the LAST
+# sound and never the default). Output: list of plain sentences (empty when it is right). No side effects.
+def structure_problems(movie, plan, first=0):
     problems = []
     groups = movie.get('stream_groups', [])
     elements = [g for g in groups if 'audio element' in str(g.get('type', '')).casefold()]
@@ -659,10 +720,23 @@ def structure_problems(movie, plan):
     expected = plan['substreams']
     if len(streams) != len(expected):
         problems.append(f'the file holds {len(streams)} sound streams instead of {len(expected)}')
+    elif (all('index' in found for found in streams)
+          and [int(found['index']) for found in streams] != list(range(first, first + len(expected)))):
+        problems.append(f'the IAMF sound streams are not the ones from number {first + 1} on')
     else:
         for number, (found, want) in enumerate(zip(streams, expected), 1):
             if int(found.get('channels') or 0) != len(want['channels']):
                 problems.append(f'sound stream {number} has {found.get("channels")} channels instead of {len(want["channels"])}')
+    # Inside a movie the IAMF sound never becomes the default sound, and no ordinary sound track may come after it.
+    if first:
+        listed = {int(stream.get('index', -1)): stream for stream in movie.get('streams', [])}
+        for number in range(first, first + len(expected)):
+            if int((listed.get(number, {}).get('disposition') or {}).get('default') or 0):
+                problems.append('an IAMF sound stream is marked as the default sound')
+                break
+        if any(stream.get('codec_type') == 'audio' and int(stream.get('index', -1)) >= first + len(expected)
+               for stream in movie.get('streams', [])):
+            problems.append('an ordinary sound track comes after the IAMF sound')
     # The layer text FFmpeg describes (not present for scenes).
     if not plan['scene']:
         text = json.dumps(elements[0].get('components', []))
@@ -722,13 +796,26 @@ def parse_stats(text):
     return {'count': count, 'rms': rms}
 
 
+# The reference decoder's answer for the IAMF sound inside a movie: the IAMF streams are copied into a temporary IAMF-only file
+# beside the movie, the decoder is run on that, and the copy is deleted whatever happens. Inputs: as `reference_problems`, plus
+# the number of the first IAMF stream, the loudness values (or None) and the function that runs the decoder. Output: list of
+# problem sentences (empty when it is right). Writes and removes one temporary file.
+def movie_reference_problems(decoder, finished, plan, ffmpeg, source, seconds, first, loudness, check):
+    with tempfile.TemporaryDirectory(prefix='.meedya-iamf-', dir=str(Path(finished).parent)) as folder:
+        copy = Path(folder) / 'iamf-only.mp4'
+        done = subprocess.run(extract_command(ffmpeg, finished, plan, loudness, first, copy), capture_output=True, text=True)
+        if done.returncode or not copy.is_file():
+            return ['the IAMF sound could not be copied out of the movie for the decoder check: ' + done.stderr.strip()[-200:]]
+        return check(decoder, copy, plan, ffmpeg, source, seconds)
+
+
 # Checks one finished file against the source. Inputs: FFmpeg and FFprobe paths, the source file, the finished file and the
 # plan, plus the reference decoder path (or None). Output: {'ok': bool, 'problems': [text], 'method': text, 'lines': [Run
 # Log lines]}. Reads both files completely. Never changes either.
-def verify_file(ffmpeg, ffprobe, source, finished, plan, decoder=None, reference_check=None):
+def verify_file(ffmpeg, ffprobe, source, finished, plan, decoder=None, reference_check=None, first=0, loudness=None):
     method = check_plan(plan, decoder)['method']
     movie = read_file(ffprobe, finished)
-    problems = structure_problems(movie, plan)
+    problems = structure_problems(movie, plan, first)
     lines = []
     expected = plan['substreams']
     if not problems:
@@ -738,11 +825,11 @@ def verify_file(ffmpeg, ffprobe, source, finished, plan, decoder=None, reference
             if plan['coding']['lossless']:
                 # Exact: the decoded substream must hash the same as the same channels cut from the source.
                 want = decoded_hash(ffmpeg, ['-i', str(source)], f"0:{plan['track']}", source_filter)
-                found = decoded_hash(ffmpeg, ['-i', str(finished)], f'0:{number}')
+                found = decoded_hash(ffmpeg, ['-i', str(finished)], f'0:{first + number}')
                 if want != found:
                     problems.append(f"{' and '.join(part['channels'])} read back differently from the original")
             else:
-                problem = lossy_problem(ffmpeg, source, finished, plan, number, part)
+                problem = lossy_problem(ffmpeg, source, finished, plan, number, part, first)
                 if problem:
                     problems.append(problem)
         lines.append('every channel was read back' + (' and matches the original exactly' if plan['coding']['lossless']
@@ -751,19 +838,25 @@ def verify_file(ffmpeg, ffprobe, source, finished, plan, decoder=None, reference
         # The real-decoder check (D-312). The length in seconds lets it check free space first; `reference_check` replaces it
         # in tests.
         seconds = max([float(item.get('duration') or 0) for item in movie.get('streams', [])] or [0.0])
-        problems += (reference_check or reference_problems)(decoder, finished, plan, ffmpeg, source, seconds)
+        if first:
+            # The decoder reads only the FIRST sound track of an MP4, so inside a movie it is given a temporary IAMF-only copy of
+            # the IAMF streams (copied, groups written again), deleted afterwards. The movie itself is never changed.
+            problems += movie_reference_problems(decoder, finished, plan, ffmpeg, source, seconds, first, loudness,
+                                                 reference_check or reference_problems)
+        else:
+            problems += (reference_check or reference_problems)(decoder, finished, plan, ffmpeg, source, seconds)
     return {'ok': not problems, 'problems': problems, 'method': method, 'lines': lines}
 
 
 # The checks for a compressed substream: same length and the same sound (difference well below the sound itself). Inputs
 # as verify_file. Output: a problem sentence or None.
-def lossy_problem(ffmpeg, source, finished, plan, number, part):
+def lossy_problem(ffmpeg, source, finished, plan, number, part, first=0):
     names = ' and '.join(part['channels'])
     rate = plan['coding']['rate']
     # The source's channels at the stored rate.
     wanted = part['pan'] + (f',aresample={rate}' if plan['sourceRate'] != rate else '')
     base = sound_stats(ffmpeg, ['-i', str(source)], f"0:{plan['track']}", wanted)
-    got = sound_stats(ffmpeg, ['-i', str(finished)], f'0:{number}')
+    got = sound_stats(ffmpeg, ['-i', str(finished)], f'0:{first + number}')
     tolerance = 0 if plan['sourceRate'] == rate else 4
     if abs(base['count'] - got['count']) > tolerance:
         return f'{names} came back {got["count"]} samples long instead of {base["count"]}'
@@ -773,7 +866,7 @@ def lossy_problem(ffmpeg, source, finished, plan, number, part):
     # Both inputs are given the same plain layout name, because amerge refuses an input with none (seen after resampling).
     shape = 'stereo' if channels == 2 else 'mono'
     formats = f'aformat=sample_fmts=fltp:channel_layouts={shape}'
-    graph = (f"[0:{plan['track']}]{wanted},{formats}[s];[1:{number}]{formats}[d];"
+    graph = (f"[0:{plan['track']}]{wanted},{formats}[s];[1:{first + number}]{formats}[d];"
              f"[s][d]amerge=inputs=2,pan={2 * channels}c|{'|'.join(outputs)},astats=metadata=0:reset=0")
     done = subprocess.run([ffmpeg, '-nostats', '-nostdin', '-v', 'info', '-i', str(source), '-i', str(finished),
                            '-filter_complex', graph, '-f', 'null', '-'], capture_output=True, text=True)

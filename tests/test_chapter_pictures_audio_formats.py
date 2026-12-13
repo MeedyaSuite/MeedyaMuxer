@@ -312,7 +312,7 @@ class PngPictures(unittest.TestCase):
                     # No mixed-format problem is reported.
                     self.assertNotIn('picture-formats-mixed', codes)
                     # A note promises one new picture, made as PNG.
-                    self.assertTrue(any('1 chapter picture(s) will be added' in n and 'PNG' in n for n in check['notes']),
+                    self.assertTrue(any('1 chapter picture(s) will be made' in n and 'PNG' in n for n in check['notes']),
                                     check['notes'])
                     # Do the save with automatic pictures.
                     self.saver.save(src, self.add_chapter, automaticPictures=True)
@@ -425,12 +425,10 @@ class FramesThatCannotBeTaken(unittest.TestCase):
                                              'pictureFolder': str(saver.pictures), 'automaticPictures': True}, fx.TOOLS)
             # The problem codes it reported.
             codes = [p['code'] for p in check['problems']]
-            # The check reports that automatic pictures will be skipped.
-            self.assertIn('automatic-pictures-skipped', codes)
-            # It is a warning, not an error.
+            # The check no longer decodes frames (D-373), so it cannot know a frame will fail; it promises the count only.
+            self.assertNotIn('automatic-pictures-skipped', codes)
+            # It is not an error.
             self.assertFalse(check['hasErrors'])
-            # No note promises added pictures.
-            self.assertFalse(any('will be added' in note for note in check['notes']), check['notes'])
 
             # An edit that renames chapter 1.
             def rename(doc):

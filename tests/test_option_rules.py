@@ -89,7 +89,7 @@ class RulesProgram(unittest.TestCase):
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
              '-module-cache-path', str(cls.folder / 'cache'), *[str(ROOT / 'src' / name) for name in FILES],
-             str(ROOT / 'tests' / 'option_rules_check.swift'), '-o', str(cls.program)],
+             str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'option_rules_check.swift'), '-o', str(cls.program)],
             capture_output=True, text=True, timeout=600)
         # A non-zero exit raises, so every test in the class errors and shows the last 3000 characters of the compiler output.
         if built.returncode:
@@ -417,6 +417,24 @@ class WiringRules(unittest.TestCase):
 
 # Source rules on OptionApplicability.swift itself: it stays free of windows and settings, never clears a stored choice, has the header and doc comments, and links only to vetted URLs.
 class SourceRules(unittest.TestCase):
+    # Scenario (build 84 P19, D-362): the job, the row note and the per-track sheet display all use the one resolver. A
+    # failure means the three places could disagree again about which track a batch-wide "Add Dolby Vision" reaches.
+    def test_job_note_and_sheet_use_the_one_hdr_resolver(self):
+        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        # The one function that asks the rule.
+        self.assertIn('OptionRules.resolvedHDR(fileWide: hdr, perTrack: hdrByStream[video.stream]', app)
+        # Both the job and the skipped-note read the resolved choices, not the raw dictionary.
+        for name in ('func hdrJobs(for info: QueueInspection)', 'func skippedDolbyVisionNote(for info: QueueInspection)'):
+            start = app.index(name)
+            body = app[start:start + 2500]
+            self.assertIn('resolvedHDR(for: video, among: info.videoHdr)', body, name)
+            self.assertNotIn('hdrByStream[video.stream] ?? hdr', body, name)
+        # The per-file sheet's per-track switches start from the resolved choice.
+        self.assertIn('get: { options.resolvedHDR(for: video, among: inspection.videoHdr) }', app)
+        # The setting is saved under hdrAddScope and a file's own options copy it.
+        self.assertIn('static let key = "hdrAddScope"', (ROOT / 'src' / 'CompanionPlans.swift').read_text(encoding='utf-8'))
+        self.assertIn('var hdrAddScope: String? = nil', app)
+
     # Scenario: the file is in the build list and uses no window or settings API. A failure means a window or UserDefaults dependency crept into the pure rules.
     def test_the_file_is_in_the_build_list_and_does_not_use_windows_or_settings(self):
         # The build list must contain it.

@@ -254,7 +254,7 @@ class EligibilityTests(unittest.TestCase):
         # Exactly this set of actions is allowed.
         self.assertEqual(ok, {'strip-dv'})
         # The disabled reason text shown to the user.
-        self.assertEqual(reasons['dv-from-hdr10'], 'Already Dolby Vision.')
+        self.assertEqual(reasons['dv-from-hdr10'], 'This video already has Dolby Vision.')
 
     # Scenario: Dolby Vision 7 with an enhancement layer. Failure means it cannot be stripped back to its base.
     def test_dolby_vision_7_strip(self):
@@ -1092,6 +1092,30 @@ class Mp4Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             # In-place edit must be refused.
             hdr.set_mp4_dovi_boxes(front, {1: hdr.dovi_record(8, 6, 1)})
+
+
+# Build 84 P17: a film with two video tracks (the first Dolby Vision 8.1 with HDR10+, the second plain HDR10). Each track is
+# judged on its own, so the app can judge "add Dolby Vision" on the main (first) track only. Failure means the facts sent to
+# the app for a track are wrong, or the HDR10+ is not seen.
+class TwoVideoFilmTests(unittest.TestCase):
+    # The first track has Dolby Vision, HDR10 and HDR10+: only the two removals are offered, with plain reasons.
+    def test_main_track_with_all_three(self):
+        (ok, reasons), _, _ = eligible(video([dovi(), MASTERING, LIGHT]), [{'side_data_list': [HDR10PLUS]}])
+        self.assertEqual(ok, {'strip-dv', 'strip-hdr10plus'})
+        self.assertEqual(reasons['dv-from-hdr10'], 'This video already has Dolby Vision.')
+        self.assertEqual(reasons['dv-from-hdr10plus'], 'This video already has Dolby Vision.')
+
+    # The second track is plain HDR10: it alone could take the add, which is why the app must not judge by "any track".
+    def test_second_plain_track(self):
+        (ok, reasons), _, _ = eligible(video([MASTERING, LIGHT], index=1))
+        self.assertEqual(ok, {'dv-from-hdr10'})
+        self.assertEqual(reasons['strip-hdr10plus'], 'No HDR10+ metadata.')
+
+    # A scan that read no frames cannot say there is no HDR10+, so the reason says the frames could not be sampled.
+    def test_empty_scan_does_not_claim_no_hdr10plus(self):
+        (ok, reasons), _, _ = eligible(video([dovi(), MASTERING]), [], complete=False)
+        self.assertNotIn('strip-hdr10plus', ok)
+        self.assertIn('could not be sampled', reasons['strip-hdr10plus'])
 
 
 # Allows running this file directly with python3.

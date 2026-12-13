@@ -204,7 +204,7 @@ class FrontTests(NoNetwork):
         self.assertEqual(mb.cover_front(listing)[0], 'https://coverartarchive.org/a.jpg')
 
 
-# Protects the whole cover download: size limits, the one fallback to the 1200 pixel copy, refusal of outside redirects, and that no problem ever raises.
+# Protects the whole cover download: size limits, no fallback to the 1200 pixel copy, refusal of outside redirects, and that no problem ever raises.
 # All of it with a fake opener, so nothing is fetched.
 # Skip these tests when FFmpeg is not installed, because they need a real picture to pass the picture rules.
 @unittest.skipUnless(media.FFMPEG, 'FFmpeg is needed to make the pictures')
@@ -258,25 +258,23 @@ class CoverTests(NoNetwork):
             # Each carries the app's User-Agent (so the service can tell which app is calling).
             self.assertEqual(request.get_header('User-agent'), mb.user_agent())
 
-    # Scenario: the original is over the 16 MiB limit. A failure means a huge download would be used or the fallback would not happen.
-    def test_an_oversized_original_falls_back_once_to_1200(self):
+    # Scenario: the original is over the 16 MiB limit. Expectation: no cover and no request for the 1200 pixel copy (D-376).
+    def test_an_oversized_original_gives_no_cover_and_never_the_1200_copy(self):
         # A fake body just over 16 MiB that starts like a JPEG.
         big = b'\xff\xd8\xff' + b'0' * (16 * 1024 * 1024 + 10)
         # Answer the original with the oversized body.
         opener = FakeOpener(self.answers(**{BASE + '111.jpg': big}))
         # Run the lookup.
         data, lines = mb.music_cover(RELEASE, opener=opener)
-        # A cover must still come back (from the fallback).
-        self.assertIsNotNone(data)
-        # The report says the 1200 pixel copy was used.
-        self.assertIn('1200 pixel', lines[0])
-        # The report also explains why the original was skipped.
+        # No cover.
+        self.assertIsNone(data)
+        # The report explains why.
         self.assertTrue(any('the original picture was not used (The catalog artwork is too large' in line for line in lines), lines)
-        # The last request must be the 1200 pixel copy: one fallback, not more.
-        self.assertEqual([r.full_url for r in opener.requests][-1], BASE + '111-1200.jpg')
+        # The small copy was never requested.
+        self.assertNotIn(BASE + '111-1200.jpg', [r.full_url for r in opener.requests])
 
-    # Scenario: the picture rules refuse the original (6000 pixels wide) but accept the second try. A failure means no fallback, or more than one.
-    def test_a_picture_the_rules_refuse_falls_back_once(self):
+    # Scenario: the picture rules refuse the original. Expectation: no cover, and only the original was judged.
+    def test_a_picture_the_rules_refuse_gives_no_cover(self):
         # Record every picture handed to the rules.
         calls = []
 
@@ -284,22 +282,16 @@ class CoverTests(NoNetwork):
         def front_cover(raw):
             # Note the picture it was asked about.
             calls.append(raw)
-            # Only the first call refuses.
-            if len(calls) == 1:
-                # Raise the refusal the real rules raise.
-                raise image_rules.PictureRefused('This picture is 6000 pixels wide.')
-            # Later calls accept, returning the bytes and a report line.
-            return raw, ['kept']
+            # Raise the refusal the real rules raise.
+            raise image_rules.PictureRefused('This picture is 6000 pixels wide.')
         # Fake opener with the normal answers.
         opener = FakeOpener(self.answers())
         # Pass the stand-in as front_cover so the real rules are bypassed.
         data, lines = mb.music_cover(RELEASE, opener=opener, front_cover=front_cover)
-        # Exactly two pictures were judged: original, then the 1200 pixel copy.
-        self.assertEqual(len(calls), 2)
-        # A cover came back.
-        self.assertIsNotNone(data)
-        # The report says the smaller copy was used.
-        self.assertIn('1200 pixel', lines[0])
+        # Exactly one picture was judged.
+        self.assertEqual(len(calls), 1)
+        # No cover.
+        self.assertIsNone(data)
 
     # Scenario: the rules refuse both pictures. The expected result is no cover and a plain message, not an exception.
     def test_both_refused_means_no_cover_and_no_error(self):

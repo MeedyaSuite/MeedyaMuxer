@@ -546,6 +546,13 @@ def build_movie(movie, rows, languages, chunk_offset, old_text, referring, track
     scale, duration, next_id, id_at = movie_header(movie)
     # Movie length converted from its own clock to ticks of the chapter clock (nanoseconds go through chapters.NS), at least 1.
     total = max(ticks(round(duration * chapters.NS / scale)), 1)
+    # A last chapter that already ends inside the movie keeps its end (D-056, D-057): FFmpeg wrote it, and a rewrite
+    # that only adds pictures must not stretch it to the movie's length (4.000167 s instead of 4 s).
+    if rows and rows[-1][1] and 0 < ticks(rows[-1][1]) < total and ticks(rows[-1][1]) > ticks(rows[-1][0]):
+        # Keep it.
+        total = ticks(rows[-1][1])
+        # The tracks' own headers say the same (Apple's reader takes the last end from there), in the movie's clock.
+        duration = min(duration, max(round(total * scale / TICKS), 1))
     # Chapter starts in ticks; the first chapter is forced to 0.
     starts = [ticks(0 if number == 0 else row[0]) for number, row in enumerate(rows)]
     # When there are chapters the first starts at zero.
@@ -680,14 +687,18 @@ def build_movie(movie, rows, languages, chunk_offset, old_text, referring, track
 
 # Input: a 'trak' payload and the list of track numbers. Output: the payload with its 'tref' box holding a 'chap' entry
 # for those numbers. An existing 'tref' keeps its other entries; if none exists, a new 'tref' is placed before 'mdia'.
+# An existing 'tref' may sit anywhere in the track (earlier steps write it after 'mdia'); it is merged where it is, because a
+# second 'tref' in one track makes Apple's player drop the whole track (the movie then shows only its chapter pictures).
 def _with_reference(payload, reference):
-    # Child list, output list, and whether the reference has been written.
-    children, result, placed = _children(payload), [], False
+    # Child list and output list.
+    children, result = _children(payload), []
+    # True when the track already has a reference box, wherever it is, so no second one is inserted before 'mdia'.
+    placed = any(kind == b'tref' for kind, _ in children)
     # The 'chap' entry: the track numbers as 32-bit big-endian numbers.
     chap = library.box(b'chap', struct.pack(f'>{len(reference)}I', *reference))
     # Walk the children in order.
     for kind, value in children:
-        # An existing reference box: merge.
+        # The existing reference box: merge.
         if kind == b'tref':
             # Its other entries, without any old 'chap'.
             kept = b''.join(library.box(k, v) for k, v in library.atoms(value) if k != b'chap')
@@ -695,7 +706,7 @@ def _with_reference(payload, reference):
             result.append(library.box(b'tref', kept + chap))
             # Done.
             placed = True
-        # No 'tref' seen before the media box: insert a new one just before it.
+        # No 'tref' anywhere in the track: insert a new one just before the media box.
         elif kind == b'mdia' and not placed:
             # The new reference box.
             result.append(library.box(b'tref', chap))

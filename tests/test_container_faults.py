@@ -622,8 +622,8 @@ class CoverPackageTests(GeneratedFileTests):
     # Skip without MKVToolNix.
     @unittest.skipUnless(all(map(shutil.which, ('mkvmerge', 'mkvextract', 'mkvpropedit'))),
                          'MKVToolNix is not installed')
-    # Scenario: MKV packages leave the pictures unchanged and write the poster as a file beside. Failure means MKV covers are rewritten.
-    def test_an_mkv_package_leaves_the_pictures_as_they_were(self):
+    # Scenario: an MKV package swaps the earlier covers for the large poster and also writes it as a file beside (D-381). Failure means the old covers stay or the poster is not embedded.
+    def test_an_mkv_package_swaps_the_covers_for_the_poster(self):
         # Make the source with two covers.
         source, pictures = self.source(2)
         # The MKV version.
@@ -644,8 +644,8 @@ class CoverPackageTests(GeneratedFileTests):
                 shutil.copy(origin, copy)
                 # Package as MKV with the poster.
                 packaged = self.package(copy, '.mkv', {'poster.jpg': poster})
-                # The pictures and names are as they were.
-                self.assertEqual(self.covers(packaged), (pictures, ['cover.jpg', 'small_cover.png']))
+                # The large poster is the file's only cover now: it swapped the earlier covers (D-381).
+                self.assertEqual(self.covers(packaged), ([poster], ['cover.jpg']))
                 # The poster file beside the media has the original bytes.
                 self.assertEqual((packaged.parent / 'poster.jpg').read_bytes(), poster)
 
@@ -1123,7 +1123,7 @@ class ChapterGapRemuxTests(GeneratedFileTests):
 
             # Replace the runner and expect the worker's chapter-changed error.
             with self.subTest(fault=fault), patch.object(worker, 'run', side_effect=tampered), \
-                    self.assertRaisesRegex(RuntimeError, 'Chapter [123] timing or metadata changed'):
+                    self.assertRaisesRegex(RuntimeError, 'Chapter [123] .*(should run|came out)'):
                 # Remux.
                 self.remux(source, '.mp4')
             # No output was left.

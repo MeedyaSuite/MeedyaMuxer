@@ -498,6 +498,8 @@ struct ChapterPicture: Codable, Equatable {
     var label: String
     /// "jpeg" or "png": a picture already in a file is kept in the form it has (a PNG in a MOV stays a PNG).
     var format: String // the file format of the picture
+    /// True when the colours were converted from HDR without the exact filter, so they are close but not exact (D-368). Written only when true.
+    var approximate: Bool = false // false for every other picture
 
     /// Makes a picture description in code.
     ///
@@ -509,10 +511,12 @@ struct ChapterPicture: Codable, Equatable {
     ///   - origin: where it came from (see `origin`).
     ///   - label: a short note on its source.
     ///   - format: "jpeg" unless it is a PNG.
-    init(sha256: String, width: Int, height: Int, bytes: Int, origin: String, label: String, format: String = "jpeg") {
+    ///   - approximate: true when the colours are an HDR approximation.
+    init(sha256: String, width: Int, height: Int, bytes: Int, origin: String, label: String, format: String = "jpeg", approximate: Bool = false) {
         // Semicolons keep these one-line assignments together; each stores one argument.
         self.sha256 = sha256; self.width = width; self.height = height; self.bytes = bytes
         self.origin = origin; self.label = label; self.format = format // then the origin, label and format
+        self.approximate = approximate // and the colour flag
     }
 
     /// Reads a picture description with defaults for anything missing.
@@ -534,6 +538,8 @@ struct ChapterPicture: Codable, Equatable {
         label = try c.value("label", "")
         // Older workers sent only JPEGs, so "jpeg" is the default.
         format = try c.value("format", "jpeg")
+        // Pictures from older workers, and every picture that is not an HDR approximation, have no flag.
+        approximate = try c.value("approximate", false)
     }
 
     /// Writes the picture description (there is no `rest` here: unknown picture fields are not kept).
@@ -556,6 +562,8 @@ struct ChapterPicture: Codable, Equatable {
         try c.encode(origin, forKey: AnyKey("origin"))
         // The source note.
         try c.encode(label, forKey: AnyKey("label"))
+        // The colour flag, only when true (so other pictures are written exactly as before).
+        if approximate { try c.encode(true, forKey: AnyKey("approximate")) }
     }
 
     /// What VoiceOver reads for the picture.
@@ -565,7 +573,9 @@ struct ChapterPicture: Codable, Equatable {
         // Chained ternary: a chosen file with a label says where it was chosen from; a player frame says it came from the video; otherwise nothing is added.
         let from = origin == "file" && !label.isEmpty ? ", chosen from \(label)" : origin == "frame" ? ", taken from the video" : ""
         // Put the size and the optional source together.
-        return "Chapter picture, \(width) by \(height)\(from)"
+        let colours = approximate ? ", colours approximate" : "" // HDR pictures say so
+        // Put the size, the optional source and the colour note together.
+        return "Chapter picture, \(width) by \(height)\(from)\(colours)"
     }
 
     /// "1280 by 720, 154 KB" for the details.
@@ -1200,21 +1210,40 @@ struct ChapterDocument: Codable, Equatable {
             // Done.
             return true
         }
-        // For a chapter, find the holder and its position in that holder's list.
-        guard let parent = path.parent, let position = path.chapter.last else { return false }
-        // Top-level chapter: remove from the set's list.
-        if parent.isEdition {
-            // A position outside the list is not a valid path: refuse it rather than crash.
-            guard editions[path.edition].chapters.indices.contains(position) else { return false }
-            // Remove the chapter at that position.
-            editions[path.edition].chapters.remove(at: position)
-            return true // report that the removal happened
+        // A chapter goes through the several-at-once path with a list of one, so the gap and numbering rules (D-346) apply.
+        return removeChapters([path])
+    }
+
+    /// Remove one or more chapters. In a plain list the next chapter takes over the deleted chapter's start so no gap is
+    /// left, and generated "Chapter N" names are counted again (D-346, `ChapterListRules.removing`). An ordered or linked
+    /// list is only cut, never changed otherwise.
+    ///
+    /// - Parameter paths: the chapters to remove (a path inside another listed chapter is dropped with its parent).
+    /// - Returns: false when any path is a set, in a read-only or missing set, or not valid (nothing changes then); true when all were removed.
+    @discardableResult
+    mutating func removeChapters(_ paths: [ChapterPath]) -> Bool {
+        // Only valid, editable chapters; one bad path refuses the whole request so the list never half-changes.
+        guard !paths.isEmpty, paths.allSatisfy({ !$0.isEdition && isEditable($0) && exists($0) }) else { return false }
+        // A chapter inside another chosen chapter goes with it, and its position would shift, so it is left out.
+        let wanted = Set(paths).filter { path in
+            !paths.contains { $0 != path && $0.contains(path) }
         }
-        // Sub-chapter: remove from the parent chapter's children, via `update` (returns false when the parent cannot be found).
-        // `removed` stays false when the position is outside the parent's list, so the caller is told nothing was removed.
-        var removed = false
-        update(parent) { if $0.children.indices.contains(position) { $0.children.remove(at: position); removed = true } }
-        return removed
+        // Group the positions by the list that holds them.
+        var groups: [ChapterPath: Set<Int>] = [:]
+        for path in wanted { if let parent = path.parent, let last = path.chapter.last { groups[parent, default: []].insert(last) } }
+        // Deeper lists first: cutting a deeper list never moves a shallower position.
+        for parent in groups.keys.sorted(by: { $0.depth > $1.depth }) {
+            // The positions to remove from this list.
+            let positions = groups[parent] ?? []
+            // Whether the set is ordered (its order is the play order, so its times are left alone).
+            let ordered = editions[parent.edition].ordered
+            if parent.isEdition {
+                editions[parent.edition].chapters = ChapterListRules.removing(positions, from: editions[parent.edition].chapters, plain: !ordered)
+            } else {
+                update(parent) { $0.children = ChapterListRules.removing(positions, from: $0.children, plain: !ordered) }
+            }
+        }
+        return true
     }
 
     /// Move a set up or down among the sets. Returns its new place.
@@ -1519,7 +1548,7 @@ struct ChapterProblem: Decodable, Equatable, Identifiable {
         // Remove every chapter picture.
         case "remove-pictures": return "Remove All Pictures"
         // Use the first picture for the other chapters.
-        case "first-frames": return "Use First Frame for the Others"
+        case "first-frames": return "Add Pictures for the Others"
         // No fix, or one this app does not know.
         default: return nil
         }
@@ -2752,5 +2781,152 @@ extension ChapterDocument {
         visit(editions[number].chapters, [])
         result.total = running // the total length of the set
         return result // the finished clock
+    }
+}
+
+/// The pure rules for taking chapters out of one list (D-346), with no window.
+enum ChapterListRules {
+    /// True when `name` is exactly "Chapter " and a number made of the digits 0 to 9.
+    static func isGeneratedName(_ name: String) -> Bool {
+        // The fixed first part.
+        guard name.hasPrefix("Chapter ") else { return false }
+        // What is left must be one or more plain digits.
+        let rest = name.dropFirst("Chapter ".count)
+        return !rest.isEmpty && rest.allSatisfy { $0 >= "0" && $0 <= "9" }
+    }
+
+    /// A generated name ("Chapter 7", "Chapter 07", "Chapter 007") counted again as `number`. The number keeps the width the
+    /// old one had when it was zero-padded, so "Chapter 01" becomes "Chapter 02", not "Chapter 2". A name that is not
+    /// generated is returned as it is. The words are kept as they are, not replaced by English.
+    static func renumberedName(_ name: String, to number: Int) -> String {
+        // Only an exact "Chapter N" is counted again.
+        guard isGeneratedName(name) else { return name }
+        // The old digits.
+        let digits = name.dropFirst("Chapter ".count)
+        // Padded only when the old number started with a zero.
+        let width = digits.hasPrefix("0") ? digits.count : 1
+        // The words as they were, then the new number at the old width.
+        return String(name.prefix("Chapter ".count)) + String(format: "%0\(width)d", number)
+    }
+
+    /// The names after the main name is renamed from the chapter list (build 84, P16). The main name is the one the list
+    /// shows: the first name that is not empty, or the first name when all are empty. Other names, and every language, stay
+    /// as they are. A row with no names gets one. The text is kept as typed, the same as the name boxes in the details pane.
+    /// - Parameters:
+    ///   - names: the row's names now.
+    ///   - text: the new main name.
+    ///   - newLanguage: the language of the one name a row with no names gets (the caller passes the first common language).
+    /// - Returns: the new names.
+    static func renamed(_ names: [ChapterName], to text: String, newLanguage: String = "und") -> [ChapterName] {
+        // No names yet: one new name in the language given.
+        guard !names.isEmpty else { return [ChapterName(name: text, language: newLanguage)] }
+        var result = names
+        // The name the list shows, else the first.
+        let index = result.firstIndex { !$0.name.isEmpty } ?? 0
+        result[index].name = text
+        return result
+    }
+
+    /// The list with each missing end set to the next chapter's start (D-369), so the chapters meet with no gap and no overlap.
+    ///
+    /// The rule, in one place: a chapter with no end, followed by a chapter whose start is later, ends where that next
+    /// chapter starts. The same is done inside each chapter's sub-chapters, among the sub-chapters only (a sub-chapter never
+    /// borrows from outside its parent). The last chapter of a list, and the last sub-chapter of a parent, take `lastEnd`
+    /// when it is given and later than their start (D-382: the last chapter runs to the end of the file, and the last
+    /// sub-chapter to the end of its parent); with no `lastEnd` they are left alone.
+    /// A chapter that already has an end keeps it, whether it leaves a gap or overlaps. A chapter whose start or whose next
+    /// start is a picture number the app cannot turn into a time yet is left alone. A list with a link to another file's
+    /// segment is returned unchanged (an ordered set is skipped by `filledEnds(in:)`).
+    /// - Parameters:
+    ///   - list: one list of sibling chapters.
+    ///   - lastEnd: the end to give the last chapter of the list when it has none, in nanoseconds, or nil to leave it.
+    /// - Returns: the new list.
+    static func fillingEnds(_ list: [Chapter], lastEnd: Int64? = nil) -> [Chapter] {
+        // A linked list is not a plain one: leave it exactly as it is.
+        guard isPlain(list) else { return list }
+        // Work on a copy.
+        var result = list
+        // Visit every chapter.
+        for position in result.indices {
+            // Only a chapter with no end, and a chapter after it, can be filled from the next start.
+            if result[position].end == nil, position + 1 < result.count,
+               // Both starts must be exact times, and the next must come later, or the new end would be before the start.
+               let mine = result[position].start.knownNanoseconds, let next = result[position + 1].start.knownNanoseconds, next > mine {
+                // The end is exactly the next start, in nanoseconds.
+                result[position].end = .nanoseconds(next)
+            // The last chapter takes the given end (the file's end, or its parent's end), when that is later than its start.
+            } else if result[position].end == nil, position + 1 == result.count, let limit = lastEnd,
+                      let mine = result[position].start.knownNanoseconds, limit > mine {
+                // It runs to the end.
+                result[position].end = .nanoseconds(limit)
+            }
+            // Sub-chapters are matched among themselves; the last one ends where its parent ends, when the parent has an end.
+            result[position].children = fillingEnds(result[position].children, lastEnd: lastEnd == nil ? nil : result[position].end.flatMap { $0.knownNanoseconds })
+        }
+        return result
+    }
+
+    /// The document with the missing ends filled in every plain, editable, not-ordered set (D-369). Ordered, linked and
+    /// read-only sets are untouched.
+    /// - Parameters:
+    ///   - document: the document as the file holds it.
+    ///   - fileEnd: the file's length in nanoseconds, given to the last chapter when it has no end (D-382), or nil.
+    /// - Returns: the new document.
+    static func filledEnds(in document: ChapterDocument, fileEnd: Int64? = nil) -> ChapterDocument {
+        // Work on a copy.
+        var result = document
+        // Visit each set; only a plain editable set is changed.
+        for number in result.editions.indices where !result.editions[number].ordered && !result.editions[number].readOnly {
+            result.editions[number].chapters = fillingEnds(result.editions[number].chapters, lastEnd: fileEnd)
+        }
+        return result
+    }
+
+    /// True when the list is not a linked one: no chapter in it points at another file's segment.
+    static func isPlain(_ list: [Chapter]) -> Bool { list.allSatisfy { $0.segmentUid == nil } }
+
+    /// The list with the chapters at `positions` taken out.
+    ///
+    /// In a plain list: the first chapter left after a removed run takes the removed run's first start, so there is no gap;
+    /// if the last chapter is removed, the one before it loses its end and so runs to the end of the file; and when every
+    /// chapter in the list was named exactly "Chapter N" the names are counted 1 to n again, otherwise no name changes.
+    ///
+    /// - Parameters:
+    ///   - positions: places in `list` to remove; places outside it are ignored.
+    ///   - list: one list of sibling chapters.
+    ///   - plain: false for an ordered set, which is only cut and not changed in any other way.
+    /// - Returns: the new list.
+    static func removing(_ positions: Set<Int>, from list: [Chapter], plain: Bool) -> [Chapter] {
+        // What stays, in order.
+        var result = list.indices.filter { !positions.contains($0) }.map { list[$0] }
+        // An ordered or linked list is only cut.
+        guard plain, isPlain(list), result.count != list.count else { return result }
+        // Close each gap: walk the old list and carry the start of a removed run to the chapter after it.
+        var carried: ChapterTime?
+        var rebuilt: [Chapter] = []
+        for index in list.indices {
+            if positions.contains(index) {
+                // Keep the first start of a run of removed chapters.
+                if carried == nil { carried = list[index].start }
+            } else {
+                var chapter = list[index]
+                // The chapter after a removed run starts where the run started.
+                if let carried { chapter.start = carried }
+                carried = nil
+                rebuilt.append(chapter)
+            }
+        }
+        // A removed run at the end: the chapter before it runs to the end of the file.
+        if carried != nil, !rebuilt.isEmpty { rebuilt[rebuilt.count - 1].end = nil }
+        result = rebuilt
+        // Count generated names again only when every chapter in the old list had one.
+        let allGenerated = list.allSatisfy { !$0.names.isEmpty && $0.names.allSatisfy { isGeneratedName($0.name) } }
+        if allGenerated {
+            for index in result.indices {
+                // Each name keeps its own pattern: only the number changes, and a zero-padded number stays padded.
+                for n in result[index].names.indices { result[index].names[n].name = renumberedName(result[index].names[n].name, to: index + 1) }
+            }
+        }
+        return result
     }
 }

@@ -260,17 +260,21 @@ class Limits(unittest.TestCase):
         rules.check_header(self.facts(16000, 16000), 'png', plain)
 
     # Scenario: the user settings can lower the side limit but never raise it, and there is a floor. A failure means a setting could be used to defeat the memory protection.
-    def test_settings_only_ever_lower_the_limits(self):
+    def test_settings_move_the_limits_between_the_floor_and_the_ceiling(self):
         # Default cover limit is 5000.
         self.assertEqual(rules.side_limit('cover', {}), 5000)
         # Default chapter picture limit is 2160 (4K height).
         self.assertEqual(rules.side_limit('chapter', {}), 2160)
         # A lower setting is honoured.
         self.assertEqual(rules.side_limit('chapter', {'MEEDYA_CHAPTER_SIDE': '1280'}), 1280)
-        # A higher setting is ignored.
-        self.assertEqual(rules.side_limit('chapter', {'MEEDYA_CHAPTER_SIDE': '9999'}), 2160)   # never raised
-        # A higher cover setting is ignored too.
-        self.assertEqual(rules.side_limit('cover', {'MEEDYA_COVER_SIDE': '8000'}), 5000)
+        # A higher setting is honoured up to the ceiling of 4320 (D-377).
+        self.assertEqual(rules.side_limit('chapter', {'MEEDYA_CHAPTER_SIDE': '4000'}), 4000)
+        # A setting over the ceiling is held to the ceiling.
+        self.assertEqual(rules.side_limit('chapter', {'MEEDYA_CHAPTER_SIDE': '4400'}), 4320)
+        self.assertEqual(rules.side_limit('chapter', {'MEEDYA_CHAPTER_SIDE': '4320'}), 4320)
+        # The same for covers: raised up to 10000, never past it.
+        self.assertEqual(rules.side_limit('cover', {'MEEDYA_COVER_SIDE': '8000'}), 8000)
+        self.assertEqual(rules.side_limit('cover', {'MEEDYA_COVER_SIDE': '20000'}), 10000)
         # A tiny cover setting is raised to the floor of 600.
         self.assertEqual(rules.side_limit('cover', {'MEEDYA_COVER_SIDE': '10'}), 600)          # and a floor
         # A tiny chapter setting is raised to the floor of 640.

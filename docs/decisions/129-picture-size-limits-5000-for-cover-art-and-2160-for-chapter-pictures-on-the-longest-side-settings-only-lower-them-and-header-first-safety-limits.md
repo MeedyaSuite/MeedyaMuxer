@@ -10,3 +10,4 @@
 **Supersedes:** D-127 in part (its 1920 and 3000 pixel sizes and its 16000 pixel refusal); the rest of D-127 stands.
 
 **Issue:** [#280](https://github.com/MeedyaSuite/MacRemuxHelper/issues/280)
+**Superseded in part by:** [D-377](377-picture-ceilings-are-doubled-frame-grabs-follow-the-chapter-size-setting-and-a-formats-own-limit-lowers-a-picture-only-as-far-as-needed.md) (the ceilings and the 1280 frame-grab size).

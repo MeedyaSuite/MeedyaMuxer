@@ -3809,6 +3809,104 @@ class LeadInTests(unittest.TestCase):
         self.assertEqual((choice['method'], choice['notice']), ('keyframe', 'L'))
 
 
+# Tests that a clip without chapters can be joined beside one with chapters (#529). Before the fix, a join that MKVToolNix
+# made and that passed the packet check was refused at the chapter check whenever the join had to make up a chapter
+# (Opening, Part n or Closing), because only the clips' own chapters were written on that route. It only worked when the
+# route had failed for another reason and FFmpeg did the append (AC-3 sound). A failure means such a join is refused or
+# its made-up chapter does not meet the clip it covers.
+@unittest.skipUnless(media.has_encoder('libx264') and shutil.which('mkvmerge'),
+                     'FFmpeg with x264, and MKVToolNix, are needed')
+class ChapterlessBesideChapteredTests(unittest.TestCase):
+    # Scenario: for AAC sound, no sound, and AC-3 sound (the control), the chaptered clip goes first and second. Each join
+    # succeeds with the clip's two chapters and a made-up one that starts and ends where the other clip does.
+    def test_every_order_joins_with_the_made_up_chapter_in_place(self):
+        # The cases: sound codec (None for no sound).
+        for codec in ('aac', None, 'ac3'):
+            # The chaptered clip comes first, then second.
+            for chaptered_first in (True, False):
+                # Name of this case, shown when a check fails.
+                label = f'{codec or "no sound"}, chaptered clip {"first" if chaptered_first else "second"}'
+                # A scratch folder for this case.
+                with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                    folder = Path(folder)
+                    # One clip with no chapters and one with two chapters of 2 s each.
+                    plain = media.make_clip(folder / 'plain.mkv', media.H264, 1, sound=codec is not None,
+                                            codec=codec or 'aac')
+                    base = media.make_clip(folder / 'base.mkv', media.H264, 2, sound=codec is not None,
+                                           codec=codec or 'aac')
+                    chaptered = media.add_text(base, folder / 'chaptered.mkv',
+                                               chapters=((0, 2000, 'One'), (2000, 4000, 'Two')))
+                    # The order of the clips in the join.
+                    clips = [chaptered, plain] if chaptered_first else [plain, chaptered]
+                    # The joined file's place, and the job.
+                    output = folder / 'joined.mkv'
+                    job = {'sources': list(map(str, clips)), 'destination': str(output)}
+                    # Stub the run log and silence the output; a refusal ends the job with SystemExit, so report it.
+                    with patch.object(worker, 'start_run_log', return_value=(folder / 'log', None)), \
+                            patch.object(worker, 'close_run_log'), \
+                            patch('sys.stdout', new_callable=io.StringIO) as printed:
+                        try:
+                            worker.run_join_job(job)
+                        except SystemExit:
+                            self.fail(f'{label}: refused. {printed.getvalue()[-1500:]}')
+                    # The joined file as probed, and its chapters as (title, start, end).
+                    joined = worker.join_probe(output)
+                    found = [(chapter['tags']['title'], Fraction(chapter['start_time']), Fraction(chapter['end_time']))
+                             for chapter in joined['chapters']]
+                    # The made-up chapter is named by position and sits on the side of the clip without chapters.
+                    own = ['One', 'Two']
+                    expected = own + ['Closing'] if chaptered_first else ['Opening'] + own
+                    self.assertEqual([title for title, _, _ in found], expected, label)
+                    # Two milliseconds is Matroska's clock rounding.
+                    tolerance = Fraction(2, 1000)
+                    # The chapters follow one another with no gap or overlap.
+                    for (_, _, end), (_, start, _) in zip(found, found[1:]):
+                        self.assertLessEqual(abs(start - end), tolerance, label)
+                    # The first chapter starts with the file (which can start a few ms after zero), and the clip's own
+                    # chapters are 2 s long each.
+                    self.assertLessEqual(abs(found[0][1] - Fraction(joined['format'].get('start_time') or 0)), tolerance, label)
+                    for title, start, end in found:
+                        if title in own:
+                            self.assertLessEqual(abs(end - start - 2), tolerance, f'{label}: {title}')
+                    # The made-up chapter covers the other clip (4 s, less or more by sound start-up samples) and the
+                    # last chapter ends where the file does.
+                    title, start, end = found[-1 if chaptered_first else 0]
+                    self.assertLessEqual(abs(end - start - 4), Fraction(60, 1000), f'{label}: {title} length')
+                    self.assertLessEqual(abs(found[-1][2] - Fraction(joined['format']['duration'])),
+                                         Fraction(60, 1000), f'{label}: end')
+
+
+class ChapterlessBesideTrimmedChapteredTests(unittest.TestCase):
+    # Scenario: the chaptered clip is trimmed to its first 2 s, so only its first chapter is in the cut part. The guard
+    # against lost chapters compares the whole clip, so the join still goes through (#529).
+    def test_a_trimmed_chaptered_clip_joins_with_the_chapter_inside_the_cut(self):
+        for codec in ('aac', None):
+            for chaptered_first in (True, False):
+                label = f'{codec or "no sound"}, trimmed chaptered clip {"first" if chaptered_first else "second"}'
+                with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                    folder = Path(folder)
+                    plain = media.make_clip(folder / 'plain.mkv', media.H264, 1, sound=codec is not None,
+                                            codec=codec or 'aac')
+                    base = media.make_clip(folder / 'base.mkv', media.H264, 2, sound=codec is not None,
+                                           codec=codec or 'aac')
+                    chaptered = media.add_text(base, folder / 'chaptered.mkv',
+                                               chapters=((0, 2000, 'One'), (2000, 4000, 'Two')))
+                    clips = [chaptered, plain] if chaptered_first else [plain, chaptered]
+                    trims = [{}, {}]
+                    trims[clips.index(chaptered)] = {'end': '2'}
+                    output = folder / 'joined.mkv'
+                    job = {'sources': list(map(str, clips)), 'destination': str(output), 'trims': trims}
+                    with patch.object(worker, 'start_run_log', return_value=(folder / 'log', None)), \
+                            patch.object(worker, 'close_run_log'), \
+                            patch('sys.stdout', new_callable=io.StringIO) as printed:
+                        try:
+                            worker.run_join_job(job)
+                        except SystemExit:
+                            self.fail(f'{label}: refused. {printed.getvalue()[-1500:]}')
+                    titles = [chapter['tags']['title'] for chapter in worker.join_probe(output)['chapters']]
+                    self.assertEqual(titles, ['One', 'Closing'] if chaptered_first else ['Opening', 'One'], label)
+
+
 # Run the tests when the file is executed directly.
 if __name__ == '__main__':
     # unittest.main() finds and runs every test class above.

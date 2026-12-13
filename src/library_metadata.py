@@ -680,6 +680,15 @@ TRACK_METADATA_TAG_PREFIX = b'org.meedyasuite.track-metadata:'
 TRACK_METADATA_KEYS = {'source_id', 'filename', 'mimetype', 'isBinaural', 'isHeadphoneProcessed', 'isDownmix'}
 
 
+# The canonical track metadata key for a tag name, or None. Any letter case, with or without the MeedyaMeta: prefix, as in
+# stereo_kind.has_tag (#508).
+def track_metadata_key(name):
+    name = str(name)
+    if name.casefold().startswith('meedyameta:'):
+        name = name[len('meedyameta:'):]
+    return next((key for key in TRACK_METADATA_KEYS if key.casefold() == name.casefold()), None)
+
+
 # The name (casefold) inside a per-track marker 'tagc' value, or None when the value is not one of ours.
 def _marker_key(value):
     if not value.startswith(TRACK_METADATA_TAG_PREFIX):
@@ -2722,7 +2731,10 @@ def _add_custom_tags(existing, custom, removed=()):
 # path is the MKV file (a Path); record the catalog record (a dict); workspace a Path to a scratch folder where the tag XML file is written; tools is a tuple whose first item is the mkvpropedit program and second the mkvextract program (the third is unused here). track_names maps a track selector to a new title; track_properties maps a selector to a dict of flags and (UID, text) tag values; edited_fields names record fields a person changed by hand; resolution is the dimensions() result.
 # Tags are written in three scopes (the Matroska "target type" levels): 50 for the item (MOVIE or EPISODE), 60 for the SEASON and 70 for the series COLLECTION. Tags the app does not manage are kept. Returns (set of (level, name) pairs that were replaced, whether the segment title was changed). Raises RuntimeError if mkvpropedit fails and ValueError if the read-back does not contain every tag written. Side effects: writes metadata.xml in workspace, runs mkvpropedit on the file, runs mkvextract.
 # Docs: https://www.matroska.org/technical/tagging.html and https://mkvtoolnix.download/doc/mkvpropedit.html
-def write_matroska(path, record, workspace, tools, *, track_names=None, track_properties=None, edited_fields=(), resolution=None, custom=None):
+# cover (bytes, optional, D-376, D-381): the large JPEG or PNG poster to attach as the file's cover picture, named cover.jpg or cover.png
+# by the Matroska cover naming rules. A cover picture the file already holds (cover.* or small_cover.*) is deleted in the same mkvpropedit run,
+# so the new one swaps in; the names of the old ones are appended to the list cover_replaced (an out-parameter), which the caller reports.
+def write_matroska(path, record, workspace, tools, *, track_names=None, track_properties=None, edited_fields=(), resolution=None, custom=None, cover=None, cover_replaced=None):
     # Unpack the tools: edit is mkvpropedit, extract is mkvextract; the third item is not needed here.
     edit, extract, _ = tools
     # Read the tags the file already has (an XML element) so unrelated tags can be preserved.
@@ -2933,6 +2945,31 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
     if retitle:
         # Insert '--edit info --set title=...' just after the file name (slice assignment at index 2).
         command[2:2] = ['--edit', 'info', '--set', f'title={title_text}']
+    # The cover picture swap (D-381): old cover attachments go and the new large picture is attached, in the same run.
+    if cover:
+        # Imported here, only when needed (matroska_keep reads the file's own structure).
+        import matroska_keep
+        # Delete every cover the file already holds, picked by its unique number (=UID) so nothing else can match.
+        for _, entry in matroska_keep.mkv.read(path)[matroska_keep.mkv.ATTACHMENTS]:
+            # The attachment's file name, in lower case for the comparison.
+            held = str(matroska_keep.mkv.get(entry, 'FileName', '')).lower()
+            # Cover names by the Matroska rules: cover.* and small_cover.* (the landscape cover_land.* is a different picture and stays).
+            if re.fullmatch(r'(?:small_)?cover\.(?:jpe?g|png|webp)', held):
+                # Select it by its unique number.
+                command.extend(('--delete-attachment', f'={matroska_keep.mkv.get(entry, "FileUID")}'))
+                # Tell the caller which old cover goes.
+                if cover_replaced is not None:
+                    # Its name as stored in the file.
+                    cover_replaced.append(matroska_keep.mkv.get(entry, 'FileName'))
+        # PNG pictures keep PNG; everything else this function is given is a JPEG.
+        png = cover.startswith(b'\x89PNG\r\n\x1a\n')
+        # The picture goes to a scratch file for mkvpropedit to read.
+        picture = workspace / 'cover-picture'
+        # Write the bytes.
+        picture.write_bytes(cover)
+        # Name and type as the Matroska cover rules say, then the file to attach.
+        command.extend(('--attachment-name', 'cover.png' if png else 'cover.jpg',
+                        '--attachment-mime-type', 'image/png' if png else 'image/jpeg', '--add-attachment', str(picture)))
     # Each distinct track selector from names and properties (dict.fromkeys removes duplicates and keeps order).
     for selector in dict.fromkeys([*(track_names or {}), *(track_properties or {})]):
         # Select that track for editing.
@@ -4393,7 +4430,8 @@ def chosen_poster(path):
             # Conditional expression picks the extension; the third value, [], means "nothing was changed to say".
             return ('.jpg' if kind == 'jpeg' else '.png'), path.read_bytes(), []
         # Any other accepted format is converted once; 'cover' is the picture role whose rules (size, format) apply.
-        done = image_rules.prepare(path, 'cover')
+        # The 'sidecar' role keeps the full pixel size up to the safety limit (D-375); the 5000 pixel cover limit is for pictures embedded in media files.
+        done = image_rules.prepare(path, 'sidecar')
     # A refused picture carries a plain sentence meant for the person.
     except image_rules.PictureRefused as refused:
         # "from None" drops the chained traceback so only the plain sentence is shown.
@@ -4485,7 +4523,8 @@ def catalog_artwork(url, opener=None, request=None):
     # Largest download accepted: 16 MiB (16 * 1024 * 1024 bytes), so a hostile server cannot fill memory.
     limit = 16 * 1024 * 1024
     # The address passed artwork_address_allowed above: https, port 443, no credentials, a known image host.
-    if cover_archive_host(urllib.parse.urlsplit(url).hostname):
+    # A caller-supplied opener (tests) is used for every host, so no test needs the network.
+    if opener is not None or cover_archive_host(urllib.parse.urlsplit(url).hostname):
         # The Cover Art Archive: each redirect hop is checked as it is met, and the header names the app.
         source = (opener or ARTWORK_OPENER).open(request(url) if request else url, timeout=20)  # noqa: S310  # nosec B310
     else:
@@ -4512,6 +4551,136 @@ def catalog_artwork(url, opener=None, request=None):
         return '.png', image
     # Anything else (HTML error page, WebP ...) is refused even if the URL ended in .jpg.
     raise ValueError('The catalog did not return JPEG or PNG artwork.')
+
+
+# The size part of an Apple picture address: "100x100bb.jpg", "100x100bb-60.jpg", "600x600sr.png" (last path segment).
+APPLE_SIZE_SEGMENT = re.compile(r'^(\d+)x(\d+)([a-z]{1,3})?(-\d+)?\.(jpg|png|webp)$', re.IGNORECASE)
+# The size word in a TMDB picture address: /t/p/w1280/abc.jpg.
+TMDB_SIZE_PATH = re.compile(r'^(/t/p/)(?:w\d+|h\d+|original)(/.+)$')
+# The sizes tried for an Apple picture, largest first, as data so a form can be added or removed in one place (D-376). "{s}" is the
+# style letters of the given address (bb, sr, cc). The last form is the one Apple's image service reads as "do not resize".
+# None of these forms has been confirmed against the live service by this build; the first one that answers is used.
+APPLE_SIZE_FORMS = ('3000x3000{s}', '2000x2000{s}', '1400x1400{s}', '100000x100000-999')
+# A fetched picture whose longest side is this many pixels or fewer is a thumbnail and is never used (D-376).
+THUMBNAIL_SIDE = 200
+
+
+# artwork_candidates(url): the addresses to try for the biggest version of a catalog picture, best first (D-376). An Apple
+# (*.mzstatic.com) address that ends in a size such as 100x100bb.jpg gives one address for each of APPLE_SIZE_FORMS (the extension
+# is kept); the address as given is NOT among them, because it is the thumbnail. A TMDB size (w1280, w500 ...) gives "original".
+# Any other address, or one that shows no size, is the only candidate. Never raises.
+def artwork_candidates(url):
+    # Anything that cannot be read stays as it was.
+    try:
+        # Split into parts.
+        parts = urllib.parse.urlsplit(url)
+        # The host name.
+        host = (parts.hostname or '').lower()
+    # An unreadable address is left alone.
+    except (ValueError, AttributeError):
+        # Unchanged.
+        return [url]
+    # Apple: replace the size in the last path segment.
+    if host.endswith('.mzstatic.com'):
+        # Split the path at its last slash.
+        head, _, last = parts.path.rpartition('/')
+        # Read the size segment.
+        found = APPLE_SIZE_SEGMENT.match(last)
+        # Not a size segment: nothing to change.
+        if not found:
+            # Unchanged.
+            return [url]
+        # One address per size form, keeping the style letters and the extension.
+        return [urllib.parse.urlunsplit(parts._replace(path=f'{head}/{form.format(s=found.group(3) or "")}.{found.group(5)}'))
+                for form in APPLE_SIZE_FORMS]
+    # TMDB: the size word becomes "original".
+    if host == 'image.tmdb.org':
+        # Read the path.
+        found = TMDB_SIZE_PATH.match(parts.path)
+        # Not a size path: unchanged.
+        if not found:
+            # Unchanged.
+            return [url]
+        # Rebuild with "original".
+        return [urllib.parse.urlunsplit(parts._replace(path=f'{found.group(1)}original{found.group(2)}'))]
+    # Every other address is left alone.
+    return [url]
+
+
+# full_size_artwork_url(url): the first (largest) candidate of artwork_candidates; the address itself when none is larger.
+def full_size_artwork_url(url):
+    # The best candidate.
+    return artwork_candidates(url)[0]
+
+
+# picture_size(data): (width, height) read from the header of a JPEG or PNG, or None when it cannot be read. Never raises.
+def picture_size(data):
+    # PNG: the IHDR chunk holds the size at bytes 16 to 24.
+    if data.startswith(b'\x89PNG\r\n\x1a\n') and len(data) >= 24:
+        # Two big-endian 32-bit numbers.
+        return struct.unpack('>II', data[16:24])
+    # JPEG: walk the markers to the first start-of-frame.
+    if data.startswith(b'\xff\xd8'):
+        # Position after the start-of-image marker.
+        at = 2
+        # Each marker is FF, a type, a two-byte length.
+        while at + 9 < len(data):
+            # Not at a marker: the file is not readable.
+            if data[at] != 0xFF:
+                # Give up.
+                return None
+            # The marker type, skipping fill bytes.
+            kind = data[at + 1]
+            # Fill byte: move one on.
+            if kind == 0xFF:
+                # Next.
+                at += 1
+                # Again.
+                continue
+            # Start-of-frame markers (not DHT C4, JPG C8, DAC CC).
+            if 0xC0 <= kind <= 0xCF and kind not in (0xC4, 0xC8, 0xCC):
+                # Height then width, big-endian 16-bit.
+                height, width = struct.unpack('>HH', data[at + 5:at + 9])
+                # Done.
+                return width, height
+            # Skip this segment.
+            at += 2 + struct.unpack('>H', data[at + 2:at + 4])[0]
+    # Unreadable.
+    return None
+
+
+# catalog_artwork_full(url, opener=None, request=None): fetch the biggest version of a catalog picture, never a small one (D-376).
+# Tries each address of artwork_candidates(url) in order and returns the first picture that downloads, is a JPEG or PNG and is more than
+# THUMBNAIL_SIDE pixels on its longest side. The address as given is never fetched when it is a size-marked thumbnail address.
+# Returns (extension, bytes, note) where note is None. Raises ValueError with a plain sentence naming the missing picture and why when no
+# candidate gives one (the caller says it in the Run Log and the source gives no picture).
+def catalog_artwork_full(url, opener=None, request=None):
+    # Why each address was not used, for the sentence.
+    reasons = []
+    # Each candidate in turn.
+    for address in artwork_candidates(url):
+        # A failed address moves on to the next.
+        try:
+            # Fetch.
+            extension, image = catalog_artwork(address, opener, request)
+        # Download problems.
+        except (OSError, ValueError) as error:
+            # Remember why.
+            reasons.append(str(error).rstrip('.') or error.__class__.__name__)
+            # Next address.
+            continue
+        # The picture's size from its header.
+        size = picture_size(image)
+        # A thumbnail is not used.
+        if size and max(size) <= THUMBNAIL_SIDE:
+            # Remember why.
+            reasons.append(f'it was only {size[0]} by {size[1]} pixels, a thumbnail')
+            # Next address.
+            continue
+        # The biggest picture that could be had.
+        return extension, image, None
+    # Nothing usable.
+    raise ValueError('The full-size picture could not be fetched (' + '; '.join(dict.fromkeys(reasons)) + '), so no picture was used from this source.')
 
 
 # tvdb_login(api_key, pin): exchange the configured TheTVDB credential for a session token.
@@ -5213,8 +5382,8 @@ def refuse_dts_uhd(movie):
 # _matroska_edit_losses(...): compare a tagged MKV copy with its source and name what the copy lost, excluding what the job changed on purpose.
 # source and target are the two MKV paths; movie is the ffprobe result of the source; track_names, track_properties map a stream
 # index to a new name or property updates; replaced is a set of (level, tag name) the job rewrote; retitled says the segment title
-# was changed. Returns the sorted list of plain-words losses from matroska_keep.differences (empty means all kept).
-def _matroska_edit_losses(source, target, movie, track_names, track_properties, replaced, retitled, custom=None):
+# was changed; cover_names names the cover pictures swapped on purpose (D-381), which are not reported as lost. Returns the sorted list of plain-words losses from matroska_keep.differences (empty means all kept).
+def _matroska_edit_losses(source, target, movie, track_names, track_properties, replaced, retitled, custom=None, cover_names=()):
     """Everything a tagged MKV copy does not hold as its source does, apart from what was asked to change."""
     # Imported here, only when needed (matroska_keep itself imports modules that read MP4 files).
     import matroska_keep
@@ -5265,7 +5434,8 @@ def _matroska_edit_losses(source, target, movie, track_names, track_properties, 
     # differences() compares both files element by element; check_blocks=False skips the slow per-frame check because
     # the packet data is verified separately (packet_hashes in package()).
     return matroska_keep.differences(source, target, tracks, managed=managed,
-                                     info_changes={'Title'} if retitled else (), check_blocks=False)
+                                     info_changes={'Title'} if retitled else (), check_blocks=False,
+                                     replaced_attachments=cover_names)
 
 
 # package(*arguments, update_progress=None, **named): the public entry; it runs _package below (same arguments, same result,
@@ -5291,7 +5461,7 @@ def package(*arguments, update_progress=None, **named):
 # (callable run on the result); media_only (return after the media file is placed, with no sidecars).
 # Returns the video size dict from dimensions(). Raises ValueError with a plain sentence for any refusal or failed verification,
 # RuntimeError for APAC audio. Side effects: writes files in the scratch folder and finally in output; runs cp and MKVToolNix.
-def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None):
+def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None):
     # Accept str or Path for both arguments.
     source, output = Path(source), Path(output)
     # Never write into a name that is taken, including a broken symlink (exists() is False for those, is_symlink() catches them).
@@ -5373,7 +5543,33 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
     art = dict(artwork or {})
     # Only an MP4 or MOV embeds the poster as its cover; for an MKV the poster stays a sidecar file, byte for byte.
     # embedded_cover returns (bytes, plain lines); [0] keeps the bytes. The cover is prepared before any file is written so a bad picture refuses early.
-    chosen_cover = None if matroska else embedded_cover(art.get('poster.jpg') or art.get('poster.png'))[0]
+    # A picture an MKV cannot take as its cover (a TIFF named .jpg, say) does not stop the job: the poster stays a sidecar file and the Run Log says why.
+    try:
+        # Prepare the cover; for MP4 and MOV a refusal still stops the job early, as before.
+        chosen_cover, cover_lines = embedded_cover(art.get('poster.jpg') or art.get('poster.png'))
+    # The plain sentence of the refusal.
+    except ValueError as refused:
+        # Only an MKV carries on without the embedded cover.
+        if not matroska:
+            # MP4 and MOV refuse the job.
+            raise
+        # No cover is embedded.
+        chosen_cover, cover_lines = None, []
+        # Tell the person in the Run Log.
+        if note:
+            # Plain words: the sidecar poster is still saved.
+            note(f'The poster was not put inside the file as its cover picture. {refused} The poster is still saved beside the file.')
+    # An MKV carries the same large poster as an attached cover picture too (D-376, D-381); its own plain lines go to the Run Log here
+    # (the MP4 and MOV lines are reported by the worker). With no poster there is nothing to attach.
+    if matroska and note:
+        # Each line says what was changed to fit the picture limits.
+        for line in cover_lines:
+            # Report it in plain words.
+            note(f'Cover picture: {line}')
+    # The cover picture the MKV tagging step attaches (None for MP4 and MOV, which write theirs another way).
+    mkv_cover = chosen_cover if matroska else None
+    # An MP4 or MOV keeps the picture it embeds; an MKV does not use chosen_cover below.
+    chosen_cover = None if matroska else chosen_cover
     # No poster supplied for an MP4/MOV: reuse the picture already inside the file, so the sidecar poster matches the embedded one.
     if not matroska and 'poster.jpg' not in art and 'poster.png' not in art:
         # All cover pictures embedded in the source (list of bytes).
@@ -5431,16 +5627,30 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         # MKV branch: edit with MKVToolNix.
         if matroska:
             # write_matroska returns the (level, tag name) pairs it replaced and whether it changed the segment title.
+            # cover_swapped fills with the names of any cover pictures the file held that the new large poster replaced.
+            cover_swapped = []
             replaced, retitled = write_matroska(
                 target, record, Path(scratch), matroska_tools, track_names=track_selectors,
                 track_properties=property_selectors, edited_fields=edited_fields, resolution=resolution,
-                custom=custom)
+                custom=custom, cover=mkv_cover, cover_replaced=cover_swapped)
+            # Say in the Run Log what happened to the cover picture (D-381). The original file is untouched; only this copy changed.
+            if note and mkv_cover:
+                # An old cover was swapped for the new large poster.
+                if cover_swapped:
+                    # Plain words, naming what was replaced.
+                    note('This file already had a cover picture (' + ', '.join(cover_swapped) + '). The new large poster replaced it in the '
+                         'saved copy. The original file is not changed.')
+                # No cover before: one was added.
+                else:
+                    # Plain words.
+                    note('The large poster was added to the saved copy as its cover picture.')
             # The comparison of tracks, chapters and tags reads only the headers, so it comes before the two reads of
             # every packet: a detail the tagged copy cannot keep is then known at once (#521).
             steps.next()
             # Names of anything the tagged copy no longer holds, ignoring what the job changed on purpose. (walrus := assigns and tests in one step.)
             if lost := _matroska_edit_losses(source, target, before, track_names, track_properties, replaced,
-                                             retitled, custom):
+                                             retitled, custom, cover_names={'cover.jpg', 'cover.png', *cover_swapped}
+                                             if mkv_cover else ()):
                 # Say exactly what would be lost; nothing is published.
                 raise ValueError(f'The tagged copy would not keep: {", ".join(lost)}. Nothing was saved.')
             # The third item of matroska_tools is a function that hashes every media packet of a file.
@@ -5452,7 +5662,18 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             # The tagged copy's come next.
             steps.next()
             # Header-only edits must leave every packet identical; any difference means the media data changed.
-            if original_packets != packet_hashes(target):
+            # The tagged copy's fingerprints.
+            copy_packets = packet_hashes(target)
+            # With a cover swap, attached pictures are not media packets: their bytes are checked as attachments above (D-381).
+            if mkv_cover:
+                # The attached picture streams of the source and of the tagged copy, found by their disposition.
+                pictures = lambda movie: {stream['index'] for stream in movie['streams'] if stream.get('disposition', {}).get('attached_pic')}
+                # Leave them out of both sets of fingerprints.
+                original_packets = {index: value for index, value in original_packets.items() if index not in pictures(before)}
+                # Same for the copy, read from its own probe because its picture streams differ.
+                copy_packets = {index: value for index, value in copy_packets.items() if index not in pictures(probe(target))}
+            # The fingerprints of the media tracks must be the same.
+            if original_packets != copy_packets:
                 # Plain sentence for the person.
                 raise ValueError('Media packet verification failed after Matroska tagging.')
         # MP4 / MOV branch: edit the boxes directly.
@@ -5505,8 +5726,12 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         # MKV tagging leaves attached pictures alone, so each must still be there with the same name.
         if matroska:
             # attached(movie): the tag dicts (file name, mime type) of each attached picture stream, as a list.
+            # The cover pictures swapped on purpose (D-381) are left out on both sides; the cover is checked by name below.
+            swapped = {'cover.jpg', 'cover.png', *cover_swapped} if mkv_cover else set()
+            # The same list, without the swapped names (ffprobe stores the attachment's name under 'filename', in any capital letters).
             attached = lambda movie: [stream.get('tags') for stream in movie['streams']
-                                      if stream.get('disposition', {}).get('attached_pic')]
+                                      if stream.get('disposition', {}).get('attached_pic')
+                                      and str((stream.get('tags') or {}).get('filename', '')).lower() not in {name.lower() for name in swapped}]
             # Compare the lists before and after.
             if attached(before) != attached(after):
                 # Plain sentence for the person.
@@ -5714,8 +5939,26 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
 # optional callable that places the media file (default: publish_file). Files that would clash are renamed with the media's stem.
 # A shared .plexmatch file is merged by adding only the new lines. If anything fails, everything published so far is removed and the error re-raised.
 # Errors: FileExistsError or OSError from publishing, ValueError if the shared Plex file changed meanwhile. Side effects: writes into output.
-def publish_flat_package(staging, output, media_name, publish_media=None):
+def publish_flat_package(staging, output, media_name, publish_media=None, note=None, replace_roles=()):
     """Publish staged files without overwriting another title's media or artwork."""
+    # Season pictures (season39-poster.jpg, season-specials-poster.png) belong to the whole season, so they keep their bare
+    # name (D-375). A picture of that name already in the folder is kept, never replaced and never removed on an undo.
+    season_art = re.compile(r'season(?:[0-9]{2,3}|-specials)-poster\.(?:jpg|png)')
+    # Season pictures left alone because the folder already had one of that name (and no new lookup was done for it).
+    kept = []
+    # Pictures a new lookup replaces (D-376): names of the folder's pictures that are swapped for the new ones, and the old ones
+    # kept because they have more pixels. `replace_roles` are the roles fetched by this run's lookup; each also covers its aliases.
+    roles = set(replace_roles)
+    # Alias names common libraries look for, made from the same picture.
+    for role, aliases in (('poster', ('folder',)), ('fanart', ('backdrop', 'landscape')), ('clearlogo', ('logo',))):
+        # An alias follows its role.
+        if role in roles:
+            # Add them.
+            roles.update(aliases)
+    # Final names of pictures to swap in whole (staged name -> final name).
+    swaps = {}
+    # Final names of old pictures kept because they have more pixels.
+    kept_larger = []
     # The media file name without extension, used as a prefix for files that would collide with other titles' files.
     stem = Path(media_name).stem
     # Paths published so far, so they can be removed if a later step fails.
@@ -5726,6 +5969,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     # Maps each staged file name to the name it will have in output.
     names = {}
+    # Staged season pictures that were not published because the folder already had them.
+    kept_names = {}
     # Becomes (path, old bytes, merged bytes) when an existing .plexmatch is to be extended.
     plex_update = None
     # Decide the final name of each staged item.
@@ -5736,8 +5981,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
             continue
         # The manifest becomes "<stem>.manifest.json" so titles do not overwrite each other's; everything else keeps its name for now.
         name = f'{stem}.manifest.json' if item == manifest_path else item.name
-        # Artwork that is not already named after the media gets the stem as a prefix.
-        if item.name in manifest['artwork'] and not item.name.startswith((stem + '.', stem + '-')):
+        # Artwork that is not already named after the media gets the stem as a prefix, except a season picture, which keeps its bare name.
+        if (item.name in manifest['artwork'] and not season_art.fullmatch(item.name)
+                and not item.name.startswith((stem + '.', stem + '-'))):
             # e.g. "poster.jpg" becomes "Film-poster.jpg".
             name = f'{stem}-{item.name}'
         # A .plexmatch already in the output folder may belong to other episodes: merge instead of replace.
@@ -5784,10 +6030,100 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
                     continue
             # Not mergeable (different show or season, or not a plain file): keep this package's hints under its own name.
             name = f'{stem}.plexmatch'
+        # An artwork file already in the folder that this run's lookup replaces (D-376): swapped in whole, unless the old one has more pixels.
+        if (item.name in manifest['artwork'] and item.name.rsplit('.', 1)[0] in roles and os.path.lexists(output / name)
+                and (output / name).is_file() and not (output / name).is_symlink()):
+            # Compare the pixel counts from the headers.
+            old_size, new_size = picture_size((output / name).read_bytes()), picture_size(item.read_bytes())
+            # The old picture has more pixels: it stays.
+            if old_size and new_size and old_size[0] * old_size[1] > new_size[0] * new_size[1]:
+                # Remember it for the notes and the manifest.
+                kept_larger.append(name)
+                # Still listed under its name.
+                kept_names[item.name] = name
+                # Not published.
+                continue
+            # Otherwise the new one replaces it.
+            swaps[item.name] = name
+            # Published by the swap below.
+            names[item.name] = name
+            # Next item.
+            continue
+        # The app's own manifest from an earlier run is replaced as well when a new lookup was done (the run is the same media file, processed again).
+        if (item == manifest_path and roles and (output / name).is_file() and not (output / name).is_symlink()):
+            # Swapped in whole, like a picture.
+            swaps[item.name] = name
+            # Published by the swap below.
+            names[item.name] = name
+            # Next item.
+            continue
+        # A season picture already in the folder is kept as it is: it is not published again and an undo never touches it.
+        if season_art.fullmatch(item.name) and os.path.lexists(output / name):
+            # Remember it for the manifest and the notes.
+            kept.append(name)
+            # Still listed in the manifest under its bare name.
+            kept_names[item.name] = name
+            # Not published.
+            continue
         # Remember the final name for this staged item.
         names[item.name] = name
+    # Old pictures of the same role and name but another file type (for example an old poster.png beside a new poster.jpg) are no longer used (D-380).
+    different_type = []
+    # Only pictures fetched by this run's lookup have an old twin.
+    for staged in manifest['artwork']:
+        # The final name this run gives the picture, and its role (the part before the extension).
+        final = names.get(staged)
+        # Skip anything that was not published under a name or is not a lookup role.
+        if not final or staged.rsplit('.', 1)[0] not in roles:
+            # Next picture.
+            continue
+        # The final name split into its base and extension.
+        base, _, extension = final.rpartition('.')
+        # Every other picture type the app may have written earlier.
+        for other in ('jpg', 'jpeg', 'png', 'webp'):
+            # The old twin: a plain file (never a link), not the file just written, and not already listed.
+            twin = f'{base}.{other}'
+            # Test it.
+            if other != extension.lower() and twin not in different_type and (output / twin).is_file() and not (output / twin).is_symlink():
+                # Remember it; it is named but never touched.
+                different_type.append(twin)
     # Rewrite the manifest's file lists with the final names.
-    manifest['artwork'] = [names[name] for name in manifest['artwork']]
+    manifest['artwork'] = [names.get(name) or kept_names[name] for name in manifest['artwork']]
+    # Old misnamed season pictures from an earlier run of this media file (named in its earlier manifest) are not used any more.
+    unused = []
+    # The earlier manifest of this media file, if any.
+    earlier = output / f'{stem}.manifest.json'
+    # Read it only as a plain file.
+    if earlier.is_file() and not earlier.is_symlink():
+        # A damaged or odd manifest is ignored.
+        try:
+            # Its artwork names.
+            old_names = json.loads(earlier.read_text(encoding='utf-8')).get('artwork', [])
+        # Not readable: nothing to say.
+        except (OSError, ValueError, AttributeError):
+            # No names.
+            old_names = []
+        # A name that is the media's prefix followed by a season picture name, and still exists.
+        unused = [old for old in old_names if isinstance(old, str) and old.startswith(stem + '-')
+                  and season_art.fullmatch(old[len(stem) + 1:]) and (output / old).is_file()]
+    # Add the old different-type pictures (named once, never deleted).
+    unused = unused + [old for old in different_type if old not in unused]
+    # Say what was replaced and what was kept in the saved manifest.
+    if any(old != 'manifest.json' for old in swaps):
+        # The names that are swapped for new pictures.
+        manifest['replaced_artwork'] = sorted(name for old, name in swaps.items() if old != 'manifest.json')
+    # Old pictures kept because they have more pixels.
+    if kept_larger:
+        # The names.
+        manifest['kept_larger_artwork'] = list(kept_larger)
+    # Old leftovers that are no longer used (never deleted).
+    if unused:
+        # The names.
+        manifest['unused_old_artwork'] = unused
+    # Say in the saved manifest which season pictures were already there and so were kept.
+    if kept:
+        # The names, for any later tool.
+        manifest['kept_existing_artwork'] = list(kept)
     # NFO files not published (generic movie.nfo) are dropped from the list.
     manifest['nfo_aliases'] = [names[name] for name in manifest['nfo_aliases'] if name in names]
     # The Plex file may have been renamed.
@@ -5796,6 +6132,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
         manifest['plexmatch'] = names['.plexmatch']
     # Save the updated manifest back in staging, to be published with the rest.
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    # Replaced pictures (path, backup of the old one) and temporary new files, for an undo.
+    swapped, pending_names = [], []
     # From here on, any failure undoes what was published.
     try:
         # Publish every item under its final name.
@@ -5810,12 +6148,37 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
                 published.append(target)
                 # Copy the contents in (dirs_exist_ok because the folder was just created).
                 shutil.copytree(item, target, dirs_exist_ok=True)
+            # A picture this run's lookup replaces: written beside the old one, then swapped in whole.
+            elif old in swaps:
+                # The hidden new file beside the old one.
+                pending = target.with_name('.' + target.name + '.new')
+                # Remember it first so an undo removes it.
+                pending_names.append(pending)
+                # Full copy of the staged file.
+                shutil.copyfile(item, pending)
+                # The old file is kept under a second name in staging, for an undo.
+                backup = staging / f'.replaced-{len(swapped)}'
+                # Hard link or copy.
+                keep_copy(target, backup)
+                # One atomic step: the name holds either the old picture or the new one.
+                os.replace(pending, target)
+                # Remembered for an undo.
+                swapped.append((target, backup))
             # A plain file.
             else:
                 # Link or move into place without replacing anything.
-                publish_file(item, target)
-                # Remember it for a possible undo.
-                published.append(target)
+                try:
+                    publish_file(item, target)
+                # A season picture that appeared a moment ago is kept too; any other clash is an error.
+                except FileExistsError:
+                    # Re-raise for everything but a season picture.
+                    if not season_art.fullmatch(old):
+                        raise
+                    # Kept, and never in `published`.
+                    kept.append(name)
+                # Published by this run: remember it for a possible undo.
+                else:
+                    published.append(target)
         # Extend the shared .plexmatch last of the sidecars.
         if plex_update:
             # What was decided earlier.
@@ -5844,8 +6207,42 @@ def publish_flat_package(staging, output, media_name, publish_media=None):
         else:
             # Link or move without replacing.
             publish_file(media, output / media_name)
+        # Say what was replaced, kept or no longer used (the Run Log lines, when the caller gave one).
+        if note:
+            # Replaced.
+            if manifest.get('replaced_artwork'):
+                # Sentence.
+                note('Replaced the earlier picture with the newly fetched one: ' + ', '.join(manifest['replaced_artwork']) + '.')
+            # Kept because larger.
+            if kept_larger:
+                # Sentence.
+                note('Kept the earlier picture because it has more pixels than the new one: ' + ', '.join(kept_larger) + '.')
+            # Old leftovers.
+            if unused:
+                # Sentence.
+                note('No longer used (you can delete it): ' + ', '.join(unused) + '.')
+        # Say which season pictures were kept (the Run Log line, when the caller gave one).
+        if kept and note:
+            # The sentence for the person.
+            note('Kept the existing season picture and did not replace it: ' + ', '.join(kept) + '.')
     # Anything, including a cancel, undoes the work.
     except BaseException:
+        # Put every replaced picture back as it was, and remove unfinished new files.
+        for target, backup in reversed(swapped):
+            # Atomic restore; a drive that cannot rename across falls back to a copy.
+            try:
+                # Back in place whole.
+                os.replace(backup, target)
+            # Different drive.
+            except OSError:
+                # Copy it back.
+                shutil.copyfile(backup, target)
+        # Unfinished new files.
+        for pending in pending_names:
+            # Remove it when it is still there.
+            if pending.exists():
+                # Gone.
+                pending.unlink()
         # Put the old .plexmatch back only if our merged version is what is there now (nobody else changed it).
         if plex_update and (staging / '.plexmatch-backup').is_file():
             # Ignore the old bytes; only the merged bytes are needed for the comparison.

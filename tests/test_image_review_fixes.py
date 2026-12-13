@@ -101,19 +101,19 @@ class Posters(base.GeneratedFileTests):
         self.assertTrue((out / 'Movie (2020).mkv').is_file())
         # The poster copy must equal the original bytes, proving no conversion happened.
         self.assertEqual((out / 'Movie (2020)-poster.jpg').read_bytes(), tiff)
-        # Nothing may print a 'Cover picture:' line, because an MKV poster is not a cover.
-        self.assertNotIn('Cover picture:', printed)
+        # The picture cannot be an embedded cover, so the Run Log says it stays beside the file only (D-381).
+        self.assertIn('was not put inside the file as its cover picture', printed)
 
-    # Scenario: a very large (6000x4000) PNG poster beside an MKV. A failure means a big poster is wrongly shrunk or reported as a cover conversion.
-    def test_an_mkv_beside_a_big_png_poster_prints_no_cover_conversion_and_copies_it_as_it_is(self):
+    # Scenario: a very large (6000x4000) PNG poster beside an MKV. A failure means the sidecar is shrunk, or the embedded cover is not made smaller and reported (D-129, D-381).
+    def test_an_mkv_beside_a_big_png_poster_embeds_a_smaller_cover_and_copies_the_sidecar_as_it_is(self):
         # Make the large green PNG and read its bytes.
         big = pf.make('big.png', '6000x4000', 'rgb(10,200,20)', folder=self.folder).read_bytes()
         # Package an MKV with that poster.
         out, printed = self.package('.mkv', 'poster.png', big)
         # The poster must be copied unchanged.
         self.assertEqual((out / 'Movie (2020)-poster.png').read_bytes(), big)
-        # No cover conversion message may appear for an MKV.
-        self.assertNotIn('Cover picture:', printed)
+        # The embedded cover is made smaller for the 5000 pixel ceiling, and the Run Log says so, as for an MP4.
+        self.assertIn('Cover picture: Converted', printed)
 
     # Scenario: the same big PNG beside an MP4, where the poster IS used as a cover. A failure means the MKV exemption leaked into MP4 or the conversion message went missing.
     def test_an_mp4_beside_a_big_png_poster_still_converts_the_cover_and_says_so(self):
@@ -461,31 +461,23 @@ class SmallItems(unittest.TestCase):
         # And that they were not carried.
         self.assertIn('not carried', lines[0])
 
-    # Scenario: with more chapters than the prediction limit the check says it did not try every frame; with few chapters it does not say so. A failure means a misleading claim about the check.
-    def test_the_check_says_when_it_does_not_try_every_frame(self):
-        # One more chapter than the limit.
-        count = chapter_files.PREDICT_LIMIT + 1
-        # Build a chapter document with that many chapters one second apart (times are in nanoseconds).
+    # Scenario: the check promises a count and a size and decodes no frame, however many chapters there are (D-373). A failure means every edit would wait for frames to be taken.
+    def test_the_check_decodes_no_frame(self):
+        # Many chapters, one second apart (times are in nanoseconds).
         document = {'editions': [{'uid': 1, 'names': [], 'extra': [], 'chapters': [
             {'start': n * 1_000_000_000, 'names': [{'name': f'C{n}', 'language': 'eng'}], 'children': [], 'extra': [],
-             'enabled': True, 'hidden': False, 'uid': n + 1, 'end': None} for n in range(count)]}]}
+             'enabled': True, 'hidden': False, 'uid': n + 1, 'end': None} for n in range(60)]}]}
         # A job asking for automatic chapter pictures from a video.
         job = {'automaticPictures': True, 'source': '/nonexistent.mp4', 'pictureFolder': ''}
-        # Pretend automatic pictures are available (empty text means no reason against).
-        with patch('chapter_pictures.automatic_unavailable', return_value=''):
+        # Pretend automatic pictures are available; any frame taken would fail the test.
+        with patch('chapter_pictures.automatic_unavailable', return_value=''), \
+                patch('chapter_pictures.automatic_approximate', return_value=False), \
+                patch('chapter_pictures._grab_at', side_effect=AssertionError('frame taken')), \
+                patch('chapter_pictures.grab_frame', side_effect=AssertionError('frame taken')):
             # Run the picture checks and keep the notes.
             _, notes = chapter_files._picture_checks(job, document, 'mp4', {'hasVideo': True}, [], [], None)
-        # Some note must carry the limit warning.
-        self.assertTrue(any('does not try every frame' in note for note in notes), notes)
-        # A document with only the first three chapters.
-        fewer = {'editions': [{**document['editions'][0], 'chapters': document['editions'][0]['chapters'][:3]}]}
-        # Pretend availability again and replace the real frame prediction with an empty result.
-        with patch('chapter_pictures.automatic_unavailable', return_value=''), \
-                patch.object(chapter_files, '_predict_automatic', return_value=[]):
-            # Run the checks on the short document.
-            _, notes = chapter_files._picture_checks(job, fewer, 'mp4', {'hasVideo': True}, [], [], None)
-        # No note may carry the limit warning.
-        self.assertFalse(any('does not try every frame' in note for note in notes), notes)
+        # The count and the size are promised.
+        self.assertTrue(any('60 chapter picture(s) will be made' in note and '18.0 MB' in note for note in notes), notes)
 
 
 # Run the tests when the file is executed directly.
