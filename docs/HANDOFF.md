@@ -9,6 +9,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 13 Dece
 - Checks: full suite 300 modules green on the final code, Swift typecheck 0 errors, Opus reviews, smoke test (two generated clips joined to a fast-start MP4) from the app in the DMG. Not tried: the new screens by hand, live Apple/TMDB artwork addresses, IAMF on a real device.
 - Local copies: `build/release/` holds build 84 (DMG, `.sha256`, ZIP, notarisation record, notes) and the private Plus copy in `build/release/MeedyaMuxerPlus/` (notarised by hand, never published, D-333). Build 83's files were removed after the D-138 check (build 83 is published with the same SHA-256). `build/previous/` is untouched.
 - Internal test builds: from now on in `build/test/` (git-ignored), normal app and Plus, always notarised (D-383, issue #563). `build/test/` now holds the build 84 pair. The older `build/test-build84*` folders stay until the owner approves removing them.
+- Test build script (D-383, #563): `tools/make_test_build.zsh [--dry-run]` builds, re-signs the Plus copy, notarises it, checks both apps and puts them in `build/test/`; tested on stand-ins only, not yet run for real.
 - Register: highest decision D-383; next free number D-384.
 
 ## Next: build 85
