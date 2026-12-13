@@ -40,6 +40,10 @@ never copied. The report holds scores only, no text. Keep the folder out of the 
 Run it with and without `--cleanup` and compare. The set includes a `negative` category of real text that must never change.
 Results are in `STEP3.md`.
 
+## The music-note matcher (D-300 step 4)
+
+It is part of `src/pgs_ocr.swift` and on by default; `MEEDYA_OCR_CLEANUP=0 python3 tools/ocr_eval/score.py SET --cleanup` measures the step 3 state without it. Results and limits are in `STEP4.md`; `make_note_templates.swift` rebuilds the templates from open-licence font files.
+
 ## What the numbers mean
 
 - **CER** (character error rate): the number of single-character fixes (insert, delete, change) needed to turn what was read

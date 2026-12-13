@@ -557,6 +557,11 @@ cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py
 mkdir -p "$bundle/Contents/Resources/Auro-3D Detection Notices"
 # Copy the notice.
 cp "$sources/../third_party/auro3d/NOTICE.txt" "$bundle/Contents/Resources/Auro-3D Detection Notices/"
+# Credit and licences for the open-licence fonts whose music-note glyphs became the templates in pgs_ocr.swift (D-300 step 4).
+# Create the notices folder.
+mkdir -p "$bundle/Contents/Resources/OCR Note Glyph Notices"
+# Copy the notice and the three licence texts.
+cp "$sources/../third_party/ocr-note-glyphs/"* "$bundle/Contents/Resources/OCR Note Glyph Notices/"
 # The in-app guide is the repository's user guide.
 # Copy the guide.
 cp "$sources/../docs/USER_GUIDE.md" "$bundle/Contents/Resources/"
