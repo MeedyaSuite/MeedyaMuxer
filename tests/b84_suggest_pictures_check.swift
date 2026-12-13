@@ -48,11 +48,15 @@ for name in ["flac", "ogg"] { expect(refusal(name)?.contains("keeps no chapter p
 
 // The note beside the pictures: MKV and WebM say "Not kept in MKV files"; HDR says the colours are approximate; MP4 with neither says nothing.
 expect(SuggestRules.picturesNote(output: "mkv", approximateNote: nil)?.contains("Not kept in MKV files") == true, "mkv note says not kept")
-expect(SuggestRules.picturesNote(output: "webm", approximateNote: nil)?.contains("Not kept in MKV files") == true, "webm note says not kept")
+expect(SuggestRules.picturesNote(output: "webm", approximateNote: nil)?.contains("Not kept in WebM files") == true, "webm note says not kept, naming WebM")
 expect(SuggestRules.picturesNote(output: "mp4", approximateNote: nil) == nil, "mp4 with normal colours has no note")
 expect(SuggestRules.picturesNote(output: "mp4", approximateNote: "Colours approximate: x")?.contains("Colours approximate") == true, "HDR note is shown")
 let both = SuggestRules.picturesNote(output: "mkv", approximateNote: "Colours approximate: x") ?? ""
 expect(both.contains("Not kept in MKV files") && both.contains("Colours approximate"), "mkv and HDR say both")
+// #553 item 7: the note still follows the problems sentence when some pictures were made, and is left out when none were.
+expect(SuggestRules.problemsMessage("Two pictures failed.", added: 3, note: "Colours approximate: x") == "Two pictures failed. Colours approximate: x", "the note follows the problems")
+expect(SuggestRules.problemsMessage("Two pictures failed.", added: 0, note: "Colours approximate: x") == "Two pictures failed.", "no pictures made: no note")
+expect(SuggestRules.problemsMessage("Two pictures failed.", added: 3, note: nil) == "Two pictures failed.", "no note: only the problems")
 
 // The editor message after Add: a refusal says none were added and why; pictures with a note say it; nothing special says nothing.
 expect(SuggestRules.addMessage(added: 0, refusal: "Because.", note: nil) == "No pictures were added: Because.", "a greyed toggle is explained")

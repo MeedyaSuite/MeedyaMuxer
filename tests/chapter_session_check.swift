@@ -705,6 +705,52 @@ func running(_ word: String) -> Int {
     expect(text(earlier.document.editions[1].chapters) == "0|-,10000000000|-", "earlier chosen chapters were refilled")
 }
 
+/// The remux picture folder: `preserve` copies the pictures a chapter list uses and names the folder, `restore` puts them back into an
+/// editor folder without overwriting, and `release` removes only a remux-* folder under the pictures root (#553 item 3).
+@MainActor func folderRules() {
+    let manager = FileManager.default
+    // An editor session's folder with two pictures in it (one used by the chapters, one not).
+    let editor = ChapterPictureFolder.make(for: UUID())
+    try? manager.createDirectory(at: editor, withIntermediateDirectories: true)
+    try? Data("used".utf8).write(to: editor.appendingPathComponent("aaa.jpg"))
+    try? Data("spare".utf8).write(to: editor.appendingPathComponent("bbb.jpg"))
+    // A chapter that uses only the first picture.
+    var chapter = marker(0, nil, "One")
+    chapter.picture = ChapterPicture(sha256: "aaa", width: 10, height: 10, bytes: 4, origin: "file", label: "x")
+    var document = ChapterDocument()
+    var edition = ChapterEdition()
+    edition.chapters = [chapter]
+    document.editions = [edition]
+    // Preserve: a new remux-* folder holds the used picture only, and the list names it.
+    guard let kept = ChapterPictureFolder.preserve(document, from: editor), let folder = ChapterPictureFolder.folder(of: kept) else {
+        expect(false, "preserve gave no folder"); try? manager.removeItem(at: editor); return
+    }
+    expect(folder.lastPathComponent.hasPrefix(ChapterPictureFolder.remuxPrefix), "the kept folder is a remux-* folder")
+    expect(manager.fileExists(atPath: folder.appendingPathComponent("aaa.jpg").path), "the used picture was copied")
+    expect(!manager.fileExists(atPath: folder.appendingPathComponent("bbb.jpg").path), "a picture no chapter uses was not copied")
+    // A missing picture makes preserve refuse and leave no part-made folder behind.
+    try? manager.removeItem(at: editor.appendingPathComponent("aaa.jpg"))
+    expect(ChapterPictureFolder.preserve(document, from: editor) == nil, "preserve refuses when a picture is missing")
+    // Restore: the picture comes back into an empty editor folder, and a file already there is left alone.
+    let other = ChapterPictureFolder.make(for: UUID())
+    ChapterPictureFolder.restore(kept, into: other)
+    expect(manager.fileExists(atPath: other.appendingPathComponent("aaa.jpg").path), "restore puts the picture back")
+    try? Data("changed".utf8).write(to: other.appendingPathComponent("aaa.jpg"))
+    ChapterPictureFolder.restore(kept, into: other)
+    expect((try? String(contentsOf: other.appendingPathComponent("aaa.jpg"))) == "changed", "restore leaves a file that is already there")
+    // Release: the remux folder goes; an editor folder (no remux- prefix) and a folder elsewhere are never removed.
+    ChapterPictureFolder.release(other)
+    expect(manager.fileExists(atPath: other.path), "release never removes a folder without the remux- name")
+    let outside = manager.temporaryDirectory.appendingPathComponent(ChapterPictureFolder.remuxPrefix + UUID().uuidString, isDirectory: true)
+    try? manager.createDirectory(at: outside, withIntermediateDirectories: true)
+    ChapterPictureFolder.release(outside)
+    expect(manager.fileExists(atPath: outside.path), "release never removes a remux-* folder outside the pictures root")
+    ChapterPictureFolder.release(folder)
+    expect(!manager.fileExists(atPath: folder.path), "release removes the remux folder")
+    // Tidy the test's own folders.
+    for url in [editor, other, outside] { try? manager.removeItem(at: url) }
+}
+
 /// Entry point: runs the scenario named by the first command-line word (undo, generate, locked, stop or sweep), prints PASSED or
 /// FAILED, and exits with status 0 or 1.
 @MainActor func run() {
@@ -720,6 +766,7 @@ func running(_ word: String) -> Int {
     case "rename": renameRules()
     case "losses": lossRules()
     case "ends": endsRules()
+    case "folders": folderRules()
     // An unknown word is itself a failure.
     default: expect(false, "unknown mode")
     }

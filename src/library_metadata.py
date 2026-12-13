@@ -3007,6 +3007,19 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
     if not expected <= actual:
         # Report a failed write.
         raise ValueError('Matroska tag readback failed.')
+    # Read the new cover back too (#560 item 2): mkvpropedit succeeding is not proof, so the file must hold a cover.jpg or cover.png with the very bytes given.
+    if cover:
+        # The names and the bytes of every attached file in the edited copy, side by side.
+        document = matroska_keep.mkv.read(path)
+        held_names = [str(matroska_keep.mkv.get(entry, 'FileName', '')) for _, entry in document[matroska_keep.mkv.ATTACHMENTS]]
+        # The name the new cover was given.
+        wanted = 'cover.png' if cover.startswith(b'\x89PNG\r\n\x1a\n') else 'cover.jpg'
+        # Every attached file under that name must be the new picture, and there must be one.
+        pictures = [data for name, data in zip(held_names, matroska_keep.mkv.attachment_data(path)) if name.lower() == wanted]
+        # Anything else means the swap did not really happen.
+        if pictures != [cover]:
+            # Plain sentence; the caller leaves the original untouched because the copy is not published.
+            raise ValueError('The new cover picture was not found in the saved copy. Nothing was saved.')
     # Return what was replaced and whether the title changed.
     return replaced, retitle
 
@@ -5458,10 +5471,11 @@ def package(*arguments, update_progress=None, **named):
 # and a conversion applied to the staged file); subtitle_sidecars (a folder to copy in); matroska_tools (tuple of tool paths
 # and the packet_hashes function, required for .mkv); update_progress (callable taking 0..1); track_names / track_properties
 # (edits keyed by ffprobe stream index); edited_fields (record fields the person changed by hand); verify_track_properties
-# (callable run on the result); media_only (return after the media file is placed, with no sidecars).
+# (callable run on the result); media_only (return after the media file is placed, with no sidecars); embed_mkv_cover (default True: an MKV's
+# own cover is swapped for the large poster; False for the metadata editor's saves, where a poster found beside the source is not a catalog lookup, D-381, #560 item 5).
 # Returns the video size dict from dimensions(). Raises ValueError with a plain sentence for any refusal or failed verification,
 # RuntimeError for APAC audio. Side effects: writes files in the scratch folder and finally in output; runs cp and MKVToolNix.
-def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None):
+def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None, embed_mkv_cover=True):
     # Accept str or Path for both arguments.
     source, output = Path(source), Path(output)
     # Never write into a name that is taken, including a broken symlink (exists() is False for those, is_symlink() catches them).
@@ -5546,13 +5560,21 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
     # A picture an MKV cannot take as its cover (a TIFF named .jpg, say) does not stop the job: the poster stays a sidecar file and the Run Log says why.
     try:
         # Prepare the cover; for MP4 and MOV a refusal still stops the job early, as before.
-        chosen_cover, cover_lines = embedded_cover(art.get('poster.jpg') or art.get('poster.png'))
-    # The plain sentence of the refusal.
-    except ValueError as refused:
+        chosen_cover, cover_lines = embedded_cover((art.get('poster.jpg') or art.get('poster.png')) if (embed_mkv_cover or not matroska) else None)
+    # The plain sentence of the refusal. Any other failure of the picture step (its helper erroring, a scratch folder that cannot be written) is
+    # caught too for an MKV, which used to package without this step and must not now fail because of it (#560 item 4).
+    except Exception as refused:
         # Only an MKV carries on without the embedded cover.
         if not matroska:
             # MP4 and MOV refuse the job.
             raise
+        # A refusal has a plain sentence; anything else gets a general one (the detail goes to the log).
+        if not isinstance(refused, ValueError):
+            # Keep the technical detail for diagnosis.
+            import logging
+            logging.getLogger('MacRemuxHelper').warning('The cover picture could not be prepared for the MKV.', exc_info=True)
+            # The sentence the person reads.
+            refused = 'The picture step failed unexpectedly.'
         # No cover is embedded.
         chosen_cover, cover_lines = None, []
         # Tell the person in the Run Log.
@@ -5639,7 +5661,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
                 if cover_swapped:
                     # Plain words, naming what was replaced.
                     note('This file already had a cover picture (' + ', '.join(cover_swapped) + '). The new large poster replaced it in the '
-                         'saved copy. The original file is not changed.')
+                         'saved copy. The original file itself was not edited.')
                 # No cover before: one was added.
                 else:
                     # Plain words.

@@ -3259,6 +3259,8 @@ final class Workflow: ObservableObject {
     @Published private(set) fileprivate var pendingJobs: [QueuedRemux] = [] { didSet { scheduleClaimSync() } }
     // The job running now.
     @Published private(set) fileprivate var activeJob: QueuedRemux? { didSet { scheduleClaimSync() } }
+    // The jobs of a single file's run that have not started yet; they are not in the waiting list, but their chapter pictures must stay (#553 item 2).
+    private var aloneNext: [QueuedRemux] = []
     /// Jobs that stopped for a detail that was not on the agreed list, waiting for a person to look (D-113).
     @Published private(set) fileprivate var stoppedReviews: [StoppedReview] = []
     /// Files whose catalog lookup was held for review, to resolve once the run has finished (D-216).
@@ -4886,7 +4888,7 @@ final class Workflow: ObservableObject {
     /// True when an edit or a queued or running job still refers to this picture folder.
     private func chapterFolderInUse(_ folder: URL) -> Bool {
         func uses(_ document: ChapterDocument?) -> Bool { ChapterPictureFolder.folder(of: document)?.path == folder.path }
-        return editedChapters.values.contains { uses($0) } || pendingJobs.contains { uses($0.chapters) } || uses(activeJob?.chapters)
+        return editedChapters.values.contains { uses($0) } || pendingJobs.contains { uses($0.chapters) } || aloneNext.contains { uses($0.chapters) } || uses(activeJob?.chapters)
             // A job stopped for review is held only in this list until Run Again puts it back in the queue, so its pictures must stay.
             || stoppedReviews.contains { uses($0.job.chapters) }
     }
@@ -8154,6 +8156,8 @@ final class Workflow: ObservableObject {
             var stopped = false
             // The jobs still to run alone, in order (empty for a queue run).
             var next = alone
+            // Mirror it, so a job about to run counts as using its picture folder.
+            aloneNext = next
             // How many jobs of this run have started, for the job's place in the queue.
             var startedCount = 0
             // What the person answered about a running backup when asked for a job run straight away (D-342).
@@ -8162,6 +8166,7 @@ final class Workflow: ObservableObject {
             while !next.isEmpty || (includesWaiting && !pendingJobs.isEmpty) {
                 // Take the file's own jobs first, in order, then remove from the front of the waiting list.
                 let job = next.isEmpty ? pendingJobs.removeFirst() : next.removeFirst()
+                aloneNext = next
                 // This job's place in the queue: the ones started so far plus the ones still waiting (queue runs only).
                 startedCount += 1
                 let place: (number: Int, of: Int)? = includesWaiting ? (startedCount, startedCount + pendingJobs.count) : nil
@@ -8295,6 +8300,9 @@ final class Workflow: ObservableObject {
                                                     seconds: Date().timeIntervalSince(jobClock), logPath: workerLogPath))
                 // No job is running now.
                 activeJob = nil
+                // A job that finished and saved no longer needs its chapter pictures; they are let go unless an edit or another job still uses them (#553 item 1, #558 item 6).
+                // A failed, stopped or review job keeps them, because it can be put back or run again.
+                if outcome == .done { releaseChapterFolder(of: job.chapters) }
                 // Clear the job timer.
                 jobStartedAt = nil
                 // Clear the statistics.
@@ -8315,6 +8323,7 @@ final class Workflow: ObservableObject {
             }
             // Jobs of a single file's run that never started (after a stop): their reserved names are let go and the file
             // goes back in the list, so nothing silently disappears.
+            aloneNext = []
             for job in next {
                 reservedDestinations.remove(job.destinationKey)
                 restore(job)
