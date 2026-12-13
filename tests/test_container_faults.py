@@ -1123,7 +1123,7 @@ class ChapterGapRemuxTests(GeneratedFileTests):
 
             # Replace the runner and expect the worker's chapter-changed error.
             with self.subTest(fault=fault), patch.object(worker, 'run', side_effect=tampered), \
-                    self.assertRaisesRegex(RuntimeError, 'Chapter [123] timing or metadata changed'):
+                    self.assertRaisesRegex(RuntimeError, 'Chapter [123] .*(should run|came out)'):
                 # Remux.
                 self.remux(source, '.mp4')
             # No output was left.

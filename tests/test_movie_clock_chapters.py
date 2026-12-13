@@ -3,15 +3,18 @@
 """FFmpeg 9.1 gives an MP4's chapter track the movie clock, which it sets to the least common multiple of the track clocks.
 A subtitle track on millionths of a second, video on 1/16000 and sound on 1/48000 make 6,000,000 ticks a second, and a
 chapter longer than about 358 seconds then overflows its 32-bit length: FFmpeg writes zero-length, misnamed chapters and the
-remux's own check stops the job ('Chapter 9 timing or metadata changed ... found 659.909000–659.909000 s'). Generated clips
+remux's own check stops the job ('Chapter 9 should run ... but came out 659.909 to 659.909 (no length)). Generated clips
 only; the real FFmpeg and FFprobe."""
 # json copies the job's document; subprocess makes the pictures; sys extends the import path; tempfile makes scratch.
+import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 # src/ holds the product modules; tests/ holds the shared fixtures.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -108,7 +111,7 @@ class LongChaptersInAnMp4Remux(unittest.TestCase):
         self.assertTrue(worker.chapter_clock_overflows(movie))
 
     # Scenario: a plain remux of the MP4 (no edited chapters). Expects success and the four chapters exactly as they were.
-    # Before the fix: 'Chapter 3 timing or metadata changed ... found 10.000000–10.000000 s'.
+    # Before the fix: 'Chapter 3 should run ... but came out 0:10.000 to 0:10.000 (no length)'.
     def test_plain_remux_keeps_long_chapters(self):
         out = self.place() / 'out.mp4'
         printed, failed = run_job(remux_job(self.source, out, chapterPictures=False))
@@ -154,6 +157,74 @@ class LongChaptersInAnMp4Remux(unittest.TestCase):
         # FFprobe agrees, with the long chapter whole.
         self.assertEqual([(round(float(c['start_time']), 3), round(float(c['end_time']), 3))
                           for c in worker.probe(out)['chapters']], [(0.0, 10.0), (10.0, 415.0), (415.0, 420.0)])
+
+    # A chapter list read back as (start, end, name), rounded to milliseconds.
+    def spans(self, path):
+        return [(round(float(c['start_time']), 3), round(float(c['end_time']), 3), c['tags']['title'])
+                for c in worker.probe(path)['chapters']]
+
+    # Scenario (#559 a): a trimmed job, 5 s to 417 s, so the 405 s chapter is still over 358 s. Expects success and the cut
+    # chapters, the long one whole (0:05 to 410 s of the new file). A failure means a trim breaks long chapters.
+    def test_trimmed_job_keeps_long_chapters(self):
+        out = self.place() / 'trim.mp4'
+        printed, failed = run_job(remux_job(self.source, out, chapterPictures=False, acceptDetailLoss=True, trim={'start': '5', 'end': '417'}))
+        self.assertFalse(failed, printed[-2000:])
+        found = self.spans(out)
+        self.assertEqual([name for _, _, name in found], ['Chapter 2', 'Chapter 3', 'Chapter 4'])
+        self.assertEqual(found[1][:2], (5.0, 410.0))
+
+    # Scenario (#559 b): two copies of the source joined into an MP4. Expects success and eight chapters, each 405 s one whole.
+    # A failure means a join to MP4 does not pass through the fixed chapter step.
+    def test_join_to_mp4_keeps_long_chapters(self):
+        out = self.place() / 'joined.mp4'
+        # A second copy of the source, because the same file twice in a row is refused. The text subtitle's styling is agreed to be left out.
+        copy = out.parent / 'second.mp4'
+        out.parent.mkdir(exist_ok=True)
+        shutil.copyfile(self.source, copy)
+        job = {'sources': [str(self.source), str(copy)], 'destination': str(out), 'acceptDetailLoss': True}
+        printed, failed = self.run_join(job)
+        self.assertFalse(failed, printed[-2000:])
+        found = self.spans(out)
+        self.assertEqual(len(found), 8)
+        self.assertTrue(any(end - start > 358 for start, end, _ in found))
+        self.assertTrue(all(end > start for start, end, _ in found))
+
+    # Scenario (#559 c): the plain remux to a MOV. Expects success and the four chapters as they were.
+    # A failure means a MOV output breaks long chapters (FFmpeg 'file duration too long for timebase').
+    def test_mov_output_keeps_long_chapters(self):
+        out = self.place() / 'out.mov'
+        printed, failed = run_job(remux_job(self.source, out, chapterPictures=False))
+        self.assertFalse(failed, printed[-2000:])
+        self.assertEqual(self.spans(out), [(s, e, n) for s, e, n in CHAPTERS])
+
+    # Runs a join job in this process as run_job does a remux. Returns (printed text, whether it failed).
+    def run_join(self, job):
+        printed, failures = io.StringIO(), []
+        with patch.object(worker, 'start_run_log', return_value=(self.root / 'join-log', None)), \
+                patch.object(worker, 'close_run_log'), patch('sys.stdout', printed), \
+                patch.object(worker, 'report_failure', lambda stage, error: failures.append(f'{stage}: {error}')):
+            try:
+                worker.run_join_job(job)
+                return printed.getvalue(), False
+            except SystemExit:
+                return printed.getvalue() + '\n'.join(failures), True
+
+
+# The plain-words message for a chapter that came out wrong (build 84).
+class ChapterMismatchMessage(unittest.TestCase):
+    # Scenario: a chapter that came out with no length. Expects the plain sentence with minutes and seconds.
+    def test_no_length_message(self):
+        source = {'start_time': '702.0', 'end_time': '1050.3', 'tags': {'title': 'Chapter 05'}}
+        output = {'start_time': '702.0', 'end_time': '702.0', 'tags': {'title': 'Chapter 05'}}
+        self.assertEqual(worker.chapter_mismatch_message(5, source, output),
+                         "Chapter 5 'Chapter 05' should run 11:42.000 to 17:30.300 but came out 11:42.000 to 11:42.000 (no length).")
+
+    # Scenario: hours show; a name change with the same times is described as a name change.
+    def test_hours_and_name_change(self):
+        self.assertEqual(worker.chapter_time_text(3725.5), '1:02:05.500')
+        source = {'start_time': '0', 'end_time': '5', 'tags': {'title': 'A'}}
+        output = {'start_time': '0', 'end_time': '5', 'tags': {'title': 'B'}}
+        self.assertIn('name or details came out different', worker.chapter_mismatch_message(1, source, output))
 
 
 if __name__ == '__main__':
