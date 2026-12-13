@@ -173,10 +173,13 @@ class AutomaticPicturesInRemux(unittest.TestCase):
                 self.assertEqual(pictured['on'], [True, True, True])
                 self.assertEqual(pictured['off'], [False, False, False])
                 self.assertEqual(times['on'], times['off'])
-                # Apple's reader gives the closed chapters for the rewritten file (it reads the last end of an untouched
-                # FFmpeg file from the movie's length, so only the rewritten file is compared).
+                # Apple's reader gives the closed chapters for the rewritten file, and reads it exactly as it reads the
+                # untouched FFmpeg file. Apple takes the last chapter's end from the movie's length (5 s) in both. An
+                # earlier expectation of 4 s held only while the rewrite doubled each track's reference box, which made
+                # Apple drop the picture, sound and subtitle tracks, so the movie looked 4 s long.
                 if apple:
-                    self.assertEqual(apple['on'], [(0, 2, 'a'), (2, 3, 'b'), (3, 4, 'c')])
+                    self.assertEqual(apple['on'], apple['off'])
+                    self.assertEqual(apple['on'], [(0, 2, 'a'), (2, 3, 'b'), (3, 5, 'c')])
                 self.assertEqual(times['on'], [(0, 2, 'a'), (2, 3, 'b'), (3, 4, 'c')])
 
     # Scenario: the output is MKV, which cannot keep chapter pictures. Expects none taken and no loss line. A failure

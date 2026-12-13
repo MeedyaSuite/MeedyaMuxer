@@ -375,7 +375,9 @@ class AppRuleTests(unittest.TestCase):
     # and the separate copy is still queued only when ITS box is ticked.
     def test_job_carries_the_key_and_the_separate_copy_stays_separate(self):
         self.assertIn('let iamfInMovie: IAMFJobOptions?', self.APP)
-        self.assertIn('iamfInMovie: iamfMovieOptions(selected: selected, plan: iamfCopies[source]))', self.APP)
+        # The job's IAMF argument is the shared helper's answer for this file. The argument is no longer the last one
+        # (the chapter pictures choice follows it since build 84), so the text after it may be a comma or the closing bracket.
+        self.assertRegex(self.APP, r'iamfInMovie: iamfMovieOptions\(selected: selected, plan: iamfCopies\[source\]\)[,)]')
         options = self.block(self.APP, 'private func iamfMovieOptions(')
         self.assertIn('guard selected.iamfInMovie', options)
         self.assertIn('agreed: plan.needsAgreement ? true : nil', options)

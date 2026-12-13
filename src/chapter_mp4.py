@@ -687,14 +687,18 @@ def build_movie(movie, rows, languages, chunk_offset, old_text, referring, track
 
 # Input: a 'trak' payload and the list of track numbers. Output: the payload with its 'tref' box holding a 'chap' entry
 # for those numbers. An existing 'tref' keeps its other entries; if none exists, a new 'tref' is placed before 'mdia'.
+# An existing 'tref' may sit anywhere in the track (earlier steps write it after 'mdia'); it is merged where it is, because a
+# second 'tref' in one track makes Apple's player drop the whole track (the movie then shows only its chapter pictures).
 def _with_reference(payload, reference):
-    # Child list, output list, and whether the reference has been written.
-    children, result, placed = _children(payload), [], False
+    # Child list and output list.
+    children, result = _children(payload), []
+    # True when the track already has a reference box, wherever it is, so no second one is inserted before 'mdia'.
+    placed = any(kind == b'tref' for kind, _ in children)
     # The 'chap' entry: the track numbers as 32-bit big-endian numbers.
     chap = library.box(b'chap', struct.pack(f'>{len(reference)}I', *reference))
     # Walk the children in order.
     for kind, value in children:
-        # An existing reference box: merge.
+        # The existing reference box: merge.
         if kind == b'tref':
             # Its other entries, without any old 'chap'.
             kept = b''.join(library.box(k, v) for k, v in library.atoms(value) if k != b'chap')
@@ -702,7 +706,7 @@ def _with_reference(payload, reference):
             result.append(library.box(b'tref', kept + chap))
             # Done.
             placed = True
-        # No 'tref' seen before the media box: insert a new one just before it.
+        # No 'tref' anywhere in the track: insert a new one just before the media box.
         elif kind == b'mdia' and not placed:
             # The new reference box.
             result.append(library.box(b'tref', chap))

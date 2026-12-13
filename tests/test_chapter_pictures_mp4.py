@@ -448,6 +448,65 @@ class PictureTrack(unittest.TestCase):
                                  [hashlib.sha256(data).hexdigest() for data in self.jpegs])
 
 
+# The chapter reference is written into a track's one reference box ('tref'), wherever that box is. Earlier remux steps
+# put it after the media box; a second 'tref' in one track made Apple's player drop the track, so a remux with
+# automatic chapter pictures showed only the chapter pictures (found by tests/test_hidden_pictures.py in build 84).
+class ChapterReferenceBox(unittest.TestCase):
+
+    # Helper: a track payload with a header, the given reference box (or none) placed before or after the media box.
+    @staticmethod
+    def track(reference, after):
+        # The header and the media box stand in for the real ones; their bytes are only copied.
+        header, media_box = library.box(b'tkhd', b'\0' * 84), library.box(b'mdia', b'\1' * 16)
+        # No reference box: header and media only.
+        if reference is None:
+            # The payload.
+            return header + media_box
+        # The reference box after the media box (as the earlier remux steps write it) or before it.
+        return header + (media_box + reference if after else reference + media_box)
+
+    # Helper: the reference boxes of a payload, each as its list of (entry type, track numbers).
+    @staticmethod
+    def references(payload):
+        # Each 'tref' child, its entries decoded as big-endian 32-bit track numbers.
+        return [[(kind, list(struct.unpack(f'>{len(value) // 4}I', value))) for kind, value in library.atoms(box)]
+                for kind_of, box in library.atoms(payload) if kind_of == b'tref']
+
+    # Scenario: a track whose reference box sits after the media box and already names the chapter text track gets
+    # exactly one reference box, in the same place, naming the picture track too. Failure means a second 'tref' again.
+    def test_an_existing_reference_after_the_media_box_is_merged_not_doubled(self):
+        # The old box names text track 4 for chapters.
+        old = library.box(b'tref', library.box(b'chap', struct.pack('>I', 4)))
+        # Picture track 5 and text track 4.
+        written = chapter_mp4._with_reference(self.track(old, after=True), [5, 4])
+        # One reference box, holding the new chapter list only.
+        self.assertEqual(self.references(written), [[(b'chap', [5, 4])]])
+        # Still after the media box: the order of the other children is untouched.
+        self.assertEqual([kind for kind, _ in library.atoms(written)], [b'tkhd', b'mdia', b'tref'])
+
+    # Scenario: other reference entries (here a timecode link) are kept beside the new chapter list, before or after 'mdia'.
+    def test_other_reference_entries_are_kept_wherever_the_box_is(self):
+        # A timecode link to track 9 and an old chapter link.
+        old = library.box(b'tref', library.box(b'tmcd', struct.pack('>I', 9)) + library.box(b'chap', struct.pack('>I', 4)))
+        # Both places.
+        for after in (False, True):
+            # Report each place separately.
+            with self.subTest(after=after):
+                # Rewrite with picture track 5 and text track 4.
+                written = chapter_mp4._with_reference(self.track(old, after), [5, 4])
+                # One box: the timecode link kept, the chapter list replaced.
+                self.assertEqual(self.references(written), [[(b'tmcd', [9]), (b'chap', [5, 4])]])
+
+    # Scenario: a track with no reference box gets one, placed just before the media box.
+    def test_a_track_without_a_reference_gets_one_before_the_media_box(self):
+        # Rewrite with picture track 5 and text track 4.
+        written = chapter_mp4._with_reference(self.track(None, after=False), [5, 4])
+        # One box with the chapter list.
+        self.assertEqual(self.references(written), [[(b'chap', [5, 4])]])
+        # Placed before the media box.
+        self.assertEqual([kind for kind, _ in library.atoms(written)], [b'tkhd', b'tref', b'mdia'])
+
+
 # Run the tests when the file is started directly.
 if __name__ == '__main__':
     # unittest.main discovers and runs the classes above.
