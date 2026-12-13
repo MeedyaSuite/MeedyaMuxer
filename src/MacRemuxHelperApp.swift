@@ -3468,8 +3468,10 @@ final class Workflow: ObservableObject {
         guard canChangeWaitingJobs, let job = failedJobShelf.job(forRow: row) else { return }
         // The jobs waiting now and the one running, with the output names they keep.
         let others = pendingJobs + (activeJob.map { [$0] } ?? [])
+        // Every output name kept now counts, including those the Joining tab and the other screens reserved, so the
+        // check is as strict as the one a new job gets.
         switch PutBack.decide(files: job.files, destinationKey: job.destinationKey,
-                              existing: others.map(\.files), reservedKeys: Set(others.map(\.destinationKey))) {
+                              existing: others.map(\.files), reservedKeys: reservedDestinations) {
         case .clash(let file):
             // The same words a refused new job gets.
             tellAboutQueueAdd(QueueJobRules.clashMessage(file))
@@ -3479,6 +3481,11 @@ final class Workflow: ObservableObject {
             return
         case .allowed:
             break
+        }
+        // The file may now be in use by another copy of the app or by an editor open on it, as for a new job.
+        if let words = claimRefusal(claimWants(job)) {
+            tellAboutQueueAdd(words)
+            return
         }
         // Back at the end of the waiting list, its name kept again; the row no longer offers the button.
         reservedDestinations.insert(job.destinationKey)
