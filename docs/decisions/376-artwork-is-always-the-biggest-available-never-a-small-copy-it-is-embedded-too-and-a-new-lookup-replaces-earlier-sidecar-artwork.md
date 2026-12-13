@@ -9,3 +9,4 @@
 **Where:** not yet built; `src/library_metadata.py` (`full_size_artwork_url`, `catalog_artwork_full`, `publish_flat_package`, `catalog_artwork`, Cover Art Archive and TheTVDB fetching), `src/remux_helper.py` (artwork addresses, the embedded cover), `src/image_rules.py`; GitHub #554.
 **Refines:** [D-375](375-season-artwork-is-named-for-the-season-and-sidecar-artwork-is-never-shrunk-and-is-fetched-at-full-size.md); follows [D-129](129-picture-size-limits-5000-for-cover-art-and-2160-for-chapter-pictures-on-the-longest-side-settings-only-lower-them-and-header-first-safety-limits.md).
 **Supersedes:** none.
+**Refined by:** [D-381](381-an-mkv-gets-the-large-poster-as-its-attached-cover-and-a-cover-it-already-holds-is-swapped-for-it.md) (an MKV gets the cover too; an existing cover is swapped).
