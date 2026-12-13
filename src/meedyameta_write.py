@@ -25,6 +25,8 @@ What it does in order (`write_entry`):
 Nothing personal is written: no folder, user, computer or account name (spec 20). The module runs no program and uses
 no network. Python 3.9, standard library only.
 """
+# copy.deepcopy makes the independent copy of an entry that set_analysis_block changes.
+import copy
 # base64 turns binary items into the text the format stores (https://docs.python.org/3/library/base64.html).
 import base64
 # datetime formats the UTC time stamp.
@@ -1276,3 +1278,150 @@ def _verify(temp, new_assets, pool):
                     raise WriteRefused('self-check', f'An item did not pass its own check ({refused.reason}), so the .meedyameta file was not written. Nothing was changed.') from None
     # Fine.
     return True
+
+
+# ----------------------------------------------------------------------------------------------- the chapter-analysis block
+def set_analysis_block(folder, media_file_name, identity, block, *, can_replace=None, limits=reader.DEFAULT_LIMITS, generator=None,
+                       now=None, attempts=ATTEMPTS):
+    """Put the chapter-analysis block (spec 13.5) into the entry of one media file, changing nothing else.
+
+    folder / media_file_name / identity: as for write_entry (the manifest beside the media file, and the file's `media` block).
+    block: the sealed block text made by the bundled helper. can_replace: a function that is given the extension record already
+    in the entry and says whether this version may replace it; a block this version cannot read, or one that is not about this
+    file, must be kept (return False), and then nothing is written (reason 'block-kept').
+
+    Only the one extension key `com.meedyasuite.analysis` of the entry for this file changes: every other entry is copied byte for byte,
+    and inside this entry every member, other extension and unknown member is written back as it was read, in the same order
+    (the entry's own `written` stays as it was, because its details did not change). The top-level `generator` and `written` are
+    this write's, as for any write (spec 17.3).
+
+    Raises WriteRefused when nothing was written: 'no-entry' (no manifest, or none of its entries is this file, so the caller makes
+    the entry the usual way first), 'entries-conflict' (two entries claim the file), a read-only file, an unreadable file, 'block-kept',
+    'file-limit' or 'changed-meanwhile'. Returns a WriteResult."""
+    # The manifest's name and place.
+    destination = Path(folder) / reader.manifest_name(media_file_name)
+    # Try again when the file changes under us (spec 17.5).
+    last = None
+    # Bounded retries.
+    for _ in range(max(1, attempts)):
+        # One try.
+        try:
+            # Do the work.
+            return _attempt_block(destination, identity, block, can_replace, limits, dict(generator or {'app': 'MeedyaMuxer'}), now)
+        # The old file changed between reading and replacing: read it again.
+        except _Changed as changed:
+            # Remember why.
+            last = changed
+    # Still changing: stop and say so.
+    raise WriteRefused('changed-meanwhile', 'The .meedyameta file was changed by another program while it was being updated, so it was left as it is. Nothing was changed.') from last
+
+
+def _attempt_block(destination, identity, block, can_replace, limits, generator, now):
+    """One try of set_analysis_block (see there)."""
+    # Never above the ceilings, never below the floors.
+    limits = reader.clamp_limits({name: getattr(limits, name) for name in reader.Limits.__slots__})
+    # There must be a manifest already: this call never creates one.
+    if not os.path.lexists(destination):
+        # The caller makes the entry the usual way first.
+        raise WriteRefused('no-entry', 'There is no .meedyameta file for this media file yet. Nothing was changed.')
+    # Read it strictly; a link or an odd file is refused.
+    try:
+        # Never follows a link.
+        old = reader.open_manifest(destination)
+    # Not readable: never overwrite what cannot be understood.
+    except reader.MetaRefused as refused:
+        # Plain words.
+        raise WriteRefused('unreadable', f'The existing .meedyameta file was not changed. {refused.message}') from None
+    # Always release the old file.
+    try:
+        # A read-only file (newer version, mustUnderstand) is never written.
+        if old.read_only:
+            # Refuse.
+            raise WriteRefused(old.read_only, reader.REASON_TEXT[old.read_only] + ' Nothing was changed.')
+        # The entry for this file, exactly as a reader chooses it.
+        match = old.match(identity)
+        # Two entries claim the file: ask the person, write nothing (spec 6.3).
+        if match.result == 'conflict':
+            # Refuse.
+            raise WriteRefused('entries-conflict', reader.REASON_TEXT['entries-conflict'] + ' Choose which one to keep first. Nothing was changed.')
+        # No entry for exactly this file (a stale or same-content entry is not this file's).
+        if match.result != 'use':
+            # The caller makes one first.
+            raise WriteRefused('no-entry', 'The .meedyameta file has no entry for this version of the media file yet. Nothing was changed.')
+        # Its place in the list.
+        index = next(i for i, e in enumerate(old.entries) if e is match.entry)
+        # A copy to change, so the parsed document stays as read.
+        entry = copy.deepcopy(old.entries[index])
+        # The extensions the entry has now.
+        extensions = entry.get('extensions')
+        # An extensions member that is not an object cannot be added to.
+        if extensions is not None and not isinstance(extensions, dict):
+            # Keep it.
+            raise WriteRefused('block-kept', 'The entry has an extensions member this version does not understand, so it was left as it is. Nothing was changed.')
+        # A block already there: only replaced when the caller says this version may.
+        existing = extensions.get(reader.ANALYSIS_EXTENSION) if extensions else None
+        # Ask the caller.
+        if existing is not None and (can_replace is None or not can_replace(existing)):
+            # Keep it.
+            raise WriteRefused('block-kept', 'A summary this version cannot read is already kept in the entry, so it was left as it is. Nothing was changed.')
+        # The new record under the key; a replaced key keeps its place among the extensions, a new one goes last.
+        extensions = dict(extensions or {})
+        # Set the one key.
+        extensions[reader.ANALYSIS_EXTENSION] = {'version': 1, 'block': block}
+        # Put them back (an entry that had none gets the member at its end, where spec 6.1 lists it).
+        entry['extensions'] = extensions
+        # The time stamp.
+        stamp = now_stamp(now)
+        # The top-level members: the old ones in order, this write's generator and time, no extension of ours at file level.
+        top = _top_members(old, generator, stamp, None)
+        # The entries as byte strings: every other entry is copied from the old file, this one is written again.
+        pieces = _entry_pieces(old, index, entry)
+        # Which assets stay.
+        referenced = _referenced_keys(top, old, index, entry, pieces)
+        # The old assets, in their order (this call adds none).
+        pool = _pool(old, {}, referenced)
+        # A temporary file in the same folder.
+        temp = destination.with_name(f'.{destination.name}.{secrets.token_hex(8)}.part')
+        # From here the temporary file must be removed on any failure.
+        try:
+            # Create it exclusively, not following a link.
+            descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+            # A buffered file object for writing.
+            with os.fdopen(descriptor, 'wb') as out:
+                # Compose the document.
+                _compose(top, pieces, pool, out)
+                # Flush Python's buffer.
+                out.flush()
+                # And the drive's.
+                _fsync(out.fileno())
+            # The new file may not pass the writer's own limit.
+            size = temp.stat().st_size
+            # Over the limit: do not write.
+            if size > limits.file:
+                # Refuse.
+                raise WriteRefused('file-limit', 'The .meedyameta file would be larger than the limit in Settings, so it was not written. Nothing was changed.')
+            # Read it back with the strict reader before it is put in place.
+            _verify(temp, {}, pool)
+            # Is the old file still the one that was read? (size and SHA-256, spec 17.5)
+            _check_unchanged(destination, old)
+            # Keep the old permissions.
+            os.chmod(temp, stat.S_IMODE(os.stat(destination).st_mode))
+            # One atomic replace.
+            os.replace(temp, destination)
+        # Always remove the temporary file if it is still there.
+        finally:
+            # It is gone after a successful rename.
+            try:
+                # Remove only the file this call created.
+                os.unlink(temp)
+            # Already gone.
+            except FileNotFoundError:
+                # Fine.
+                pass
+        # Report.
+        return WriteResult(path=str(destination), action='updated', entry_id=entry['entryId'], omitted=entry.get('omitted', []), size=size,
+                           assets=[key for key, _, _ in pool])
+    # Release the old file.
+    finally:
+        # Close it.
+        old.close()

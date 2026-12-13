@@ -34273,6 +34273,13 @@ def meedyameta_generator():
 
 # The paths of the tools every chapter command needs. Output: a dict with ffprobe, ffmpeg, mkvextract, mkvpropedit and mkvmerge.
 # The FFmpeg tools come from tool(); the MKVToolNix ones are None when not installed, so callers must test them before use.
+def analysis_block_path():
+    # The helper program is bundled in the app, beside the other tools in Contents/MacOS (D-389); there is no installed fallback.
+    bundled = Path(__file__).resolve().parent.parent / 'MacOS' / 'meedya-analysis-block'
+    # Only a runnable regular file counts; a build without the helper has none and the feature stays off.
+    return str(bundled) if bundled.is_file() and os.access(bundled, os.X_OK) else None
+
+
 def chapter_tools():
     # The two FFmpeg tools every chapter command needs.
     tools = {'ffprobe': tool('ffprobe'), 'ffmpeg': tool('ffmpeg')}
@@ -34280,6 +34287,8 @@ def chapter_tools():
     for name in ('mkvextract', 'mkvpropedit', 'mkvmerge'):
         # Record each one, even when None.
         tools[name] = mkv_tool_path(name)
+    # The bundled helper that seals and opens the chapter-analysis block (D-389); None in a build that does not carry it.
+    tools['analysis_block'] = analysis_block_path()
     # Hand the tools mapping to the caller.
     return tools
 
