@@ -3354,6 +3354,19 @@ def covers_held_as_attachments(source, output):
     return names
 
 
+# True when an MKV holds a picture attached under the cover names the app gives a large poster (cover.jpg or cover.png), which is how a
+# swap in a package shows (D-381). Used so a cover loss is hidden only when the new cover is really there (#560 item 1).
+def mkv_holds_new_cover(output):
+    # Walk the streams FFprobe reports for the file; an attached picture is a stream flagged attached_pic.
+    for stream in probe(output)['streams']:
+        # Only attached pictures, and only those with the cover names the swap writes (any capitals).
+        if stream.get('disposition', {}).get('attached_pic') and str((stream.get('tags') or {}).get('filename', '')).lower() in ('cover.jpg', 'cover.png'):
+            # The new cover is there.
+            return True
+    # No such picture: nothing was swapped in.
+    return False
+
+
 # Put a recording's device, place, camera and date details back, and never drop one without agreement.
 def keep_recording_details(source, output, report, also_lost=(), title=None, cover=None, packaged=None):
     # Skip files that are not checked, unless the caller already knows of losses to report.
@@ -3371,7 +3384,9 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
             lost = [name for name in lost if name not in kept]
         # An MKV package that was given a poster swaps the pictures it held for the large poster on purpose (D-381), so the
         # source's cover pictures and their names are not a loss; the Run Log already says the old cover was replaced.
-        if cover is not None and Path(output).suffix.lower() == '.mkv':
+        # Only when the swap really happened (the output holds the new cover.jpg or cover.png): a poster that was refused, or an embed that did not
+        # take, leaves the source's covers out of the output, and that is a real loss that must stay on the list (#560 item 1).
+        if cover is not None and Path(output).suffix.lower() == '.mkv' and mkv_holds_new_cover(output):
             # The detail names that stand for the source's cover pictures.
             swapped = recording_details.cover_names(source)[0]
             # Take them off the list of losses.
@@ -34115,7 +34130,9 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
         return library.package(source, output, record, probe, artwork, faststart=faststart,
                                matroska_tools=matroska_tools, track_names=track_names, edited_fields=edited_fields,
                                track_properties=track_properties, verify_track_properties=verify_properties,
-                               media_only=replace_original, custom=extras, note=progress)
+                               media_only=replace_original, custom=extras, note=progress,
+                               # A poster beside the source is not a catalog lookup, so an MKV's own cover is left alone (D-381, #560 item 5).
+                               embed_mkv_cover=False)
 
     # Remove leftover working files in the folder that will be written into.
     leftovers.tidy(source.parent if replace_original else Path(changes['destination']), progress)
