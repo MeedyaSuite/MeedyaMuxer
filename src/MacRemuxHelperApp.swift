@@ -2603,6 +2603,20 @@ private struct QueuedRemux: Identifiable {
     var chapterPictures: Bool? = nil
     /// A queued metadata save: what the editor held, and the edits as the worker reads them.
     var metadataSetup: MetadataSetup? = nil
+    /// The Auro-3D "protect tracks that cannot be checked" setting as it was when the job was added, so changing the
+    /// setting while the job waits does not change the job (#506). Joins and metadata saves also hold it in their set-up.
+    var protectsUncheckedFrozen = AudioSettings.protectsUnchecked
+    /// For a job read back from the saved queue: the metadata edits as the worker reads them (the set-up itself is not kept).
+    var savedEdits: String? = nil
+    /// For a job read back from the saved queue (D-315): the record it came from, with the file facts it was saved with. The
+    /// job is checked against them again just before it runs, and it cannot be edited, because the screens it was set up on are gone.
+    var savedRecord: SavedJob? = nil
+    /// Whether the job was read back from the saved queue.
+    var restored: Bool { savedRecord != nil }
+    /// The metadata edits the worker is given, from the set-up or from the saved queue.
+    var workerEdits: String? { metadataSetup?.edits ?? savedEdits }
+    /// The Auro setting the worker is given: the one frozen when the job was added.
+    var protects: Bool { joinSetup?.protectsUnchecked ?? metadataSetup?.protectsUnchecked ?? protectsUncheckedFrozen }
     /// The word for the kind in the Run Log banner.
     var kind: String { jobKind.bannerWord }
     /// Every file the job reads.
@@ -2616,6 +2630,37 @@ private struct QueuedRemux: Identifiable {
     var spokenTitle: String { rowTitle.replacingOccurrences(of: " → ", with: ", saved as ") }
     // Name shown in the queue: the file the job works on, or the new file's name for a join.
     var name: String { jobKind == .join ? outputName : source.lastPathComponent }
+}
+
+/// A waiting job as it is kept on disk and read back (D-315, D-387). Only what the worker needs to run it is kept; the screens
+/// it was set up on are not, so a job read back cannot be edited, only run, moved or removed.
+extension QueuedRemux {
+    /// The record for the saved queue, with the files' size and modified time as they are now.
+    func saved(facts: FileFacts) -> SavedJob {
+        // A job read back keeps the file facts it was saved with, so a file that changed meanwhile is still noticed.
+        if var record = savedRecord {
+            record.timeMachineAnswer = timeMachineAnswer?.rawValue
+            return record
+        }
+        return SavedJob(kind: jobKind.rawValue, inputs: inputs.map { facts.saved($0.path) }, folder: folder.path,
+                 destinationKey: destinationKey, trashesSource: trashesSourceAfterExport, replacesOriginal: replacesOriginal,
+                 settingsSummary: settingsSummary, arguments: arguments, agreedCount: agreedCount, outputName: outputName,
+                 typedName: typedName, timeMachineAnswer: timeMachineAnswer?.rawValue, metadataEdits: workerEdits,
+                 protectsUnchecked: protects)
+    }
+
+    /// The job read back from a saved record. It is marked `restored`, so it is checked again when it runs.
+    init(restoring record: SavedJob) {
+        let urls = record.inputs.map { URL(fileURLWithPath: $0.path) }
+        let kind = QueueJobKind(rawValue: record.kind) ?? .remux
+        self.init(source: urls.first ?? URL(fileURLWithPath: "/"), folder: URL(fileURLWithPath: record.folder, isDirectory: true),
+                  destinationKey: record.destinationKey, trashesSourceAfterExport: record.trashesSource,
+                  settingsSummary: record.settingsSummary, arguments: record.arguments, agreedCount: record.agreedCount,
+                  replacesOriginal: record.replacesOriginal, outputName: record.outputName, typedName: record.typedName,
+                  timeMachineAnswer: record.timeMachineAnswer.flatMap(TimeMachineAnswer.init(rawValue:)),
+                  jobKind: kind, joinInputs: kind == .join ? urls : [], protectsUncheckedFrozen: record.protectsUnchecked,
+                  savedEdits: record.metadataEdits, savedRecord: record)
+    }
 }
 
 /// A job that stopped after its copy because a detail was not on the agreed list. Nothing was saved. The person
@@ -3256,9 +3301,9 @@ final class Workflow: ObservableObject {
     // Files in the Remux list.
     @Published private(set) var sources: [URL] = []
     // Waiting jobs keep their prepared destinations and settings even when defaults change.
-    @Published private(set) fileprivate var pendingJobs: [QueuedRemux] = [] { didSet { scheduleClaimSync() } }
+    @Published private(set) fileprivate var pendingJobs: [QueuedRemux] = [] { didSet { scheduleClaimSync(); scheduleQueueSave() } }
     // The job running now.
-    @Published private(set) fileprivate var activeJob: QueuedRemux? { didSet { scheduleClaimSync() } }
+    @Published private(set) fileprivate var activeJob: QueuedRemux? { didSet { scheduleClaimSync(); scheduleQueueSave() } }
     // The jobs of a single file's run that have not started yet; they are not in the waiting list, but their chapter pictures must stay (#553 item 2).
     private var aloneNext: [QueuedRemux] = []
     /// Jobs that stopped for a detail that was not on the agreed list, waiting for a person to look (D-113).
@@ -3461,6 +3506,90 @@ final class Workflow: ObservableObject {
         finishedJobs = []
         // The failed jobs kept for Put Back in Queue go with their rows.
         failedJobShelf.releaseAll()
+    }
+
+    // MARK: The saved queue (D-315, D-387, issue #503)
+
+    /// Where the queue is kept: this app's own folder in Application Support. Only the first open copy of the app uses it,
+    /// so two copies never write one file.
+    private static var savedQueueStore: QueueStore? {
+        ThisCopy.number == 1 ? QueueStore(folder: InstanceSlots.supportFolder.appendingPathComponent("queue", isDirectory: true)) : nil
+    }
+    /// The store in use.
+    private var queueStore: QueueStore? = Workflow.savedQueueStore
+    /// False until the saved queue has been read, so a save never overwrites it before it has been looked at.
+    private var savedQueueRead = false
+    /// True when an unusable file could not be moved aside: nothing is written, so it is never overwritten.
+    private var savedQueueBlocked = false
+    /// The delayed write of the saved queue, replaced by each change so a burst of changes is written once.
+    private var savedQueueWrite: Task<Void, Never>?
+    /// What was said at launch about an unusable saved queue.
+    @Published private(set) fileprivate var queueNotice: String?
+    /// Whether a failed write has been said already.
+    private var queueSaveFailureSaid = false
+
+    /// Read the saved queue back at launch (D-315). The waiting jobs come back waiting and never start by themselves. A job
+    /// whose file is gone, or that clashes, comes back as a failed row with the reason; the job that was running at a quit or
+    /// a crash comes back failed with Put Back in Queue (D-378). An unusable file is renamed beside itself, never deleted.
+    func restoreSavedQueue() {
+        guard !savedQueueRead else { return }
+        savedQueueRead = true
+        guard let store = queueStore else { return }
+        switch store.load() {
+        case .none:
+            break
+        case .ignored(let message, let keptAs):
+            // A file that could not be moved aside is left alone: nothing is saved over it.
+            if keptAs == nil { savedQueueBlocked = true }
+            queueNotice = message
+            appendToTranscript(message + "\n")
+            status = message
+        case .loaded(let queue):
+            let settled = QueueRestore.settle(queue, facts: .live)
+            for record in settled.waiting {
+                let job = QueuedRemux(restoring: record)
+                reservedDestinations.insert(job.destinationKey)
+                pendingJobs.append(job)
+            }
+            for failure in settled.failed {
+                let job = QueuedRemux(restoring: failure.job)
+                let row = FinishedJob(name: job.name, state: .failed, note: failure.sentence)
+                finishedJobs.append(row)
+                if failure.canPutBack { failedJobShelf.keep(job, forRow: row.id) }
+            }
+            if !settled.waiting.isEmpty || !settled.failed.isEmpty {
+                status = (settled.waiting.isEmpty ? "" : "\(settled.waiting.count) job(s) from last time are waiting in the queue. Nothing starts until you press Run Queue. ")
+                    + (settled.failed.isEmpty ? "" : "\(settled.failed.count) job(s) from last time could not be brought back: see Finished Jobs.")
+            }
+        }
+        // What came back is written again, in the current format.
+        scheduleQueueSave()
+    }
+
+    /// Write the waiting jobs, and the one running, soon. Many changes close together are written once.
+    private func scheduleQueueSave() {
+        guard savedQueueRead, !savedQueueBlocked, queueStore != nil else { return }
+        savedQueueWrite?.cancel()
+        savedQueueWrite = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveQueueNow()
+        }
+    }
+
+    /// Write the saved queue now (also called as the app quits). A failed write is said in the Run Log, once.
+    func saveQueueNow() {
+        guard savedQueueRead, !savedQueueBlocked, let store = queueStore else { return }
+        savedQueueWrite?.cancel()
+        let facts = FileFacts.live
+        do {
+            try store.save(waiting: pendingJobs.map { $0.saved(facts: facts) }, running: activeJob?.saved(facts: facts))
+        } catch {
+            if !queueSaveFailureSaid {
+                queueSaveFailureSaid = true
+                appendToTranscript("The waiting queue could not be saved, so it may be lost if the app closes: \(error.localizedDescription)\n")
+            }
+        }
     }
 
     /// Put a failed job back in the waiting list with the answers it was added with (D-350, D-378).
@@ -4543,6 +4672,11 @@ final class Workflow: ObservableObject {
     /// again, so what is shown stays what is approved (D-315).
     func editPendingJob(_ id: UUID) {
         guard !running, !inspecting, let job = pendingJobs.first(where: { $0.id == id }) else { return }
+        // A job kept from last time has lost the screens it was set up on: it can be run, moved or removed.
+        if job.restored {
+            status = "\(job.name) was kept from last time and cannot be edited. Remove it and add the file again to change it."
+            return
+        }
         switch job.jobKind {
         case .remux: editRemuxJob(job)
         case .join: editJoinJob(job)
@@ -5459,7 +5593,7 @@ final class Workflow: ObservableObject {
         }
         reservedDestinations.insert(key)
         let changed = MetadataMarks.summary(fieldCount: custom.count, marks: marks)
-        pendingJobs.append(contentsOf: timeMachineAnswers(for: [QueuedRemux(source: source, folder: folder, destinationKey: key, trashesSourceAfterExport: false,
+        let metadataJob = QueuedRemux(source: source, folder: folder, destinationKey: key, trashesSourceAfterExport: false,
                                        settingsSummary: (replaceOriginal ? "Metadata · replaces the original (old file to Trash)"
                                                                          : "Metadata · tagged copy and sidecars")
                                            + (changed.isEmpty ? "" : " · " + changed),
@@ -5468,7 +5602,9 @@ final class Workflow: ObservableObject {
                                        metadataSetup: MetadataSetup(document: document, fields: fields, tracks: tracks,
                                                                     trackProperties: trackProperties, custom: custom,
                                                                     marks: marks, edits: request.edits,
-                                                                    protectsUnchecked: AudioSettings.protectsUnchecked))]))
+                                                                    protectsUnchecked: AudioSettings.protectsUnchecked))
+        pendingJobs.append(metadataJob)
+        askTimeMachineSoon(for: [metadataJob])
         // The changes are now with the job.
         metadataDraft.resetEdits()
         metadataStatus = "\(source.lastPathComponent): the changes were added to the queue."
@@ -6710,11 +6846,13 @@ final class Workflow: ObservableObject {
     private func appendToQueue(_ ready: [URL]) {
         // Build the queue entries (may ask questions).
         // A job that saves to the Time Machine drive asks about a running backup now, and keeps the answer (D-342).
-        let jobs = timeMachineAnswers(for: prepareJobs(ready))
+        let jobs = prepareJobs(ready)
         // Cancelled or nothing ready.
         guard !jobs.isEmpty else { return }
         // Add to the end.
         pendingJobs.append(contentsOf: jobs)
+        // The Time Machine look-up and question follow, away from the window (#542).
+        askTimeMachineSoon(for: jobs)
         // A queue run is under way.
         if running {
             // Log it.
@@ -7331,8 +7469,8 @@ final class Workflow: ObservableObject {
         }
         reservedDestinations.insert(job.destinationKey)
         // A join that saves to the Time Machine drive asks about a running backup now (D-342).
-        let job = timeMachineAnswers(for: [job]).first ?? job
         pendingJobs.append(job)
+        askTimeMachineSoon(for: [job])
         // Clips, sections, Auro-3D ticks and the typed name go; format, folder, unit and lookup are settings and stay.
         clearJoinClips()
         joinInformation = []
@@ -8014,24 +8152,32 @@ final class Workflow: ObservableObject {
         return stop ? .stop : .leave
     }
 
-    /// Looks up one output folder against the Time Machine drive. This waits for `tmutil` and `diskutil` (each stopped
-    /// after five seconds), at the moment the person added a job or started the queue.
-    private func timeMachineAssessmentNow(_ folder: URL) -> TimeMachineAssessment {
-        TimeMachineCheck.assess(outputPath: folder.path, runner: .live(), volumes: .live)
+    /// Looks up the output folders against the Time Machine drive, away from the window: each `tmutil` and `diskutil` call can
+    /// wait up to five seconds, which on the main thread would freeze the window (#542).
+    private func timeMachineAssessments(for folders: [String]) async -> [String: TimeMachineAssessment] {
+        let runner = TimeMachineRunner.live()
+        return await Task.detached {
+            var found: [String: TimeMachineAssessment] = [:]
+            for folder in folders { found[folder] = TimeMachineCheck.assess(outputPath: folder, runner: runner, volumes: .live) }
+            return found
+        }.value
     }
 
     /// Returns the jobs with the person's answer in each one that saves to the Time Machine drive. One question covers
-    /// all of them. With standing permission, or when the app cannot tell, nothing is asked.
-    private func timeMachineAnswers(for jobs: [QueuedRemux]) -> [QueuedRemux] {
+    /// all of them. With standing permission, or when the app cannot tell, nothing is asked. The look-up runs away from
+    /// the window; only the question itself is asked on it.
+    private func timeMachineAnswers(for jobs: [QueuedRemux]) async -> [QueuedRemux] {
         guard !TimeMachineRules.permissionGiven(UserDefaults.standard) else { return jobs }
         var jobs = jobs
-        var cache: [String: TimeMachineAssessment] = [:]
+        // One look-up for each different folder.
+        var folders: [String] = []
+        for job in jobs where job.timeMachineAnswer == nil && !folders.contains(job.folder.path) { folders.append(job.folder.path) }
+        guard !folders.isEmpty else { return jobs }
+        let cache = await timeMachineAssessments(for: folders)
         var asked: [Int] = []
         var first: TimeMachineAssessment?
         for index in jobs.indices where jobs[index].timeMachineAnswer == nil {
-            let folder = jobs[index].folder
-            let assessment = cache[folder.path] ?? timeMachineAssessmentNow(folder)
-            cache[folder.path] = assessment
+            guard let assessment = cache[jobs[index].folder.path] else { continue }
             if TimeMachineRules.asksWhenAdded(assessment.verdict, permission: false) {
                 asked.append(index)
                 first = first ?? assessment
@@ -8043,15 +8189,29 @@ final class Workflow: ObservableObject {
         return jobs
     }
 
-    /// At the start of a queue: one question for the waiting jobs that now save to the Time Machine drive and were never asked.
-    private func askTimeMachineForWaitingJobs() {
-        let waiting = pendingJobs.filter { $0.timeMachineAnswer == nil }
+    /// Whether the Time Machine question for waiting jobs is being worked out, so two are never open together.
+    private var timeMachineAsking = false
+
+    /// Asks the Time Machine question for the waiting jobs that were never asked, away from the window, and keeps the answers
+    /// in the jobs. A job that starts before the answer is in asks at its own start, as before (D-342).
+    /// - Parameter ids: the jobs to ask about; nil means every waiting job.
+    private func askTimeMachineForWaitingJobs(_ ids: Set<UUID>? = nil) async {
+        guard !timeMachineAsking else { return }
+        let waiting = pendingJobs.filter { $0.timeMachineAnswer == nil && (ids?.contains($0.id) ?? true) }
         guard !waiting.isEmpty else { return }
-        for job in timeMachineAnswers(for: waiting) where job.timeMachineAnswer != nil {
+        timeMachineAsking = true
+        defer { timeMachineAsking = false }
+        for job in await timeMachineAnswers(for: waiting) where job.timeMachineAnswer != nil {
             if let index = pendingJobs.firstIndex(where: { $0.id == job.id }) {
                 pendingJobs[index].timeMachineAnswer = job.timeMachineAnswer
             }
         }
+    }
+
+    /// Starts the question for jobs just added, without waiting for it.
+    private func askTimeMachineSoon(for jobs: [QueuedRemux]) {
+        let ids = Set(jobs.map(\.id))
+        Task { await askTimeMachineForWaitingJobs(ids) }
     }
 
     /// Just before a job starts: stops a running backup when that is allowed and the job saves to the Time Machine drive.
@@ -8100,16 +8260,26 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// True from the press of Run Queue until the queue has started, so a second press does nothing.
+    private var queueStarting = false
+
     /// Runs every waiting remux job one after another. Does nothing if a job is already running or the queue is empty.
     /// Public entry point used by the "Run Queue" button.
     /// Start a sequential run of the waiting remux jobs.
     func runQueue() {
         // Same guards as remuxNow: not busy, something waiting, and a worker script available.
-        guard !running, !pendingJobs.isEmpty, let script = jobEngine() else { return }
-        // One question for every waiting job that now saves to the Time Machine drive and was never asked (D-342).
-        askTimeMachineForWaitingJobs()
-        // No `first` job means startRun drains `pendingJobs` from the front.
-        startRun(script)
+        guard !running, !queueStarting, !pendingJobs.isEmpty, let script = jobEngine() else { return }
+        // The Time Machine look-up is made away from the window, so the queue starts a moment after the button (#542).
+        queueStarting = true
+        Task {
+            // One question for every waiting job that now saves to the Time Machine drive and was never asked (D-342).
+            await askTimeMachineForWaitingJobs()
+            queueStarting = false
+            // Looked at again: the waiting list may have changed while the question was open.
+            guard !running, !pendingJobs.isEmpty else { return }
+            // No `first` job means startRun drains `pendingJobs` from the front.
+            startRun(script)
+        }
     }
 
     /// Shared driver for both remux paths. Inputs: the worker script and optionally one job to run alone.
@@ -8205,6 +8375,13 @@ final class Workflow: ObservableObject {
                     // A queued join says again what was said when it was added.
                     if includesWaiting { for line in setup.notes { appendToTranscript(line + "\n") } }
                 }
+                // A job read back from the saved queue is checked again now: its files must be there and unchanged, and its
+                // output name still free (D-315). A job that fails the check is not run.
+                var recheckFailure: String? = nil
+                if problem == nil, let record = job.savedRecord, let why = QueueRestore.recheck(record, facts: .live) {
+                    recheckFailure = why
+                    problem = why
+                }
                 joinWarned = false
                 // Time Machine (D-342): a backup running on the disk this job saves to is stopped only with permission.
                 var stoppedBackup = false
@@ -8230,8 +8407,8 @@ final class Workflow: ObservableObject {
                     self.estimator?.step(StepReport(step: $0.phase, kind: nil, inner: nil, bytes: nil, left: nil, later: nil),
                                          now: ProcessInfo.processInfo.systemUptime)
                 // Collect the unagreed-details list sent by the worker.
-                }, metadataEdits: job.metadataSetup?.edits, unagreed: { unagreedItems = $0 }, jobPosition: place,
-                protectUnchecked: job.joinSetup?.protectsUnchecked ?? job.metadataSetup?.protectsUnchecked) { fraction in
+                }, metadataEdits: job.workerEdits, unagreed: { unagreedItems = $0 }, jobPosition: place,
+                protectUnchecked: job.protects) { fraction in
                     // Ignore progress values that are not finite numbers, or when progress tracking is gone.
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     // Move forward only, capped at 1, so the bar never goes backwards.
@@ -8288,10 +8465,17 @@ final class Workflow: ObservableObject {
                     // Count the failure.
                     failures += 1
                     // Add a Failed entry that says why in one plain sentence, or points to the Run Log when the worker gave no reason.
-                    let failedRow = FinishedJob(name: job.name, state: .failed, note: FailureReason.sentence(fromLine: lastFailedLine))
+                    let failedRow = FinishedJob(name: job.name, state: .failed,
+                                                note: recheckFailure ?? FailureReason.sentence(fromLine: lastFailedLine))
                     finishedJobs.append(failedRow)
-                    // Keep the job so the row can offer Put Back in Queue (D-378).
-                    failedJobShelf.keep(job, forRow: failedRow.id)
+                    // Keep the job so the row can offer Put Back in Queue (D-378). A job that failed its re-check would
+                    // only fail it again, so it is not offered.
+                    if recheckFailure == nil { failedJobShelf.keep(job, forRow: failedRow.id) }
+                    // The job made no file, so its output name is let go now: while a queue still runs, a put-back must not be
+                    // refused as "another job has the name" (#560). Another waiting job that holds the same name keeps it.
+                    if !pendingJobs.contains(where: { $0.destinationKey == job.destinationKey }) {
+                        reservedDestinations.remove(job.destinationKey)
+                    }
                 }
                 // A backup that macOS started again while the job ran is said, not stopped a second time.
                 if stoppedBackup { await noteTimeMachineAtJobEnd() }
@@ -8764,8 +8948,9 @@ final class Workflow: ObservableObject {
                     if workerOutput.utf8.count > 60_000 { workerOutput = String(workerOutput.suffix(32_000)) }
                     // Remember the worker's own log file, so the job's closing banner can name it.
                     if line.hasPrefix("Run log: ") { workerLogPath = String(line.dropFirst("Run log: ".count)) }
-                    // Remember the worker's last "<step> failed: <reason>" line, which says why a job failed.
-                    if line.contains(" failed: ") { lastFailedLine = line }
+                    // Remember the worker's final failure line, "<step> failed: <ErrorType>: <reason>", which says why a job
+                    // failed. Harmless lines that also say "failed:" (a catalog lookup warning) are not the reason.
+                    if FailureReason.isFinalFailureLine(line) { lastFailedLine = line }
                     // Show in the Run Log.
                     appendToTranscript(line + "\n")
                     // A metadata warning in the output.
@@ -8815,6 +9000,10 @@ final class Workflow: ObservableObject {
                     transcript.append("Stopped by you.\n")
                     return false
                 }
+            }
+            // A worker ended by a signal (killed) never printed its own final line, so any earlier line is not its reason.
+            if worker.terminationReason == .uncaughtSignal {
+                lastFailedLine = "The job failed: The helper program was ended before it finished."
             }
             // A real failure: write a diagnostic with the exit reason and the last output.
             transcript.append(WorkerDiagnostics.record("Processing \(name)",
@@ -9209,6 +9398,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 if ThisCopy.steppingAside { return ThisCopy.handOver() }
                 if ThisCopy.seesToInstall { InstallAlerts.atLaunch() }
+                // Bring back the waiting queue of last time, waiting and never started (D-315).
+                Workflow.shared.restoreSavedQueue()
                 // Look for temporary files an earlier run may have left behind.
                 // Another copy's running job owns files that would look left over (D-326).
                 if !ThisCopy.otherOpen { Workflow.shared.findLeftovers() }
@@ -9246,6 +9437,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // A launch that gave way started nothing.
         if ThisCopy.steppingAside { return }
+        // The waiting queue is written once more, so nothing added a moment ago is lost (D-315).
+        Workflow.shared.saveQueueNow()
         // Release any "keep awake" holds taken during a job.
         AwakeKeeper.shared.releaseAll()
         // Stop listening for shutdown.
@@ -9302,15 +9495,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Anything but Quit Without Saving cancels.
             if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
         }
-        // Waiting jobs live only in memory, so quitting loses them: asked first (D-315), but never holding up a shut down.
+        // Waiting jobs are saved and come back next time, still waiting (D-315, D-387): asked first, but never holding up a shut down.
         // When a job is also running, its own question below says it too.
         let waiting = Workflow.shared.pendingJobs.count
         if waiting > 0 && !Workflow.shared.running && !Workflow.shared.powerOffRequested {
             let alert = NSAlert()
-            alert.messageText = "Quit and lose the queue?"
+            alert.messageText = "Quit with jobs waiting?"
             alert.informativeText = QueueJobRules.waitingWords(waiting) + " Your files are not changed."
-            alert.addButton(withTitle: "Keep Jobs")
-            alert.addButton(withTitle: "Quit").hasDestructiveAction = true
+            alert.addButton(withTitle: "Stay")
+            alert.addButton(withTitle: "Quit")
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         }
         // The Mac is shutting down: quit without a question.

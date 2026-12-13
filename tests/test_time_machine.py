@@ -69,10 +69,11 @@ class TimeMachineSourceRules(unittest.TestCase):
 
     # Scenario: the checks run at add, at queue start, at job start and at job end. A failure means a way in skips one.
     def test_the_checks_are_wired_in_at_each_moment(self):
-        self.assertIn('timeMachineAnswers(for: prepareJobs(ready))', function('private func appendToQueue('))
-        self.assertIn('let job = timeMachineAnswers(for: [job]).first ?? job', function('private func keepJoinForQueue('))
-        self.assertIn('timeMachineAnswers(for: [QueuedRemux(', APP[APP.index('func queueMetadataSave('):])
-        self.assertIn('askTimeMachineForWaitingJobs()', function('func runQueue()'))
+        # The look-up runs away from the window (#542): each way in queues the job and then starts the question.
+        self.assertIn('askTimeMachineSoon(for: jobs)', function('private func appendToQueue('))
+        self.assertIn('askTimeMachineSoon(for: [job])', function('private func keepJoinForQueue('))
+        self.assertIn('askTimeMachineSoon(for: [metadataJob])', APP[APP.index('func queueMetadataSave('):])
+        self.assertIn('await askTimeMachineForWaitingJobs()', function('func runQueue()'))
         loop = function('private func startRun(')
         self.assertLess(loop.index('prepareTimeMachine('), loop.index('success = await run(script'))
         self.assertIn('runNow: !includesWaiting', loop)

@@ -1,0 +1,113 @@
+# The waiting queue survives a quit or a crash (D-315, D-378, D-387, D-355; issue #503, #542, #560, #506).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+"""A compiled check of the saved-queue rules in src/QueueStore.swift, run in a scratch folder (the real Application Support
+folder is never touched), and source rules for how the app uses them. The app is not launched, no window is opened and no
+real quit or crash is tried: a quit is simulated by writing the file with one store and reading it with another."""
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
+
+
+def function(signature):
+    """The text of one function of the app, from its header to the closing brace at the same indent."""
+    start = APP.index(signature)
+    return APP[start:APP.index('\n    }\n', start)]
+
+
+@unittest.skipUnless(shutil.which('swiftc'), 'swiftc is needed')
+class SavedQueueProgram(unittest.TestCase):
+    # Scenario: build the pure rules with the fixed cases and run them in a scratch folder.
+    def test_the_fixed_cases_pass(self):
+        with tempfile.TemporaryDirectory() as holder:
+            folder = Path(holder).resolve()
+            program = folder / 'queue-store-check'
+            built = subprocess.run(
+                ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'QueueJobs.swift'),
+                 str(ROOT / 'src' / 'QueueStore.swift'), str(ROOT / 'tests' / 'queue_store_check.swift'),
+                 '-o', str(program)], capture_output=True, text=True, timeout=600)
+            self.assertEqual(built.returncode, 0, built.stderr[-3000:])
+            scratch = folder / 'scratch'
+            scratch.mkdir()
+            done = subprocess.run([str(program), str(scratch)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stdout[-3000:])
+            self.assertTrue(done.stdout.strip().endswith('OK'), done.stdout[-1000:])
+
+
+class AppUsesTheSavedQueue(unittest.TestCase):
+    # Scenario: the file is in the build, read at launch, written on every change and at quit, and never starts a job.
+    def test_built_in_read_at_launch_and_written_at_quit(self):
+        self.assertIn('"$sources/QueueStore.swift"', BUILD)
+        self.assertIn('Workflow.shared.restoreSavedQueue()', APP)
+        self.assertIn('Workflow.shared.saveQueueNow()', APP[APP.index('func applicationWillTerminate'):])
+        self.assertEqual(APP.count('didSet { scheduleClaimSync(); scheduleQueueSave() }'), 2)
+
+    def test_restoring_never_starts_a_run(self):
+        restore = function('func restoreSavedQueue()')
+        for forbidden in ('startRun(', 'runQueue(', 'remuxNow('):
+            self.assertNotIn(forbidden, restore)
+        # An unusable file that could not be renamed is never written over.
+        self.assertIn('savedQueueBlocked = true', restore)
+        self.assertIn('failedJobShelf.keep(job, forRow: row.id)', restore)
+
+    def test_only_the_first_copy_uses_the_file(self):
+        self.assertIn('ThisCopy.number == 1', APP)
+
+    def test_a_restored_job_is_checked_again_and_not_edited(self):
+        run = function('private func startRun(')
+        self.assertIn('QueueRestore.recheck(record, facts: .live)', run)
+        self.assertLess(run.index('QueueRestore.recheck('), run.index('success = await run('))
+        self.assertIn('if recheckFailure == nil { failedJobShelf.keep(job, forRow: failedRow.id) }', run)
+        self.assertIn('job.restored', function('func editPendingJob('))
+
+
+class FailedRowAndPutBack(unittest.TestCase):
+    # Scenario: #560 items 6 to 10. The reason comes only from the final failure line, a killed job shows no stale reason,
+    # a failed job's output name is let go at once, and a put-back during a run joins that run.
+    def test_only_the_final_failure_line_is_kept(self):
+        self.assertIn('if FailureReason.isFinalFailureLine(line) { lastFailedLine = line }', APP)
+        self.assertNotIn('if line.contains(" failed: ") { lastFailedLine = line }', APP)
+        self.assertIn('worker.terminationReason == .uncaughtSignal', APP)
+
+    def test_a_failed_job_lets_go_of_its_output_name(self):
+        run = function('private func startRun(')
+        failed = run[run.index('// Count the failure.'):]
+        self.assertIn('reservedDestinations.remove(job.destinationKey)', failed[:failed.index('A backup that macOS started again')])
+        self.assertIn('!pendingJobs.contains(where: { $0.destinationKey == job.destinationKey })', failed)
+
+    def test_a_put_back_during_a_run_runs_in_that_run(self):
+        # The loop takes the next waiting job live, so a job appended while it runs is taken in the same run (D-355, D-387).
+        self.assertIn('while !next.isEmpty || (includesWaiting && !pendingJobs.isEmpty)', function('private func startRun('))
+        self.assertIn('pendingJobs.append(job)', function('func putBackInQueue('))
+        self.assertIn('canChangeWaitingJobs', function('func putBackInQueue('))
+
+
+class TimeMachineOffTheMainThread(unittest.TestCase):
+    # Scenario: #542 item 1. The tmutil and diskutil calls are made in a detached task, never in the window's own thread.
+    def test_the_lookup_is_detached_and_callers_do_not_wait(self):
+        lookup = function('private func timeMachineAssessments(for folders')
+        self.assertIn('Task.detached', lookup)
+        self.assertNotIn('timeMachineAssessmentNow', APP)
+        self.assertNotIn('TimeMachineCheck.assess(outputPath: folder.path, runner: .live(), volumes: .live)', APP)
+        self.assertIn('async -> [QueuedRemux]', APP)
+        run = function('func runQueue()')
+        self.assertIn('await askTimeMachineForWaitingJobs()', run)
+        self.assertIn('queueStarting', run)
+
+
+class AuroSettingIsFrozen(unittest.TestCase):
+    # Scenario: #506 item 2. Every kind of job holds the setting as it was when the job was added.
+    def test_every_job_holds_the_setting(self):
+        self.assertIn('var protectsUncheckedFrozen = AudioSettings.protectsUnchecked', APP)
+        self.assertIn('protectUnchecked: job.protects', APP)
+
+
+if __name__ == '__main__':
+    unittest.main()

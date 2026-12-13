@@ -72,7 +72,7 @@ class AuroSettingIsFrozen(unittest.TestCase):
     def test_run_takes_the_frozen_value_and_the_queue_passes_it(self):
         self.assertIn('protectUnchecked: Bool? = nil', APP)
         self.assertIn('(protectUnchecked ?? AudioSettings.protectsUnchecked) ? "1" : "0"', APP)
-        self.assertIn('protectUnchecked: job.joinSetup?.protectsUnchecked ?? job.metadataSetup?.protectsUnchecked', APP)
+        self.assertIn('protectUnchecked: job.protects', APP)
         # The setting is read at no other place that starts the worker's environment.
         self.assertEqual(APP.count('environment["MEEDYA_PROTECT_UNCHECKED_AURO"]'), 1)
 
