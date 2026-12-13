@@ -5983,6 +5983,26 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             continue
         # Remember the final name for this staged item.
         names[item.name] = name
+    # Old pictures of the same role and name but another file type (for example an old poster.png beside a new poster.jpg) are no longer used (D-380).
+    different_type = []
+    # Only pictures fetched by this run's lookup have an old twin.
+    for staged in manifest['artwork']:
+        # The final name this run gives the picture, and its role (the part before the extension).
+        final = names.get(staged)
+        # Skip anything that was not published under a name or is not a lookup role.
+        if not final or staged.rsplit('.', 1)[0] not in roles:
+            # Next picture.
+            continue
+        # The final name split into its base and extension.
+        base, _, extension = final.rpartition('.')
+        # Every other picture type the app may have written earlier.
+        for other in ('jpg', 'jpeg', 'png', 'webp'):
+            # The old twin: a plain file (never a link), not the file just written, and not already listed.
+            twin = f'{base}.{other}'
+            # Test it.
+            if other != extension.lower() and twin not in different_type and (output / twin).is_file() and not (output / twin).is_symlink():
+                # Remember it; it is named but never touched.
+                different_type.append(twin)
     # Rewrite the manifest's file lists with the final names.
     manifest['artwork'] = [names.get(name) or kept_names[name] for name in manifest['artwork']]
     # Old misnamed season pictures from an earlier run of this media file (named in its earlier manifest) are not used any more.
@@ -6002,6 +6022,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         # A name that is the media's prefix followed by a season picture name, and still exists.
         unused = [old for old in old_names if isinstance(old, str) and old.startswith(stem + '-')
                   and season_art.fullmatch(old[len(stem) + 1:]) and (output / old).is_file()]
+    # Add the old different-type pictures (named once, never deleted).
+    unused = unused + [old for old in different_type if old not in unused]
     # Say what was replaced and what was kept in the saved manifest.
     if any(old != 'manifest.json' for old in swaps):
         # The names that are swapped for new pictures.
