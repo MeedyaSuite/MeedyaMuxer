@@ -77,9 +77,25 @@ LOSSLESS_RATES = (44100, 48000, 96000)
 AAC_OFFERED = False
 # Opus works at 48 kHz, so a lossy track is resampled to it.
 OPUS_RATE = 48000
-# Opus bit rates in kbit/s: one speaker pair, one single channel.
-OPUS_KBPS_PAIR = 128
-OPUS_KBPS_SINGLE = 64
+# Opus quality setting, 1 to 5 (D-385): kbit/s per channel for each level, true variable bit rate. The numbers are the
+# midpoints of FDK AAC's documented VBR range per channel (26, 36, 52, 68, 104), so the default level 3 gives the same
+# bit rate per channel as the default AAC level 3. A speaker pair is two channels, a single channel is one.
+OPUS_KBPS_PER_CHANNEL = {'1': 26, '2': 36, '3': 52, '4': 68, '5': 104}
+# The environment variable the app sets from Settings, Audio, "Opus quality (IAMF sound)".
+OPUS_LEVEL_ENVIRONMENT = 'MEEDYA_OPUS_LEVEL'
+# The chosen Opus level as text '1' to '5'; anything else reads as the default 3. Input: an environment dict (default: the
+# real one). No side effects.
+def opus_level(environment=None):
+    value = (os.environ if environment is None else environment).get(OPUS_LEVEL_ENVIRONMENT, '3')
+    return value if value in OPUS_KBPS_PER_CHANNEL else '3'
+
+
+# The Opus bit rates in kbit/s for a level: (one speaker pair, one single channel). No side effects.
+def opus_rates(level=None):
+    per_channel = OPUS_KBPS_PER_CHANNEL[level if level in OPUS_KBPS_PER_CHANNEL else opus_level()]
+    return per_channel * 2, per_channel
+
+
 # Highest ambisonic order stage 1 writes (third order is 16 channels; the Simple profile allows 16 at most).
 MAX_AMBISONIC_ORDER = 3
 
@@ -387,7 +403,7 @@ def classify_track(stream, facts):
         statement = STATEMENT_BED
         label = f'{layout} speaker mix from {immersive} (approximate)'
     elif loss:
-        statement = STATEMENT_OPUS.format(pair=OPUS_KBPS_PAIR, single=OPUS_KBPS_SINGLE)
+        statement = STATEMENT_OPUS.format(pair=opus_rates()[0], single=opus_rates()[1])
         label = f'{layout} IAMF copy'
     else:
         statement = STATEMENT_EXACT
@@ -428,7 +444,8 @@ def estimated_bytes(plan, seconds):
     # Opus: kilobits per second per stream, to bytes.
     pairs = sum(1 for part in plan['substreams'] if len(part['channels']) == 2)
     singles = len(plan['substreams']) - pairs
-    return int((pairs * OPUS_KBPS_PAIR + singles * OPUS_KBPS_SINGLE) * 125 * seconds)
+    pair_rate, single_rate = opus_rates()
+    return int((pairs * pair_rate + singles * single_rate) * 125 * seconds)
 
 
 # The tracks of a probe that are audio, with the stream dictionaries, in file order. Input: FFprobe dict. Output: list.
@@ -464,9 +481,11 @@ def iamf_arguments(plan, loudness, first=0, source_input=0):
         if coding['codec'] == 'flac':
             codecs += ['-sample_fmt', 's16']
         elif coding['codec'] == 'opus':
-            # Different bit rates for pairs and single channels.
+            # True variable bit rate (not constant, not constrained) at the chosen level (D-385), with different target
+            # rates for pairs and single channels.
+            codecs += ['-vbr', 'on']
             for number, part in enumerate(parts):
-                kbps = OPUS_KBPS_PAIR if len(part['channels']) == 2 else OPUS_KBPS_SINGLE
+                kbps = opus_rates()[0] if len(part['channels']) == 2 else opus_rates()[1]
                 codecs += [f'-b:a:{number}', f'{kbps}k']
     else:
         # The movie's own tracks come first and are copied, so each IAMF stream is named by its output position.
@@ -476,8 +495,8 @@ def iamf_arguments(plan, loudness, first=0, source_input=0):
             if coding['codec'] == 'flac':
                 codecs += [f'-sample_fmt:{position}', 's16']
             elif coding['codec'] == 'opus':
-                kbps = OPUS_KBPS_PAIR if len(part['channels']) == 2 else OPUS_KBPS_SINGLE
-                codecs += [f'-b:{position}', f'{kbps}k']
+                kbps = opus_rates()[0] if len(part['channels']) == 2 else opus_rates()[1]
+                codecs += [f'-vbr:{position}', 'on', f'-b:{position}', f'{kbps}k']
             # An IAMF stream is never the default sound of the movie.
             codecs += [f'-disposition:{position}', '0']
     # The audio element lists its substreams by output position.

@@ -198,7 +198,7 @@ class IamfWorkerTests(unittest.TestCase):
         self.assertFalse(target.exists())
         code, text = self.run_job({'source': str(self.ac3), 'destination': str(target), 'iamf': {'agreed': True}})
         self.assertIsNone(code, text)
-        self.assertIn('Opus compression at 128 kbit/s', text)
+        self.assertIn('Opus compression at 104 kbit/s', text)
         self.assertTrue(target.exists())
 
     # Scenario: when the check fails, nothing is kept: no output, no working folder (D-309: never a silent success).

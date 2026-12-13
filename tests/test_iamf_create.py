@@ -147,7 +147,7 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(result['chosen']['kind'], 'exact')
         only = ic.choose_track([lossy])
         self.assertEqual(only['chosen']['kind'], 'small loss')
-        self.assertIn('Opus compression at 128 kbit/s', only['chosen']['statement'])
+        self.assertIn('Opus compression at 104 kbit/s', only['chosen']['statement'])
         none = ic.choose_track([(stream(layout='stereo', channels=2), facts())])
         self.assertFalse(none['available'])
         self.assertEqual(len(none['refusals']), 1)
@@ -227,8 +227,25 @@ class CommandTests(unittest.TestCase):
         plan = ic.classify_track(stream(codec='ac3', bits=0), facts(lossless=False))
         loud = {'stereo': {'integrated': -23, 'sample_peak': -3, 'true_peak': -2}, 'native': {'integrated': -22, 'sample_peak': -4, 'true_peak': -3}}
         command = ic.build_command('ffmpeg', 'in.ac3', plan, 'out.mp4', loud)
-        self.assertEqual(command[command.index('-b:a:0') + 1], '128k')
-        self.assertEqual(command[command.index('-b:a:3') + 1], '64k')
+        self.assertEqual(command[command.index('-b:a:0') + 1], '104k')
+        self.assertEqual(command[command.index('-b:a:3') + 1], '52k')
+        # True variable bit rate, not constant or constrained (D-385).
+        self.assertEqual(command[command.index('-vbr') + 1], 'on')
+
+    # Scenario: the Opus level (1 to 5) sets the rates; a bad value reads as the default 3 (D-385).
+    def test_opus_level_rates(self):
+        self.assertEqual({level: ic.opus_rates(level) for level in '12345'},
+                         {'1': (52, 26), '2': (72, 36), '3': (104, 52), '4': (136, 68), '5': (208, 104)})
+        self.assertEqual(ic.opus_level({}), '3')
+        self.assertEqual(ic.opus_level({'MEEDYA_OPUS_LEVEL': '9'}), '3')
+        self.assertEqual(ic.opus_level({'MEEDYA_OPUS_LEVEL': '5'}), '5')
+        # The environment reaches the command.
+        plan = ic.classify_track(stream(codec='ac3', bits=0), facts(lossless=False))
+        loud = {'stereo': {'integrated': -23, 'sample_peak': -3, 'true_peak': -2}, 'native': {'integrated': -22, 'sample_peak': -4, 'true_peak': -3}}
+        with unittest.mock.patch.dict(os.environ, {'MEEDYA_OPUS_LEVEL': '1'}):
+            command = ic.build_command('ffmpeg', 'in.ac3', plan, 'out.mp4', loud)
+        self.assertEqual(command[command.index('-b:a:0') + 1], '52k')
+        self.assertEqual(command[command.index('-b:a:3') + 1], '26k')
 
 
 # Generated files made with real FFmpeg.

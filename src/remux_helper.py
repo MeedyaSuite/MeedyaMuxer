@@ -7808,7 +7808,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # libfdk_aac has a quality mode 1 to 5.
             mode = f' mode {fdk_vbr_mode()} of 5' if aac_encoder == 'libfdk_aac' else ''
             # Tell the user the encoder and mode.
-            report(f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]} VBR{mode}.' if copies_aac
+            report(f'{aac_copy_log_line(aac_encoder, fdk_vbr_mode())}.' if copies_aac
                    else f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]}.')
         # Start the FFmpeg command: quiet, no keyboard, keep original times, optionally ignore edit lists, input 0 is
         # the source.
@@ -13645,12 +13645,37 @@ def available_aac_encoder(preferred, mode):
     raise RuntimeError('No usable AAC encoder. ' + ' '.join(failures))
 
 
+# One AAC quality setting, 1 to 5 (D-384, #514): FDK's own VBR level when FDK is on the Mac; otherwise Apple's encoder at the
+# level of ITS scale (-q, 0 = best to 14 = smallest in `-aac_at_mode vbr`) whose bit rate per channel is closest to FDK's.
+# FDK's per-channel rates are DOCUMENTED, not measured here (FDK is not installed on this Mac): the Fraunhofer FDK AAC
+# encoder notes on the FFmpeg AAC encoding wiki (trac.ffmpeg.org/wiki/Encode/AAC, "libfdk_aac VBR"), which give mode 1
+# about 20-32 kbit/s per channel, 2 about 32-40, 3 about 48-56, 4 about 64-72 and 5 about 96-112. Midpoints used: 26, 36,
+# 52, 68 and 104 kbit/s per channel. Apple's rates are MEASURED (FFmpeg 9.1 aac_at, 90 s windows, kbit/s per channel):
+#   q    :  0     1     2     3     4     5     6     7     8     9     10    11    12    13    14
+#   mean : 121.1 105.2  92.9  61.7  55.3  47.1  43.3  39.2  35.6  31.1  27.1  24.9  22.6  20.0  17.5
+# (the mean of four real film and concert sound windows, two stereo and two 5.1; pink noise read 24 to 189, much higher,
+# so it is no guide). The full table with every window is in docs/plans/aac-quality-measurement.md.
+FDK_RATE_PER_CHANNEL = {'1': 26, '2': 36, '3': 52, '4': 68, '5': 104}
+# FDK level -> Apple -q value with the closest measured rate: 26 -> q10 (27.1), 36 -> q8 (35.6), 52 -> q4 (55.3),
+# 68 -> q3 (61.7), 104 -> q1 (105.2).
+APPLE_Q_FOR_FDK_LEVEL = {'1': 10, '2': 8, '3': 4, '4': 3, '5': 1}
+
+
+# The Run Log line that says which AAC encoder and level made the copies (D-384).
+def aac_copy_log_line(encoder, mode):
+    # FDK is used at its own level.
+    if encoder == 'libfdk_aac':
+        return f'AAC copy: FDK AAC-LC VBR level {mode}'
+    # Apple's encoder is used at the level that matches the chosen FDK level.
+    return f'AAC copy: Apple AAC at its level {APPLE_Q_FOR_FDK_LEVEL.get(mode, APPLE_Q_FOR_FDK_LEVEL["3"])}, matching FDK level {mode}'
+
+
 # Build arguments for the chosen AAC backend and quality mode.
 # Builds the ffmpeg option tuple that selects one AAC encoder for one output stream.
 # Inputs: encoder is the ffmpeg encoder name ('libfdk_aac' or 'aac_at'); stream is the stream specifier letter used in
 # the option suffix (for example 'a'); mode is the fdk VBR quality level as text. Returns a tuple of ffmpeg arguments.
 # Why two shapes: libfdk_aac takes a profile and a VBR level; Apple's AudioToolbox encoder takes a mode and a quality
-# number (9 is its lowest-quality VBR setting, so the quality is set once here). No side effects.
+# number looked up from the table above, so one setting drives both. No side effects.
 # See https://ffmpeg.org/ffmpeg-codecs.html for the encoder options.
 def aac_encoder_args(encoder, stream, mode):
     # Common start: '-c:<stream> <encoder>' picks the codec; the f-string builds the per-stream option name.
@@ -13659,8 +13684,8 @@ def aac_encoder_args(encoder, stream, mode):
     if encoder == 'libfdk_aac':
         # AAC-LC profile plus constant-quality VBR mode; tuple concatenation with + builds the final option tuple.
         return args + (f'-profile:{stream}', 'aac_low', f'-vbr:{stream}', mode)
-    # Otherwise it is AudioToolbox (aac_at): variable-bitrate mode with its quality scale value 9.
-    return args + (f'-aac_at_mode:{stream}', 'vbr', f'-q:{stream}', '9')
+    # Otherwise it is AudioToolbox (aac_at): true variable-bitrate mode with the quality value that matches the level.
+    return args + (f'-aac_at_mode:{stream}', 'vbr', f'-q:{stream}', str(APPLE_Q_FOR_FDK_LEVEL.get(mode, APPLE_Q_FOR_FDK_LEVEL['3'])))
 
 
 # Normalize the encoder’s published channel layout options.
