@@ -108,8 +108,8 @@ enum QueueJobRules {
 
     /// The sentence the quit question uses for waiting jobs.
     static func waitingWords(_ count: Int) -> String {
-        count == 1 ? "1 job is waiting in the queue and will be lost."
-            : "\(count) jobs are waiting in the queue and will be lost."
+        count == 1 ? "1 job is waiting in the queue. It is kept and will be waiting when you open MeedyaMuxer again; nothing starts by itself."
+            : "\(count) jobs are waiting in the queue. They are kept and will be waiting when you open MeedyaMuxer again; nothing starts by itself."
     }
 }
 

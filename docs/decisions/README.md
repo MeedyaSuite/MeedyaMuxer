@@ -393,3 +393,4 @@ machine-detectable:
 | [D-385](385-aac-stays-out-of-iamf-and-opus-inside-iamf-is-true-vbr-with-its-own-quality-setting.md) | 2026-12-13 | AAC stays out of IAMF, and Opus inside IAMF is true VBR with its own quality setting | in force |
 | [D-386](386-the-chapter-analysis-summary-in-the-meedyameta-file-is-built-in-build-85.md) | 2026-12-13 | The chapter analysis summary in the .meedyameta file is built in build 85 | in force |
 | [D-387](387-build-85-queue-iamf-and-loudness-details-applied-from-the-principles.md) | 2026-12-13 | Build 85 queue, IAMF and loudness details (applied from the principles) | in force |
+| [D-390](390-the-saved-queue-is-a-versioned-json-file-kept-by-the-first-copy-and-a-job-read-back-is-checked-again-and-not-edited.md) | 2026-12-13 | The saved queue is a versioned JSON file kept by the first open copy, and a job read back is checked again and cannot be edited | in force |
