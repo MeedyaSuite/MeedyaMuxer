@@ -388,3 +388,4 @@ machine-detectable:
 | [D-380](380-an-old-picture-of-a-different-file-type-is-named-as-no-longer-used-and-never-deleted-applied-from-the-principles.md) | 2026-12-13 | An old picture of a different file type is named as no longer used and never deleted (applied from the principles) | in force |
 | [D-381](381-an-mkv-gets-the-large-poster-as-its-attached-cover-and-a-cover-it-already-holds-is-swapped-for-it.md) | 2026-12-13 | An MKV gets the large poster as its attached cover, and a cover it already holds is swapped for it | in force |
 | [D-382](382-in-the-remux-chapter-editor-the-last-chapter-with-no-end-runs-to-the-end-of-the-file.md) | 2026-12-13 | In the remux chapter editor, the last chapter with no end runs to the end of the file | in force |
+| [D-383](383-internal-test-builds-go-in-build-test-and-are-always-notarised.md) | 2026-12-13 | Internal test builds go in `build/test/` and are always notarised | in force |

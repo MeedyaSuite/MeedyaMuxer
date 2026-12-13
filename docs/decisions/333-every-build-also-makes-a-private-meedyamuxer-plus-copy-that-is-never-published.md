@@ -9,3 +9,4 @@
 **Where:** `BuildApp.command` (makes it after a standard build), `tools/make_dmg.zsh` (refuses an app with FDK), the release procedure in `docs/plans/run-plan.md` section 7. Today the only such library is FDK AAC.
 **Refines:** [D-117](117-the-app-offers-no-fdk-aac-and-keeps-apples-aac-encoder.md)
 **Supersedes:** none.
+**Refined by:** [D-383](383-internal-test-builds-go-in-build-test-and-are-always-notarised.md) (internal test copies go in `build/test/` and are always notarised).

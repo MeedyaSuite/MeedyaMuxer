@@ -15,6 +15,8 @@ Added 13 December (merged, full suite 300 modules green, Opus review done, small
 
 Notarised internal test copies (owner asked 13 December; built from `wip` 372c606, NOT merged to `alpha`, NEVER published): `build/test-build84-notarised/` holds `MeedyaMuxer.app` (taken from the notarised, stapled DMG), the DMG `MeedyaMuxer-0.33.0-build84-macOS-arm64.dmg` (SHA-256 `f9a8ab24603c1158fe5e1c2aef1cf8243fda47cf0fd2d7547e729302186ff582`) and `MeedyaMuxer Plus.app` (private FDK copy, re-signed with a secure timestamp by hand and notarised separately; the build itself does not notarise Plus). Apple accepted app, DMG and Plus. A publish still needs the owner's approval and a fresh build from `alpha` (different checksum).
 
+Standing rule from 13 December (D-383, issue #563): every internal test build, normal app and private Plus copy, goes in `build/test/` (git-ignored) and is always notarised; the older `build/test-build84*` folders stay until the owner approves removing them.
+
 Next: owner tests `build/test-build84-notarised` (or the unnotarised `build/test-build84c`); on approval PR `wip` to `alpha`, release procedure in [plans/run-plan.md](plans/run-plan.md) section 7 (notarise, verify from the mounted DMG, publish the pre-release). Build 85 candidates: #556, #557, #558, #559, #539, #540, #545, #536, #514, #488, saving the queue across a quit, OCR step 4.
 
 ## Previously: build 83 (v0.32.0) published 11 December 2026
