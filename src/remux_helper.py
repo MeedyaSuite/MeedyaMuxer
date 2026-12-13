@@ -7050,6 +7050,12 @@ def remux(*arguments, **named):
             try:
                 # Do the work; the result is the message the callers show.
                 return _remux(*arguments, audio_reencode=chosen, **named)
+            except iamf_create.IamfSoundFailed as failed:
+                # The IAMF sound could not be added or failed its check, but the movie is fine: make the normal MP4 without it
+                # and say so, instead of throwing the whole job away.
+                named['iamf_in_movie'] = None
+                (named.get('report') or arguments[2])(
+                    f'IAMF sound not added: {failed}. Making the normal MP4 without the IAMF sound; nothing else changes.')
             except reencode.ReencodeFailed as failed:
                 # Keep the good copy (D-327): nothing was published, so the file is made again with that track as it was.
                 del chosen[failed.index]
@@ -9131,7 +9137,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 raise RuntimeError('This file already holds IAMF sound, so another IAMF track was not added. Nothing was saved.')
             problems = iamf_create.structure_problems(after, iamf_added['plan'], iamf_added['first'])
             if problems:
-                raise RuntimeError(f"IAMF sound not added: {problems[0]}. Nothing was saved.")
+                raise iamf_create.IamfSoundFailed(problems[0])
             written_iamf = {stream['index']: stream for stream in after['streams']}
             for number in range(len(iamf_added['plan']['substreams'])):
                 position = iamf_added['first'] + number
@@ -9813,7 +9819,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                                               iamf_added['decoder'], first=iamf_added['first'],
                                               loudness=iamf_added['loudness'])
             if not verdict['ok']:
-                raise RuntimeError(f"IAMF sound not added: {verdict['problems'][0]}. Nothing was kept.")
+                raise iamf_create.IamfSoundFailed(verdict['problems'][0])
             report('IAMF: checked: ' + '; '.join(verdict['lines']) + f". Checker used: {verdict['method']}. Not checked: "
                    'playback on a real IAMF device.')
         # Publish the output and its sidecars together.
@@ -20502,6 +20508,11 @@ def prepare_iamf_in_movie(options, source, movie, report):
     plan = choice['chosen']
     if not plan['coding']['lossless'] and not has_opus:
         raise RuntimeError('This FFmpeg has no Opus encoder, which compressed IAMF sound needs. Nothing was saved.')
+    # Chapters and IAMF cannot share one MP4 with FFmpeg 9.1: the file cannot be read back (measured on 13 December 2026). The
+    # movie must keep its chapters, so the movie is made without the IAMF sound, before any work is done.
+    if movie.get('chapters'):
+        raise iamf_create.IamfSoundFailed(f"this movie has {len(movie['chapters'])} chapters, and FFmpeg cannot keep chapters and "
+                                          'IAMF sound together in one MP4')
     report(f"IAMF: adding IAMF sound made from track {plan['track'] + 1} ({plan['sourceLayout']}, {plan['layout']}, "
            f"{plan['sourceBits'] or '?'}-bit, {plan['sourceRate']} Hz): {len(plan['substreams'])} sound streams of "
            f"{plan['coding']['label']} ({plan['kind']}).")
@@ -20573,6 +20584,10 @@ def run_iamf_job(job, source, destination, movie, statistics):
                            'Nothing was saved.')
     with job_control.staging('.meedya-audio-', destination.parent) as folder:
         partial = Path(folder, destination.name)
+        # The sound-only copy carries no chapters (they cannot share an MP4 with IAMF in FFmpeg 9.1); say so when there were some.
+        if movie.get('chapters'):
+            progress(f"IAMF: the {len(movie['chapters'])} chapters of the source are not copied into the IAMF file (FFmpeg cannot "
+                     'keep chapters and IAMF sound in one MP4). The original keeps them.')
         statistics('Measuring the loudness')
         loudness = iamf_create.measure_loudness(tool('ffmpeg'), source, plan)
         stereo = loudness['stereo']

@@ -311,6 +311,30 @@ class IamfWorkerTests(unittest.TestCase):
                 self.assertIn('reference IAMF decoder', text)
                 self.assertTrue(target.exists())
 
+    # Scenario (b85 regression, the owner's real run of 13 December 2026): a 5.1 source WITH CHAPTERS used to fail with "FL and FR
+    # came back 0 samples long", because FFmpeg 9.1 cannot read back an MP4 that holds both a chapter track and IAMF streams. The
+    # job now writes the IAMF file without chapters, says so, and the reference decoder reads it back at full length.
+    @unittest.skipUnless(iamf_create.checked_decoder(), 'MEEDYA_IAMFDEC does not name a usable reference IAMF decoder')
+    def test_a_source_with_chapters_gives_a_full_length_copy(self):
+        meta = self.folder / 'chapters.txt'
+        meta.write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=600\ntitle=One\n'
+                        '[CHAPTER]\nTIMEBASE=1/1000\nSTART=600\nEND=1200\ntitle=Two\n')
+        chaptered = self.folder / 'chaptered.mka'
+        subprocess.run([FFMPEG, '-v', 'error', '-y', '-i', str(self.ac3), '-i', str(meta), '-map', '0', '-map_chapters', '1',
+                        '-c', 'copy', str(chaptered)], check=True)
+        target = self.folder / 'chaptered_IAMF.mp4'
+        code, text = self.run_job({'source': str(chaptered), 'destination': str(target), 'iamf': {'agreed': True}})
+        self.assertIsNone(code, text)
+        # The real decoder really ran, and the chapters were left out on purpose and said so.
+        self.assertIn('reference IAMF decoder', text)
+        self.assertIn('2 chapters of the source are not copied into the IAMF file', text)
+        # Read back by FFmpeg: every substream is as long as the source's sound (1.2 s at 48 kHz).
+        for stream in range(4):
+            done = subprocess.run([FFMPEG, '-nostats', '-nostdin', '-v', 'info', '-i', str(target), '-map', f'0:{stream}',
+                                   '-af', 'astats=metadata=0:reset=0', '-f', 'null', '-'], capture_output=True, text=True)
+            # Opus works in 960-sample frames, so the length may differ by less than one frame; the fault gave 0.
+            self.assertLess(abs(iamf_create.parse_stats(done.stderr)['count'] - 57600), 960, done.stderr[-300:])
+
 
 if __name__ == '__main__':
     unittest.main()

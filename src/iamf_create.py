@@ -40,6 +40,13 @@ from pathlib import Path
 
 import dts_variant
 
+# Raised when the IAMF sound added INSIDE a movie cannot be made or fails its check. The movie itself is fine, so the caller
+# makes the normal MP4 without the IAMF sound and says so, instead of throwing the whole job away (b85 fix, issue found on
+# the real run of 13 December 2026).
+class IamfSoundFailed(RuntimeError):
+    pass
+
+
 # The file name ending of the finished file, before the extension: <name>_IAMF.mp4 (plan, step 1a).
 OUTPUT_SUFFIX = '_IAMF'
 # The extension of the finished file.
@@ -640,8 +647,10 @@ def build_command(ffmpeg, source, plan, destination, loudness, movie_tracks=None
     if first:
         command += ['-c', 'copy']
     command += pieces['codecs'] + pieces['groups']
-    # Tags and chapters of the source go with the sound (pictures are not carried).
-    command += ['-map_metadata', '0', '-map_chapters', '0', '-movflags', '+faststart', str(destination)]
+    # Tags of the source go with the sound (pictures are not carried). Chapters are NOT carried: FFmpeg 9.1 writes them as an
+    # extra chapter track, and an MP4 holding both that track and an IAMF group cannot be read back at all (measured: "Referenced
+    # QT chapter track not found", a length of 0 samples). The film keeps its chapters; the sound-only copy has none.
+    command += ['-map_metadata', '0', '-map_chapters', '-1', '-movflags', '+faststart', str(destination)]
     return command
 
 

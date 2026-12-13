@@ -303,16 +303,41 @@ class MovieJobTests(unittest.TestCase):
                 self.assertIn('can only go inside an MP4', text)
                 self.assertFalse(target.exists())
 
-    # Scenario: a failed check keeps nothing: if the IAMF read-back fails the finished file is never put in place.
-    def test_failed_check_keeps_nothing(self):
+    # Scenario: a failed IAMF check must not throw the movie away (b85 fix): the normal MP4 is still published, WITHOUT any IAMF
+    # stream or group, the Run Log says so plainly, and no working file is left.
+    def test_failed_check_still_publishes_the_movie_without_iamf(self):
         target = self.folder / 'failed.mp4'
         with mock.patch.object(iamf_create, 'verify_file', return_value={'ok': False, 'problems': ['FL and FR read back differently'],
                                                                          'method': 'x', 'lines': []}):
             code, text = self.run_job(self.job('failed.mp4', iamfInMovie={'agreed': True}))
-        self.assertEqual(code, 1)
-        self.assertIn('IAMF sound not added', text)
-        self.assertFalse(target.exists())
+        self.assertIsNone(code, text[-1500:])
+        self.assertIn('IAMF sound not added: FL and FR read back differently. Making the normal MP4 without the IAMF sound', text)
+        self.assertTrue(target.exists())
+        movie = self.read(target)
+        self.assertEqual([s['codec_name'] for s in movie['streams']], ['h264', 'ac3', 'aac'])
+        self.assertEqual(movie.get('stream_groups', []), [])
         self.assertEqual([p.name for p in self.folder.iterdir() if p.name.startswith('.')], [])
+
+    # Scenario: a movie WITH CHAPTERS cannot hold IAMF sound in FFmpeg 9.1 (the file cannot be read back; measured on the owner's
+    # real run). The job says so before doing any work and publishes the normal MP4 with its chapters and no IAMF.
+    def test_a_movie_with_chapters_is_made_without_iamf(self):
+        meta = self.folder / 'chapters.txt'
+        meta.write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n'
+                        '[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n')
+        chaptered = self.folder / 'chaptered.mkv'
+        subprocess.run([FFMPEG, '-v', 'error', '-y', '-i', str(self.source), '-i', str(meta), '-map', '0', '-map_chapters', '1',
+                        '-c', 'copy', str(chaptered)], check=True)
+        target = self.folder / 'chaptered_out.mp4'
+        job = self.job('chaptered_out.mp4', iamfInMovie={'agreed': True})
+        job['source'] = str(chaptered)
+        code, text = self.run_job(job)
+        self.assertIsNone(code, text[-1500:])
+        self.assertIn('this movie has 2 chapters, and FFmpeg cannot keep chapters and IAMF sound together in one MP4', text)
+        self.assertIn('Making the normal MP4 without the IAMF sound', text)
+        movie = self.read(target)
+        self.assertEqual(len(worker.probe(target)['chapters']), 2)
+        self.assertEqual(movie.get('stream_groups', []), [])
+        self.assertEqual([s['codec_name'] for s in movie['streams'] if s['codec_type'] == 'audio'], ['ac3', 'aac'])
 
     # Scenario: a job without the key is exactly the ordinary remux: no IAMF stream, no group.
     def test_without_the_key_nothing_changes(self):
