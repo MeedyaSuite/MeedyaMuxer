@@ -290,10 +290,7 @@ def report_failure(stage, error):
     LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
     # The message and the traceback can carry text from a file, so they are cleaned like any progress line.
     print(defang(f'{stage} failed: {type(error).__name__}: {error}'), file=sys.stderr, flush=True)
-    # Print the whole formatted traceback to standard error (defang keeps file text from posing as a protocol line),
-    # minus the final newline.
-    print(defang(''.join(traceback.format_exception(type(error), error, error.__traceback__)).rstrip('\n')),
-          file=sys.stderr, flush=True)
+    # The full traceback stays in the saved log file only (LOG.error above); the Run Log shows the plain line.
 
 
 # Format a tool exit status and its stderr without treating a signal as a normal exit.
@@ -1694,13 +1691,46 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
         # A chapter fails when its tags differ or its start or end moved by more than 2 milliseconds (0.002 seconds).
         if user_tags(source) != user_tags(output) or any(
                 abs(float(source[k]) - float(output[k])) > 0.002 for k in ('start_time', 'end_time')):
-            # Fail with the expected and found times and tags.
-            raise RuntimeError(
-                f'Chapter {number} timing or metadata changed. '
-                f'Expected {source["start_time"]}–{source["end_time"]} s {user_tags(source)!r}, '
-                f'found {output["start_time"]}–{output["end_time"]} s {user_tags(output)!r}.')
+            # Say it in plain words: which chapter, what it should run from and to, and what it came out as.
+            raise RuntimeError(chapter_mismatch_message(number, source, output))
     # Return the output's tracks, for the caller's further checks.
     return new
+
+
+# Write a chapter time as minutes, seconds and thousandths, for example 702.0 as '11:42.000'.
+def chapter_time_text(seconds):
+    # Round to whole milliseconds first so 59.9996 does not print as '0:60.000'.
+    milliseconds = int(round(float(seconds) * 1000))
+    # Split off the hours, minutes and seconds.
+    hours, rest = divmod(milliseconds, 3600000)
+    minutes, rest = divmod(rest, 60000)
+    # Show hours only when there are some.
+    if hours:
+        # Hours, then minutes padded to two digits.
+        return f'{hours}:{minutes:02d}:{rest // 1000:02d}.{rest % 1000:03d}'
+    # Minutes need no padding.
+    return f'{minutes}:{rest // 1000:02d}.{rest % 1000:03d}'
+
+
+# The plain-words message for a chapter that came out different from its source. 'Chapter N' stays at the start (the
+# tests and the app look for it).
+def chapter_mismatch_message(number, source, output):
+    # The chapter's name, when it has one.
+    name = user_tags(source).get('title')
+    # The label, such as "Chapter 5 'Chapter 05'".
+    label = f'Chapter {number}' + (f" '{name}'" if name else '')
+    # Where it should run and where it came out.
+    wanted = f'{chapter_time_text(source["start_time"])} to {chapter_time_text(source["end_time"])}'
+    found = f'{chapter_time_text(output["start_time"])} to {chapter_time_text(output["end_time"])}'
+    # A chapter with no length is the usual cause, so say so.
+    note = ' (no length)' if float(output['end_time']) <= float(output['start_time']) else ''
+    # The tags may differ even when the times match.
+    if user_tags(source) != user_tags(output) and wanted == found:
+        # Say the name or details changed.
+        return f'{label} timing is right ({wanted}) but its name or details came out different: ' \
+               f'{user_tags(output)!r} instead of {user_tags(source)!r}.'
+    # Otherwise it is the times.
+    return f'{label} should run {wanted} but came out {found}{note}.'
 
 
 # The movie clock (ticks a second) given to FFmpeg when its own choice could break the chapters of an MP4 or MOV. 48000 is the
@@ -22109,7 +22139,10 @@ def run_native_job(job, batch=False):
             note_shown_auro(staged, job.get('auro_detected'), job.get('auro_unchecked'), job.get('auro_unexamined'))
             # The chapter pictures are taken from the original file, not the cut copy: output time t is original time
             # t + seen, so a chapter in force at the cut gets the frame at the cut start (D-373).
-            picture_source = [(0, None, source, -float(cut['sections'][0]['seen']))]
+            # The cut's end limits the search, so the last chapter's frame never comes from after it (#558 item 4).
+            cut_seen, cut_until = float(cut['sections'][0]['seen']), cut['sections'][0].get('until')
+            # The end on the new file's timeline, or None when the cut runs to the end of the source.
+            picture_source = [(0, None if cut_until is None else float(cut_until) - cut_seen, source, -cut_seen)]
             # From here on the staged file is the source.
             source, movie = staged, staged_movie
             # Back to the normal stage name.
