@@ -20447,9 +20447,9 @@ def iamf_candidates(movie, path, options, only_track=None):
 # available, track, kind, statement, label, layout, coding, estimatedBytes, refusals, checker. Writes nothing.
 def iamf_plan(movie, path=None, options=None):
     options = dict(iamf_settings, **(options or {}))
-    result = iamf_create.choose_track(iamf_candidates(movie, path, options))
+    result = iamf_create.choose_track(iamf_candidates(movie, path, options), language_display_name)
     chosen = result['chosen']
-    plan = {'available': result['available'], 'refusals': result['refusals'],
+    plan = {'available': result['available'], 'refusals': result['refusals'], 'why': result['why'],
             'checker': 'reference decoder' if iamf_create.checked_decoder() else 'own read-back'}
     if chosen:
         seconds = float(movie.get('format', {}).get('duration') or 0)
@@ -20490,9 +20490,12 @@ def prepare_iamf_in_movie(options, source, movie, report):
     wanted = [stream for stream in iamf_create.audio_streams(movie)
               if options.get('track') is None or stream['index'] == options.get('track')]
     detect_auro('IAMF', source, movie, wanted)
-    choice = iamf_create.choose_track(iamf_candidates(movie, source, used, options.get('track')))
+    choice = iamf_create.choose_track(iamf_candidates(movie, source, used, options.get('track')), language_display_name)
     for line in choice['refusals']:
         report('IAMF: ' + line)
+    # The one track chosen and why (D-392), in plain words.
+    if choice['why']:
+        report(choice['why'])
     if not choice['available']:
         raise RuntimeError('No sound track in this file can be made into IAMF sound. ' +
                            (choice['refusals'][0] if choice['refusals'] else 'It has no sound.') + ' Nothing was saved.')
@@ -20540,9 +20543,12 @@ def run_iamf_job(job, source, destination, movie, statistics):
     wanted = [stream for stream in iamf_create.audio_streams(movie)
               if options.get('track') is None or stream['index'] == options.get('track')]
     detect_auro('IAMF', source, movie, wanted)
-    choice = iamf_create.choose_track(iamf_candidates(movie, source, used, options.get('track')))
+    choice = iamf_create.choose_track(iamf_candidates(movie, source, used, options.get('track')), language_display_name)
     for line in choice['refusals']:
         progress('IAMF: ' + line)
+    # The one track chosen and why (D-392), in plain words.
+    if choice['why']:
+        progress(choice['why'])
     if not choice['available']:
         raise RuntimeError('No sound track in this file can be made into an IAMF copy. ' +
                            (choice['refusals'][0] if choice['refusals'] else 'It has no sound.') + ' Nothing was saved.')

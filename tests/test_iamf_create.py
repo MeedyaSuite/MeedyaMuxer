@@ -746,6 +746,96 @@ class WavSizeTests(unittest.TestCase):
             self.assertEqual(len(first), 2)
 
 
+# The one-track choice from the main or original language, lossless before lossy (D-392), on made-up probe data.
+class ChoiceTests(unittest.TestCase):
+    # A sound track in a language, with optional disposition flags and tags.
+    def track(self, index, language, codec='truehd', layout='5.1(side)', channels=6, lossless=True, flags=None, tags=None):
+        extra = {'tags': dict({'language': language}, **(tags or {})), 'disposition': flags or {}}
+        return (stream(codec=codec, index=index, layout=layout, channels=channels, **extra), facts(lossless=lossless))
+
+    # Scenario: the track marked original wins over a higher-speaker track in another language, and the line says why.
+    def test_original_mark_wins(self):
+        english = self.track(0, 'eng', flags={'original': 1})
+        french = self.track(1, 'fra', layout='7.1', channels=8, flags={'default': 1})
+        result = ic.choose_track([french, english])
+        self.assertEqual(result['chosen']['track'], 0)
+        self.assertEqual(result['why'], 'IAMF track: ENG 5.1 TrueHD (original language, lossless)')
+        # The MeedyaMeta track mark as a tag counts the same.
+        tagged = self.track(0, 'eng', tags={'MeedyaMeta:isOriginal': 'yes'})
+        self.assertEqual(ic.choose_track([french, tagged])['chosen']['track'], 0)
+
+    # Scenario: with no mark, the default sound track's language is used; with no default, the first track's.
+    def test_default_track_language(self):
+        english = self.track(0, 'eng', layout='7.1', channels=8)
+        french = self.track(1, 'fra', flags={'default': 1})
+        result = ic.choose_track([english, french])
+        self.assertEqual(result['chosen']['track'], 1)
+        self.assertIn('main language', result['why'])
+        self.assertEqual(ic.choose_track([english, self.track(1, 'fra')])['chosen']['track'], 0)
+
+    # Scenario: lossless beats lossy inside a language even with fewer speakers; lossy is chosen only when no lossless exists.
+    def test_lossless_before_lossy(self):
+        lossy = self.track(0, 'eng', codec='ac3', layout='7.1', channels=8, lossless=False)
+        lossless = self.track(1, 'eng', layout='5.1(side)', channels=6)
+        self.assertEqual(ic.choose_track([lossy, lossless])['chosen']['track'], 1)
+        result = ic.choose_track([lossy])
+        self.assertEqual(result['chosen']['track'], 0)
+        self.assertIn('lossy)', result['why'])
+
+    # Scenario: ties go to the most speakers, then the first in file order.
+    def test_ties(self):
+        six = self.track(0, 'eng')
+        eight = self.track(1, 'eng', layout='7.1', channels=8)
+        self.assertEqual(ic.choose_track([six, eight])['chosen']['track'], 1)
+        self.assertEqual(ic.choose_track([six, self.track(1, 'eng')])['chosen']['track'], 0)
+
+    # Scenario: a main language with no usable track falls back to another language, and the line says so.
+    def test_fallback_other_language(self):
+        english = self.track(0, 'eng', layout='stereo', channels=2, flags={'original': 1})
+        french = self.track(1, 'fra')
+        result = ic.choose_track([english, french])
+        self.assertEqual(result['chosen']['track'], 1)
+        self.assertIn('another language was used', result['why'])
+        self.assertEqual(len(result['refusals']), 1)
+
+    # Scenario: only one track is ever chosen, and a file with only stereo gets none.
+    def test_one_track_and_stereo_only(self):
+        result = ic.choose_track([self.track(0, 'eng'), self.track(1, 'fra'), self.track(2, 'deu')])
+        self.assertEqual(result['chosen']['track'], 0)
+        none = ic.choose_track([self.track(0, 'eng', layout='stereo', channels=2)])
+        self.assertFalse(none['available'])
+        self.assertIsNone(none['why'])
+
+    # Scenario (D-393): spatial sound beats a higher plain count when the speaker-mix copy is allowed.
+    def test_spatial_beats_plain(self):
+        plain = self.track(0, 'eng', layout='7.1', channels=8)
+        atmos = (stream(codec='truehd', index=1, layout='5.1(side)', channels=6, profile='Dolby TrueHD + Dolby Atmos',
+                        tags={'language': 'eng'}, disposition={}), facts(approximate=True))
+        self.assertEqual(ic.choose_track([plain, atmos])['chosen']['track'], 1)
+
+    # Scenario (D-393): among lossy tracks with the same channel count the higher source bit rate wins.
+    def test_bit_rate_breaks_lossy_tie(self):
+        low = (stream(codec='ac3', index=0, bits=0, tags={'language': 'eng'}, disposition={}, bit_rate='384000'),
+               facts(lossless=False))
+        high = (stream(codec='eac3', index=1, bits=0, tags={'language': 'eng'}, disposition={}, bit_rate='640000'),
+                facts(lossless=False))
+        self.assertEqual(ic.choose_track([low, high])['chosen']['track'], 1)
+
+    # Scenario (D-393): a commentary track is never chosen, even when it is lossless 7.1 and the main track is smaller.
+    def test_commentary_never_chosen(self):
+        commentary = self.track(0, 'eng', layout='7.1', channels=8, flags={'comment': 1})
+        main = self.track(1, 'eng', codec='ac3', lossless=False)
+        result = ic.choose_track([commentary, main])
+        self.assertEqual(result['chosen']['track'], 1)
+        self.assertEqual(len(result['refusals']), 1)
+        self.assertFalse(ic.choose_track([commentary])['available'])
+
+    # Scenario: a language-name function turns the code into a name.
+    def test_language_name(self):
+        result = ic.choose_track([self.track(0, 'eng', flags={'original': 1})], lambda code: 'English')
+        self.assertEqual(result['why'], 'IAMF track: English 5.1 TrueHD (original language, lossless)')
+
+
 # One test for DTS-UHD across the app (D-310): the creation code asks the same question as the rest.
 class DtsUhdAgreementTests(unittest.TestCase):
     def test_same_answer_as_dts_variant(self):
