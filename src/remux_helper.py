@@ -1703,6 +1703,46 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
     return new
 
 
+# The movie clock (ticks a second) given to FFmpeg when its own choice could break the chapters of an MP4 or MOV. 48000 is the
+# clock the MKV route has always used; it holds a chapter of up to about 12 hours.
+SAFE_MOVIE_CLOCK = 48000
+
+
+def chapter_clock_overflows(movie):
+    """True when FFmpeg's automatic movie clock could not hold this movie's longest chapter.
+
+    FFmpeg 9.1 chooses the movie clock of an MP4 or MOV itself: the finest clock every track shares (the least common
+    multiple of their clocks, at least 1000). Its chapter track runs on that clock and stores each chapter's length in 32
+    bits, so a fine clock overflows: a subtitle track on millionths of a second with video on 1/16000 and sound on 1/48000
+    gives 6,000,000 ticks a second, and any chapter longer than about 358 seconds is then written broken (zero-length and
+    misnamed chapters; FFmpeg says 'Application provided duration ... is invalid'). Newer FFmpeg caps the chapter clock at
+    1000 itself. Every source track counts here (more than FFmpeg counts, so the answer errs towards True), except cover
+    pictures, which FFmpeg leaves out. Returns False for a movie with no chapters."""
+    # The chapters FFmpeg would write.
+    chapters = movie.get('chapters') or []
+    if not chapters:
+        return False
+    # FFmpeg's floor is 1000 ticks a second.
+    clock = 1000
+    for stream in movie.get('streams', []):
+        # A cover picture has no timeline, so FFmpeg does not count it.
+        if (stream.get('disposition') or {}).get('attached_pic'):
+            continue
+        try:
+            # The track's clock, such as 1/16000; its denominator is the ticks a second.
+            clock = math.lcm(clock, Fraction(stream.get('time_base') or '0/1').denominator)
+        except (ValueError, ZeroDivisionError):
+            # A missing or unreadable clock (such as 0/0) is skipped.
+            continue
+    # Each chapter lasts until the next one starts; the last until the later of its own end and the movie's end.
+    starts = sorted(float(chapter['start_time']) for chapter in chapters)
+    last_end = max([float(chapter['end_time']) for chapter in chapters]
+                   + [float(movie.get('format', {}).get('duration') or 0)])
+    longest = max(end - start for start, end in zip(starts, starts[1:] + [last_end]))
+    # The length is stored as a signed 32-bit number of ticks.
+    return longest * clock >= 2 ** 31
+
+
 def close_chapter_gaps(chapters):
     """End each chapter where the next one starts, as an MP4 or MOV file does.
 
@@ -8560,12 +8600,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # The index is moved to the front, with a reserve, by optimise_layout after the last edit (D-116).
             # Allow FFmpeg to use metadata tags.
             command.extend(('-movflags', '+use_metadata_tags'))
-            # Chapters from MKV.
-            if before.get('chapters') and same_container(before, '.mkv'):
+            # Chapters from MKV, or chapters too long for FFmpeg's automatic clock (an MP4 whose subtitle track runs on
+            # millionths of a second broke every chapter longer than about six minutes: chapter_clock_overflows).
+            if before.get('chapters') and (same_container(before, '.mkv') or chapter_clock_overflows(before)):
                 # Avoid FFmpeg's automatic timescale overflowing signed chapter
                 # sample deltas when audio and video use different clocks.
                 # Use a fixed timescale of 48000.
-                command.extend(('-movie_timescale', '48000'))
+                command.extend(('-movie_timescale', str(SAFE_MOVIE_CLOCK)))
             # TrueHD needs experimental.
             if any(stream.get('codec_name') == 'truehd' for stream in before['streams']):
                 # FFmpeg treats TrueHD as experimental, so it must be switched on or the copy is refused.
