@@ -323,7 +323,7 @@ class ThroughRemuxes(unittest.TestCase):
         self.assertIn('hasPrefix(remuxPrefix)', folders)
         # Releasing a folder first asks whether an edit or a queued or running job still uses it.
         self.assertIn('chapterFolderInUse(folder)', app)
-        self.assertIn('pendingJobs.contains { uses($0.chapters) } || uses(activeJob?.chapters)', app)
+        self.assertIn('pendingJobs.contains { uses($0.chapters) } || aloneNext.contains { uses($0.chapters) } || uses(activeJob?.chapters)', app)
         # A restored job marks its folder in use.
         self.assertIn('ChapterPictureFolder.markOpen(named: folder.lastPathComponent)', app)
 
