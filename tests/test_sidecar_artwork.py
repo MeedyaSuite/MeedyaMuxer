@@ -351,6 +351,32 @@ class FlatSeasonPicture(unittest.TestCase):
         # Listed.
         self.assertEqual(saved['unused_old_artwork'], ['Show S39E12-season39-poster.jpg'])
 
+    # Scenario: an old poster.png is in the folder and the new lookup writes a .jpg poster. Expectation (D-380): the old png is untouched and named as no longer used.
+    def test_old_picture_of_a_different_type_is_named_but_never_touched(self):
+        # The old picture of another file type, with the name this run's poster will get.
+        (self.out / 'Show S39E12-poster.png').write_bytes(PNG)
+        # Publish with a new lookup for the poster role.
+        notes, manifest = self.publish(12, replace={'poster'})
+        # The new jpg poster is written.
+        self.assertEqual((self.out / 'Show S39E12-poster.jpg').read_bytes(), JPEG)
+        # The old png is exactly as it was: not deleted, not renamed, not changed.
+        self.assertEqual((self.out / 'Show S39E12-poster.png').read_bytes(), PNG)
+        # The Run Log names it as no longer used.
+        self.assertTrue(any('No longer used' in line and 'Show S39E12-poster.png' in line for line in notes), notes)
+        # The manifest lists it too.
+        self.assertEqual(manifest['unused_old_artwork'], ['Show S39E12-poster.png'])
+
+    # Scenario: the same old png but no new lookup. Expectation: nothing is said about it.
+    def test_no_lookup_no_different_type_note(self):
+        # The old picture.
+        (self.out / 'Show S39E12-poster.png').write_bytes(PNG)
+        # Publish without a lookup.
+        notes, manifest = self.publish(12)
+        # Still untouched.
+        self.assertEqual((self.out / 'Show S39E12-poster.png').read_bytes(), PNG)
+        # Not named.
+        self.assertFalse(any('No longer used' in line for line in notes), notes)
+
 
 # Skip unless the picture tools exist.
 @unittest.skipUnless(base.FFMPEG and pf.MAGICK and pf.SWIFTC, 'FFmpeg, ImageMagick and the Swift compiler are needed')
