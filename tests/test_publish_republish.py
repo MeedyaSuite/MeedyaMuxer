@@ -112,6 +112,36 @@ class RepublishTests(unittest.TestCase):
         # No hidden leftovers beside the files.
         self.assertEqual([p.name for p in self.out.iterdir() if p.name.startswith('.replaced-')], [])
 
+    # Scenario: a successful run with a working Trash gives no "Could not move" line.
+    def test_no_false_trash_warning(self):
+        # First run, then a second one.
+        self.publish('one')
+        # Remove the media like a replace would.
+        (self.out / NAME).unlink()
+        # Second run.
+        notes = self.publish('two')
+        # No warning.
+        self.assertFalse([line for line in notes if 'Could not move' in line])
+
+    # Scenario: a Trash that always refuses never loses an earlier run's kept copy (three runs).
+    def test_refusing_trash_keeps_every_copy(self):
+        # A Trash that fails.
+        def refuse(path):
+            # Simulated refusal.
+            raise OSError('no trash here')
+        # Three runs, each replacing the previous one's files.
+        for tag in ('one', 'two', 'three'):
+            # The media is replaced by hand between runs.
+            if (self.out / NAME).exists():
+                # Remove it.
+                (self.out / NAME).unlink()
+            # Publish with the refusing Trash.
+            library.publish_flat_package(self.stage(tag), self.out, NAME, None, note=lambda line: None, trash=refuse)
+        # The kept copies of run one and run two both exist.
+        kept = [p.read_bytes() for p in self.out.iterdir() if p.name.startswith('.replaced-') and p.is_file() and f'{STEM}.nfo' in p.name]
+        # Both old nfo versions.
+        self.assertEqual(sorted(kept), sorted([f'{STEM}.nfo-one'.encode(), f'{STEM}.nfo-two'.encode()]))
+
     # Scenario: a step failing part-way puts every old file and folder back byte for byte.
     def test_failure_restores_everything(self):
         # First run.

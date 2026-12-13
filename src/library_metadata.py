@@ -6176,6 +6176,18 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         manifest['plexmatch'] = names['.plexmatch']
     # Save the updated manifest back in staging, to be published with the rest.
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    # A hidden name in `folder` that nothing uses yet (so an earlier run's kept copy is never overwritten).
+    def free_hidden_name(folder, base):
+        # The plain name first, then numbered ones.
+        candidate, number = folder / base, 2
+        # Count up until the name is free (a broken link counts as taken).
+        while os.path.lexists(candidate):
+            # Next number.
+            candidate = folder / f'{base}-{number}'
+            # Count.
+            number += 1
+        # The free name.
+        return candidate
     # Replaced pictures (path, backup of the old one) and temporary new files, for an undo.
     swapped, pending_names = [], []
     # Old sidecar folders moved aside (path, hidden name beside it), and the hidden name used for each.
@@ -6189,7 +6201,7 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             # An own sidecar folder from an earlier run (D-395): moved to a hidden name beside it, never deleted, then replaced.
             if old in dir_swaps:
                 # The hidden name (kept in the same folder so the move is one rename).
-                aside = target.with_name(f'.replaced-{staging.name}-{len(moved_aside)}')
+                aside = free_hidden_name(output, f'.replaced-{staging.parent.name}-d{len(moved_aside)}')
                 # Moved aside; nothing is deleted.
                 os.rename(target, aside)
                 # Remembered for an undo, and for the Trash once everything has worked.
@@ -6297,44 +6309,7 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                     # Kept beside the new ones under a hidden name, so the working folder's removal never loses it.
                     try:
                         # Wherever it is now (moved already or not), it goes to a hidden name in the destination folder.
-                        shutil.move(str(parked), str(output / f'.replaced-{staging.name}-{index}-{name}'))
-                    # Even that failed: it stays where it is.
-                    except Exception:
-                        # Nothing more can be done here.
-                        pass
-                    # Named so the person can remove it.
-                    leftover.append(name)
-        # Everything worked: the old sidecars of the earlier run are handed to the Trash (a failure here never undoes the publish).
-        leftover = []
-        # Old files kept in staging by the swap, and old folders kept aside beside the new ones.
-        old_things = [(target.name, backup) for target, backup in swapped if target.name in earlier_run] + [
-            (target.name, aside) for target, aside in moved_aside]
-        # Without a trash callable the old files stay where they are (the staging folder) and the folders beside the new ones.
-        if trash:
-            # Each old one goes under its own name inside a hidden folder, so the Trash shows what it was.
-            holder = staging / '.earlier-run'
-            # Folder for the names.
-            holder.mkdir(exist_ok=True)
-            # One at a time, so one failure does not stop the others.
-            for index, (name, where) in enumerate(old_things):
-                # Where it is until it is moved.
-                parked = where
-                # A failure leaves that old one where it is and says so.
-                try:
-                    # Its own sub-folder keeps equal names apart.
-                    (holder / str(index)).mkdir()
-                    # Under its real name.
-                    parked = holder / str(index) / name
-                    # Moved into the holder.
-                    shutil.move(str(where), str(parked))
-                    # To the Trash.
-                    trash(parked)
-                # Could not be moved to the Trash.
-                except Exception:
-                    # Kept beside the new ones under a hidden name, so the working folder's removal never loses it.
-                    try:
-                        # Wherever it is now (moved already or not), it goes to a hidden name in the destination folder.
-                        shutil.move(str(parked), str(output / f'.replaced-{staging.name}-{index}-{name}'))
+                        shutil.move(str(parked), str(free_hidden_name(output, f'.replaced-{staging.parent.name}-{index}-{name}')))
                     # Even that failed: it stays where it is.
                     except Exception:
                         # Nothing more can be done here.
@@ -6360,7 +6335,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             # Replaced.
             if manifest.get('replaced_artwork'):
                 # Sentence.
-                note('Replaced the earlier picture with the newly fetched one: ' + ', '.join(manifest['replaced_artwork']) + '.')
+                note(('Replaced the earlier picture with the newly fetched one: ' if roles else 'Replaced the earlier picture with the new one: ')
+                     + ', '.join(manifest['replaced_artwork']) + '.')
             # Kept because larger.
             if kept_larger:
                 # Sentence.
@@ -6375,22 +6351,36 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             note('Kept the existing season picture and did not replace it: ' + ', '.join(kept) + '.')
     # Anything, including a cancel, undoes the work.
     except BaseException:
-        # Put every replaced picture back as it was, and remove unfinished new files.
-        for target, backup in reversed(swapped):
-            # Atomic restore; a drive that cannot rename across falls back to a copy.
+        # Runs one undo step; a step that fails never stops the later ones.
+        def attempt(step, *arguments):
+            # Try it.
             try:
-                # Back in place whole.
+                # Do the step.
+                step(*arguments)
+            # Carry on with the next step.
+            except Exception:
+                # Nothing more can be done for this one.
+                pass
+        # Restores one replaced picture: atomic when possible, a copy on a drive that cannot rename across.
+        def put_back(backup, target):
+            # Back in place whole.
+            try:
+                # Atomic restore.
                 os.replace(backup, target)
             # Different drive.
             except OSError:
                 # Copy it back.
                 shutil.copyfile(backup, target)
+        # Put every replaced picture back as it was, and remove unfinished new files.
+        for target, backup in reversed(swapped):
+            # Each in its own try.
+            attempt(put_back, backup, target)
         # Unfinished new files.
         for pending in pending_names:
             # Remove it when it is still there.
             if pending.exists():
                 # Gone.
-                pending.unlink()
+                attempt(pending.unlink)
         # Put the old .plexmatch back only if our merged version is what is there now (nobody else changed it).
         if plex_update and (staging / '.plexmatch-backup').is_file():
             # Ignore the old bytes; only the merged bytes are needed for the comparison.
@@ -6398,17 +6388,17 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             # Plain file whose content is exactly what we wrote.
             if target.is_file() and not target.is_symlink() and target.read_bytes() == merged:
                 # Restore the backup atomically.
-                os.replace(staging / '.plexmatch-backup', target)
+                attempt(os.replace, staging / '.plexmatch-backup', target)
         # Remove what this call published, newest first, so folders are emptied before their parents.
         for path in reversed(published):
-            # A conditional expression used as a statement: remove a folder tree or a single file.
-            shutil.rmtree(path) if path.is_dir() else path.unlink()
+            # A folder tree or a single file.
+            attempt(shutil.rmtree if path.is_dir() else path.unlink, *((path,) if path.is_dir() else ()))
         # Put every old sidecar folder back under its own name (the new one was removed just above).
         for target, aside in reversed(moved_aside):
             # Only when it is still where it was put.
             if os.path.lexists(aside):
                 # Back in place.
-                os.rename(aside, target)
+                attempt(os.rename, aside, target)
         # Report the original problem.
         raise
 
