@@ -415,19 +415,114 @@ def classify_track(stream, facts):
             'renamed': bool(renames), 'sourceLayout': layout_name}
 
 
+# The tag names (any letter case, with or without the MeedyaMeta: prefix) that mark a sound track as the original-language one.
+ORIGINAL_MARK_NAMES = ('original', 'isoriginal', 'flag_original', 'flagoriginal')
+# Short names for the sound codecs, for the Run Log line. Anything else is shown in capitals.
+CODEC_WORDS = {'truehd': 'TrueHD', 'mlp': 'MLP', 'flac': 'FLAC', 'alac': 'ALAC', 'ac3': 'Dolby Digital',
+               'eac3': 'Dolby Digital Plus', 'dts': 'DTS', 'aac': 'AAC', 'opus': 'Opus', 'pcm_s24le': 'PCM',
+               'pcm_s16le': 'PCM', 'pcm_s32le': 'PCM'}
+
+
+# Whether a sound track carries the "original language" mark: FFprobe's original flag, or the MeedyaMeta track mark as a tag.
+def has_original_mark(stream):
+    # The flag FFprobe reports for the original-content mark.
+    if (stream.get('disposition') or {}).get('original'):
+        return True
+    # The same mark written as a tag, read in any letter case and with or without the MeedyaMeta: prefix.
+    for key, value in (stream.get('tags') or {}).items():
+        if (str(key).casefold().removeprefix('meedyameta:') in ORIGINAL_MARK_NAMES
+                and str(value).strip().casefold() in ('y', 'yes', 'true', '1')):
+            return True
+    return False
+
+
+# The language code of a sound track, lower case, or 'und' when it has none.
+def track_language(stream):
+    return str((stream.get('tags') or {}).get('language') or 'und').strip().casefold() or 'und'
+
+
+# The main (original) language of a file and how it was found. Input: every sound track of the file. Output: (language,
+# reason word) where the reason is 'original' (a track carries the original mark), 'main' (the default track's language,
+# or the first track's when none is default) or (None, None) for a file with no sound. No side effects.
+def main_language(streams):
+    if not streams:
+        return None, None
+    # First the track marked as the original.
+    for stream in streams:
+        if has_original_mark(stream):
+            return track_language(stream), 'original'
+    # Then the default sound track, or the first sound track when none is the default.
+    for stream in streams:
+        if (stream.get('disposition') or {}).get('default'):
+            return track_language(stream), 'main'
+    return track_language(streams[0]), 'main'
+
+
+# The words naming a chosen track in the Run Log, e.g. 'IAMF track: English 5.1 TrueHD (original language, lossless)'.
+# Inputs: the plan, the stream, the reason in words and a function turning a language code into a name (default: the code in
+# capitals). Output: the line.
+def choice_text(plan, stream, reason, language_name=None):
+    code = track_language(stream)
+    name = (language_name(code) if language_name else code.upper()) if code != 'und' else 'unknown language'
+    codec = CODEC_WORDS.get(str(stream.get('codec_name') or ''), str(stream.get('codec_name') or 'sound').upper())
+    kind = 'lossless' if plan['coding']['lossless'] else 'lossy'
+    return f"IAMF track: {name} {plan['layout']} {codec} ({reason}, {kind})"
+
+
+# Dispositions that say a sound track is not the main sound (commentary, description, karaoke and similar).
+NON_MAIN_FLAGS = ('comment', 'commentary', 'descriptions', 'visual_impaired', 'hearing_impaired', 'karaoke', 'lyrics',
+                  'clean_effects', 'captions', 'forced')
+
+
+# Whether a sound track has the main role: none of the non-main flags is set on it.
+def is_main_role(stream):
+    return not any((stream.get('disposition') or {}).get(flag) for flag in NON_MAIN_FLAGS)
+
+
+# The source bit rate of a track in bits per second, 0 when unknown.
+def source_bit_rate(stream):
+    try:
+        return int(stream.get('bit_rate') or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 # The track an IAMF copy would come from, and every refusal. Inputs: the probe's audio streams as a list of
-# (stream, facts) pairs (see classify_track). Output: {'available': bool, 'chosen': plan or None, 'refusals': [text, ...]}.
-# The choice is the track with the most channels, then a lossless one, then the first. No side effects.
-def choose_track(candidates):
+# (stream, facts) pairs (see classify_track), and optionally a function turning a language code into a name. Output:
+# {'available': bool, 'chosen': plan or None, 'refusals': [text, ...], 'why': plain-words line or None}.
+# Only tracks classify_track accepts can be chosen (D-309). The choice (D-392): the main or original language first (the
+# track marked original, else the default track's language, else the first track's); inside it a lossless track before a lossy
+# one, spatial sound before plain layouts, then the most channels, then (lossy only) the highest bit rate, then the earliest track. With no usable track in that language the other languages are used
+# in the same order and `why` says so. Exactly one track is chosen. No side effects.
+def choose_track(candidates, language_name=None):
+    # Only main sound tracks are candidates (D-393): commentary, audio description and the like are never chosen.
+    side = [stream['index'] for stream, _ in candidates if not is_main_role(stream)]
+    main_pairs = [(stream, facts) for stream, facts in candidates if is_main_role(stream)]
     # Classify each track.
-    results = [classify_track(stream, facts) for stream, facts in candidates]
+    results = [classify_track(stream, facts) for stream, facts in main_pairs]
     good = [item for item in results if item['ok']]
     refusals = [item['refusal'] for item in results if not item['ok']]
+    refusals += [f'track {number + 1} is not a main sound track (commentary, description or similar), so it is not used.'
+                 for number in side]
     if not good:
-        return {'available': False, 'chosen': None, 'refusals': refusals}
-    # Most channels first, then lossless, then the earliest track.
-    best = max(good, key=lambda item: (item['channels'], item['coding']['lossless'], -item['track']))
-    return {'available': True, 'chosen': best, 'refusals': refusals}
+        return {'available': False, 'chosen': None, 'refusals': refusals, 'why': None}
+    streams = {stream['index']: stream for stream, _ in main_pairs}
+    # The main language comes from every sound track, including ones that cannot be converted.
+    language, how = main_language([stream for stream, _ in main_pairs])
+    # Lossless before lossy; then spatial sound (Atmos, DTS:X, ambisonic) before plain speaker layouts; then the most
+    # channels; for lossy sound the highest source bit rate; then the earliest track (D-393).
+    rank = lambda item: (item['coding']['lossless'], bool(item['immersive'] or item['scene']), item['channels'],
+                         0 if item['coding']['lossless'] else source_bit_rate(streams[item['track']]), -item['track'])
+    # The tracks IAMF can use that are in the main language.
+    inside = [item for item in good if track_language(streams[item['track']]) == language]
+    if inside:
+        best = max(inside, key=rank)
+        reason = 'original language' if how == 'original' else 'main language'
+    else:
+        best = max(good, key=rank)
+        reason = 'no usable track in the main language, so another language was used'
+    return {'available': True, 'chosen': best, 'refusals': refusals,
+            'why': choice_text(best, streams[best['track']], reason, language_name)}
 
 
 # Rough size of the finished file in bytes. Inputs: a plan, the duration in seconds. Output: integer. No side effects.
