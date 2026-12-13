@@ -3286,6 +3286,10 @@ final class Workflow: ObservableObject {
     @Published private(set) fileprivate var queueResult = ""
     /// Jobs that have left the queue with their result; kept until the person presses Clear Finished (#404).
     @Published private(set) fileprivate var finishedJobs: [FinishedJob] = []
+    /// The job behind each failed row, so Put Back in Queue can bring it back as it was added (D-378).
+    @Published private(set) fileprivate var failedJobShelf = FailedJobShelf<QueuedRemux>()
+    /// The worker's last "<step> failed: <reason>" line for the job now running; the failed row says why from it.
+    fileprivate var lastFailedLine: String? = nil
     /// Input sizes already looked up, so every progress update does not ask the disk again.
     private var sourceSizes: [URL: Double] = [:]
     // Progress of the whole run.
@@ -3451,7 +3455,38 @@ final class Workflow: ObservableObject {
 
     /// Forget the finished jobs listed in the Queue tab.
     /// Empties the finished list; running and waiting jobs are untouched.
-    func clearFinished() { finishedJobs = [] }
+    func clearFinished() {
+        finishedJobs = []
+        // The failed jobs kept for Put Back in Queue go with their rows.
+        failedJobShelf.releaseAll()
+    }
+
+    /// Put a failed job back in the waiting list with the answers it was added with (D-350, D-378).
+    /// The same clash check as a new job is made again; nothing runs until the person presses Run Queue.
+    func putBackInQueue(row: UUID) {
+        // Waiting jobs may be added while idle or beside a running queue (D-355).
+        guard canChangeWaitingJobs, let job = failedJobShelf.job(forRow: row) else { return }
+        // The jobs waiting now and the one running, with the output names they keep.
+        let others = pendingJobs + (activeJob.map { [$0] } ?? [])
+        switch PutBack.decide(files: job.files, destinationKey: job.destinationKey,
+                              existing: others.map(\.files), reservedKeys: Set(others.map(\.destinationKey))) {
+        case .clash(let file):
+            // The same words a refused new job gets.
+            tellAboutQueueAdd(QueueJobRules.clashMessage(file))
+            return
+        case .nameTaken:
+            tellAboutQueueAdd("Another waiting job already saves under the name \(job.outputName). Remove that job first, then put this one back.")
+            return
+        case .allowed:
+            break
+        }
+        // Back at the end of the waiting list, its name kept again; the row no longer offers the button.
+        reservedDestinations.insert(job.destinationKey)
+        pendingJobs.append(job)
+        failedJobShelf.release(row: row)
+        // A queue is running: the bar and the "n of m" line count the longer queue.
+        if queueRunning { updateQueueProgress() }
+    }
 
     /// Parse the worker's MEEDYA_LEFTOVERS=<json> line and queue the folders it names for the person to decide on; folders already known (same path) are not added twice.
     fileprivate func noteLeftovers(_ line: String) {
@@ -8129,6 +8164,8 @@ final class Workflow: ObservableObject {
                 let jobNumber = startedCount
                 let jobTotal = includesWaiting ? startedCount + pendingJobs.count : alone.count
                 workerLogPath = nil
+                // The last reason line belongs to the job before; forget it.
+                lastFailedLine = nil
                 let jobClock = Date()
                 appendToTranscript(JobBanner.start(number: jobNumber, of: jobTotal, name: job.name, kind: job.kind, at: jobClock))
                 // How the job ended, for the closing line.
@@ -8238,8 +8275,11 @@ final class Workflow: ObservableObject {
                 } else {
                     // Count the failure.
                     failures += 1
-                    // Add a Failed entry pointing to the Run Log.
-                    finishedJobs.append(FinishedJob(name: job.name, state: .failed, note: "Failed. See the Run Log."))
+                    // Add a Failed entry that says why in one plain sentence, or points to the Run Log when the worker gave no reason.
+                    let failedRow = FinishedJob(name: job.name, state: .failed, note: FailureReason.sentence(fromLine: lastFailedLine))
+                    finishedJobs.append(failedRow)
+                    // Keep the job so the row can offer Put Back in Queue (D-378).
+                    failedJobShelf.keep(job, forRow: failedRow.id)
                 }
                 // A backup that macOS started again while the job ran is said, not stopped a second time.
                 if stoppedBackup { await noteTimeMachineAtJobEnd() }
@@ -8708,6 +8748,8 @@ final class Workflow: ObservableObject {
                     if workerOutput.utf8.count > 60_000 { workerOutput = String(workerOutput.suffix(32_000)) }
                     // Remember the worker's own log file, so the job's closing banner can name it.
                     if line.hasPrefix("Run log: ") { workerLogPath = String(line.dropFirst("Run log: ".count)) }
+                    // Remember the worker's last "<step> failed: <reason>" line, which says why a job failed.
+                    if line.contains(" failed: ") { lastFailedLine = line }
                     // Show in the Run Log.
                     appendToTranscript(line + "\n")
                     // A metadata warning in the output.
@@ -11277,6 +11319,14 @@ struct MacRemuxHelperApp: App {
                     }
                     // Gap.
                     Spacer()
+                    // A failed job can go back in the waiting list; nothing runs until Run Queue is pressed (D-378).
+                    if workflow.failedJobShelf.canPutBack(row: finished.id) {
+                        Button("Put Back in Queue") { workflow.putBackInQueue(row: finished.id) }
+                            // Greyed out only when waiting jobs cannot be changed (a single job is running alone).
+                            .disabled(!workflow.canChangeWaitingJobs)
+                            .help("Add this job to the waiting list again, with the answers it was added with. Nothing runs until you press Run Queue.")
+                            .accessibilityLabel("Put \(finished.name) back in the queue")
+                    }
                 }
                 // VoiceOver reads each entry as one item instead of three pieces.
                 .accessibilityElement(children: .combine)

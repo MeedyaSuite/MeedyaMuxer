@@ -62,6 +62,18 @@ struct QueueJobsCheck {
         check(QueueJobRules.waitingWords(1).hasPrefix("1 job is"), "one job")
         check(QueueJobRules.waitingWords(3).hasPrefix("3 jobs are"), "three jobs")
 
+        // Put Back in Queue (D-378): the same clash check, and the output name must be free.
+        check(PutBack.decide(files: trashA, destinationKey: "out-a", existing: [trashC], reservedKeys: ["out-c"]) == .allowed,
+              "a failed job with no clash goes back")
+        check(PutBack.decide(files: trashA, destinationKey: "out-a", existing: [join], reservedKeys: []) == .clash(a),
+              "a failed job is refused while a queued job needs its file")
+        check(PutBack.decide(files: readA, destinationKey: "out-a", existing: [trashA], reservedKeys: []) == .clash(a),
+              "a failed reader is refused while a queued job would remove its file")
+        check(PutBack.decide(files: readA, destinationKey: "out-a", existing: [readA], reservedKeys: ["out-a"]) == .nameTaken,
+              "a failed job is refused when another job saves to the same name")
+        check(PutBack.decide(files: readA, destinationKey: "out-a", existing: [], reservedKeys: []) == .allowed,
+              "an empty queue always takes it back")
+
         if failures > 0 { exit(1) }
         print("OK")
     }

@@ -112,3 +112,30 @@ enum QueueJobRules {
             : "\(count) jobs are waiting in the queue and will be lost."
     }
 }
+
+/// Whether a failed job may go back in the queue (D-378).
+enum PutBack {
+    /// The answer to "may it go back".
+    enum Decision: Equatable {
+        /// It may, and nothing runs until the person presses Run Queue.
+        case allowed
+        /// Another waiting or running job reads or replaces this file.
+        case clash(URL)
+        /// Another waiting job already saves under the same output name.
+        case nameTaken
+    }
+
+    /// The same clash check a new job gets, plus a check that its output name is still free.
+    /// - Parameters:
+    ///   - files: what the failed job reads and replaces.
+    ///   - destinationKey: the key of the output name it reserved.
+    ///   - existing: the files of the waiting jobs and of the running one.
+    ///   - reservedKeys: the output names kept by the waiting jobs and the running one.
+    static func decide(files: QueueFiles, destinationKey: String, existing: [QueueFiles], reservedKeys: Set<String>) -> Decision {
+        // The existing rule that stops two queued jobs from fighting over one file.
+        if let file = QueueJobRules.clash(new: files, existing: existing) { return .clash(file) }
+        // Two jobs may not save to one output name.
+        if reservedKeys.contains(destinationKey) { return .nameTaken }
+        return .allowed
+    }
+}

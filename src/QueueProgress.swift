@@ -80,3 +80,61 @@ enum QueueProgressMath {
         "\(finished + 1) of \(finished + 1 + waiting)"
     }
 }
+
+/// The one plain sentence a failed job shows in the Finished Jobs list (build 84).
+enum FailureReason {
+    /// The words shown when the worker gave no reason the app can use.
+    static let fallback = "Failed. See the Run Log." // the older text, kept as the safe answer
+
+    /// The longest reason shown, so one odd line cannot fill the row.
+    static let longest = 200 // characters
+
+    /// The sentence for a failed job, taken from the worker's last line of the form "<step> failed: <reason>".
+    /// - Parameter line: the worker's last such line, or nil when it printed none.
+    /// - Returns: for example "Failed. No space left on device.", or the fallback text when there is no usable reason.
+    static func sentence(fromLine line: String?) -> String {
+        // No line at all: the old text.
+        guard let line, let marker = line.range(of: " failed: ") else { return fallback }
+        // Everything after " failed: " is the reason, still with the error-type word in front.
+        var reason = String(line[marker.upperBound...]).trimmingCharacters(in: .whitespaces)
+        // Take off the error-type word, for example "ValueError: " or "subprocess.CalledProcessError: ".
+        if let word = reason.range(of: #"^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Failed|Exit|Warning)\s*:\s*"#, options: .regularExpression) {
+            reason.removeSubrange(word) // only the plain part stays
+        }
+        // Take off a closing "See the Run Log." because the row adds its own pointer when needed.
+        for tail in ["See the saved run log.", "See the Run Log."] {
+            if reason.hasSuffix(tail) { reason = String(reason.dropLast(tail.count)).trimmingCharacters(in: .whitespaces) }
+        }
+        // Nothing left after cleaning: the old text.
+        guard !reason.isEmpty else { return fallback }
+        // Cut a very long reason, with three dots to show it was cut.
+        if reason.count > longest { reason = String(reason.prefix(longest)).trimmingCharacters(in: .whitespaces) + "..." }
+        // Start with a capital letter.
+        reason = reason.prefix(1).uppercased() + reason.dropFirst()
+        // End with a full stop (not after a cut, which already ends in dots).
+        if let last = reason.last, !".!?".contains(last) { reason += "." }
+        return "Failed. " + reason
+    }
+}
+
+/// Keeps the job behind each failed row, so "Put Back in Queue" can bring it back with the answers it was added with
+/// (D-350, D-378). The job type is the app's own, so this holds any kind.
+struct FailedJobShelf<Job> {
+    /// The kept jobs, by the id of the Finished Jobs row they belong to.
+    private var kept: [UUID: Job] = [:] // a failed job is kept only for its row
+
+    /// Keep the job for a failed row.
+    mutating func keep(_ job: Job, forRow row: UUID) { kept[row] = job }
+
+    /// Whether the row has a job that can be put back.
+    func canPutBack(row: UUID) -> Bool { kept[row] != nil }
+
+    /// The job for a row, or nil when none is kept.
+    func job(forRow row: UUID) -> Job? { kept[row] }
+
+    /// Let a row's job go, once it is back in the queue.
+    mutating func release(row: UUID) { kept[row] = nil }
+
+    /// Let every job go (Clear Finished).
+    mutating func releaseAll() { kept = [:] }
+}

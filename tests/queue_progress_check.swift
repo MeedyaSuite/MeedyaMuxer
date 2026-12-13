@@ -51,6 +51,35 @@ struct QueueProgressCheck {
         expect(M.position(finished: 2, waiting: 4) == "3 of 7", "third of seven")
         // The state names shown to the user, in display order.
         expect(QueueJobState.allCases.map(\.label) == ["Waiting", "Running", "Done", "Failed", "Stopped"], "state words")
+        // The failure sentence: the error-type word goes, the plain reason stays.
+        expect(FailureReason.sentence(fromLine: "Remux failed: OSError: No space left on device")
+               == "Failed. No space left on device.", "type word removed and full stop added")
+        // A dotted type name such as subprocess.CalledProcessError is removed too.
+        expect(FailureReason.sentence(fromLine: "Join failed: subprocess.CalledProcessError: the tool stopped")
+               == "Failed. The tool stopped.", "dotted type word removed, capital added")
+        // No line, or no reason, gives the old text.
+        expect(FailureReason.sentence(fromLine: nil) == FailureReason.fallback, "no line gives the old text")
+        expect(FailureReason.sentence(fromLine: "Remux failed: ValueError: ") == FailureReason.fallback, "empty reason gives the old text")
+        expect(FailureReason.sentence(fromLine: "nothing useful here") == FailureReason.fallback, "a line without the marker gives the old text")
+        // A reason without a type word is kept whole, and a closing pointer to the log is dropped.
+        expect(FailureReason.sentence(fromLine: "Catalog lookup failed: the server did not answer. See the saved run log.")
+               == "Failed. The server did not answer.", "closing log pointer dropped")
+        // A very long reason is cut.
+        expect(FailureReason.sentence(fromLine: "Remux failed: " + String(repeating: "x", count: 500)).count <= 200 + 11,
+               "a long reason is cut")
+        // The shelf keeps a failed job for its row, gives it back unchanged, and lets it go.
+        var shelf = FailedJobShelf<[String]>()
+        let row = UUID()
+        let job = ["--answer", "agreed"]
+        expect(!shelf.canPutBack(row: row), "nothing kept at first")
+        shelf.keep(job, forRow: row)
+        expect(shelf.canPutBack(row: row) && shelf.job(forRow: row) == job, "the failed job comes back as it was")
+        expect(!shelf.canPutBack(row: UUID()), "another row has no job")
+        shelf.release(row: row)
+        expect(!shelf.canPutBack(row: row), "released after put back")
+        shelf.keep(job, forRow: row)
+        shelf.releaseAll()
+        expect(!shelf.canPutBack(row: row), "Clear Finished lets every job go")
         // Print OK or the number of failures.
         print(failures == 0 ? "OK" : "\(failures) failure(s)")
         // Exit status 0 only when nothing failed.
