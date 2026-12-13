@@ -10,7 +10,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 13 Dece
 - Notarised internal test pair in `build/test/`: `MeedyaMuxer.app` and `MeedyaMuxerPlus.app` (build 85, helper bundled). The older `MeedyaMuxer Plus.app` there is build 84 and can go once the owner agrees.
 - The real analysis key is outside every repository in `Build Infrastructure/Config/meedyameta-analysis-key/`; the helper is built from MeedyaSuite-core (`cargo build --profile release-helper -p meedya-analysis-block` with `MEEDYA_ANALYSIS_KEY_FILE` and `MEEDYA_ANALYSIS_KEY_ID=1`) and passed to the build as `MEEDYA_ANALYSIS_HELPER_BUILD` (the program file, not a folder).
 - Not verified: the new screens by hand, queue restore after a real quit or crash, FDK path (not installed here), a real dialnorm other than -31, live artwork look-ups, real TrueHD, IAMF playback on a device, OCR on real disc subtitles.
-- Register: highest decision D-395 (a file processed again replaces its own earlier sidecars, old ones kept until it has worked); next free number D-396.
+- Register: highest decision D-396 (a movie with chapters gets no in-movie IAMF sound; a failed IAMF check never loses the job); next free number D-397.
 
 ## Next
 
