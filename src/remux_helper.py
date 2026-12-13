@@ -22874,8 +22874,38 @@ def run_native_job(job, batch=False):
                 # Block stop requests while publishing.
                 with job_control.unstoppable():
                     # Move the package into the destination folder (with the replace step when overwriting).
-                    library.publish_flat_package(output, destination.parent, destination.name, publish, note=progress,
-                                                 replace_roles=fetched_roles)
+                    try:
+                        # Old sidecars of an earlier run are replaced and the old ones go to the Trash once all has worked (D-395).
+                        library.publish_flat_package(output, destination.parent, destination.name, publish, note=progress,
+                                                     replace_roles=fetched_roles, trash=trash_path)
+                    # Publishing failed: the checked package is not thrown away with the working folder (D-395).
+                    except BaseException:
+                        # Skipped when the working folder is already kept because it holds the only copy of the file.
+                        marker = job_control.read_marker(stage)
+                        # Only when the package folder is still there and the folder is not otherwise kept.
+                        if output.is_dir() and not (marker and marker.get('holds') == job_control.ORIGINAL):
+                            # A name beside the destination that is not used yet.
+                            saved = destination.parent / f'{destination.stem} (not published)'
+                            # Add a number when that is taken.
+                            number = 2
+                            # Find a free name.
+                            while os.path.lexists(saved):
+                                # Next number.
+                                saved = destination.parent / f'{destination.stem} (not published) {number}'
+                                # Count up.
+                                number += 1
+                            # Moved with one rename (same drive), so the checked work survives the working folder's removal.
+                            try:
+                                # Rename it.
+                                output.rename(saved)
+                                # Say so plainly in the Run Log.
+                                progress(f'Publishing failed, so the checked package was kept in the folder "{saved.name}" beside the destination. Nothing was lost; you can move its files by hand.')
+                            # If even that fails the original error is still the one reported.
+                            except OSError:
+                                # Nothing more to do.
+                                pass
+                        # Report the original problem.
+                        raise
                     # When replacing...
                     if overwrite:
                         # ...tell job control the save is done.
