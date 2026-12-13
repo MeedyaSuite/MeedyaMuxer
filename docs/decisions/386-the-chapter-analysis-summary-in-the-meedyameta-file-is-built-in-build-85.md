@@ -9,3 +9,4 @@
 **Where:** build 85, package P11; `docs/specs/meedyameta.md`, MeedyaSuite-core, `src/meedyameta*.py`, `src/chapter_signals.py`; GitHub #539.
 **Refines:** [D-348](348-chapter-analysis-is-kept-in-the-meedyameta-file-as-an-opaque-payload-that-only-meedyasuite-products-read.md).
 **Supersedes:** none.
+**Refined by:** [D-388](388-the-chapter-analysis-block-is-compressed-and-the-metadata-spec-is-amended-to-allow-it.md) (the block format).
