@@ -669,6 +669,13 @@ func running(_ word: String) -> Int {
     // Sub-chapters are matched among themselves; the last sub-chapter stays open even though the parent has a next sibling.
     var parent = marker(0, nil, "p"); parent.children = [marker(0, nil, "x"), marker(4, nil, "y")]
     expect(text(ChapterListRules.fillingEnds([parent, marker(10, nil, "q")])) == "0|10000000000[0|4000000000,4000000000|-],10000000000|-", "sub-chapters")
+    // D-382: with the file's end given, the last chapter runs to the end of the file (and only when that is later than its start).
+    expect(text(ChapterListRules.fillingEnds([marker(0, nil, "a"), marker(10, nil, "b")], lastEnd: 30_000_000_000)) == "0|10000000000,10000000000|30000000000", "last chapter ends at the file end")
+    expect(text(ChapterListRules.fillingEnds([marker(0, nil, "a"), marker(10, 20, "b")], lastEnd: 30_000_000_000)) == "0|10000000000,10000000000|20000000000", "an end the last chapter has is kept")
+    expect(text(ChapterListRules.fillingEnds([marker(0, nil, "a"), marker(40, nil, "b")], lastEnd: 30_000_000_000)) == "0|40000000000,40000000000|-", "a start after the file end is not given an earlier end")
+    // The last sub-chapter ends where its parent ends.
+    var endParent = marker(0, nil, "p"); endParent.children = [marker(0, nil, "x"), marker(4, nil, "y")]
+    expect(text(ChapterListRules.fillingEnds([endParent, marker(10, nil, "q")], lastEnd: 30_000_000_000)) == "0|10000000000[0|4000000000,4000000000|10000000000],10000000000|30000000000", "sub-chapters end at the parent end")
     // An ordered set is untouched by the document rule.
     var document = ChapterDocument()
     var ordered = ChapterEdition(); ordered.ordered = true; ordered.chapters = [marker(0, nil, "a"), marker(10, nil, "b")]

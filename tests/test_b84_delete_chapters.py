@@ -106,7 +106,7 @@ class FilledEndsSource(unittest.TestCase):
         # The editor source.
         text = source('ChapterEditor.swift')
         # The fill is chosen by the purpose: only .newOutput.
-        self.assertIn('if case .newOutput = purpose { fresh = ChapterListRules.filledEnds(in: reply.document) } else { fresh = reply.document }', text)
+        self.assertIn('if case .newOutput = purpose { fresh = ChapterListRules.filledEnds(in: reply.document, fileEnd: reply.info.duration) } else { fresh = reply.document }', text)
         # The file's own list is the filled one, so the window is not "changed".
         self.assertIn('fileDocument = fresh', text)
         # The working list starts from it, with chapters chosen earlier winning.

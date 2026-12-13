@@ -2831,41 +2831,53 @@ enum ChapterListRules {
     ///
     /// The rule, in one place: a chapter with no end, followed by a chapter whose start is later, ends where that next
     /// chapter starts. The same is done inside each chapter's sub-chapters, among the sub-chapters only (a sub-chapter never
-    /// borrows from outside its parent). The last chapter of a list, and the last sub-chapter of a parent, are left alone.
+    /// borrows from outside its parent). The last chapter of a list, and the last sub-chapter of a parent, take `lastEnd`
+    /// when it is given and later than their start (D-382: the last chapter runs to the end of the file, and the last
+    /// sub-chapter to the end of its parent); with no `lastEnd` they are left alone.
     /// A chapter that already has an end keeps it, whether it leaves a gap or overlaps. A chapter whose start or whose next
     /// start is a picture number the app cannot turn into a time yet is left alone. A list with a link to another file's
     /// segment is returned unchanged (an ordered set is skipped by `filledEnds(in:)`).
-    /// - Parameter list: one list of sibling chapters.
+    /// - Parameters:
+    ///   - list: one list of sibling chapters.
+    ///   - lastEnd: the end to give the last chapter of the list when it has none, in nanoseconds, or nil to leave it.
     /// - Returns: the new list.
-    static func fillingEnds(_ list: [Chapter]) -> [Chapter] {
+    static func fillingEnds(_ list: [Chapter], lastEnd: Int64? = nil) -> [Chapter] {
         // A linked list is not a plain one: leave it exactly as it is.
         guard isPlain(list) else { return list }
         // Work on a copy.
         var result = list
         // Visit every chapter.
         for position in result.indices {
-            // Sub-chapters are matched among themselves.
-            result[position].children = fillingEnds(result[position].children)
-            // Only a chapter with no end, and a chapter after it, can be filled.
-            guard result[position].end == nil, position + 1 < result.count else { continue }
-            // Both starts must be exact times, and the next must come later, or the new end would be before the start.
-            guard let mine = result[position].start.knownNanoseconds, let next = result[position + 1].start.knownNanoseconds, next > mine else { continue }
-            // The end is exactly the next start, in nanoseconds.
-            result[position].end = .nanoseconds(next)
+            // Only a chapter with no end, and a chapter after it, can be filled from the next start.
+            if result[position].end == nil, position + 1 < result.count,
+               // Both starts must be exact times, and the next must come later, or the new end would be before the start.
+               let mine = result[position].start.knownNanoseconds, let next = result[position + 1].start.knownNanoseconds, next > mine {
+                // The end is exactly the next start, in nanoseconds.
+                result[position].end = .nanoseconds(next)
+            // The last chapter takes the given end (the file's end, or its parent's end), when that is later than its start.
+            } else if result[position].end == nil, position + 1 == result.count, let limit = lastEnd,
+                      let mine = result[position].start.knownNanoseconds, limit > mine {
+                // It runs to the end.
+                result[position].end = .nanoseconds(limit)
+            }
+            // Sub-chapters are matched among themselves; the last one ends where its parent ends, when the parent has an end.
+            result[position].children = fillingEnds(result[position].children, lastEnd: lastEnd == nil ? nil : result[position].end.flatMap { $0.knownNanoseconds })
         }
         return result
     }
 
     /// The document with the missing ends filled in every plain, editable, not-ordered set (D-369). Ordered, linked and
     /// read-only sets are untouched.
-    /// - Parameter document: the document as the file holds it.
+    /// - Parameters:
+    ///   - document: the document as the file holds it.
+    ///   - fileEnd: the file's length in nanoseconds, given to the last chapter when it has no end (D-382), or nil.
     /// - Returns: the new document.
-    static func filledEnds(in document: ChapterDocument) -> ChapterDocument {
+    static func filledEnds(in document: ChapterDocument, fileEnd: Int64? = nil) -> ChapterDocument {
         // Work on a copy.
         var result = document
         // Visit each set; only a plain editable set is changed.
         for number in result.editions.indices where !result.editions[number].ordered && !result.editions[number].readOnly {
-            result.editions[number].chapters = fillingEnds(result.editions[number].chapters)
+            result.editions[number].chapters = fillingEnds(result.editions[number].chapters, lastEnd: fileEnd)
         }
         return result
     }

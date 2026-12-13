@@ -9,3 +9,4 @@
 **Where:** not yet built; the chapter editor's load for a new output (`src/ChapterEditor.swift`, `src/chapters.py`); GitHub #549.
 **Refines:** [D-056](056-chapter-gaps-in-mp4-and-mov.md).
 **Supersedes:** none.
+**Refined by:** [D-382](382-in-the-remux-chapter-editor-the-last-chapter-with-no-end-runs-to-the-end-of-the-file.md) (the last chapter now runs to the end of the file).

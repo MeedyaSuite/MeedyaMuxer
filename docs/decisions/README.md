@@ -387,3 +387,4 @@ machine-detectable:
 | [D-379](379-the-add-a-picture-to-each-new-chapter-tick-box-is-remembered-on-by-default.md) | 2026-12-13 | The "Add a picture to each new chapter" tick box is remembered, on by default | in force |
 | [D-380](380-an-old-picture-of-a-different-file-type-is-named-as-no-longer-used-and-never-deleted-applied-from-the-principles.md) | 2026-12-13 | An old picture of a different file type is named as no longer used and never deleted (applied from the principles) | in force |
 | [D-381](381-an-mkv-gets-the-large-poster-as-its-attached-cover-and-a-cover-it-already-holds-is-swapped-for-it.md) | 2026-12-13 | An MKV gets the large poster as its attached cover, and a cover it already holds is swapped for it | in force |
+| [D-382](382-in-the-remux-chapter-editor-the-last-chapter-with-no-end-runs-to-the-end-of-the-file.md) | 2026-12-13 | In the remux chapter editor, the last chapter with no end runs to the end of the file | in force |

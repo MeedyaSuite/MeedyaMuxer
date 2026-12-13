@@ -954,7 +954,7 @@ final class ChapterSession: ObservableObject, Identifiable {
         // point, not an edit: it is applied to the file's own list too, so the window is not "changed" and Undo cannot remove it.
         // An in-place edit (`.replaceFile`) is never filled: saving would write ends the file never had.
         let fresh: ChapterDocument
-        if case .newOutput = purpose { fresh = ChapterListRules.filledEnds(in: reply.document) } else { fresh = reply.document }
+        if case .newOutput = purpose { fresh = ChapterListRules.filledEnds(in: reply.document, fileEnd: reply.info.duration) } else { fresh = reply.document }
         // Store the list as the file holds it, for the "changed" test and for Revert.
         fileDocument = fresh
         // Only replace the working copy when the person has no edits to protect.
