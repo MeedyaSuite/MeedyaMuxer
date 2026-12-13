@@ -8,6 +8,7 @@
 **Rules out:** bundling the copied routine; posting to the Alliance without approval; offering AAC IAMF output that the bundled check cannot verify.
 **Where:** build 81 (`tools/build-iamfdec.zsh`, `third_party/libiamf/`, `BuildApp.command`, the IAMF check in `src/iamf_create.py`); issue #345.
 **Supersedes:** none.
+**Refined by:** [D-385](385-aac-stays-out-of-iamf-and-opus-inside-iamf-is-true-vbr-with-its-own-quality-setting.md) (AAC stays out; Opus is true VBR with a setting).
 **Refines:** [D-309](309-eclipsa-audio-iamf-creation-in-build-81-is-a-tick-box-that-makes-a-separate-copy-and-the-reference-decoder-is-bundled-for-checking.md).
 
 **Issue:** [#345](https://github.com/MeedyaSuite/MeedyaMuxer/issues/345)

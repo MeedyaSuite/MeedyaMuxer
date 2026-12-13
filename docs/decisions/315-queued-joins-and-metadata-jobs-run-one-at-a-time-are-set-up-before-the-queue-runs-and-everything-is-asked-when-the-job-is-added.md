@@ -8,6 +8,7 @@
 **Rules out:** running queued jobs in parallel; a queued join that skips any join protection; losing waiting jobs silently on quit.
 **Where:** build 81, src/MacRemuxHelperApp.swift and a new pure rules file.
 **Supersedes:** none.
+**Refined by:** [D-387](387-build-85-queue-iamf-and-loudness-details-applied-from-the-principles.md) (waiting jobs come back after a quit).
 **Refines:** [D-313](313-joins-and-metadata-tagging-jobs-are-queueable-and-trackable-in-the-queue-tab-like-remuxes-in-build-81.md) (its issue line points at #306, the output names issue; the queueing issue is 503).
 
 **Issue:** [#503](https://github.com/MeedyaSuite/MeedyaMuxer/issues/503)

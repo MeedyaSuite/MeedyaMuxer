@@ -8,5 +8,6 @@
 **Rules out:** a new output-format menu entry for IAMF in build 81; shipping IAMF creation without a real-decoder check; claiming a file works on real IAMF devices (none has been tested).
 **Where:** implemented in build 81 (issues #345, #346, #350, #336).
 **Supersedes:** none.
+**Refined by:** [D-385](385-aac-stays-out-of-iamf-and-opus-inside-iamf-is-true-vbr-with-its-own-quality-setting.md) (Opus inside IAMF is true VBR).
 
 **Issue:** [#345](https://github.com/MeedyaSuite/MeedyaMuxer/issues/345)
