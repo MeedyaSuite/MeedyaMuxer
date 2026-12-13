@@ -7,6 +7,8 @@
 // Vision detects the language itself. For each image, in file-name order, it prints one JSON line to standard output:
 // {"file": name, "lines": [{"text", "confidence", "x", "y", "w", "h", "color", "alternatives"}], "error": optional message}
 // x, y, w and h are fractions (0 to 1) of the ORIGINAL image, with y measured from the TOP edge; color is "#RRGGBB".
+// A line the music-note matcher (D-300 step 4) changed also has "vision_text" (what Vision read) and "matcher" (the steps taken); the
+// matcher is off when MEEDYA_OCR_CLEANUP=0, like the correction table.
 // alternatives lists Vision's other readings of the same line, [{"text", "confidence"}], best first (may be empty); "text"
 // is always Vision's first choice. The picture is prepared before reading (D-300 step 2); the boxes are mapped back.
 // Foundation: URL, FileManager, JSON, FileHandle (https://developer.apple.com/documentation/foundation).
@@ -227,6 +229,359 @@ func lightText(_ image: CGImage) -> Bool {
 }
 
 // Command line: args[0] is the program; args[1] must be the image folder.
+// ---- Music-note matcher (D-300 step 4) ----
+// Vision often drops a music note or reads it as a letter or sign. This part looks at the picture itself: it finds the light
+// shapes (connected specks of text colour), and for each shape at the very start or end of a row of text it compares a
+// 16 by 16 copy of the shape with small templates of the music-note glyphs from open-licence fonts.
+// Licences of those fonts: third_party/ocr-note-glyphs/NOTICE.txt. Rebuild the list with tools/ocr_eval/make_note_templates.swift.
+
+/// One music-note template: the symbol, the glyph's width over height, and 16 x 16 ink levels (one hex digit each, 0 = none, f = full).
+struct NoteTemplate {
+    // The note this template stands for.
+    let symbol: String
+    // Width divided by height of the glyph's tight box.
+    let aspect: Double
+    // 256 hex digits, row by row from the top.
+    let levels: String
+}
+
+/// Side length of the square a shape is squeezed into; must match `grid` in tools/ocr_eval/make_note_templates.swift.
+let noteGrid = 16
+
+/// The templates: the glyphs for U+266A and U+266B from DejaVu Sans, DejaVu Sans Mono (Bitstream Vera licence) and Noto Music (SIL OFL 1.1).
+let noteTemplates: [NoteTemplate] = [
+    // ♪ from DejaVuSans-Book.
+    NoteTemplate(symbol: "♪", aspect: 0.641, levels: "0000001a600000000000002fe83000000000002ffffda6100000002fa6aeffd20000002f90003af60000002f900005e20000002f900008200000002f900000000000002f900000000000002f900000000000002f900000000000002f900000000489975f90000000bfffffff90000000bffffffe4000000004dfff6100000000"),
+    // ♫ from DejaVuSans-Book.
+    NoteTemplate(symbol: "♫", aspect: 0.636, levels: "0000036310000000000005ffeca74200000005fcefffffda000005d01369cefe000005d0000001ae000005d00000009e000005d00000009e000005d00000009e000005d00000009e000005d00000009e001205d00000009e5cefecd00000009effffffa00024429e29bcb7100afffffe000000000cfffff600000000018fffff"),
+    // ♪ from DejaVuSansMono-Book.
+    NoteTemplate(symbol: "♪", aspect: 0.641, levels: "00000018500000000000002ff83000000000002ffffea6100000002fb6aeffe50000002fa00039fc0000002fa00003f30000002fa00007400000002fa00000000000002fa00000000000002fa00000000000002fa00000000000001fa00000000489975fa0000000cfffffffa0000000bffffffe4000000004dffe6100000000"),
+    // ♫ from DejaVuSansMono-Book.
+    NoteTemplate(symbol: "♫", aspect: 0.636, levels: "0000047310000000000006ffeca74200000006ecefffffd7000006c01369cefa000006c0000001ba000006c0000000aa000006c0000000aa000006c0000000aa000006c0000000aa000006c0000000aa001206c0000000aa6cefddc0000000aaffffff90002441ba39ccb7100afffffa000000000efffff40000000002afffff"),
+    // ♪ from NotoMusic-Regular.
+    NoteTemplate(symbol: "♪", aspect: 0.561, levels: "0000000df20000000000000df30000000000000dfd4000000000000dfff800000000000dffffc2000000000df58efe200000000df202dfc00000000df2003ff30000000df2000cf60000000df2000cf40000000df2002fd00014665df200ae3018efffffe1005200dfffffff80000000ffffffe70000000029ffa41000000000"),
+    // ♫ from NotoMusic-Regular.
+    NoteTemplate(symbol: "♫", aspect: 0.825, levels: "000039542100000000004fffffecb97300004facdefffff900004e00012346e900004e00000000ca00004e00000000ca00004e00000000ca00004e00000000ca00004e00000000ca00004e00000000ca00347e00000000ca1bfffd00000022cadffff900004cfff8efffb10001effff31663000002ffff6000000000007faaaa"),
+    // ♪ from LiberationSans-Regular.
+    NoteTemplate(symbol: "♪", aspect: 0.561, levels: "0000000df20000000000000df30000000000000dfd4000000000000dfff800000000000dffffc2000000000df58efd200000000df102dfb00000000df2003ff30000000df2000cf50000000df2000cf40000000df2002fc00014665df200ae2019efffffe1005200dfffffff80000000ffffffe70000000028ffa41000000000"),
+    // ♫ from LiberationSans-Regular.
+    NoteTemplate(symbol: "♫", aspect: 0.824, levels: "000000000000025900000000248beffc000017adffffc9dc00003ffea74100bd00003f30000000bd00004e10000000bd00004e10000000bd00004e10000000bd00004e10000000bd00004e10000000bd00003e10000144cd00125e10005efff908effe1001effff3affffb0001effe60ffffd200003651002cf7100000000000"),
+    // ♪ from LiberationMono-Regular.
+    NoteTemplate(symbol: "♪", aspect: 0.594, levels: "000000049000000000000006f300000000000005fd30000000000005ffe6000000000005ffffb20000000005f79efe3000000005f302bfd100000005f3001df700000005f30006fd00000005f30004f800000005f30009e100035547f3005e3018dffffff3004200effffffff3000000cffffffe7000000004dffe6100000000"),
+    // ♫ from LiberationMono-Regular.
+    NoteTemplate(symbol: "♫", aspect: 0.809, levels: "0000000000012459000002679bdeffff00000affffedb9bf00000ab53210006f00000a600000007f00000a700000007f00000a700000007f00000a700000007f00000a700000007f00000a700000007f00000a700000328f00011b70007dffff07dfef6005fffffebfffff6004ffffc2cffffc100037740007ff600000000000"),
+]
+
+/// The templates with their levels turned into numbers between 0 and 1, built once.
+let noteTemplateValues: [(symbol: String, aspect: Double, levels: [Double])] = noteTemplates.map { template in
+    // Each hex digit becomes a level from 0 to 1.
+    (template.symbol, template.aspect, template.levels.map { Double(Int(String($0), radix: 16) ?? 0) / 15 })
+}
+
+/// A shape found in the picture: its box in pixels and how many pixels it holds.
+struct Blob {
+    // Left, top, right and bottom pixel of the box (right and bottom are the last pixel inside).
+    var left: Int, top: Int, right: Int, bottom: Int
+    // Number of ink pixels.
+    var pixels: Int
+    // Width of the box in pixels.
+    var width: Int { right - left + 1 }
+    // Height of the box in pixels.
+    var height: Int { bottom - top + 1 }
+}
+
+/// A music note found in the picture.
+struct NoteHit {
+    // "♪" or "♫".
+    let symbol: String
+    // How well it matched, from -1 to 1 (1 = identical).
+    let score: Double
+    // The note's box as fractions of the picture, y measured from the TOP.
+    let box: CGRect
+    // True when no other shape lies to its left on the same row, and the next one is a clear gap away.
+    let atStart: Bool
+    // True when no other shape lies to its right on the same row, and the next one is a clear gap away.
+    let atEnd: Bool
+}
+
+/// Lowest match score accepted as a music note. Chosen from the evaluation set (the best non-note shape scored 0.64, the
+/// notes found scored 0.66 and up; 0.70 keeps a margin and loses no note on either set): see tools/ocr_eval/STEP4.md. Raising it misses more notes, lowering it invents some.
+let noteMinScore = 0.70
+
+/// Mark the pixels that belong to the text: every mostly opaque pixel, so a glyph's fill and its outline form one shape.
+///
+/// - Returns: the picture's pixels as a flat mask (row by row) with its width and height, or nil when the picture cannot be read.
+func inkMask(_ image: CGImage) -> (mask: [Bool], width: Int, height: Int)? {
+    // Picture size in pixels.
+    let width = image.width, height = image.height
+    // Bytes per row: four per pixel (red, green, blue, alpha).
+    let stride = width * 4
+    // A zero-filled buffer for the pixels.
+    var pixels = [UInt8](repeating: 0, count: stride * height)
+    // The mask to fill in.
+    var mask = [Bool](repeating: false, count: width * height)
+    // Draw the picture into the buffer; the closure returns false when no context could be made.
+    let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+        // A drawing context over the buffer, same format as lightText uses.
+        guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: stride, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        // Copy the picture in.
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        // Visit every pixel.
+        for index in 0..<(width * height) {
+            // Alpha of the pixel; mostly see-through pixels are background.
+            let alpha = Int(buffer[index * 4 + 3])
+            guard alpha >= 128 else { continue }
+            // Fill and outline together: at subtitle sizes the fill alone is only a pixel or two wide and falls apart.
+            // Words stay joined into one wide shape; a note, with a space either side, stands alone.
+            mask[index] = true
+        }
+        return true
+    }
+    // Hand back the mask, or nothing when drawing failed.
+    return drawn ? (mask, width, height) : nil
+}
+
+/// Find the connected shapes (8 neighbours) of the mask.
+///
+/// - Returns: the shapes, and for every pixel the number of the shape it belongs to (-1 for none), as a flat list.
+func findBlobs(_ mask: [Bool], width: Int, height: Int) -> (blobs: [Blob], labels: [Int32]) {
+    // Shape number of each pixel; -1 means no shape yet.
+    var labels = [Int32](repeating: -1, count: width * height)
+    // The shapes found.
+    var blobs: [Blob] = []
+    // Look at every pixel in reading order.
+    for start in 0..<(width * height) where mask[start] && labels[start] < 0 {
+        // The number the new shape gets.
+        let number = Int32(blobs.count)
+        // A fresh shape whose box starts as this pixel.
+        var blob = Blob(left: start % width, top: start / width, right: start % width, bottom: start / width, pixels: 0)
+        // Pixels still to visit (a flood fill with an explicit stack, so a big shape cannot overflow the call stack).
+        var stack = [start]
+        labels[start] = number
+        while let index = stack.popLast() {
+            // This pixel's column and row.
+            let x = index % width, y = index / width
+            // Grow the box and the count.
+            blob.left = min(blob.left, x); blob.right = max(blob.right, x)
+            blob.top = min(blob.top, y); blob.bottom = max(blob.bottom, y)
+            blob.pixels += 1
+            // The eight neighbours.
+            for dy in -1...1 {
+                for dx in -1...1 {
+                    // The neighbour's position; skip ones outside the picture.
+                    let nx = x + dx, ny = y + dy
+                    guard nx >= 0, nx < width, ny >= 0, ny < height else { continue }
+                    // Add it when it is ink that has not been claimed yet.
+                    let neighbour = ny * width + nx
+                    if mask[neighbour] && labels[neighbour] < 0 { labels[neighbour] = number; stack.append(neighbour) }
+                }
+            }
+        }
+        // Keep the finished shape.
+        blobs.append(blob)
+    }
+    // Done.
+    return (blobs, labels)
+}
+
+/// Pearson correlation of two equally long lists of numbers: 1 for the same pattern, 0 for unrelated, below 0 for opposite.
+func correlation(_ a: [Double], _ b: [Double]) -> Double {
+    // Means of both lists.
+    let meanA = a.reduce(0, +) / Double(a.count), meanB = b.reduce(0, +) / Double(b.count)
+    // Covariance and the two variances, without the common divisor.
+    var covariance = 0.0, varianceA = 0.0, varianceB = 0.0
+    for index in 0..<a.count {
+        let x = a[index] - meanA, y = b[index] - meanB
+        covariance += x * y; varianceA += x * x; varianceB += y * y
+    }
+    // A flat list has no variance and cannot match anything.
+    guard varianceA > 0, varianceB > 0 else { return 0 }
+    return covariance / (varianceA * varianceB).squareRoot()
+}
+
+/// Make a template's strokes a little thicker, as an outline does: each cell takes 70% of its brightest neighbour above, below, left or right.
+func thickened(_ levels: [Double]) -> [Double] {
+    // The result starts as a copy.
+    var result = levels
+    // Visit each cell.
+    for y in 0..<noteGrid {
+        for x in 0..<noteGrid {
+            // The cell's own level.
+            var level = levels[y * noteGrid + x]
+            // The four neighbours that exist.
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let nx = x + dx, ny = y + dy
+                if nx >= 0, nx < noteGrid, ny >= 0, ny < noteGrid { level = max(level, 0.7 * levels[ny * noteGrid + nx]) }
+            }
+            result[y * noteGrid + x] = level
+        }
+    }
+    return result
+}
+
+/// Compare one shape with the note templates.
+///
+/// - Returns: the best symbol and its score from -1 to 1 (correlation of the 16 x 16 pictures), or nil when the shape
+///   is too small or the wrong proportions for a note.
+func bestNote(_ blob: Blob, number: Int32, labels: [Int32], width: Int) -> (symbol: String, score: Double)? {
+    // Too small to judge (specks, dots of i): fewer than 6 pixels across or high.
+    guard blob.width >= 6, blob.height >= 6 else { return nil }
+    // Width over height; music notes are narrower than tall (about 0.55 to 0.85, a little wider when slanted).
+    let aspect = Double(blob.width) / Double(blob.height)
+    guard aspect >= 0.35, aspect <= 1.2 else { return nil }
+    // How much of each grid cell is covered by this shape, and how many source pixels fall in each cell.
+    var covered = [Double](repeating: 0, count: noteGrid * noteGrid)
+    var total = [Double](repeating: 0, count: noteGrid * noteGrid)
+    // Every pixel of the shape's box goes into one cell.
+    for y in blob.top...blob.bottom {
+        for x in blob.left...blob.right {
+            // The cell: the box is stretched over the grid.
+            let cell = ((y - blob.top) * noteGrid / blob.height) * noteGrid + (x - blob.left) * noteGrid / blob.width
+            total[cell] += 1
+            if labels[y * width + x] == number { covered[cell] += 1 }
+        }
+    }
+    // Coverage per cell from 0 to 1.
+    let picture = (0..<covered.count).map { total[$0] > 0 ? covered[$0] / total[$0] : 0 }
+    // The best result so far.
+    var best: (symbol: String, score: Double)? = nil
+    // Try each template.
+    for template in noteTemplateValues {
+        // Proportions must be near the template's (a slanted note is a little wider).
+        let ratio = aspect / template.aspect
+        guard ratio >= 0.65, ratio <= 1.5 else { continue }
+        // The shape includes its outline, so it is compared with the template thickened by about the outline's width.
+        let score = correlation(picture, thickened(template.levels))
+        // Keep the best.
+        if best == nil || score > best!.score { best = (template.symbol, score) }
+    }
+    return best
+}
+
+/// Find the music notes drawn in a picture, at the start or end of a row of text or on their own.
+///
+/// - Returns: the notes found (possibly none). Needs only the picture.
+func findNotes(_ image: CGImage) -> [NoteHit] {
+    // The ink mask and its shapes.
+    guard let (mask, width, height) = inkMask(image) else { return [] }
+    let (blobs, labels) = findBlobs(mask, width: width, height: height)
+    // Shapes that count as part of text when looking for neighbours: not single-pixel specks.
+    let solid = blobs.indices.filter { blobs[$0].pixels >= 4 }
+    // The notes found.
+    var hits: [NoteHit] = []
+    // Test each shape.
+    for index in solid {
+        let blob = blobs[index]
+        // Compare with the templates; give up on shapes that cannot be notes.
+        guard let (symbol, score) = bestNote(blob, number: Int32(index), labels: labels, width: width), score >= noteMinScore else { continue }
+        // Nearest neighbour on each side among shapes on the same row (their vertical range overlaps this one's by at least a third).
+        var leftGap = Int.max, rightGap = Int.max
+        for other in solid where other != index {
+            // The other shape.
+            let b = blobs[other]
+            // Vertical overlap in pixels.
+            let overlap = min(blob.bottom, b.bottom) - max(blob.top, b.top) + 1
+            guard overlap * 3 >= blob.height else { continue }
+            // Distance between boxes when the other lies wholly to the left or right; boxes that cross count as touching (0).
+            if b.right < blob.left { leftGap = min(leftGap, blob.left - b.right) }
+            else if b.left > blob.right { rightGap = min(rightGap, b.left - blob.right) }
+            else { leftGap = 0; rightGap = 0 }
+        }
+        // A clear gap is at least a fifth of the note's height; nothing at all counts as clear.
+        let clear = blob.height / 5
+        // The note's box as fractions of the picture, y from the top.
+        let box = CGRect(x: Double(blob.left) / Double(width), y: Double(blob.top) / Double(height),
+                         width: Double(blob.width) / Double(width), height: Double(blob.height) / Double(height))
+        hits.append(NoteHit(symbol: symbol, score: score, box: box, atStart: leftGap >= clear, atEnd: rightGap >= clear))
+    }
+    return hits
+}
+
+/// Read a number out of a line's dictionary: Vision's boxes are stored there as CGFloat and ours as Double. Missing means 0.
+func number(_ value: Any?) -> Double {
+    // CGFloat and Double are different types inside `Any`, so both are tried.
+    if let double = value as? Double { return double }
+    if let float = value as? CGFloat { return Double(float) }
+    return 0
+}
+
+/// Put the notes found in the picture into the lines Vision read.
+///
+/// A line's `text` may change (a lookalike at the edge becomes the note, or the note is added); the text Vision gave is kept in
+/// `vision_text` and `matcher` lists what was done, so the review file shows every change. A note on its own row becomes a new line.
+///
+/// - Parameters:
+///   - lines: Vision's lines as the output builds them (x, y, w, h are fractions, y from the top).
+///   - hits: the notes `findNotes` found.
+///   - image: the picture, used to find the colour of a new line.
+func applyNotes(_ lines: inout [[String: Any]], hits: [NoteHit], image: CGImage) {
+    // Handle the notes from left to right so two notes on one row go in order.
+    for hit in hits.sorted(by: { $0.box.minX < $1.box.minX }) {
+        // Only a note at the start or end of its row is trusted.
+        guard hit.atStart || hit.atEnd else { continue }
+        // Vertical centre of the note.
+        let centre = Double(hit.box.midY)
+        // The line whose box (a little taller each way) holds that centre, nearest first.
+        let owner = lines.indices.filter { index in
+            let y = number(lines[index]["y"]), h = number(lines[index]["h"])
+            return centre >= y - 0.3 * h && centre <= y + 1.3 * h
+        }.min { first, second in
+            abs((number(lines[first]["y"])) + (number(lines[first]["h"])) / 2 - centre)
+                < abs((number(lines[second]["y"])) + (number(lines[second]["h"])) / 2 - centre)
+        }
+        // No line on that row: Vision dropped the note and everything else, so the note becomes its own line.
+        guard let index = owner else {
+            // A new line holding just the note; its colour is looked up the same way as for Vision's lines.
+            var line: [String: Any] = ["text": hit.symbol, "confidence": Float(hit.score), "x": Double(hit.box.minX), "y": Double(hit.box.minY),
+                                       "w": Double(hit.box.width), "h": Double(hit.box.height), "alternatives": [[String: Any]](),
+                                       "vision_text": "", "matcher": ["note_alone"]]
+            // Colour search wants the box with y from the BOTTOM.
+            if let color = foregroundColor(image, in: CGRect(x: hit.box.minX, y: 1 - hit.box.maxY, width: hit.box.width, height: hit.box.height)) {
+                line["color"] = color
+            }
+            lines.append(line)
+            continue
+        }
+        // Vision's text for the line, with surrounding spaces trimmed.
+        let original = (lines[index]["text"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        // The line's box.
+        let lineLeft = number(lines[index]["x"]), lineWidth = number(lines[index]["w"])
+        // How much of the note's width lies inside Vision's box: if most does, Vision tried to read it and the lookalike is replaced.
+        let inside = min(Double(hit.box.maxX), lineLeft + lineWidth) - max(Double(hit.box.minX), lineLeft)
+        let readIt = inside > 0.5 * Double(hit.box.width)
+        // The new text, and what was done.
+        var text = original
+        var step = ""
+        // Which end of the line the note is on: the left half of the line's box or the right half.
+        let atLeft = Double(hit.box.midX) < lineLeft + lineWidth / 2
+        // Words of the line.
+        var words = original.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        if words.isEmpty {
+            // Vision read nothing useful in this row; the note stands alone.
+            text = hit.symbol; step = "note_alone"
+        } else if atLeft && hit.atStart && !original.hasPrefix("♪") && !original.hasPrefix("♫") {
+            // Replace a one-character lookalike that Vision read where the note is, otherwise add the note in front.
+            if readIt && words[0].count == 1 && words[0] != "♪" && words[0] != "♫" { words[0] = hit.symbol } else { words.insert(hit.symbol, at: 0) }
+            text = words.joined(separator: " "); step = "note_start"
+        } else if !atLeft && hit.atEnd && !original.hasSuffix("♪") && !original.hasSuffix("♫") {
+            // The same at the end of the line.
+            if readIt && words[words.count - 1].count == 1 && words.count > 1 { words[words.count - 1] = hit.symbol } else { words.append(hit.symbol) }
+            text = words.joined(separator: " "); step = "note_end"
+        }
+        // Nothing to change: the line already has the note there.
+        guard !step.isEmpty, text != original else { continue }
+        // Keep what Vision said the first time the line is changed, then record the step.
+        if lines[index]["vision_text"] == nil { lines[index]["vision_text"] = lines[index]["text"] }
+        lines[index]["text"] = text
+        lines[index]["matcher"] = (lines[index]["matcher"] as? [String] ?? []) + [step]
+        // Stretch the line's box to include the note so the position stays right.
+        let left = min(lineLeft, Double(hit.box.minX)), right = max(lineLeft + lineWidth, Double(hit.box.maxX))
+        lines[index]["x"] = left; lines[index]["w"] = right - left
+    }
+}
+
 let args = CommandLine.arguments
 // Without the folder, say how to use the program and stop with a failure code (2) instead of crashing on a missing argument.
 guard args.count == 2 || args.count == 3 else {
@@ -354,6 +709,12 @@ for image in images {
             }
         // Remember the error text; lines found so far are still reported.
         } catch { failure = error.localizedDescription }
+        // Music-note matcher (D-300 step 4): look at the picture itself for notes Vision dropped or misread. On unless the
+        // same switch as the correction table (MEEDYA_OCR_CLEANUP=0) turns the clean-up off; a failed read is left alone.
+        if let bitmap, failure == nil, ProcessInfo.processInfo.environment["MEEDYA_OCR_CLEANUP"] != "0" {
+            // Change the lines in place; Vision's own text stays in each changed line's "vision_text".
+            applyNotes(&lines, hits: findNotes(bitmap), image: bitmap)
+        }
         // The JSON object for this image.
         var result: [String: Any] = ["file":image.lastPathComponent,"lines":lines]
         // Add the error text only when there was one.

@@ -1,0 +1,34 @@
+Music-note templates for picture-subtitle reading: third-party notices
+
+MeedyaMuxer's picture-subtitle reader (pgs_ocr.swift, D-300 step 4) recognises the music notes U+266A and U+266B by comparing a
+shape in the picture with small templates of those two glyphs. Each template is the glyph of an open-licence font drawn once,
+squeezed into a 16 by 16 grid of 16 grey levels and stored as text inside pgs_ocr.swift. No font file is shipped or loaded, and no
+glyph from any other font (for example the fonts that come with macOS) was used. tools/ocr_eval/make_note_templates.swift makes
+the templates and skips any font that does not itself hold the glyph, so a fallback font can never leak in.
+
+Fonts used (all downloaded from their authors' own releases, 13 December 2026):
+
+1. DejaVu Sans and DejaVu Sans Mono, version 2.37 (DejaVuSans.ttf, DejaVuSansMono.ttf).
+   https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37
+   Bitstream Vera licence plus public-domain DejaVu changes: LICENSE-DejaVu-Bitstream-Vera.txt in this folder.
+   The licence allows copying and use of the glyphs with its copyright and permission notice included, which this folder does.
+   Fonts are (c) Bitstream; DejaVu changes are in the public domain. A modified font may not be called Bitstream or Vera; no
+   font is distributed here.
+   SHA-256 of DejaVuSans.ttf 7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954
+   SHA-256 of DejaVuSansMono.ttf b4a6c3e4faab8773f4ff761d56451646409f29abedd68f05d38c2df667d3c582
+
+2. Noto Music, Regular (NotoMusic-Regular.ttf), Copyright 2022 The Noto Project Authors.
+   https://github.com/notofonts/music
+   SIL Open Font License 1.1: LICENSE-NotoMusic-OFL-1.1.txt in this folder.
+   SHA-256 of NotoMusic-Regular.ttf 26c0a28d7c6f96c70f1401db23066c5ea0ee1cdf155c79bc01ad2efb040de816
+
+3. Liberation Sans and Liberation Mono, version 2.1.5 (LiberationSans-Regular.ttf, LiberationMono-Regular.ttf),
+   Copyright (c) 2012 Red Hat, Inc. (Reserved Font Name Liberation); digitised data copyright (c) 2010 Google Corporation.
+   https://github.com/liberationfonts/liberation-fonts/releases/tag/2.1.5
+   SIL Open Font License 1.1: LICENSE-Liberation-OFL-1.1.txt in this folder.
+   SHA-256 of LiberationSans-Regular.ttf 76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8
+   SHA-256 of LiberationMono-Regular.ttf f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1
+
+What is in the app: only the stored 16 by 16 grey-level pictures of the glyphs (derived data, not the fonts). The Open Font
+Licence allows that use; the Reserved Font Name rule applies to modified FONTS, and no font is made or distributed. The notices
+are shipped anyway, so the licences travel with the app (BuildApp.command copies this folder into the app's Resources).
