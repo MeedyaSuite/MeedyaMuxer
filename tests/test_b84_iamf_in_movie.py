@@ -73,13 +73,15 @@ class RuleTests(unittest.TestCase):
     def test_with_movie_opus_rates_by_position(self):
         command = iamf_create.build_command('ffmpeg', 'in.mkv', small_plan('opus'), 'out.mp4', LOUD, movie_tracks=[0, 1])
         text = ' '.join(command)
-        self.assertIn('-b:2 128k', text)
-        self.assertIn('-b:4 64k', text)
+        self.assertIn('-b:2 104k', text)
+        self.assertIn('-b:4 52k', text)
+        # True variable bit rate on each IAMF output stream (D-385).
+        self.assertIn('-vbr:2 on', text)
 
     # Scenario: with no movie tracks the command is the plain IAMF-only form it always was (audio-relative codec options).
     def test_plain_form_is_unchanged(self):
         text = ' '.join(iamf_create.build_command('ffmpeg', 'in.mkv', small_plan('opus'), 'out.mp4', LOUD))
-        self.assertIn('-map [s0] -map [s1] -map [s2] -map [s3] -c:a libopus -b:a:0 128k', text)
+        self.assertIn('-map [s0] -map [s1] -map [s2] -map [s3] -c:a libopus -vbr on -b:a:0 104k', text)
         self.assertIn('st=0:st=1:st=2:st=3', text)
         self.assertNotIn('-c copy', text)
         self.assertNotIn('-disposition', text)

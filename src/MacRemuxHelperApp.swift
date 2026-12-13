@@ -93,6 +93,8 @@ private struct AudioSettings: View {
     static let iamfCodingKey = "iamfSoundCoding"
     /// Settings, Audio: "Allow approximate speaker mixes from Atmos and DTS:X" (D-309). Off unless switched on.
     static let iamfApproximateKey = "iamfAllowApproximate"
+    /// Settings, Audio: "Opus quality (IAMF sound)", 1 to 5, default 3 (D-385).
+    static let opusLevelKey = "iamfOpusLevel"
     /// The three sound-coding choices, in the order the picker lists them, with the words shown.
     static let iamfCodingChoices: [(value: String, title: String)] = [
         ("follow", "Follow the source (default)"), ("lossless", "Always lossless"), ("lossy", "Lossy (Opus)")]
@@ -102,8 +104,10 @@ private struct AudioSettings: View {
     @AppStorage(Self.iamfCodingKey) private var iamfCoding = "follow"
     // Atmos and DTS:X speaker-mix-only IAMF copies: off until switched on.
     @AppStorage(Self.iamfApproximateKey) private var iamfApproximate = false
-    // FDK VBR mode; 3 is the middle, recommended setting.
+    // AAC quality 1 to 5 (both encoders, D-384); 3 is the middle, recommended setting.
     @AppStorage(Self.vbrKey) private var vbrMode = 3
+    // Opus quality 1 to 5 for IAMF sound (D-385); 3 matches the default AAC quality's bit rate per channel.
+    @AppStorage(Self.opusLevelKey) private var opusLevel = 3
     // Protection on by default so an unchecked lossless track is never silently degraded.
     @AppStorage(Self.protectUncheckedKey) private var protectUnchecked = true
     // What to do when a speaker layout does not fit ALAC (Apple Lossless); see SpeakerFallback.
@@ -132,7 +136,9 @@ private struct AudioSettings: View {
 
     /// The two IAMF choices as the worker's environment variables (inspection has no settings pipe) .
     static var iamfEnvironment: [String: String] {
-        ["MEEDYA_IAMF_CODING": iamfCoding, "MEEDYA_IAMF_APPROXIMATE": iamfApproximateAllowed ? "1" : "0"]
+        let level = UserDefaults.standard.integer(forKey: opusLevelKey) // never written reads as 0, which means 3
+        return ["MEEDYA_IAMF_CODING": iamfCoding, "MEEDYA_IAMF_APPROXIMATE": iamfApproximateAllowed ? "1" : "0",
+                "MEEDYA_OPUS_LEVEL": String((1...5).contains(level) ? level : 3)]
     }
 
     /// On unless the user switched it off.
@@ -153,8 +159,8 @@ private struct AudioSettings: View {
             }
             // Tells the user the app falls back to the other encoder when the preferred one is missing.
             SettingNote(summary: "The app uses the other encoder if your preferred encoder is unavailable.")
-            // VBR mode picker; only used when FDK AAC is the encoder.
-            Picker("FDK AAC VBR mode", selection: $vbrMode) {
+            // One AAC quality for both encoders (D-384).
+            Picker("AAC quality", selection: $vbrMode) {
                 // One entry per VBR mode 1 to 5; id: \.self uses the number itself as the identity.
                 ForEach(1...5, id: \.self) { mode in
                     // Mark mode 3 as the default in its label; other modes show just the number.
@@ -162,7 +168,19 @@ private struct AudioSettings: View {
                 }
             }
             // Explains that higher modes mean larger files.
-            SettingNote(summary: "Applies when FDK AAC is used. Higher modes generally use more data.")
+            SettingNote(summary: "1 (smallest) to 5 (best). Applies to either encoder; higher levels use more data.",
+                        detail: "With Fraunhofer FDK AAC the copy is made at this FDK level. With Apple's encoder the app uses the "
+                        + "level on Apple's own scale that matched this FDK level's bit rate per channel when measured. "
+                        + "The Run Log says which encoder and level were used.")
+            // The Opus level for IAMF sound (D-385).
+            Picker("Opus quality (IAMF sound)", selection: $opusLevel) {
+                ForEach(1...5, id: \.self) { level in
+                    Text(level == 3 ? "3 (Default)" : "\(level)").tag(level)
+                }
+            }
+            SettingNote(summary: "1 (smallest) to 5 (best). Sets the Opus bit rate in the optional IAMF copy.",
+                        detail: "Opus is always written as variable bit rate. Level 3 gives about the same bit rate per channel as the "
+                        + "default AAC quality: 104 kbit/s for each speaker pair and 52 kbit/s for each single channel.")
             // Chooses what happens to a layout (such as ordinary 7.1) that ALAC cannot hold. The Binding guards against a stored value that is no longer offered.
             Picker("When ALAC cannot hold the speakers", selection: Binding(
                 // Read: show the stored choice only if it is still a known option, otherwise show the standard one.
