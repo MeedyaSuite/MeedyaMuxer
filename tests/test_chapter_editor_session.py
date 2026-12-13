@@ -100,6 +100,12 @@ class Sessions(unittest.TestCase):
         # sweep mode: the old picture folder clean-up spares a folder in use.
         self.run_mode('sweep')
 
+    # Scenario: mode "folders" (#553 item 3). A failure means the remux picture folder copies the wrong pictures, overwrites on restore,
+    # or release removes a folder that is not a remux picture folder.
+    def test_the_remux_picture_folder_keeps_restores_and_releases_safely(self):
+        # folders mode: preserve, restore and release.
+        self.run_mode('folders')
+
     # Scenario: mode "delete" (D-346). A failure means deleting a chapter leaves a gap, renumbers custom names, touches an
     # ordered or linked set, or takes more than one Undo step.
     def test_deleting_chapters_closes_the_gap_and_keeps_generated_names_in_order(self):
