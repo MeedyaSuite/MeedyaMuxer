@@ -965,6 +965,8 @@ BLANK_DARK_LEVEL, BLANK_DARK_SHARE = 24, 0.98
 FADE_RATIO = 1.25
 # The size of the grey copy used to judge blankness, and the width of the copy used to look for text.
 GREY_WIDTH, GREY_HEIGHT, LOOK_PICTURE_WIDTH = 160, 90, 640
+# How far into a chapter (seconds) the samples must reach before every-picture-blank is believed (D-394).
+BLANK_REACH_SECONDS = 5.0
 # The longest the picture-judging FFmpeg run may take, in seconds, before it is stopped (the grab still falls back to the start frame).
 JUDGE_SECONDS = 180
 
@@ -1129,13 +1131,14 @@ def _png_ready(path, wait=10.0):
     return False
 
 
-def _look_at(source, picks, tools):
+def _look_at(source, picks, tools, report=None):
     """Look at the pictures numbered `picks` (ascending) with ONE FFmpeg run and return (number, why) for the first that is
     not blank and has no text; else the non-blank one with the least text; None when there is no non-blank one. FFmpeg decodes
     in software only (never the video chip), so the same file always gives the same pictures. For each wanted picture it makes
     a small grey copy (judged here) and a 640-pixel PNG (text found with Apple's text recognition in the picture helper); HDR
     is shrunk BEFORE the colour conversion, so the approximate chain costs almost nothing. FFmpeg is stopped at the first
-    acceptable picture. Only counts of text leave the helper (D-272); nothing is logged."""
+    acceptable picture. Only counts of text leave the helper (D-272); nothing is logged. When `report` is a dict it gets
+    'allBlank': True when every one of the `picks` arrived and every one was blank (D-394), else False."""
     # The times of the wanted pictures.
     at = [source['seconds'][number] for number in picks]
     # Only the exact pictures are let through (0.4 ms each way).
@@ -1267,6 +1270,10 @@ def _look_at(source, picks, tools):
                 process.kill()
                 # Collect it so no zombie remains.
                 process.communicate()
+    # Tell the caller whether every wanted picture arrived and was blank (D-394); no extra decoding is needed for this.
+    if report is not None:
+        # All arrived, and each is blank.
+        report['allBlank'] = bool(entries) and len(entries) == len(picks) and all(_is_blank(entry) for entry in entries)
     # The first clear picture.
     if answer is not None:
         # With its reason.
@@ -1283,13 +1290,15 @@ def _look_at(source, picks, tools):
     return None
 
 
-def choose_frame(source, start_s, limit_s=None):
+def choose_frame(source, start_s, limit_s=None, report=None):
     """The picture a chapter that starts at `start_s` seconds gets: (picture position in source['seconds'], why). One place for
     every automatic picture (Suggest Chapters, the automatic pictures of a remux, the Generate button and the fix for the others,
     D-374). Candidate moments are 0, 0.5, 1, 1.5 and 2 seconds into the chapter and then each second up to the look window; for
     each the first picture at or after it is taken, and any at or after `limit_s` (the chapter's end, the next chapter's start or
     the file's end; half a millisecond of slack) is dropped. The pick is the first that is not blank and has no text, else the
-    non-blank one with the least text, else the picture at the chapter's start. It never fails: any trouble gives the start picture."""
+    non-blank one with the least text, else the picture at the chapter's start. It never fails: any trouble gives the start picture.
+    When `report` is a dict it gets 'allBlank' (D-394): True only when every sampled picture was blank AND the samples reached
+    the chapter's end, or the first 5 seconds of it (within a second), so a long dark stretch with a bright end is not mistaken."""
     # The picture times.
     seconds = source['seconds']
     # Today's start picture: the last at or before the start (half a millisecond of slack), or picture 0.
@@ -1310,6 +1319,10 @@ def choose_frame(source, start_s, limit_s=None):
         if not picks or picks[-1] != number:
             # Keep it.
             picks.append(number)
+    # Nothing sampled yet counts as not blank.
+    if report is not None:
+        # Until the look says otherwise.
+        report['allBlank'] = False
     # Nothing to look at: the start picture.
     if not picks:
         # With the reason.
@@ -1317,11 +1330,23 @@ def choose_frame(source, start_s, limit_s=None):
     # Look at them; any trouble means the start picture (never a failure).
     try:
         # One FFmpeg run.
-        found = _look_at(source, picks, source['tools'])
+        found = _look_at(source, picks, source['tools'], report)
     # FFmpeg or the helper could not run.
     except (OSError, ValueError, subprocess.SubprocessError):
         # Nothing found.
         found = None
+        # Not judged, so not blank.
+        if report is not None:
+            # Keep the chapter.
+            report['allBlank'] = False
+    # Blank only counts when the samples reached the chapter's end or its first 5 seconds (D-394).
+    if report is not None and report.get('allBlank'):
+        # The time the samples must have reached: the chapter's end (ceiling) or 5 seconds in, whichever is first.
+        reach = min(ceiling, start_s + BLANK_REACH_SECONDS)
+        # The last sampled picture's time must be within a second of it.
+        if seconds[picks[-1]] < reach - 1.0:
+            # Not far enough: do not call it blank.
+            report['allBlank'] = False
     # A picture, or the start picture.
     return found if found else (fallback, 'start picture')
 
@@ -1544,3 +1569,58 @@ def fill_missing(chapters_list, sources, folder, tools, say, kind='jpeg', progre
         say(APPROXIMATE_NOTE)
     # How many were added.
     return count
+
+
+def blank_chapter_ids(chapters_list, path, tools, limit_s, context=None):
+    """The ids (uid) of the chapters in `chapters_list` (top-level chapter dicts of one file's own set) in which EVERY sampled
+    picture is blank and which are no longer than `limit_s` seconds (D-394). The samples are the ones `choose_frame` takes
+    (D-374), so a chapter costs one short FFmpeg run and only chapters within the limit are looked at. A chapter with sub-chapters,
+    with no uid, with no known end, or that cannot be judged is never reported. `context` is the whole list (for the next
+    chapter's start); `path` is the media file. Returns a list of uids, in order; an empty list when pictures cannot be read."""
+    # chapters imported here for the nanosecond unit.
+    import chapters
+    # Setting 0 (or less) is off.
+    if not limit_s or limit_s <= 0:
+        # Nothing to find.
+        return []
+    # The whole list limits the look.
+    context = context if context is not None else chapters_list
+    # The starts that are exact times, to find each chapter's length without reading the file's pictures first.
+    candidates = [chapter for chapter in chapters_list if not chapter.get('children') and chapter.get('uid')
+                  and isinstance(chapter.get('start'), int)]
+    # Nothing to look at.
+    if not candidates:
+        # None found.
+        return []
+    # One probe for the batch; the picture times are read only around the candidates' starts.
+    source = frame_source(path, tools, [chapter['start'] / chapters.NS for chapter in candidates], True)
+    # No pictures can be made for this file.
+    if source['reason']:
+        # Nothing is judged.
+        return []
+    # The ids found.
+    found = []
+    # Each candidate in turn.
+    for chapter in candidates:
+        # Where it must stop looking: its end, the next start, or the file's end.
+        stop = _chapter_limit(chapter, context, source['end'])
+        # The start in seconds.
+        start_s = chapter['start'] / chapters.NS
+        # No end is known: leave it.
+        if stop is None:
+            # Skip.
+            continue
+        # Too long, or empty: leave it.
+        if stop - start_s > limit_s or stop <= start_s:
+            # Skip.
+            continue
+        # Sample it, and ask whether every picture was blank.
+        report = {}
+        # The same choice every automatic picture uses.
+        choose_frame(source, start_s, stop, report)
+        # Every picture blank and the samples reached the end.
+        if report.get('allBlank'):
+            # Report it.
+            found.append(chapter['uid'])
+    # The ids.
+    return found

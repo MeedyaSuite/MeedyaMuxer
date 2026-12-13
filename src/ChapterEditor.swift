@@ -378,6 +378,8 @@ struct ChapterModifyReply: Decodable {
     // For "Generate Chapter Pictures": how many pictures were made, and the worker's sentences (why none were, the approximate-colours note).
     var pictures: Int?
     var pictureMessages: [String]?
+    // For "blank-chapters" and "generate-pictures": the ids of the chapters in which every picture was blank (D-394).
+    var blankIds: [UInt64]?
 }
 // What `--import-chapters` prints: the imported list and the kind of file it came from. `private` because
 // only this file uses it.
@@ -980,6 +982,8 @@ final class ChapterSession: ObservableObject, Identifiable {
         askPictureReason()
         // Clear any older message: a fresh read has made it out of date.
         message = ""
+        // Short blank chapters of the file's own list are removed now (D-394); chapters chosen earlier are never touched.
+        if !keepingEdits, starting == nil { Task { await removeBlankOnOpen() } }
         // A check is needed when chapters were chosen earlier, when this is not an in-place edit, or when edits were kept.
         if starting != nil || purpose != .replaceFile || keepingEdits { scheduleCheck(after: 0) }
     }

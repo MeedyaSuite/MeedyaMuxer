@@ -130,6 +130,13 @@ class Sessions(unittest.TestCase):
         # ends mode: the rule and the two purposes.
         self.run_mode('ends')
 
+    # Scenario: mode "blank" (D-394). A failure means a very short blank chapter is kept, or a chapter the person renamed, edited,
+    # gave a picture to, or that is too long, with sub-chapters or the only one left is removed, or a gap is left, or the
+    # setting is wrong, or the removal is more than one undo step.
+    def test_very_short_blank_chapters_are_removed_and_nothing_else(self):
+        # blank mode: the rule, the setting and the session step.
+        self.run_mode('blank')
+
 
 # Run the tests when the file is started directly.
 if __name__ == '__main__':

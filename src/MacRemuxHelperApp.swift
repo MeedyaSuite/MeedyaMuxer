@@ -657,6 +657,8 @@ private struct ChapterSettings: View {
     @AppStorage(ChapterPictureSettings.showKey) private var show = true
     // How many seconds into a chapter an automatic picture looks for a clear picture; 5 by default (D-374).
     @AppStorage(ChapterPictureSettings.lookKey) private var look = ChapterPictureSettings.lookDefault
+    // Chapters that are entirely blank and shorter than this many seconds are removed automatically; 5 by default, 0 is off (D-394).
+    @AppStorage(ChapterPictureSettings.blankKey) private var blankSeconds = ChapterPictureSettings.blankDefault
     // Apply a typed time when the box loses the keyboard (D-237, #393).
     // Whether a typed chapter time is applied when the box loses keyboard focus, not only on Return.
     @AppStorage(TypedValueSetting.applyOnFocusLossKey) private var applyOnFocusLoss = TypedValueSetting.applyOnFocusLossDefault
@@ -682,6 +684,13 @@ private struct ChapterSettings: View {
                         detail: "An automatic chapter picture is the first clear picture without text in the first seconds of the chapter, "
                         + "so a black opening, a flat colour, a fade or a title card is passed over. If none is found, the chapter's first "
                         + "frame is used. The picture is never taken from the next chapter. The text is found on this Mac and nothing is sent anywhere.")
+            // The blank-chapter limit (D-394); 0 turns the removal off.
+            Stepper(value: $blankSeconds, in: ChapterPictureSettings.blankMin...ChapterPictureSettings.blankMax) {
+                Text(blankSeconds == 0 ? "Remove blank chapters: off" : "Remove blank chapters shorter than \(blankSeconds) second\(blankSeconds == 1 ? "" : "s")")
+            }
+            // Says what is removed, what is never removed, and that Undo puts it back.
+            SettingNote(summary: "A chapter in which every picture is blank (one flat colour, black or white) and that is this short is removed when the chapter editor opens a file's chapters or Generate Chapter Pictures runs. 0 turns it off.",
+                        detail: "Only a chapter that still has its automatic name (Chapter 1, Chapter 2 and so on), has no picture you chose, and that you did not add or change is removed. The chapter before it is made longer to fill the time, or, for the first chapter, the next one starts at 0, so there is no gap. A long blank chapter such as an intermission is never removed. It is one step: Edit, Undo puts it back. The file itself is not changed; only the chapters written into the new file.")
             // Whether the chapter list shows the thumbnails.
             Toggle("Show chapter pictures in the chapter list", isOn: $show)
             // Lists the formats that can and cannot hold chapter pictures.

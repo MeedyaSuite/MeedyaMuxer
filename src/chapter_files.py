@@ -1510,6 +1510,31 @@ def generate_job(job):
     return edition_filter.generate(document, job.get('request') or {}, duration, targets)
 
 
+# The ids of the chapters that are entirely blank and no longer than the job's 'blankLimit' seconds (D-394); none when the limit is 0 or missing, or when no picture can be read.
+def _blank_ids(job, chapter_list, source, chapter_pictures):
+    """The uids of the blank short chapters of `chapter_list`, or [] (the check never fails a job: any trouble means none)."""
+    # The limit in seconds, held to 0 to 30; a bad value turns the check off.
+    try:
+        # A number from the app.
+        limit = max(0.0, min(30.0, float(job.get('blankLimit') or 0)))
+    # Not a number.
+    except (TypeError, ValueError):
+        # Off.
+        return []
+    # Off, or nothing to look at.
+    if limit <= 0 or not chapter_list:
+        # None found.
+        return []
+    # Any trouble reading the file means "none found": a blank check must never stop the real work.
+    try:
+        # The look itself.
+        return chapter_pictures.blank_chapter_ids(chapter_list, source, _tools(job), limit)
+    # FFmpeg or the file could not be read.
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        # None found.
+        return []
+
+
 # `--modify-chapters`: apply one bulk change from the editor's menu to a document and return it. The docstring lists the actions. Raises ValueError for a bad document, a missing set or chapter, a read-only set or a bad value. Changes the document in place; the first-frames action also writes pictures into the picture folder.
 def modify_job(job):
     """`--modify-chapters`: one bulk change of the editor's menu, done here so the app and the worker agree on it.
@@ -1667,11 +1692,26 @@ def modify_job(job):
             print('MEEDYA_STEP=' + (f'Making the picture for chapter {min(done + 1, total)} of {total}' if done < total else 'Pictures made'), flush=True)
             # The fraction.
             print(f'MEEDYA_PROGRESS={done / max(total, 1):.3f}', flush=True)
+        # The short blank chapters, found first from the same samples the pictures use (D-394); the app removes them afterwards.
+        blank_ids = _blank_ids(job, chapters.plain_chapters(document), source, chapter_pictures)
         # Take the frames from the file itself, from time zero.
         added = chapter_pictures.fill_missing(chapters.plain_chapters(document), [(0, None, source, 0)], job['pictureFolder'],
                                               _tools(job), said.append, chapter_pictures.document_format(document), going)
         # The document with the new pictures and the sentences.
-        return {'document': document, 'pictures': added, 'pictureMessages': said}
+        return {'document': document, 'pictures': added, 'pictureMessages': said, 'blankIds': blank_ids}
+    # Find the chapters in which every picture is blank and which are no longer than the limit (D-394). Nothing is changed:
+    # only the ids come back, and the app removes them as one undoable step.
+    elif action == 'blank-chapters':
+        # Local import of the picture helpers.
+        import chapter_pictures
+        # The media file to look at.
+        source = Path(job.get('source') or '').expanduser().absolute()
+        # The file is needed.
+        if not source.is_file():
+            # Refuse in plain words.
+            raise ValueError('The file is needed to look for blank chapters.')
+        # The ids of the blank short chapters of the first set's top level.
+        return {'document': document, 'blankIds': _blank_ids(job, chapters.plain_chapters(document), source, chapter_pictures)}
     # Copy a whole chapter set.
     elif action == 'duplicate-edition':
         # Insert a deep copy just after the original; new UIDs are chosen so they do not clash with the UIDs in the file's tag targets.
