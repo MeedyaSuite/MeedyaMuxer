@@ -1,22 +1,23 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 13 December 2026 (build 84 published).
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 13 December 2026 (build 85 built).
 
-## Build 84 (v0.33.0 build 84): PUBLISHED on 13 December 2026
+## Build 85 (v0.34.0 build 85): built, tested, NOT published
 
-- GitHub pre-release `v0.33.0-build84-alpha` (channel `alpha`), source commit `276417f` (merge of PR #562, `wip` into `alpha`). DMG SHA-256 `b9bc742fd217598daee7a6e427cf59e23297e9dc6ebe67c1a7ccc4f3110c76ee`; the DMG downloaded back matched. App, DMG and the app inside the DMG are Developer ID signed, notarised and stapled; no FDK in the published app.
-- Checks: full suite 300 modules green on the final code, Swift typecheck 0 errors, Opus reviews, smoke test (two generated clips joined to a fast-start MP4) from the app in the DMG. Not tried: the new screens by hand, live Apple/TMDB artwork addresses, IAMF on a real device.
-- Local copies: `build/release/` holds build 84 (DMG, `.sha256`, ZIP, notarisation record, notes) and the private Plus copy in `build/release/MeedyaMuxerPlus/` (notarised by hand, never published, D-333). Build 83's files were removed after the D-138 check (build 83 is published with the same SHA-256). `build/previous/` is untouched.
-- Internal test builds: from now on in `build/test/` (git-ignored), normal app and Plus, always notarised (D-383, issue #563). `build/test/` now holds the build 84 pair. The older `build/test-build84*` folders stay until the owner approves removing them.
-- Test build script (D-383, #563): `tools/make_test_build.zsh [--dry-run]` builds, re-signs the Plus copy, notarises it, checks both apps and puts them in `build/test/`; tested on stand-ins only, not yet run for real.
-- Register: highest decision D-383; next free number D-384.
+- Branch `b85-int` (also `wip` once fast-forwarded), version bumped in `BuildApp.command`. Full suite 306 modules, 0 failed (before the last queue fix; the queue, picture, guide and build-list modules were re-run after it, all OK), Swift typecheck 0 errors. Two Opus reviews: the core crate (one serious finding fixed, pushed to MeedyaSuite-core `feature/work-in-progress`) and the whole build (two serious saved-queue findings fixed in `b85-fix-queue`); smaller findings are in #566.
+- Contents: saved waiting queue (D-390, D-387), artwork fixes, AAC quality (D-384), Opus quality and dialogue loudness for IAMF, one IAMF track per file from the main role and original language, lossless then lossy by channels (D-392, D-393), chapter-analysis summary in `.meedyameta` with the bundled helper `meedya-analysis-block` (D-386, D-388, D-389), OCR music-note matcher (D-391), test-build script (`tools/make_test_build.zsh`), chapter-delete and last-chapter-end fixes.
+- Notarised internal test pair in `build/test/`: `MeedyaMuxer.app` and `MeedyaMuxerPlus.app` (build 85, helper bundled). The older `MeedyaMuxer Plus.app` there is build 84 and can go once the owner agrees.
+- The real analysis key is outside every repository in `Build Infrastructure/Config/meedyameta-analysis-key/`; the helper is built from MeedyaSuite-core (`cargo build --profile release-helper -p meedya-analysis-block` with `MEEDYA_ANALYSIS_KEY_FILE` and `MEEDYA_ANALYSIS_KEY_ID=1`) and passed to the build as `MEEDYA_ANALYSIS_HELPER_BUILD` (the program file, not a folder).
+- Not verified: the new screens by hand, queue restore after a real quit or crash, FDK path (not installed here), a real dialnorm other than -31, live artwork look-ups, real TrueHD, IAMF playback on a device, OCR on real disc subtitles.
+- Register: highest decision D-393; next free number D-394.
 
-## Next: build 85
+## Next
 
-Candidates (issues): #561 (IAMF: an extra IAMF track per language and track type, loudness copied from the source), #560 (11 smaller findings from the last review), #556, #557, #558, #559, #539, #540, #545, #536, #514, #488, saving the queue across a quit, OCR step 4. Open questions for the owner are in #561 (AAC checking inside IAMF; D-312 holds AAC back).
+Owner tests build 85. Then, with the owner's approval: PR `wip` into `alpha`, release build, publish (procedure in `plans/run-plan.md` section 7). Build 86 candidates: #566 (smaller findings), #561 (IAMF track per language needs its own MP4 writer), #565 (OCR step 5, after real-disc numbers), #503 (queued look-up-and-tag jobs), #540, #550.
 
 ## Waiting on the owner
+
 
 Real disc subtitle files for the OCR check; karaoke `overlay.mov` results (#488); whether the old `build/test-build84*` folders can go. The 4K join of 10 December is not frame-exact (#520) and has no catalog tags (#521).
 
