@@ -1112,10 +1112,13 @@ def _tag_losses(before, after, tracks, renamed, managed):
     return names
 
 
-# _attachment_losses(before, after): names of attached files whose details or data differ between the files.
-def _attachment_losses(before, after):
+# _attachment_losses(before, after, replaced=()): names of attached files whose details or data differ between the files.
+# replaced names attachments (such as 'cover.jpg') the job swapped on purpose; they are left out of the comparison on both sides.
+def _attachment_losses(before, after, replaced=()):
     # Comparable summaries (name, type, description, UID and a hash of the data) of each file's attachments.
     old, new = (_attachment_summary(document) for document in (before, after))
+    # An attachment the job replaced on purpose is not a loss, whether it is in the source, the copy or both.
+    old, new = ([entry for entry in held if dict(entry).get('FileName') not in replaced] for held in (old, new))
     # Identical lists: nothing lost.
     if old == new:
         # Empty set.
@@ -1142,13 +1145,14 @@ def _attachment_losses(before, after):
 
 # differences(source, written, tracks=None, ...): the main check. Names, in plain words, everything the new file does not hold as the source does.
 def differences(source, written, tracks=None, *, left_out=(), renamed=None, info_changes=(), managed=None,
-                check_blocks=True):
+                check_blocks=True, replaced_attachments=()):
     """Names of everything the new file does not hold as the source does, in words. Empty means all kept.
 
     tracks describes the new file's tracks in order; without it each is a plain copy of the same track.
     left_out are positions of source tracks the job removed on purpose. renamed maps chapter identifiers to
     their new names. info_changes names segment elements changed on purpose. managed says which source tag
-    entries the job rewrote on purpose, and then further tags are accepted.
+    entries the job rewrote on purpose, and then further tags are accepted. replaced_attachments names attached
+    files (such as the cover picture) the job swapped on purpose.
     """
     # Read the structure of both files.
     before, after = mkv.read(source), mkv.read(written)
@@ -1173,7 +1177,7 @@ def differences(source, written, tracks=None, *, left_out=(), renamed=None, info
     # Tag losses.
     names |= _tag_losses(before, after, tracks, renamed, managed)
     # Attachment losses.
-    names |= _attachment_losses(before, after)
+    names |= _attachment_losses(before, after, set(replaced_attachments))
     # Compare the contents of the blocks (packets) of copied tracks.
     if check_blocks:
         # New file's tracks.

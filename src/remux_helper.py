@@ -3369,6 +3369,13 @@ def keep_recording_details(source, output, report, also_lost=(), title=None, cov
         if kept := covers_held_as_attachments(source, output):
             # Remove the names that are held as attachments from the list of losses.
             lost = [name for name in lost if name not in kept]
+        # An MKV package that was given a poster swaps the pictures it held for the large poster on purpose (D-381), so the
+        # source's cover pictures and their names are not a loss; the Run Log already says the old cover was replaced.
+        if cover is not None and Path(output).suffix.lower() == '.mkv':
+            # The detail names that stand for the source's cover pictures.
+            swapped = recording_details.cover_names(source)[0]
+            # Take them off the list of losses.
+            lost = [name for name in lost if name not in swapped]
     # A source or output that cannot be read properly, or a tool that failed.
     except (KeyError, IndexError, struct.error, ValueError, subprocess.CalledProcessError) as error:
         # Log it with its stack trace for diagnosis.
@@ -22779,6 +22786,8 @@ def run_native_job(job, batch=False):
                                 faststart=layout_step() if quicktime else None,
                                 matroska_tools=matroska_tools,
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'),
+                                # An MKV's cover picture swap is reported in the Run Log (D-381).
+                                note=progress,
                                 update_progress=lambda value: fraction(0.60 + 0.30 * value))
                 # The packaged media file.
                 packaged = output / destination.name
@@ -34106,7 +34115,7 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
         return library.package(source, output, record, probe, artwork, faststart=faststart,
                                matroska_tools=matroska_tools, track_names=track_names, edited_fields=edited_fields,
                                track_properties=track_properties, verify_track_properties=verify_properties,
-                               media_only=replace_original, custom=extras)
+                               media_only=replace_original, custom=extras, note=progress)
 
     # Remove leftover working files in the folder that will be written into.
     leftovers.tidy(source.parent if replace_original else Path(changes['destination']), progress)

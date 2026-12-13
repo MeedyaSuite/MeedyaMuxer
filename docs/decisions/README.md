@@ -386,3 +386,4 @@ machine-detectable:
 | [D-378](378-a-failed-job-can-be-put-back-in-the-queue-with-the-answers-it-was-added-with.md) | 2026-12-13 | A failed job can be put back in the queue with the answers it was added with | in force |
 | [D-379](379-the-add-a-picture-to-each-new-chapter-tick-box-is-remembered-on-by-default.md) | 2026-12-13 | The "Add a picture to each new chapter" tick box is remembered, on by default | in force |
 | [D-380](380-an-old-picture-of-a-different-file-type-is-named-as-no-longer-used-and-never-deleted-applied-from-the-principles.md) | 2026-12-13 | An old picture of a different file type is named as no longer used and never deleted (applied from the principles) | in force |
+| [D-381](381-an-mkv-gets-the-large-poster-as-its-attached-cover-and-a-cover-it-already-holds-is-swapped-for-it.md) | 2026-12-13 | An MKV gets the large poster as its attached cover, and a cover it already holds is swapped for it | in force |

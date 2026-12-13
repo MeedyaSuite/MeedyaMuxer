@@ -101,19 +101,19 @@ class Posters(base.GeneratedFileTests):
         self.assertTrue((out / 'Movie (2020).mkv').is_file())
         # The poster copy must equal the original bytes, proving no conversion happened.
         self.assertEqual((out / 'Movie (2020)-poster.jpg').read_bytes(), tiff)
-        # Nothing may print a 'Cover picture:' line, because an MKV poster is not a cover.
-        self.assertNotIn('Cover picture:', printed)
+        # The picture cannot be an embedded cover, so the Run Log says it stays beside the file only (D-381).
+        self.assertIn('was not put inside the file as its cover picture', printed)
 
-    # Scenario: a very large (6000x4000) PNG poster beside an MKV. A failure means a big poster is wrongly shrunk or reported as a cover conversion.
-    def test_an_mkv_beside_a_big_png_poster_prints_no_cover_conversion_and_copies_it_as_it_is(self):
+    # Scenario: a very large (6000x4000) PNG poster beside an MKV. A failure means the sidecar is shrunk, or the embedded cover is not made smaller and reported (D-129, D-381).
+    def test_an_mkv_beside_a_big_png_poster_embeds_a_smaller_cover_and_copies_the_sidecar_as_it_is(self):
         # Make the large green PNG and read its bytes.
         big = pf.make('big.png', '6000x4000', 'rgb(10,200,20)', folder=self.folder).read_bytes()
         # Package an MKV with that poster.
         out, printed = self.package('.mkv', 'poster.png', big)
         # The poster must be copied unchanged.
         self.assertEqual((out / 'Movie (2020)-poster.png').read_bytes(), big)
-        # No cover conversion message may appear for an MKV.
-        self.assertNotIn('Cover picture:', printed)
+        # The embedded cover is made smaller for the 5000 pixel ceiling, and the Run Log says so, as for an MP4.
+        self.assertIn('Cover picture: Converted', printed)
 
     # Scenario: the same big PNG beside an MP4, where the poster IS used as a cover. A failure means the MKV exemption leaked into MP4 or the conversion message went missing.
     def test_an_mp4_beside_a_big_png_poster_still_converts_the_cover_and_says_so(self):

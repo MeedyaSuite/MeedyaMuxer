@@ -10,3 +10,4 @@
 **Refines:** [D-375](375-season-artwork-is-named-for-the-season-and-sidecar-artwork-is-never-shrunk-and-is-fetched-at-full-size.md); follows [D-129](129-picture-size-limits-5000-for-cover-art-and-2160-for-chapter-pictures-on-the-longest-side-settings-only-lower-them-and-header-first-safety-limits.md).
 **Supersedes:** none.
 **Refined by:** [D-380](380-an-old-picture-of-a-different-file-type-is-named-as-no-longer-used-and-never-deleted-applied-from-the-principles.md) (an old picture of a different file type is named as no longer used).
+**Refined by:** [D-381](381-an-mkv-gets-the-large-poster-as-its-attached-cover-and-a-cover-it-already-holds-is-swapped-for-it.md) (an MKV gets the cover too; an existing cover is swapped).
