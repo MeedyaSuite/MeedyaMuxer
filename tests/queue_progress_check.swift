@@ -67,6 +67,21 @@ struct QueueProgressCheck {
         // A very long reason is cut.
         expect(FailureReason.sentence(fromLine: "Remux failed: " + String(repeating: "x", count: 500)).count <= 200 + 11,
                "a long reason is cut")
+        // Only the worker's final failure line counts (#560 item 6): a catalog warning and a side check are not the reason.
+        expect(FailureReason.isFinalFailureLine("Remux failed: OSError: No space left on device"), "the final line counts")
+        expect(!FailureReason.isFinalFailureLine("TMDB catalog lookup failed: HTTPError HTTP 404. See the saved run log."), "a catalog warning does not count")
+        expect(!FailureReason.isFinalFailureLine("Our cover check failed: the picture was small"), "a side check without an error type does not count")
+        expect(!FailureReason.isFinalFailureLine("Catalog lookup failed: ConnectionError: offline"), "a catalog lookup line is never the reason")
+        expect(!FailureReason.isFinalFailureLine("Saving the tags"), "an ordinary line does not count")
+        // Error-type words always give a plain sentence (#560 item 7).
+        expect(FailureReason.sentence(fromLine: "Remux failed: PictureRefused: the cover is too large")
+               == "Failed. The cover is too large.", "an unusual type word is removed")
+        expect(FailureReason.sentence(fromLine: "Remux failed: PictureRefused:") == "Failed. Picture refused.", "a bare type word becomes words")
+        expect(FailureReason.sentence(fromLine: "Remux failed: KeyError: 'streams'")
+               == "Failed. The helper hit an unexpected problem. See the Run Log.", "a KeyError is not shown as a quote")
+        expect(FailureReason.sentence(fromLine: "Remux failed: Note: the disk is full") == "Failed. Note: the disk is full.", "an ordinary word before a colon stays")
+        expect(FailureReason.sentence(fromLine: "The job failed: The helper program was ended before it finished.")
+               == "Failed. The helper program was ended before it finished.", "the killed-job sentence is plain")
         // The shelf keeps a failed job for its row, gives it back unchanged, and lets it go.
         var shelf = FailedJobShelf<[String]>()
         let row = UUID()

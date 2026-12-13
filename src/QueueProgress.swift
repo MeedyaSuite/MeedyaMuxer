@@ -89,6 +89,39 @@ enum FailureReason {
     /// The longest reason shown, so one odd line cannot fill the row.
     static let longest = 200 // characters
 
+    /// Whether a worker line is the worker's final failure line, "<step> failed: <ErrorType>: <reason>", and not one of the harmless
+    /// lines that also contain " failed: " (a catalog-lookup warning, a failed side check). Only the final line says why a job failed.
+    /// - Parameter line: one line of the worker's output.
+    static func isFinalFailureLine(_ line: String) -> Bool {
+        // A catalog lookup that did not answer is a warning the job carries on past, never the reason.
+        if line.lowercased().contains("catalog lookup failed") { return false }
+        // The final line has an error-type word and a colon straight after " failed: ", for example "KeyError: 'streams'".
+        return line.range(of: #" failed: [A-Za-z_][A-Za-z0-9_]*:( |$)"#, options: .regularExpression) != nil
+    }
+
+    /// Error-type words that name a fault in the helper itself, whose message ("'streams'") means nothing to a person.
+    private static let internalFaults: Set<String> = ["KeyError", "IndexError", "AttributeError", "TypeError", "NameError",
+        "AssertionError", "UnboundLocalError", "LookupError", "ZeroDivisionError", "StopIteration", "RecursionError"]
+
+    /// Whether a word before a colon is an error-type name ("KeyError", "PictureRefused", "subprocess.CalledProcessError") and not
+    /// an ordinary word that happens to start a reason ("Note:"). It has two or more capital letters, a dot, or a closing
+    /// word such as Exception, Failed, Exit or Warning.
+    private static func looksLikeTypeName(_ word: String) -> Bool {
+        word.contains(".") || word.filter(\.isUppercase).count >= 2
+            || ["Error", "Exception", "Failed", "Exit", "Warning"].contains { word.hasSuffix($0) }
+    }
+
+    /// The words of an error-type name such as "PictureRefused", in plain lower case: "picture refused".
+    private static func words(ofTypeName name: String) -> String {
+        var out = ""
+        for character in name {
+            // A capital letter starts a new word.
+            if character.isUppercase, !out.isEmpty { out += " " }
+            out += String(character).lowercased()
+        }
+        return out.replacingOccurrences(of: "_", with: " ")
+    }
+
     /// The sentence for a failed job, taken from the worker's last line of the form "<step> failed: <reason>".
     /// - Parameter line: the worker's last such line, or nil when it printed none.
     /// - Returns: for example "Failed. No space left on device.", or the fallback text when there is no usable reason.
@@ -97,9 +130,24 @@ enum FailureReason {
         guard let line, let marker = line.range(of: " failed: ") else { return fallback }
         // Everything after " failed: " is the reason, still with the error-type word in front.
         var reason = String(line[marker.upperBound...]).trimmingCharacters(in: .whitespaces)
-        // Take off the error-type word, for example "ValueError: " or "subprocess.CalledProcessError: ".
-        if let word = reason.range(of: #"^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Failed|Exit|Warning)\s*:\s*"#, options: .regularExpression) {
+        // An error-type word: one token, then a colon, for example "ValueError: " or "subprocess.CalledProcessError: ".
+        if let word = reason.range(of: #"^[A-Za-z_][A-Za-z0-9_.]*\s*:(\s+|$)"#, options: .regularExpression),
+           looksLikeTypeName(String(reason[word]).trimmingCharacters(in: CharacterSet(charactersIn: ": \t"))) {
+            let typeName = String(reason[word]).trimmingCharacters(in: CharacterSet(charactersIn: ": \t"))
+            // The plain last part of a dotted name, for example "CalledProcessError".
+            let short = typeName.split(separator: ".").last.map(String.init) ?? typeName
             reason.removeSubrange(word) // only the plain part stays
+            if internalFaults.contains(short) {
+                // The message of a fault in the helper is not for a person: say so plainly and point at the log.
+                return "Failed. The helper hit an unexpected problem. See the Run Log."
+            }
+            // The word was the whole reason ("PictureRefused"): turn it into words.
+            if reason.trimmingCharacters(in: .whitespaces).isEmpty {
+                // A bare "ValueError" or "OSError" says nothing useful: the old text.
+                guard !["Error", "Exception", "Exit"].contains(where: { short.hasSuffix($0) }) else { return fallback }
+                let spoken = words(ofTypeName: short)
+                reason = spoken
+            }
         }
         // Take off a closing "See the Run Log." because the row adds its own pointer when needed.
         for tail in ["See the saved run log.", "See the Run Log."] {
