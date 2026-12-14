@@ -3,6 +3,7 @@
 """Generated clips only; the real FFmpeg and FFprobe. Nothing is played, and no real film is read."""
 # io captures what the worker prints; sys extends the import path; tempfile makes scratch folders.
 import io
+import os
 import shutil
 import subprocess
 import sys
@@ -70,6 +71,17 @@ class AutomaticPicturesInRemux(unittest.TestCase):
         holder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(holder.cleanup)
         cls.root = Path(holder.name)
+        # (#567) Another test module (test_b84_better_frame and others) sets MEEDYA_IMAGE_PREPARE and never puts it back, which
+        # changes which frame is chosen (2.0 s instead of 1.5 s). These tests were written without the helper, so run them
+        # without it, whatever ran before; the setting comes back when this class finishes.
+        # (Python 3.9 has no enterClassContext, so the patch is started by hand and stopped at class cleanup.)
+        patcher = mock.patch.dict(os.environ)
+        # Start it: it keeps a copy of the environment.
+        patcher.start()
+        # Put the environment back when the class finishes.
+        cls.addClassCleanup(patcher.stop)
+        # Remove the leaked setting.
+        os.environ.pop('MEEDYA_IMAGE_PREPARE', None)
         # The plain clip and the MKV with chapters.
         base = make_clip(cls.root / 'base.mp4')
         cls.source = media.add_text(base, cls.root / 'source.mkv', chapters=CHAPTERS)
