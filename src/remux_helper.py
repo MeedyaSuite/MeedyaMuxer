@@ -1688,9 +1688,14 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
         raise RuntimeError('Chapter count changed.')
     # Compare chapters in order, numbering from 1.
     for number, (source, output) in enumerate(zip(*chapters), 1):
+        # A Matroska chapter may hold sub-chapters, which FFprobe lists after it with the parent still running to the end of
+        # the last one. A flat chapter list (MP4) ends the parent where the next chapter starts, so that is what is expected.
+        wanted_end = float(source['end_time'])
+        if not matroska and number < len(chapters[0]):
+            wanted_end = min(wanted_end, max(float(source['start_time']), float(chapters[0][number]['start_time'])))
         # A chapter fails when its tags differ or its start or end moved by more than 2 milliseconds (0.002 seconds).
-        if user_tags(source) != user_tags(output) or any(
-                abs(float(source[k]) - float(output[k])) > 0.002 for k in ('start_time', 'end_time')):
+        if user_tags(source) != user_tags(output) or abs(float(source['start_time']) - float(output['start_time'])) > 0.002 \
+                or abs(wanted_end - float(output['end_time'])) > 0.002:
             # Say it in plain words: which chapter, what it should run from and to, and what it came out as.
             raise RuntimeError(chapter_mismatch_message(number, source, output))
     # Return the output's tracks, for the caller's further checks.
