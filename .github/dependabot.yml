@@ -41,9 +41,16 @@ updates:
       default-days: 7
     labels:
       - "dependencies"
+    # ONE pull request per ecosystem for ALL updates (major, minor and patch), and one for all security updates, so no two
+    # dependency pull requests can race each other at merge time (standing rule, D-406). An ecosystem cannot share a group
+    # with another ecosystem, so one pull request per ecosystem and folder is the fewest GitHub can make.
     groups:
-      actions-minor-patch:
-        update-types: ["minor", "patch"]
+      all-version-updates:
+        applies-to: version-updates
+        patterns: ["*"]
+      all-security-updates:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # ---- Enable only if a manifest is added (still no target-branch) ----
   #
