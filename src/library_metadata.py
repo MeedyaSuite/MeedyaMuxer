@@ -5985,8 +5985,15 @@ def publish_sidecar(staged, destination):
             Path(destination).unlink()
             # Report the original problem.
             raise
-    # Keep the times and permissions of the original, as copy2 does.
-    shutil.copystat(staged, destination)
+    # Keep the times and permissions of the original, as copy2 does. A drive that refuses this (a network share) still has the
+    # whole file, so the refusal must not fail the publish or leave a finished file looking unpublished.
+    try:
+        # Copy the times and permissions.
+        shutil.copystat(staged, destination)
+    # A refusal to set them is not a failure of the copy.
+    except OSError:
+        # Carry on with the copy as it is.
+        pass
 
 
 # keep_unpublished_package(package, parent, stem): when publishing failed, keep the checked package beside the destination (D-395)
@@ -6144,6 +6151,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 continue
             # Otherwise the new one replaces it.
             swaps[item.name] = name
+            # The old picture is kept aside and then goes to the Trash like the other old files, never deleted for good (D-395, D-399).
+            earlier_run.append(name)
             # Published by the swap below.
             names[item.name] = name
             # Next item.
@@ -6394,8 +6403,14 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         if trash:
             # Each old one goes under its own name inside a hidden folder, so the Trash shows what it was.
             holder = staging / '.earlier-run'
-            # Folder for the names.
-            holder.mkdir(exist_ok=True)
+            # Folder for the names. If it cannot be made the old files simply stay in staging and the publish still stands.
+            try:
+                # Make it.
+                holder.mkdir(exist_ok=True)
+            # A full disk or a refusal.
+            except OSError:
+                # Nothing is trashed; the old files stay where they are.
+                old_things = []
             # One at a time, so one failure does not stop the others.
             for index, (name, where) in enumerate(old_things):
                 # Where it is until it is moved.

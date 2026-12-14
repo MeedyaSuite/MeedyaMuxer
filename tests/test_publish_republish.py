@@ -284,6 +284,20 @@ class RepublishTests(unittest.TestCase):
         # The new one is in place.
         self.assertTrue((self.out / f'{STEM}.manifest.json').is_file())
 
+    # Scenario: an old picture replaced under the lookup rule (D-376) goes to the Trash with its old bytes, never deleted for good (review finding).
+    def test_replaced_picture_goes_to_trash(self):
+        # First run.
+        self.publish('one')
+        # Remove the media.
+        (self.out / NAME).unlink()
+        # Second run with a lookup role, so the poster takes the lookup swap path.
+        library.publish_flat_package(self.stage('two'), self.out, NAME, None, note=lambda line: None,
+                                     replace_roles={'poster'}, trash=self.trash)
+        # The old poster went to the Trash under its own name, with the first run's bytes.
+        self.assertIn((f'{STEM}-poster.jpg', b'poster.jpg-one'), self.trashed)
+        # The new poster is in place.
+        self.assertEqual((self.out / f'{STEM}-poster.jpg').read_bytes(), b'poster.jpg-two')
+
     # Scenario: a package kept after a failed publish holds .plexignore and .ignore files and takes the next free number.
     def test_unpublished_folder_has_ignore_files(self):
         # A package folder.
