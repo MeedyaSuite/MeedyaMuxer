@@ -50,7 +50,7 @@ struct QueueProgressCheck {
         // Two finished, one running and four waiting: the running job is the third of seven.
         expect(M.position(finished: 2, waiting: 4) == "3 of 7", "third of seven")
         // The state names shown to the user, in display order.
-        expect(QueueJobState.allCases.map(\.label) == ["Waiting", "Running", "Done", "Failed", "Stopped"], "state words")
+        expect(QueueJobState.allCases.map(\.label) == ["Waiting", "Processing…", "Done", "Failed", "Stopped"], "state words")
         // The failure sentence: the error-type word goes, the plain reason stays.
         expect(FailureReason.sentence(fromLine: "Remux failed: OSError: No space left on device")
                == "Failed. No space left on device.", "type word removed and full stop added")
