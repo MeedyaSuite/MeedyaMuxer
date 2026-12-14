@@ -23059,22 +23059,17 @@ def run_native_job(job, batch=False):
                         marker = job_control.read_marker(stage)
                         # Only when the package folder is still there and the folder is not otherwise kept.
                         if output.is_dir() and not (marker and marker.get('holds') == job_control.ORIGINAL):
-                            # A name beside the destination that is not used yet.
-                            saved = destination.parent / f'{destination.stem} (not published)'
-                            # Add a number when that is taken.
-                            number = 2
-                            # Find a free name.
-                            while os.path.lexists(saved):
-                                # Next number.
-                                saved = destination.parent / f'{destination.stem} (not published) {number}'
-                                # Count up.
-                                number += 1
-                            # Moved with one rename (same drive), so the checked work survives the working folder's removal.
+                            # Moved with one rename (same drive), so the checked work survives the working folder's removal; the
+                            # folder gets .plexignore and .ignore files so media servers skip its second copy of the media (D-399).
                             try:
-                                # Rename it.
-                                output.rename(saved)
+                                # Keep it beside the destination.
+                                saved, no_ignore = library.keep_unpublished_package(output, destination.parent, destination.stem)
                                 # Say so plainly in the Run Log.
-                                progress(f'Publishing failed, so the checked package was kept in the folder "{saved.name}" beside the destination. Nothing was lost; you can move its files by hand.')
+                                progress(f'Publishing failed, so the checked package was kept in the folder "{saved.name}" beside the destination. It holds the checked media file and its sidecar files (copied, not moved, on a drive without hard links); you can move them by hand. It holds .plexignore and .ignore files so Plex, Jellyfin and Synology skip it.')
+                                # An ignore file that could not be written is named, so the person can add it.
+                                if no_ignore:
+                                    # Sentence.
+                                    progress('Could not write ' + ' and '.join(no_ignore) + f' in "{saved.name}", so a media server may list it as a duplicate until you add them or move the folder.')
                             # If even that fails the original error is still the one reported.
                             except OSError:
                                 # Nothing more to do.
