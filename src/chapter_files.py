@@ -288,9 +288,17 @@ def cached_picture_grid(source, tools, index, max_pictures):
 SNAP_LIMIT_SECONDS = 300
 
 
+# Raised when the chapter step refuses for a reason that has nothing to do with the IAMF sound (D-398): the chapters or pictures
+# asked for cannot be written, so making the job again without IAMF would only repeat the same refusal.
+# It is both a ValueError and a RuntimeError, so every place that caught either of them before still catches it.
+class ChapterRefused(ValueError, RuntimeError):
+    # (Only a marker class.)
+    pass
+
+
 # Raised when a file has more pictures than the limit asked for.
-class TooManyPictures(ValueError):
-    # (A plain ValueError subclass.)
+class TooManyPictures(ChapterRefused):
+    # (A refusal of the chapter step.)
     pass
 
 

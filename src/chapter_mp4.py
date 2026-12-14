@@ -539,7 +539,7 @@ def default_referrer(tracks):
 # last in the reference (D-121); the old 'chpl' list is replaced; media tracks keep their data untouched. Raises
 # ValueError for two chapters at the same instant or unusable pictures. No file access.
 def build_movie(movie, rows, languages, chunk_offset, old_text, referring, tracks, pictures=None, old_images=(),
-                quicktime=False):
+                quicktime=False, link_every_track=False):
     """The new moov box, and the bytes of the new chapter samples. pictures is one entry for each row (JPEG bytes or
     None); when any chapter has one, a hidden picture track is written and named first in the `chap` reference."""
     # Movie clock, length, next free track id, and where it sits.
@@ -590,6 +590,11 @@ def build_movie(movie, rows, languages, chunk_offset, old_text, referring, track
         raise ValueError('Two chapters would start at the same instant in this file.')
     # The tracks that will carry the reference: the ones that already do, or a default track when none and chapters exist.
     referrers = list(dict.fromkeys(referring)) or ([default_referrer(tracks)] if rows else [])
+    # D-398: when asked, a file that had no chapter reference gets one from every track, as FFmpeg writes it (measured: the
+    # IAMF checks, FFprobe and MediaInfo read the movie the same either way).
+    if link_every_track and rows and not referring:
+        # Every track of the file that is not one of the new chapter tracks.
+        referrers = [number for number in tracks if number not in ids and number != image_id]
     # pieces: sample bytes to append; new_tracks: new 'trak' boxes; offset: where the next samples will sit in the file.
     pieces, new_tracks, offset = [], [], chunk_offset
     # No tracks are written when chapters are being removed.
@@ -828,7 +833,7 @@ def layout_or_refuse(path):
 # caller passes a copy). Three methods (see the module header): index at the end, in place, or rewrite with
 # make_fast_start. Raises ValueError for fragmented files, files with several or a compressed movie index, or not
 # enough free space for a rewrite.
-def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=None, pictures=None):
+def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=None, pictures=None, link_every_track=False):
     """Change the chapters of the staged copy. rows is [(start ns, end ns or None, {tag: name})], languages the
     tags with the main one first; rows == [] removes the chapters. Returns the path of the finished staged file
     (the same path, or the path of a rewritten file that replaced it). pictures is one JPEG (bytes) or None for each
@@ -896,7 +901,7 @@ def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=No
             # New samples go in an 'mdat' that starts where the old index started; its 8-byte header comes first.
             chunk = moov_at + 8
             # Build the new index and the sample bytes.
-            moov, data = build_movie(movie, rows, languages, chunk, old_text, referring, tracks, pictures, old_images, quicktime)
+            moov, data = build_movie(movie, rows, languages, chunk, old_text, referring, tracks, pictures, old_images, quicktime, link_every_track)
             # Go to the old index.
             file.seek(moov_at)
             # Only if there are samples.
@@ -914,7 +919,7 @@ def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=No
         # Otherwise samples go at the end of the file after an 8-byte 'mdat' header.
         chunk = size + 8
         # Build the new index.
-        moov, data = build_movie(movie, rows, languages, chunk, old_text, referring, tracks, pictures, old_images, quicktime)
+        moov, data = build_movie(movie, rows, languages, chunk, old_text, referring, tracks, pictures, old_images, quicktime, link_every_track)
         # Index in front and the new one fits: overwrite it where it is.
         if front and fits(room, len(moov)):
             # Go to the old index.

@@ -183,7 +183,7 @@ class IamfWorkerTests(unittest.TestCase):
         self.assertIsNone(code, text)
         self.assertTrue(target.exists())
         self.assertEqual(self.flac.read_bytes(), before)
-        self.assertIn('IAMF: making an IAMF copy of track 1', text)
+        self.assertIn('IAMF: making an IAMF copy of sound track 1', text)
         self.assertIn('every channel was read back and matches the original exactly', text)
         self.assertIn('Checker used:', text)
         self.assertIn('Not checked: playback on a real IAMF device', text)

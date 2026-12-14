@@ -277,6 +277,46 @@ class CommandTests(unittest.TestCase):
                 self.assertIsNone(ic.parse_dialnorm(case, 0)[0])
         self.assertIsNone(ic.parse_dialnorm(info(dialnorm='-27'), 1)[0])
 
+    # Scenario (D-398): the dialogue level is taken from the track with the same track ID (or, with no ID, the same place in the
+    # file), never from the track that merely comes at the same position among the sound tracks.
+    def test_parse_dialnorm_matches_by_track_id_not_by_order(self):
+        def audio(track_id, order, level):
+            return {'@type': 'Audio', 'ID': str(track_id), 'StreamOrder': str(order),
+                    'extra': {'dialnorm': str(level), 'dialnorm_Average': str(level), 'dialnorm_Minimum': str(level)}}
+        # MediaInfo lists the track with ID 3 FIRST, although FFprobe lists ID 2 first.
+        info = {'media': {'track': [{'@type': 'General'}, audio(3, 2, -24), audio(2, 1, -27)]}}
+        # An MP4 stream: FFprobe's id is text such as '0x2'.
+        self.assertEqual(ic.parse_dialnorm(info, 0, stream(index=1, id='0x2'))[0], -27.0)
+        self.assertEqual(ic.parse_dialnorm(info, 1, stream(index=2, id='0x3'))[0], -24.0)
+        # Matroska gives no ID: the place in the whole file (MediaInfo's StreamOrder) decides.
+        self.assertEqual(ic.parse_dialnorm(info, 0, stream(index=1, id='N/A'))[0], -27.0)
+        self.assertEqual(ic.parse_dialnorm(info, 0, stream(index=2))[0], -24.0)
+        # A track MediaInfo does not list is not guessed from the order.
+        value, reason = ic.parse_dialnorm(info, 0, stream(index=9, id='0x9'))
+        self.assertIsNone(value)
+        self.assertIn('did not list', reason)
+        # A MediaInfo ID such as '2-1' still means track 2.
+        info['media']['track'][2]['ID'] = '2-1'
+        self.assertEqual(ic.parse_dialnorm(info, 0, stream(index=1, id='0x2'))[0], -27.0)
+
+    # Scenario (D-398): with no MediaInfo program the dialogue level is simply not copied, and the line says why.
+    def test_missing_mediainfo_only_means_no_dialogue_level(self):
+        movie = {'streams': [{'index': 0, 'codec_type': 'video'}, stream(index=1)]}
+        loudness = {'stereo': {'integrated': -20.0}}
+        line = ic.add_dialogue_level(loudness, None, 'x.mkv', movie, {'track': 1})
+        self.assertIsNone(loudness['dialogue'])
+        self.assertIn('no dialogue level was copied (MediaInfo is not available)', line)
+
+    # Scenario (D-398): messages count sound tracks the way people do (the picture track is not counted), for a refused track and for
+    # a track that is not a main sound track.
+    def test_messages_count_sound_tracks(self):
+        refused = ic.classify_track(stream(layout='quad', channels=4, index=2), facts(sound_number=1))
+        self.assertTrue(refused['refusal'].startswith('track 1 cannot be converted'))
+        commentary = stream(index=3, disposition={'comment': 1})
+        result = ic.choose_track([(stream(index=2), facts(sound_number=1)), (commentary, facts(sound_number=2))])
+        self.assertIn('track 2 is not a main sound track', ' '.join(result['refusals']))
+        self.assertEqual(result['chosen']['soundTrack'], 1)
+
 
 # Generated files made with real FFmpeg.
 @unittest.skipUnless(READY, 'FFmpeg with the IAMF writer and libopus is needed')
