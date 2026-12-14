@@ -291,7 +291,7 @@ Every new file shows its name before the job starts, and you can change it.
 
 **Save Tagged Media and Sidecars** writes tags into the new file and library files beside it. Under it you can turn on catalog lookup, artwork download and Jellyfin seek previews.
 
-#### Saving a file again, and when saving fails
+**Saving a file again, and when saving fails**
 
 Saving the same file again with its library files replaces that file's own earlier ones (its pictures, `.nfo`, `.vsmeta`, `.plexmatch`, manifest and `.trickplay` folder). Another title's files are never replaced. Each old file is kept aside until the whole save has worked, and only then is it moved to the Trash, under its own name; that is the very last step, so a failure earlier never leaves an old file in the Trash. If anything fails, the old files are put back as they were. The old manifest is treated the same way as the other old files.
 
