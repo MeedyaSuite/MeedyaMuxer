@@ -1810,6 +1810,50 @@ def close_chapter_gaps(chapters):
     return changed
 
 
+# Lists the chapters that run past the start of the next one (an overlap), which an MP4 or MOV file cannot hold: the earlier chapter
+# is cut where the next starts (D-398). Input: the chapter list (FFprobe's). Output: (chapter number, name, seconds cut) for each
+# overlap longer than the checks' own 2 ms allowance; nothing is changed.
+def chapter_overlaps(chapters):
+    # The overlaps found.
+    found = []
+    # Look at each chapter with the one after it, counting from 1.
+    for number, (chapter, following) in enumerate(zip(chapters, chapters[1:]), 1):
+        # Read the two times as exact fractions (so there is no rounding error).
+        end, next_start = Fraction(chapter['end_time']), Fraction(following['start_time'])
+        # Only an end after the next start is an overlap, and only one longer than 2 milliseconds is worth a line.
+        if end - next_start > Fraction(2, 1000):
+            # Remember the chapter number, its title (empty if none) and the seconds that are cut.
+            found.append((number, user_tags(chapter).get('title', ''), end - next_start))
+    # Return the entries for the caller to report.
+    return found
+
+
+# The most the last chapter of the source may run past the end of the written movie and still be accepted: 20 milliseconds (D-398).
+LAST_CHAPTER_CUT_LIMIT = Fraction(20, 1000)
+
+
+# Accepts the last chapter being cut at the end of the movie. Our chapter writer ends the last chapter where the movie ends, and a
+# source's last chapter may run a little past that (measured: 2.020 s against a 2.011 s movie). Input: the wanted chapter list (its
+# last end is set to the written one when accepted) and the chapters FFprobe finds in the finished file. Output: the Run Log line to
+# say, or None when nothing was cut. A difference over 20 ms is left alone, so the check that follows still fails it.
+def accept_last_chapter_cut(wanted, found):
+    # Both lists must have chapters and the same count; a different count is for the check that follows to report.
+    if not wanted or len(wanted) != len(found):
+        # Nothing to accept.
+        return None
+    # How far the source's last chapter runs past the written one.
+    past = Fraction(wanted[-1]['end_time']) - Fraction(found[-1]['end_time'])
+    # Only a cut beyond the checks' own 2 ms allowance, and no more than 20 ms, is accepted here.
+    if not Fraction(2, 1000) < past <= LAST_CHAPTER_CUT_LIMIT:
+        # Too small to matter or too large to accept.
+        return None
+    # The check that follows now expects the written end.
+    wanted[-1]['end_time'] = found[-1]['end_time']
+    # The line for the Run Log, in plain words.
+    return (f'The last chapter of the source ran {float(past) * 1000:.0f} ms past the end of the movie, so it was cut at the end '
+            'of the movie.')
+
+
 # Find timestamp-only chapter labels that can be replaced with readable chapter names.
 def timestamp_chapter_titles(movie):
     # Chapter index -> replacement name.
@@ -8942,6 +8986,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Edited chapters are written over the file by their own step, so only the source's own chapters are kept here.
         deferred_chapters = ((deepcopy(expected.get('chapters') or []) or None)
                              if iamf_in_movie is not None and edited_chapters is None else None)
+        # Overlaps are listed after the gaps are closed (closing leaves them alone) and before the chapters are used any further.
+        chapter_overlaps_found = (chapter_overlaps(expected.get('chapters', [])) if extension in QUICKTIME_EXTENSIONS else [])
         # Video tracks expected.
         videos = [stream for stream in expected['streams'] if is_motion_video(stream)]
         # The MP4 muxer enables the first video track when none is marked default. A disabled
@@ -9275,6 +9321,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                    + '; '.join(f'chapter {number} “{name}” (a gap of {float(gap):.3f} s closed)'
                                for number, name, gap in chapter_gaps)
                    + '. Chapter names and starts are kept. Choose MKV to keep the gaps.')
+        # Overlapping chapters: an MP4 or MOV file cuts the earlier chapter where the next one starts; say which (D-398).
+        if chapter_overlaps_found:
+            # Tell the user which.
+            report(f'{extension[1:].upper()} cannot hold chapters that overlap, so {len(chapter_overlaps_found)} chapter(s) '
+                   'now end where the next one starts: '
+                   + '; '.join(f'chapter {number} “{name}” (an overlap of {float(cut):.3f} s cut)'
+                               for number, name, cut in chapter_overlaps_found)
+                   + '. Chapter names and starts are kept. Choose MKV to keep the overlaps.')
         # The third step: SHA-256 style hashes of the compressed packets of each track of the source.
         checks.next()
         # Hash every packet of the source, per track, to prove the sound and picture data were copied unchanged.
@@ -9834,14 +9888,28 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                                      update_progress, report_statistics, chapter_list=deferred_chapters)
                 # The chapters written now must be the ones a normal run would have given (count, times, titles).
                 if deferred_chapters is not None:
-                    # Read the finished file and compare; the output is not Matroska.
-                    verify_chapter_list(deferred_chapters, probe(partial).get('chapters', []), False)
+                    # Read the finished file.
+                    written = probe(partial).get('chapters', [])
+                    # A last chapter cut at the end of the movie by up to 20 ms is accepted, and said once (D-398).
+                    cut_line = accept_last_chapter_cut(deferred_chapters, written)
+                    # Say it when it happened.
+                    if cut_line:
+                        report(cut_line)
+                    # Compare; the output is not Matroska.
+                    verify_chapter_list(deferred_chapters, written, False)
             # Not Cancelled: that is a BaseException and passes through.
             except (ValueError, RuntimeError, OSError, struct.error, KeyError, TypeError, subprocess.SubprocessError) as failed:
                 # Only when IAMF sound is being added; a plain job keeps its old behaviour.
-                if iamf_added is None:
+                # A refusal of the person's OWN chapters or pictures has nothing to do with the IAMF sound: it fails at once with its
+                # own message, as a plain job does (D-398). A list built from the source's chapters is not theirs, so it falls back.
+                if iamf_added is None or (isinstance(failed, chapter_files.ChapterRefused)
+                                          and edited_chapters is not None):
                     # Raise the same error again.
                     raise
+                # The source's own chapters failed the writer's checks: say so, not "edited chapters".
+                if isinstance(failed, chapter_files.ChapterRefused) and edited_chapters is None:
+                    # Plain words for the Run Log.
+                    failed = str(failed).replace('The edited chapters have a problem', "The source's chapters have a problem")
                 # The job is made again without the IAMF sound.
                 raise iamf_create.IamfSoundFailed(f'the chapters could not be written beside the IAMF sound ({failed})')
         # Other outputs cannot hold chapter pictures: say how many are lost.
@@ -20076,7 +20144,7 @@ def chapter_picture_step(source, partial, extension, report, edited_chapters, pi
                 # A mixed list (the person's own pictures on some chapters, none on the rest) cannot be written to an MP4 family
                 # file, and the writer would refuse it only now. Say so plainly and name the chapters (#555 review, scenario B).
                 if unfilled and any(chapter.get('picture') for chapter in top):
-                    raise RuntimeError(
+                    raise chapter_files.ChapterRefused(
                         'Some chapters have a picture you chose and a picture could not be made for the others: '
                         + '; '.join(unfilled) + '. A movie file keeps pictures for every chapter or for none. Give every '
                         'chapter a picture, or remove the pictures, then try again. Nothing was changed.')
@@ -20093,7 +20161,8 @@ def chapter_picture_step(source, partial, extension, report, edited_chapters, pi
             # Done.
             return
         # 3. Write once.
-        written = chapter_save.apply_to_output(partial, document, tools, report)
+        # Chapters built from the source's list (the IAMF case) are linked from every track, as FFmpeg links its own (D-398).
+        written = chapter_save.apply_to_output(partial, document, tools, report, link_every_track=chapter_list is not None)
         # Tell the user how many chapters were written and checked.
         if edited_chapters is not None:
             # Edited chapters.
@@ -20512,6 +20581,8 @@ def iamf_candidates(movie, path, options, only_track=None):
         if only_track is not None and stream['index'] != only_track:
             continue
         facts = {'lossless': is_lossless_source(stream), 'ambisonic': is_ambisonic(stream),
+                 # The number people use for this sound track: its place among the sound tracks, from 1 (D-398).
+                 'sound_number': [item['index'] for item in iamf_create.audio_streams(movie)].index(stream['index']) + 1,
                  'in_iamf': stream['index'] in iamf_tracks,
                  'auro': (None if not holds_auro(stream) else ('unchecked' if auro_protection(stream) == 'unchecked' else 'holds')),
                  'setting': options['coding'], 'lossy_codec': options['lossy'], 'aac_ok': False,
@@ -20561,6 +20632,19 @@ def iamf_report(movie, path):
     return words, (iamf_plan(movie, path) if can_iamf and audio else None)
 
 
+# A program's path, or None when it is not there (the program is optional for the job, for example MediaInfo for the dialogue
+# level). Input: the program's name. Output: the path or None.
+def optional_tool(name):
+    # Only the missing-program error is turned into "none"; anything else is a real fault.
+    try:
+        # The same search as for a required program.
+        return tool(name)
+    # tool() raises RuntimeError when the program is nowhere.
+    except RuntimeError:
+        # No path.
+        return None
+
+
 # Gets the IAMF sound ready to go inside a movie (D-309, #345): the same choice, refusals, agreement, Auro-3D and checker rules as
 # the separate copy (`run_iamf_job`), then the loudness. Inputs: the job's `iamfInMovie` options (coding, lossy, approximate,
 # track, agreed), the source, its probe and the Run Log function. Output: {'plan', 'loudness', 'decoder'}. Raises RuntimeError with
@@ -20589,7 +20673,7 @@ def prepare_iamf_in_movie(options, source, movie, report):
     plan = choice['chosen']
     if not plan['coding']['lossless'] and not has_opus:
         raise RuntimeError('This FFmpeg has no Opus encoder, which compressed IAMF sound needs. Nothing was saved.')
-    report(f"IAMF: adding IAMF sound made from track {plan['track'] + 1} ({plan['sourceLayout']}, {plan['layout']}, "
+    report(f"IAMF: adding IAMF sound made from sound track {plan['soundTrack']} ({plan['sourceLayout']}, {plan['layout']}, "
            f"{plan['sourceBits'] or '?'}-bit, {plan['sourceRate']} Hz): {len(plan['substreams'])} sound streams of "
            f"{plan['coding']['label']} ({plan['kind']}).")
     report('IAMF: ' + plan['statement'])
@@ -20602,7 +20686,7 @@ def prepare_iamf_in_movie(options, source, movie, report):
     stereo = loudness['stereo']
     report(f"IAMF: loudness measured on FFmpeg's own mix: stereo {stereo['integrated']} LUFS, true peak {stereo['true_peak']} dBTP.")
     # The source's own dialogue level, copied into the optional dialogue-anchored loudness field when it is a real one (#561).
-    report(iamf_create.add_dialogue_level(loudness, tool('mediainfo'), source, movie, plan))
+    report(iamf_create.add_dialogue_level(loudness, optional_tool('mediainfo'), source, movie, plan))
     return {'plan': plan, 'loudness': loudness, 'decoder': decoder}
 
 
@@ -20644,7 +20728,7 @@ def run_iamf_job(job, source, destination, movie, statistics):
     if not coding['lossless'] and not has_opus:
         raise RuntimeError('This FFmpeg has no Opus encoder, which compressed IAMF sound needs. Nothing was saved.')
     writer = first_line(tool('ffmpeg'), '-version').replace('ffmpeg version ', '').split(' Copyright')[0]
-    progress(f"IAMF: making an IAMF copy of track {plan['track'] + 1} ({plan['sourceLayout']}, {plan['layout']}, "
+    progress(f"IAMF: making an IAMF copy of sound track {plan['soundTrack']} ({plan['sourceLayout']}, {plan['layout']}, "
              f"{plan['sourceBits'] or '?'}-bit, {plan['sourceRate']} Hz): {len(plan['substreams'])} sound streams of "
              f"{coding['label']} ({plan['kind']}). Writer: FFmpeg {writer}.")
     progress('IAMF: ' + plan['statement'])
@@ -20670,7 +20754,7 @@ def run_iamf_job(job, source, destination, movie, statistics):
         progress(f"IAMF: loudness measured on FFmpeg's own mix: stereo {stereo['integrated']} LUFS, "
                  f"true peak {stereo['true_peak']} dBTP.")
         # The source's own dialogue level, copied into the optional dialogue-anchored loudness field when it is a real one (#561).
-        progress(iamf_create.add_dialogue_level(loudness, tool('mediainfo'), source, movie, plan))
+        progress(iamf_create.add_dialogue_level(loudness, optional_tool('mediainfo'), source, movie, plan))
         statistics('Writing the IAMF file')
         run(*iamf_create.build_command(tool('ffmpeg'), source, plan, partial, loudness))
         statistics('Checking the IAMF file')

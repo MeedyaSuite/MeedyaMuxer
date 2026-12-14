@@ -9,3 +9,4 @@
 **Rejected:** doing the chapters as a final step on a finished IAMF file in a separate pass. It would be an extra full rewrite of a large file, and every step that runs after FFmpeg (the index move, the checks, the package step) would have to run twice, once before and once after the chapters.
 **Where:** build 85, `src/remux_helper.py` (`prepare_iamf_in_movie`, the chapter mapping in `_remux`, `deferred_chapters`, `verify_chapter_list`, `chapter_picture_step(chapter_list=...)`, `_carried_document(output=...)`), `tests/test_b85_iamf_with_chapters.py`, the guide.
 **Supersedes in part:** [D-396](396-a-movie-with-chapters-cannot-carry-iamf-sound-inside-it-on-ffmpeg-9-1-the-normal-mp4-is-made-without-it-and-a-failed-iamf-check-never-loses-the-job.md) point 2 (points 1 and 3 stand).
+**Refined by:** D-398

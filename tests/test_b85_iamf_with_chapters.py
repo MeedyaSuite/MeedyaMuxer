@@ -190,6 +190,142 @@ class ChapterIamfTests(Base):
         data = target.read_bytes()
         self.assertLess(data.find(b'moov'), data.find(b'mdat'))
 
+    # D-398 (a): the source's last chapter runs 20 ms past the end of the movie: the chapter writer cuts it there, the job is
+    # accepted with IAMF and the Run Log says so once.
+    def test_last_chapter_a_little_past_the_end_is_accepted(self):
+        source = self.chaptered('past.mkv', [(0, 1000, 'One'), (1000, 2020, 'Two')])
+        code, text = self.run_job(self.job_for(source, 'past.mp4', iamfInMovie={'agreed': True}))
+        target = self.folder / 'past.mp4'
+        self.assert_iamf(code, text, target)
+        self.assertEqual(text.count('was cut at the end of the movie'), 1, text[-1500:])
+        self.assertEqual(len(self.listed(target)), 2)
+        self.assertNotIn('IAMF sound not added', text)
+
+    # D-398 (a): far past the end (here 150 ms) is still not accepted: the normal MP4 is made and the Run Log says why.
+    def test_last_chapter_far_past_the_end_still_falls_back(self):
+        source = self.chaptered('far.mkv', [(0, 1000, 'One'), (1000, 2150, 'Two')])
+        code, text = self.run_job(self.job_for(source, 'far.mp4', iamfInMovie={'agreed': True}))
+        self.assertIsNone(code, text[-1500:])
+        self.assertIn('IAMF sound not added', text)
+        self.assertNotIn('was cut at the end of the movie', text)
+        self.assertEqual(self.read(self.folder / 'far.mp4').get('stream_groups', []), [])
+
+    # The rule on its own: only a cut of more than 2 ms and at most 20 ms is accepted, and the wanted list then expects the
+    # written end.
+    def test_accept_last_chapter_cut_rule(self):
+        def chapter(end):
+            return {'start_time': '1.000000', 'end_time': end}
+        for past, accepted in (('2.001', False), ('2.003', True), ('2.020', True), ('2.021', False)):
+            with self.subTest(end=past):
+                wanted = [chapter(past)]
+                line = worker.accept_last_chapter_cut(wanted, [chapter('2.000')])
+                self.assertEqual(line is not None, accepted)
+                self.assertEqual(wanted[0]['end_time'], '2.000' if accepted else past)
+        self.assertIsNone(worker.accept_last_chapter_cut([], []))
+        self.assertIsNone(worker.accept_last_chapter_cut([chapter('2.010')], []))
+
+    # D-398 (b): a refusal that has nothing to do with IAMF fails at once with its own message: no second run without IAMF.
+    def test_chapter_refusals_fail_at_once_without_a_second_run(self):
+        source = self.chaptered('refuse.mkv', [(0, 1000, 'One'), (1000, 2000, 'Two')])
+        for number, error in enumerate((chapter_files.ChapterRefused('Some chapters have a picture you chose.'),
+                                        chapter_files.TooManyPictures('The media file has too many pictures.'))):
+            with self.subTest(error=type(error).__name__):
+                # The person's own edited list (so the refusal is theirs, not the source's).
+                document = {'origin': 'mp4', 'editions': [chapter_model.new_edition([
+                    chapter_model.new_chapter(0, [{'name': 'First', 'language': 'en'}])], default=True)]}
+                with mock.patch.object(chapter_save, 'apply_to_output', side_effect=error):
+                    code, text = self.run_job(self.job_for(source, f'refuse{number}.mp4', iamfInMovie={'agreed': True},
+                                                           chapters=document, chapterPictures=False))
+                self.assertIsNotNone(code, text[-1500:])
+                self.assertIn(str(error), text)
+                self.assertNotIn('IAMF sound not added', text)
+                self.assertEqual(text.count('adding IAMF sound made from'), 1, text[-1500:])
+                self.assertFalse((self.folder / f'refuse{number}.mp4').exists())
+
+    # D-398 (b): a real bad edited list (a chapter far past the end of the movie) fails at once the same way.
+    def test_bad_edited_list_fails_at_once(self):
+        source = self.chaptered('bad.mkv', [(0, 1000, 'One'), (1000, 2000, 'Two')])
+        document = {'origin': 'mp4', 'editions': [chapter_model.new_edition([
+            chapter_model.new_chapter(0, [{'name': 'First', 'language': 'en'}]),
+            chapter_model.new_chapter(900_000_000_000, [{'name': 'Late', 'language': 'en'}])], default=True)]}
+        code, text = self.run_job(self.job_for(source, 'bad.mp4', iamfInMovie={'agreed': True}, chapters=document,
+                                               chapterPictures=False))
+        self.assertIsNotNone(code, text[-1500:])
+        self.assertIn('The edited chapters have a problem', text)
+        self.assertNotIn('IAMF sound not added', text)
+        self.assertEqual(text.count('adding IAMF sound made from'), 1, text[-1500:])
+
+    # D-398 (review): the SOURCE's own chapters fail the writer's checks (a chapter at 2.5 s in a 2 s movie): the person edited
+    # nothing, so the normal MP4 is saved without IAMF, as before, and the Run Log says the source's chapters had the problem.
+    def test_source_chapters_that_fail_the_checks_fall_back(self):
+        source = self.chaptered('late.mkv', [(0, 1000, 'One'), (1000, 2000, 'Two'), (2500, 3000, 'Three')])
+        code, text = self.run_job(self.job_for(source, 'late.mp4', iamfInMovie={'agreed': True}, chapterPictures=False))
+        self.assertIsNone(code, text[-1500:])
+        self.assertIn('IAMF sound not added', text)
+        self.assertIn("The source's chapters have a problem", text)
+        self.assertNotIn('The edited chapters have a problem', text)
+        target = self.folder / 'late.mp4'
+        self.assertTrue(target.exists())
+        self.assertEqual(self.read(target).get('stream_groups', []), [])
+
+    # D-398 (c): overlapping chapters going into an MP4 get a Run Log line, with or without IAMF.
+    def test_overlapping_chapters_are_named_in_the_run_log(self):
+        source = self.chaptered('overlap.mkv', [(0, 1500, 'One'), (1000, 2000, 'Two')])
+        for name, changes in (('overlap_plain.mp4', {}), ('overlap_iamf.mp4', {'iamfInMovie': {'agreed': True}})):
+            with self.subTest(name=name):
+                code, text = self.run_job(self.job_for(source, name, **changes))
+                self.assertIsNone(code, text[-1500:])
+                self.assertIn('MP4 cannot hold chapters that overlap, so 1 chapter(s) now end where the next one starts: '
+                              'chapter 1 “One” (an overlap of 0.500 s cut)', text)
+                self.assertNotIn('IAMF sound not added', text)
+        # A source with no overlap says nothing.
+        clean = self.chaptered('clean.mkv', [(0, 1000, 'One'), (1000, 2000, 'Two')])
+        code, text = self.run_job(self.job_for(clean, 'clean.mp4', iamfInMovie={'agreed': True}))
+        self.assertNotIn('chapters that overlap', text)
+        # The rule on its own.
+        self.assertEqual(worker.chapter_overlaps([{'start_time': '0', 'end_time': '1.5'}, {'start_time': '1.0', 'end_time': '2'}]),
+                         [(1, '', worker.Fraction(1, 2))])
+
+    # D-398 (#570 point 5): edited chapters that hold no chapters at all, with IAMF: the movie has the IAMF sound and no chapters.
+    def test_zero_edited_chapters_with_iamf(self):
+        source = self.chaptered('zero.mkv', [(0, 1000, 'One'), (1000, 2000, 'Two')])
+        document = {'origin': 'mp4', 'editions': []}
+        code, text = self.run_job(self.job_for(source, 'zero_iamf.mp4', iamfInMovie={'agreed': True}, chapters=document,
+                                               chapterPictures=False))
+        target = self.folder / 'zero_iamf.mp4'
+        self.assert_iamf(code, text, target)
+        self.assertEqual(self.listed(target), [])
+        self.assertNotIn('IAMF sound not added', text)
+
+    # D-398 (e): a missing MediaInfo does not fail the job: the dialogue level is simply not copied and the Run Log says so.
+    def test_missing_mediainfo_does_not_fail_the_job(self):
+        source = self.chaptered('nomi.mkv', [(0, 1000, 'One'), (1000, 2000, 'Two')])
+        real = worker.tool
+        def without_mediainfo(name):
+            if name == 'mediainfo':
+                raise RuntimeError('mediainfo was not found.')
+            return real(name)
+        with mock.patch.object(worker, 'tool', without_mediainfo):
+            code, text = self.run_job(self.job_for(source, 'nomi.mp4', iamfInMovie={'agreed': True}))
+        self.assert_iamf(code, text, self.folder / 'nomi.mp4')
+        self.assertIn('no dialogue level was copied (MediaInfo is not available)', text)
+
+    # D-398 (d): the chapter track is linked from every track of the movie, as FFmpeg links its own (measured on 14 December 2026),
+    # and the IAMF checks, FFprobe and this app's reader still read it correctly. A plain job without IAMF keeps FFmpeg's own links.
+    def test_chapter_track_is_linked_from_every_track(self):
+        source = self.chaptered('link.mkv', [(0, 1000, 'One'), (1000, 2000, 'Two')])
+        code, text = self.run_job(self.job_for(source, 'link_iamf.mp4', iamfInMovie={'agreed': True}, chapterPictures=False))
+        target = self.folder / 'link_iamf.mp4'
+        self.assert_iamf(code, text, target)
+        code, text = self.run_job(self.job_for(source, 'link_plain.mp4', chapterPictures=False))
+        self.assertIsNone(code, text[-1500:])
+        plain = self.folder / 'link_plain.mp4'
+        # FFmpeg's own file links its three tracks; ours links those three and the IAMF sound track as well.
+        self.assertEqual(plain.read_bytes().count(b'chap'), 3)
+        self.assertEqual(target.read_bytes().count(b'chap'), 4)
+        self.assertEqual(self.listed(target), self.listed(plain))
+        self.assertEqual(self.rows(target), self.rows(plain))
+
 
 # The inherited tests of the base class are not run again here (only the ones this class does not define itself).
 for _name in [n for n in vars(Base) if n.startswith('test_') and n not in vars(ChapterIamfTests)]:
