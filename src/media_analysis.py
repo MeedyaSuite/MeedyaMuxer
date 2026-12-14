@@ -1593,7 +1593,7 @@ def picture(path, movie, report_progress, status=None):
             # ffprobe exited with an error, so decoding stopped before the end of the video; say the file may be damaged.
             lines.append(report_line('Decoding stopped early', 'the file may be damaged', 'picture.stopped_early', 1))
         # How many warning or error lines the decoder printed ('none' when zero).
-        lines.append(report_line('Decoding messages', f'{len(problems) or "none"}', 'picture.messages', len(problems)))
+        lines.append(report_line('Software decoding messages', f'{len(problems) or "none"}', 'picture.messages', len(problems)))
         # Show up to five messages, each cut to 160 characters, indented under the count.
         lines.extend(f'    {line[:160]}' for line in problems[:5])
         # SMPTE ST 2084 (smpte2084) is the PQ transfer function used by HDR10 and Dolby Vision, so only those videos get a brightness estimate.

@@ -161,7 +161,7 @@ class Fallback(unittest.TestCase):
         # The software figure.
         self.assertIn('Frames decoded               : 7', text)
         # The software messages.
-        self.assertIn('Decoding messages            : 1', text)
+        self.assertIn('Software decoding messages   : 1', text)
         # First the hardware run, then the repeat.
         self.assertEqual([again for _, again in said], [False, True])
         # The person is told what is happening.
