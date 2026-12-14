@@ -104,6 +104,8 @@ export MEEDYA_FDK_BUILD=${MEEDYA_FDK_BUILD:-$tool_builds/fdk}
 build_env=("MEEDYA_MEDIAINFO_BUILD=$MEEDYA_MEDIAINFO_BUILD" "MEEDYA_IAMFDEC_BUILD=$MEEDYA_IAMFDEC_BUILD" "MEEDYA_FDK_BUILD=$MEEDYA_FDK_BUILD")
 # Add MKVToolNix when it is set and not empty.
 if [[ -n "${MEEDYA_MKVTOOLNIX_BUILD:-}" ]]; then build_env+=("MEEDYA_MKVTOOLNIX_BUILD=$MEEDYA_MKVTOOLNIX_BUILD"); fi
+# The analysis-summary helper program (#566), passed on only when set.
+if [[ -n "${MEEDYA_ANALYSIS_HELPER_BUILD:-}" ]]; then build_env+=("MEEDYA_ANALYSIS_HELPER_BUILD=$MEEDYA_ANALYSIS_HELPER_BUILD"); fi
 # Where BuildApp.command --release writes the apps and the DMG in this checkout.
 release_dir="$repo/build/release"
 # The normal app it makes.
@@ -217,6 +219,15 @@ print -r -- "   MEEDYA_IAMFDEC_BUILD=$MEEDYA_IAMFDEC_BUILD"
 print -r -- "   MEEDYA_FDK_BUILD=$MEEDYA_FDK_BUILD"
 # MKVToolNix: the folder or the build's own default.
 print -r -- "   MEEDYA_MKVTOOLNIX_BUILD=${MEEDYA_MKVTOOLNIX_BUILD:-(not set: BuildApp.command uses the official MKVToolNix app)}"
+# The analysis-summary helper: the file named, or a plain line saying this build has none.
+if [[ -n "${MEEDYA_ANALYSIS_HELPER_BUILD:-}" ]]; then
+    # Name the helper.
+    print -r -- "   MEEDYA_ANALYSIS_HELPER_BUILD=$MEEDYA_ANALYSIS_HELPER_BUILD"
+# Not set: say so, so the person knows.
+else
+    # No helper means no summary in the .meedyameta file.
+    print -r -- "   No MEEDYA_ANALYSIS_HELPER_BUILD set: this build has no analysis-summary helper."
+fi
 # The build itself; env passes the words (quoted, so a path with spaces or & is safe).
 run /usr/bin/env "${build_env[@]}" /bin/zsh "$repo/BuildApp.command" --release
 # A real run must have produced the normal app and the Plus app.
@@ -227,6 +238,14 @@ if [[ "$dry" == false ]]; then
     [[ -d "$plus_app" ]] || die "the build did not make the Plus copy $plus_app"
     # Newer than the marker.
     [[ "$plus_app/Contents/Info.plist" -nt "$scratch/build-started" ]] || die "the Plus copy is older than this build (BuildApp.command warned that it was not made)."
+fi
+# When a helper was given, both the normal app and the Plus app must contain it.
+if [[ "$dry" == false && -n "${MEEDYA_ANALYSIS_HELPER_BUILD:-}" ]]; then
+    # Check each app for the helper program.
+    for helper_app in "$normal_app" "$plus_app"; do
+        # Missing: stop with a plain message.
+        [[ -f "$helper_app/Contents/MacOS/meedya-analysis-block" ]] || die "MEEDYA_ANALYSIS_HELPER_BUILD was given, but $helper_app has no Contents/MacOS/meedya-analysis-block."
+    done
 fi
 # Version and build number of this build, read from the normal app.
 if [[ "$dry" == true ]]; then
@@ -364,7 +383,15 @@ fi
 step "5. Place the apps in $test_dir"
 # Make the result folder if it does not exist.
 run /bin/mkdir -p "$test_dir"
-# Stage both beside their final places, so a failed copy never damages the apps already there.
+# Stage both beside their final places, so a failed copy never damages the apps already there. A leftover staged folder from
+# an earlier run that stopped is removed first (only these two exact paths), because ditto into an existing folder merges.
+if [[ -n "$test_dir" ]]; then
+    # Remove each leftover, if there.
+    for leftover in "$test_dir/.MeedyaMuxer.app.new" "$test_dir/.MeedyaMuxerPlus.app.new"; do
+        # Only when it is there.
+        if [[ -e "$leftover" || "$dry" == true ]]; then run /bin/rm -rf -- "$leftover"; fi
+    done
+fi
 run "$ditto" "$normal_copy" "$test_dir/.MeedyaMuxer.app.new"
 # The Plus copy, under its own name.
 run "$ditto" "$plus_copy" "$test_dir/.MeedyaMuxerPlus.app.new"

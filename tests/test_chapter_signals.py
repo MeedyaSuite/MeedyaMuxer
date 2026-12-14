@@ -345,6 +345,31 @@ class Store(Base):
         # The key must now differ from the original key.
         self.assertNotEqual(key, analyse(copy, self.cache)['key'])
 
+    # Scenario (D-407): a file over 8 MiB that differs from another of the same size only inside a sampled middle block must get
+    # a different key; a copy at another path and a touched modified time must not change it; a small file's key is unchanged.
+    def test_the_key_samples_the_middle_of_a_large_file(self):
+        import chapter_signals
+        size = 9 * 1024 * 1024
+        first = self.folder / 'big-a.bin'
+        first.write_bytes(bytes(size))
+        second = self.folder / 'big-b.bin'
+        data = bytearray(size)
+        # The first sampled block starts at 4 MiB; change one byte inside it.
+        data[4 * 1024 * 1024 + 10] = 1
+        second.write_bytes(bytes(data))
+        def key(path):
+            return chapter_signals.cache_key(path, 0, None, None, None, {'ffmpeg': '/nonexistent/ffmpeg'})
+        self.assertNotEqual(key(first), key(second))
+        # The same content at another path gives the same key, and so does a new modified time.
+        copy = self.folder / 'moved.bin'
+        shutil.copy(first, copy)
+        self.assertEqual(key(first), key(copy))
+        os.utime(first, (1_000_000, 1_000_000))
+        self.assertEqual(key(first), key(copy))
+        # A small file is read whole by the fingerprint, so its key text has no middle part.
+        self.assertEqual(chapter_signals._middle_samples(first, 8 * 1024 * 1024), '')
+        self.assertNotEqual(chapter_signals._middle_samples(first, size), '')
+
     # Scenario: overwrite a stored result with garbage and analyse again. The answer must say cached False and the new store
     # must be readable. Failure means a corrupt cache entry is trusted or breaks later runs.
     def test_a_damaged_store_is_analysed_again_instead_of_trusted(self):

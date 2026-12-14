@@ -291,6 +291,33 @@ def tool_version(tools):
         return ''
 
 
+# Number of blocks, and the size of each, that cache_key reads from the middle of a large file (D-407): 16 x 64 KiB = 1 MiB.
+MIDDLE_BLOCKS = 16
+MIDDLE_BLOCK_BYTES = 64 * 1024
+
+
+# SHA-256 (hex) of MIDDLE_BLOCKS blocks spread evenly through the part of the file that the fingerprint does not read, or ''
+# for a file of 8 MiB or less. Limit (D-407): an edit that misses every sampled block still reuses the old analysis.
+def _middle_samples(path, size):
+    """Hash of 16 blocks of 64 KiB from the middle of a file bigger than 8 MiB, else an empty string."""
+    # The fingerprint reads the first and the last 4 MiB, so only a file over 8 MiB has a middle it misses.
+    edge = 4 * 1024 * 1024
+    if size <= 2 * edge:
+        return ''
+    # The middle part runs from 4 MiB to size - 4 MiB; blocks start evenly spaced across it.
+    span = size - 2 * edge - MIDDLE_BLOCK_BYTES
+    digest = hashlib.sha256()
+    try:
+        with open(path, 'rb') as file:
+            for number in range(MIDDLE_BLOCKS):
+                file.seek(edge + span * number // (MIDDLE_BLOCKS - 1))
+                digest.update(file.read(MIDDLE_BLOCK_BYTES))
+    except OSError:
+        # An unreadable file has no samples; the caller's other reads report the real fault.
+        return ''
+    return digest.hexdigest()
+
+
 # Build the store's name: a SHA-256 of everything that changes the result (analysis version, the file's size and fingerprint,
 # the range, the tracks and the FFmpeg version). The path is NOT part of it (D-348): a copied or moved file finds its results
 # again. The modified time is not part of it either; it is only a quick check elsewhere and never decisive (D-254).
@@ -302,7 +329,13 @@ def cache_key(path, start, end, video_index, sound_index, tools, facts=None):
     # The fingerprint reads at most 8 MiB (the whole file when small, else its first and last 4 MiB); the size comes from the same file.
     size, fingerprint = facts or file_facts(path)
     # JSON text of the list gives an unambiguous string to hash.
-    text = json.dumps([VERSION, fingerprint, size, start, end, video_index, sound_index, tool_version(tools)])
+    parts = [VERSION, fingerprint, size, start, end, video_index, sound_index, tool_version(tools)]
+    # A file over 8 MiB also adds a hash of 16 blocks from its middle (D-407). A smaller file is read whole by the fingerprint,
+    # so its key stays as it was.
+    middle = _middle_samples(path, size)
+    if middle:
+        parts.append(middle)
+    text = json.dumps(parts)
     # hexdigest() is the hash as hex text; 40 digits is plenty to avoid collisions in a 20-entry cache.
     return hashlib.sha256(text.encode()).hexdigest()[:40]
 
