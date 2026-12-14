@@ -9837,7 +9837,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # Read the finished file and compare; the output is not Matroska.
                     verify_chapter_list(deferred_chapters, probe(partial).get('chapters', []), False)
             # Not Cancelled: that is a BaseException and passes through.
-            except (ValueError, RuntimeError, OSError, struct.error) as failed:
+            except (ValueError, RuntimeError, OSError, struct.error, KeyError, TypeError, subprocess.SubprocessError) as failed:
                 # Only when IAMF sound is being added; a plain job keeps its old behaviour.
                 if iamf_added is None:
                     # Raise the same error again.
