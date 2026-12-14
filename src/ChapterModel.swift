@@ -1246,6 +1246,17 @@ struct ChapterDocument: Codable, Equatable {
         return true
     }
 
+    /// Count the generated names in one list again after a chapter was added (D-418, same rule as deleting, D-346).
+    mutating func renumberGeneratedNames(in parent: ChapterPath) {
+        guard editions.indices.contains(parent.edition) else { return }
+        let plain = !editions[parent.edition].ordered
+        if parent.isEdition {
+            editions[parent.edition].chapters = ChapterListRules.renumbered(editions[parent.edition].chapters, plain: plain)
+        } else {
+            update(parent) { $0.children = ChapterListRules.renumbered($0.children, plain: plain) }
+        }
+    }
+
     /// Move a set up or down among the sets. Returns its new place.
     ///
     /// - Parameters:
@@ -2820,6 +2831,18 @@ enum ChapterListRules {
         let width = digits.hasPrefix("0") ? digits.count : 1
         // The words as they were, then the new number at the old width.
         return String(name.prefix("Chapter ".count)) + String(format: "%0\(width)d", number)
+    }
+
+    /// The list with every generated name counted again by position, after a chapter was added. Like `removing`, it
+    /// changes nothing unless the list is plain (not ordered or linked) and every chapter has only generated names, so a
+    /// list with a name the person wrote is left as it is. Each name keeps its own width ("Chapter 2" stays plain).
+    static func renumbered(_ list: [Chapter], plain: Bool) -> [Chapter] {
+        guard plain, isPlain(list), list.allSatisfy({ !$0.names.isEmpty && $0.names.allSatisfy { isGeneratedName($0.name) } }) else { return list }
+        var result = list
+        for index in result.indices {
+            for n in result[index].names.indices { result[index].names[n].name = renumberedName(result[index].names[n].name, to: index + 1) }
+        }
+        return result
     }
 
     /// The names after the main name is renamed from the chapter list (build 84, P16). The main name is the one the list

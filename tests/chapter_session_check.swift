@@ -507,6 +507,10 @@ func running(_ word: String) -> Int {
     expect(shape(s) == "0|-|Chapter 01,20000000000|-|Chapter 02", "padding is kept: \(shape(s))")
     expect(ChapterListRules.renumberedName("Chapter 007", to: 8) == "Chapter 008" && ChapterListRules.renumberedName("Intro", to: 2) == "Intro", "the pure renumbering keeps width and leaves other names")
     // The default name for a new chapter follows the style of its list: plain numbers stay plain, padded or empty lists get two digits.
+    // Adding a chapter counts generated names again, but leaves a list alone when one name was written by the person.
+    let addedAll = ChapterListRules.renumbered([marker(0, nil, "Chapter 1"), marker(5, nil, "Chapter 2"), marker(10, nil, "Chapter 2"), marker(20, nil, "Chapter 3")], plain: true)
+    expect(addedAll.map { $0.firstName } == ["Chapter 1", "Chapter 2", "Chapter 3", "Chapter 4"], "add: generated names count again")
+    expect(ChapterListRules.renumbered([marker(0, nil, "Intro"), marker(5, nil, "Chapter 1"), marker(9, nil, "Chapter 1")], plain: true).map { $0.firstName } == ["Intro", "Chapter 1", "Chapter 1"], "add: a written name leaves the list alone")
     expect(ChapterListRules.defaultName(number: 2, among: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2")]) == "Chapter 2", "plain list gets a plain name")
     expect(ChapterListRules.defaultName(number: 2, among: [marker(0, nil, "Chapter 01")]) == "Chapter 02" && ChapterListRules.defaultName(number: 3, among: []) == "Chapter 03" && ChapterListRules.defaultName(number: 2, among: [marker(0, nil, "Intro")]) == "Chapter 02", "padded, empty and unnumbered lists get two digits")
     // Custom names are not touched.

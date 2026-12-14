@@ -9,3 +9,5 @@
 **Where:** `ChapterListRules.defaultName` in `src/ChapterModel.swift`; `newChapter` and the "name-it" fix in `src/ChapterEditor.swift`; `tests/chapter_session_check.swift`.
 **Refines:** none.
 **Supersedes:** none.
+
+**Also decided (same date, same principles):** adding a chapter counts the list's generated names again by position, exactly as deleting one does (D-346): only in a plain list where every chapter has only generated names, each name keeping its own width. A list with a name the person wrote is left alone. Code: `ChapterListRules.renumbered`, `ChapterDocument.renumberGeneratedNames`, `add` in `src/ChapterEditor.swift`.

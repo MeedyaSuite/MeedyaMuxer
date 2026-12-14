@@ -1333,6 +1333,8 @@ final class ChapterSession: ObservableObject, Identifiable {
             document.insert(chapter, into: parent, at: index)
             // Keep the list in start-time order.
             document.sortByTime { self.knownNs($0) }
+            // Count generated names ("Chapter 3"...) again so the list stays in order after the insert (D-418).
+            document.renumberGeneratedNames(in: parent)
         }
         // Select the new chapter wherever the sort moved it.
         if let uid = made?.uid, let path = document.path(ofChapter: uid) { selection = path }
