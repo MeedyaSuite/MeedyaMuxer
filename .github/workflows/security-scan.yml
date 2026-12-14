@@ -116,12 +116,23 @@ jobs:
           --exclude src/chapter_signals.py --exclude tools/ocr_eval/make_set.py
           src tools tests .github/workflows
       - name: Scan (the two reviewed files, minus their reviewed rule)
-        run: >-
-          semgrep scan --config p/python --config p/github-actions
-          --error --metrics=off
-          --exclude-rule python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
-          --exclude-rule python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-          src/chapter_signals.py tools/ocr_eval/make_set.py
+        # A branch that does not hold one of the two files yet (an older channel branch) simply has nothing to scan for it,
+        # so only the files that exist are given to semgrep; with none, this step does nothing.
+        run: |
+          files=""
+          for f in src/chapter_signals.py tools/ocr_eval/make_set.py; do
+            if [ -f "$f" ]; then files="$files $f"; fi
+          done
+          if [ -z "$files" ]; then
+            echo "Neither reviewed file exists on this branch; nothing to scan in this step."
+            exit 0
+          fi
+          # shellcheck disable=SC2086 # the file names hold no spaces and must be separate arguments
+          semgrep scan --config p/python --config p/github-actions \
+            --error --metrics=off \
+            --exclude-rule python.lang.security.audit.insecure-file-permissions.insecure-file-permissions \
+            --exclude-rule python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args \
+            $files
 
   bandit:
     name: Python security (bandit)
