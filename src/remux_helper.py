@@ -9897,17 +9897,19 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         report(cut_line)
                     # Compare; the output is not Matroska.
                     verify_chapter_list(deferred_chapters, written, False)
-            # A refusal that has nothing to do with the IAMF sound fails at once with its own message: making the job again without
-            # IAMF would only meet the same refusal after a whole second run (D-398).
-            except chapter_files.ChapterRefused:
-                # Raise the same error again.
-                raise
             # Not Cancelled: that is a BaseException and passes through.
             except (ValueError, RuntimeError, OSError, struct.error, KeyError, TypeError, subprocess.SubprocessError) as failed:
                 # Only when IAMF sound is being added; a plain job keeps its old behaviour.
-                if iamf_added is None:
+                # A refusal of the person's OWN chapters or pictures has nothing to do with the IAMF sound: it fails at once with its
+                # own message, as a plain job does (D-398). A list built from the source's chapters is not theirs, so it falls back.
+                if iamf_added is None or (isinstance(failed, chapter_files.ChapterRefused)
+                                          and edited_chapters is not None):
                     # Raise the same error again.
                     raise
+                # The source's own chapters failed the writer's checks: say so, not "edited chapters".
+                if isinstance(failed, chapter_files.ChapterRefused) and edited_chapters is None:
+                    # Plain words for the Run Log.
+                    failed = str(failed).replace('The edited chapters have a problem', "The source's chapters have a problem")
                 # The job is made again without the IAMF sound.
                 raise iamf_create.IamfSoundFailed(f'the chapters could not be written beside the IAMF sound ({failed})')
         # Other outputs cannot hold chapter pictures: say how many are lost.

@@ -344,7 +344,7 @@ def classify_track(stream, facts):
     number = int(facts.get('sound_number') or int(stream.get('index', 0)) + 1)
     # A refusal result for this track.
     def refuse(reason):
-        return {'ok': False, 'track': stream['index'], 'refusal': f'track {number} cannot be converted: {reason}.'}
+        return {'ok': False, 'track': stream['index'], 'refusal': f'sound track {number} cannot be converted: {reason}.'}
     # Already IAMF, or a codec with no lawful decoder.
     if facts.get('in_iamf') or stream.get('codec_name') == 'iamf':
         return refuse(REFUSED_CODECS['iamf'])
@@ -511,7 +511,7 @@ def choose_track(candidates, language_name=None):
     results = [classify_track(stream, facts) for stream, facts in main_pairs]
     good = [item for item in results if item['ok']]
     refusals = [item['refusal'] for item in results if not item['ok']]
-    refusals += [f'track {number} is not a main sound track (commentary, description or similar), so it is not used.'
+    refusals += [f'sound track {number} is not a main sound track (commentary, description or similar), so it is not used.'
                  for number in side]
     if not good:
         return {'available': False, 'chosen': None, 'refusals': refusals, 'why': None}

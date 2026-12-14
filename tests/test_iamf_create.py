@@ -107,7 +107,7 @@ class RuleTests(unittest.TestCase):
             result = ic.classify_track(item, given)
             self.assertFalse(result['ok'], words)
             self.assertIn(words, result['refusal'])
-            self.assertTrue(result['refusal'].startswith('track 2 cannot be converted'))
+            self.assertTrue(result['refusal'].startswith('sound track 2 cannot be converted'))
 
     # Scenario: Atmos and DTS:X are accepted only as a labelled speaker mix, and only when that is switched on.
     def test_speaker_mix_only(self):
@@ -311,10 +311,10 @@ class CommandTests(unittest.TestCase):
     # a track that is not a main sound track.
     def test_messages_count_sound_tracks(self):
         refused = ic.classify_track(stream(layout='quad', channels=4, index=2), facts(sound_number=1))
-        self.assertTrue(refused['refusal'].startswith('track 1 cannot be converted'))
+        self.assertTrue(refused['refusal'].startswith('sound track 1 cannot be converted'))
         commentary = stream(index=3, disposition={'comment': 1})
         result = ic.choose_track([(stream(index=2), facts(sound_number=1)), (commentary, facts(sound_number=2))])
-        self.assertIn('track 2 is not a main sound track', ' '.join(result['refusals']))
+        self.assertIn('sound track 2 is not a main sound track', ' '.join(result['refusals']))
         self.assertEqual(result['chosen']['soundTrack'], 1)
 
 

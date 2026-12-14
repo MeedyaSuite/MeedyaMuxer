@@ -230,8 +230,12 @@ class ChapterIamfTests(Base):
         for number, error in enumerate((chapter_files.ChapterRefused('Some chapters have a picture you chose.'),
                                         chapter_files.TooManyPictures('The media file has too many pictures.'))):
             with self.subTest(error=type(error).__name__):
+                # The person's own edited list (so the refusal is theirs, not the source's).
+                document = {'origin': 'mp4', 'editions': [chapter_model.new_edition([
+                    chapter_model.new_chapter(0, [{'name': 'First', 'language': 'en'}])], default=True)]}
                 with mock.patch.object(chapter_save, 'apply_to_output', side_effect=error):
-                    code, text = self.run_job(self.job_for(source, f'refuse{number}.mp4', iamfInMovie={'agreed': True}))
+                    code, text = self.run_job(self.job_for(source, f'refuse{number}.mp4', iamfInMovie={'agreed': True},
+                                                           chapters=document, chapterPictures=False))
                 self.assertIsNotNone(code, text[-1500:])
                 self.assertIn(str(error), text)
                 self.assertNotIn('IAMF sound not added', text)
@@ -250,6 +254,19 @@ class ChapterIamfTests(Base):
         self.assertIn('The edited chapters have a problem', text)
         self.assertNotIn('IAMF sound not added', text)
         self.assertEqual(text.count('adding IAMF sound made from'), 1, text[-1500:])
+
+    # D-398 (review): the SOURCE's own chapters fail the writer's checks (a chapter at 2.5 s in a 2 s movie): the person edited
+    # nothing, so the normal MP4 is saved without IAMF, as before, and the Run Log says the source's chapters had the problem.
+    def test_source_chapters_that_fail_the_checks_fall_back(self):
+        source = self.chaptered('late.mkv', [(0, 1000, 'One'), (1000, 2000, 'Two'), (2500, 3000, 'Three')])
+        code, text = self.run_job(self.job_for(source, 'late.mp4', iamfInMovie={'agreed': True}, chapterPictures=False))
+        self.assertIsNone(code, text[-1500:])
+        self.assertIn('IAMF sound not added', text)
+        self.assertIn("The source's chapters have a problem", text)
+        self.assertNotIn('The edited chapters have a problem', text)
+        target = self.folder / 'late.mp4'
+        self.assertTrue(target.exists())
+        self.assertEqual(self.read(target).get('stream_groups', []), [])
 
     # D-398 (c): overlapping chapters going into an MP4 get a Run Log line, with or without IAMF.
     def test_overlapping_chapters_are_named_in_the_run_log(self):
