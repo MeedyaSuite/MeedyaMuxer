@@ -11421,8 +11421,8 @@ struct MacRemuxHelperApp: App {
             // The held lookups list.
             heldLookups
         }
-        // Show the queue of waiting jobs when there are any.
-        if !workflow.pendingJobs.isEmpty {
+        // Show the queue when jobs wait or one is being processed (the running job stays in the list, without a remove button).
+        if !workflow.pendingJobs.isEmpty || workflow.activeJob != nil {
             // Separator.
             Divider()
             // The middle part already scrolls, so the list takes the height of all its rows (#387, D-231) and the person
@@ -11726,7 +11726,7 @@ struct MacRemuxHelperApp: App {
         // Vertical stack.
         VStack(alignment: .leading, spacing: 4) {
             // Heading with how many jobs wait.
-            Text("Queued Jobs · \(workflow.pendingJobs.count) waiting")
+            Text("Queued Jobs · \(workflow.pendingJobs.count) waiting" + (workflow.activeJob == nil ? "" : ", 1 processing"))
                 // Headline font.
                 .font(.headline)
             // Reminder that options are saved at the moment of queueing.
@@ -11739,6 +11739,22 @@ struct MacRemuxHelperApp: App {
             ScrollView {
                 // Lazy: rows are only built when they scroll into view, so long queues stay fast.
                 LazyVStack(alignment: .leading, spacing: 4) {
+                    // The job being processed now stays first in the list. It cannot be removed, edited or moved: it shows a
+                    // "Processing…" badge in place of the buttons. Stop (above) is the way to end it.
+                    if let running = workflow.activeJob {
+                        HStack {
+                            JobStateBadge(state: .running).frame(width: 90, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(running.rowTitle).lineLimit(1).truncationMode(.middle)
+                                    .accessibilityLabel(running.spokenTitle)
+                                Text(running.settingsSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .help("Being processed now. Use Stop to end it.")
+                            Spacer()
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint("Being processed now; it cannot be removed")
+                    }
                     // One row per waiting job.
                     ForEach(workflow.pendingJobs) { job in
                         // Row.
@@ -12696,8 +12712,8 @@ struct MacRemuxHelperApp: App {
                         // Adds blank space around this block so it does not touch the window edge.
                         .padding(.horizontal, 16)
                 }
-                // Waiting jobs list, full height.
-                if !workflow.pendingJobs.isEmpty {
+                // Waiting jobs list (and the job being processed), full height.
+                if !workflow.pendingJobs.isEmpty || workflow.activeJob != nil {
                     // Expanded list.
                     pendingQueue(expanded: true)
                 } else {

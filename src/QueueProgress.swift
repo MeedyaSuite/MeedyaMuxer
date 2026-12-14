@@ -21,7 +21,7 @@ enum QueueJobState: String, CaseIterable {
 
     /// The word shown on the row, capitalised for a badge.
     // rawValue is the case name (for example "running"); capitalized turns it into "Running".
-    var label: String { rawValue.capitalized }
+    var label: String { self == .running ? "Processing…" : rawValue.capitalized }
 }
 
 /// One job that has left the queue, kept in the finished list until the person clears it.
