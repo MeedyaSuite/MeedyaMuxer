@@ -1,25 +1,20 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 14 December 2026 (build 85 built; chapters with IAMF added after).
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 14 December 2026 (build 86 integrated, not yet notarised).
 
-## Build 85 (v0.34.0 build 85): built, tested, NOT published
+## Build 86 (v0.35.0 build 86): integrated on `b86-int`, tested, NOT notarised, NOT published
 
-- Branch `b85-int` (also `wip` once fast-forwarded), version bumped in `BuildApp.command`. Full suite 306 modules, 0 failed (before the last queue fix; the queue, picture, guide and build-list modules were re-run after it, all OK), Swift typecheck 0 errors. Two Opus reviews: the core crate (one serious finding fixed, pushed to MeedyaSuite-core `feature/work-in-progress`) and the whole build (two serious saved-queue findings fixed in `b85-fix-queue`); smaller findings are in #566.
-- Contents: saved waiting queue (D-390, D-387), artwork fixes, AAC quality (D-384), Opus quality and dialogue loudness for IAMF, one IAMF track per file from the main role and original language, lossless then lossy by channels (D-392, D-393), chapter-analysis summary in `.meedyameta` with the bundled helper `meedya-analysis-block` (D-386, D-388, D-389), OCR music-note matcher (D-391), test-build script (`tools/make_test_build.zsh`), chapter-delete and last-chapter-end fixes, automatic removal of very short blank chapters (D-394), and reprocessing a file replaces its own earlier sidecars safely (D-395).
-- Notarised internal test pair in `build/test/`: `MeedyaMuxer.app` and `MeedyaMuxerPlus.app` (build 85, helper bundled). The older `MeedyaMuxer Plus.app` there is build 84 and can go once the owner agrees.
-- The real analysis key is outside every repository in `Build Infrastructure/Config/meedyameta-analysis-key/`; the helper is built from MeedyaSuite-core (`cargo build --profile release-helper -p meedya-analysis-block` with `MEEDYA_ANALYSIS_KEY_FILE` and `MEEDYA_ANALYSIS_KEY_ID=1`) and passed to the build as `MEEDYA_ANALYSIS_HELPER_BUILD` (the program file, not a folder).
-- Not verified: the new screens by hand, queue restore after a real quit or crash, FDK path (not installed here), a real dialnorm other than -31, live artwork look-ups, real TrueHD, IAMF playback on a device, OCR on real disc subtitles.
-- Chapters with IAMF inside (D-397, 14 December, on `wip`, not yet reviewed, not in the notarised test pair): FFmpeg writes the IAMF movie with no chapters and `chapter_picture_step` adds them from the deferred list; any failure re-runs the job without IAMF. Tests: `tests/test_b85_iamf_with_chapters.py`.
-- Register: highest decision D-397 (D-396 point 2 superseded); a failed IAMF check never loses the job; next free number D-398.
-
-## Next
-
-Owner tests build 85. Then, with the owner's approval: PR `wip` into `alpha`, release build, publish (procedure in `plans/run-plan.md` section 7). Build 86 candidates: #566 (smaller findings), #561 (IAMF track per language needs its own MP4 writer), #565 (OCR step 5, after real-disc numbers), #503 (queued look-up-and-tag jobs), #540, #550.
+- Branch `b86-int` (pushed). Version bumped in `BuildApp.command` (0.35.0, build 86). Full suite 311 modules, 0 failed (before the last small review fix and the version bump; those were checked with their own modules and the Swift typecheck, 0 errors). One Opus review of the whole diff: one serious finding (a queued look-up held for review was not listed under Needs review), fixed in `b86-fix`; smaller points in #579.
+- Contents: IAMF with chapters follow-ups (D-398); safer republish (D-399); saved-queue hardening (D-400); queued Look Up & Tag for several files (D-401, #503); per-language IAMF tracks measured only, not built (D-402, #561: a second IAMF track CAN be added by our own MP4 code, owner decides whether to build it); analysis cache key samples the middle of big files, make_test_build.zsh fixes, switch for reading .meedyameta files (D-407); core crate fixes pushed to MeedyaSuite-core `feature/work-in-progress` commits 355e53c and 2791c9e (D-408; bytes after the compressed data wait for the owner, #577); Credits and Licences screen (D-409, follow-up #578); #526 and #557 points 3 and 5.
+- Build 85 (v0.34.0) is still not published; its notarised test pair in `build/test/` was built from `ad75c6d` and lacks the later commits. Build 86 includes everything in build 85.
+- Not verified: every new screen by hand, queued look-up against live catalogs, queue restore after a real quit, FDK path, IAMF playback on a device.
 
 ## Waiting on the owner
 
-
-Real disc subtitle files for the OCR check; karaoke `overlay.mov` results (#488); whether the old `build/test-build84*` folders can go. The 4K join of 10 December is not frame-exact (#520) and has no catalog tags (#521).
+- Re-store the notary login (`xcrun notarytool store-credentials MWBMPartners-Notary --apple-id <Apple ID> --team-id Y5XK559SV9`, run by the owner); then the notarised test pair for build 86 (needs a clean worktree, `build/release/` empty, `MEEDYA_ANALYSIS_HELPER_BUILD` set) goes in `build/test/`.
+- GitHub trial must be on the MeedyaSuite organisation for code scanning; merge PRs #572 to #575 (security configuration).
+- Decisions: #577 (bytes after compressed data), whether to build per-language IAMF tracks (#561, D-402).
+- Real disc subtitle files for the OCR check; karaoke results (#488); whether old `build/test-build84*` folders can go.
 
 Agent worktrees under `.claude/worktrees/` are left in place; do not delete or prune without the owner's approval.
