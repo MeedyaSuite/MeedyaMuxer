@@ -126,7 +126,7 @@ class Conversions(base.GeneratedFileTests):
         # Only MOV and MP4 need conversion; MKV keeps the GIF.
         self.assertEqual(sorted(predicted), ['MOV', 'MP4'])
         # The text states the size change.
-        self.assertIn('(6000 x 4000 to 5000 x 3333)', predicted['MP4'][0])
+        self.assertIn('(6000 x 4000 to at most 5000 x 3333)', predicted['MP4'][0])
         # Turn the sentence into a loss item the app displays.
         item = loss_items.make_item(predicted['MP4'][0], container='MP4')
         # Its kind, severity and label must match what the app shows.
@@ -301,6 +301,19 @@ class AudioExports(base.GeneratedFileTests):
         (_, data), = self.pictures(output)
         # The stored picture is 1 MB or smaller.
         self.assertLessEqual(len(data), 1_000_000)
+
+    # Scenario: an MP3 export of a source with a JPEG cover. MP3 holds the picture as it is, so it must come out byte for byte, with no approval (#557).
+    def test_mp3_keeps_a_jpeg_cover_as_it_is(self):
+        # A JPEG cover.
+        picture = pf.make('c.jpg', '500x500', folder=self.folder)
+        # An MP3 audio source with that cover attached.
+        source = self.source(picture, 'image/jpeg', 'cover.jpg', codec='libmp3lame')
+        # Export to MP3 without approval; it must succeed because nothing is lost.
+        output = self.export(source, '.mp3', approve=False)
+        # Unpack the single picture.
+        (codec, data), = self.pictures(output)
+        # It is the same JPEG, unchanged.
+        self.assertEqual((codec, data), ('mjpeg', picture.read_bytes()))
 
     # Scenario: FLAC and OGG can hold covers, so the plan must not list 'cover art' as left out. Failure means a false warning is shown.
     def test_the_cover_art_left_out_line_is_gone_for_flac_and_ogg(self):
