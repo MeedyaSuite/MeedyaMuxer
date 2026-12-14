@@ -1390,6 +1390,8 @@ struct SuggestChaptersSettingsGroup: View {
     @State private var cleared = ""
     // Whether a summary is kept in the .meedyameta file after a full scan (off by default).
     @State private var keepSummary = SuggestSummaryChoice.keeps()
+    // Whether a summary kept beside the media is read (on unless turned off).
+    @State private var readSummary = SuggestSummaryChoice.reads()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1423,6 +1425,9 @@ struct SuggestChaptersSettingsGroup: View {
                         in: 0...255, step: 1)
                     .help("Brief bright flashes are not scene changes. This is how different two pictures must be (0 to 255) before a change counts.")
             }
+            // On unless turned off (spec 18.3): whether a summary kept beside the media is used (#566).
+            Toggle("Read .meedyameta files beside media", isOn: Binding(get: { readSummary }, set: { readSummary = $0; UserDefaults.standard.set($0, forKey: SuggestSummaryChoice.readKey) }))
+                .help("When on, Suggest Chapters uses a summary kept in the .meedyameta file beside the media instead of looking through the file again. Other sidecar settings come later.")
             // Off unless turned on: it writes a small file beside the media (#539). Turning it off removes nothing already kept.
             Toggle("Keep a summary of the analysis in the .meedyameta file", isOn: Binding(get: { keepSummary }, set: { keepSummary = $0; SuggestSummaryChoice.save($0) }))
                 .help("After looking through a whole file, keep a short summary (numbers only, no names) in the .meedyameta file beside it, so the file need not be looked through again. Off by default. Turning it off does not remove a summary already kept.")

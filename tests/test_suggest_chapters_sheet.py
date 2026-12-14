@@ -310,3 +310,15 @@ class Credits(unittest.TestCase):
 if __name__ == '__main__':
     # Hand over to unittest's runner.
     unittest.main()
+
+class ReadMeedyametaSwitchTests(unittest.TestCase):
+    # Scenario (#566): the "Read .meedyameta files beside media" switch exists, uses the existing key, is on when nothing is
+    # saved, and sits just above the "Keep a summary" switch.
+    def test_the_read_switch_exists_and_defaults_on(self):
+        self.assertIn('Toggle("Read .meedyameta files beside media"', SHEET)
+        self.assertIn('SuggestSummaryChoice.readKey', SHEET)
+        self.assertIn('static let readKey = "ReadMeedyametaBesideMedia"', SHEET)
+        self.assertIn('?? true }', SHEET[SHEET.index('static func reads'):][:200])
+        self.assertLess(SHEET.index('Toggle("Read .meedyameta files beside media"'),
+                        SHEET.index('Toggle("Keep a summary of the analysis'))
+

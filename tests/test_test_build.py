@@ -23,7 +23,7 @@ SOURCE = SCRIPT.read_text(encoding='utf-8')
 
 # Stand-in for BuildApp.command: logs the tool-folder variables, then makes the normal app, the DMG and the Plus app.
 BUILD_APP = r'''#!/bin/zsh
-print -r -- "BuildApp $* MEDIAINFO=${MEEDYA_MEDIAINFO_BUILD:-} IAMFDEC=${MEEDYA_IAMFDEC_BUILD:-} FDK=${MEEDYA_FDK_BUILD:-} MKV=${MEEDYA_MKVTOOLNIX_BUILD:-unset}" >> "$SHIM_LOG"
+print -r -- "BuildApp $* MEDIAINFO=${MEEDYA_MEDIAINFO_BUILD:-} IAMFDEC=${MEEDYA_IAMFDEC_BUILD:-} FDK=${MEEDYA_FDK_BUILD:-} MKV=${MEEDYA_MKVTOOLNIX_BUILD:-unset} HELPER=${MEEDYA_ANALYSIS_HELPER_BUILD:-unset}" >> "$SHIM_LOG"
 [[ "${SHIM_BUILD:-ok}" == fail ]] && exit 1
 repo=${0:A:h}
 plist='<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>9.9.9</string><key>CFBundleVersion</key><string>99</string><key>MacRemuxBuildID</key><string>20260101-000000</string></dict></plist>'
@@ -36,6 +36,7 @@ plus="$repo/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS"
 print x > "$plus/MeedyaMuxer.macho"; print x > "$plus/deeper/mid.macho"; print x > "$plus/deeper/deepest/low.macho"; print text > "$plus/readme.txt"
 if [[ "${SHIM_PLUS_FDK:-yes}" == yes ]]; then print x > "$plus/ffmpeg-fdk"; chmod 755 "$plus/ffmpeg-fdk"; fi
 [[ "${SHIM_PLUS_STALE:-no}" == yes ]] && /usr/bin/touch -t 200001010000 "$repo/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/Info.plist"
+if [[ -n "${MEEDYA_ANALYSIS_HELPER_BUILD:-}" && "${SHIM_HELPER:-yes}" == yes ]]; then print x > "$repo/build/release/MeedyaMuxer.app/Contents/MacOS/meedya-analysis-block"; print x > "$plus/meedya-analysis-block"; fi
 [[ "${SHIM_DMG:-yes}" == yes ]] && : > "$repo/build/release/MeedyaMuxer-9.9.9-build99-macOS-$(/usr/bin/uname -m).dmg"
 exit 0
 '''
@@ -225,6 +226,39 @@ class TestBuildScriptTests(unittest.TestCase):
         self.assertEqual([path for path in self.folder.glob('MWBMPartners-TestBuild.*')], [])
         self.assertIn('9.9.9 build 99', result.stdout)
         self.assertIn('Nothing was published', result.stdout)
+
+    # Scenario (#566): a leftover staged folder from an earlier stopped run is removed, so no old file survives into the new app.
+    def test_a_stale_staged_folder_is_removed_before_copying(self):
+        self.old_results()
+        stale = self.test_dir / '.MeedyaMuxer.app.new'
+        stale.mkdir()
+        (stale / 'STALE').write_text('old')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.test_dir / 'MeedyaMuxer.app' / 'STALE').exists())
+        self.assertFalse(stale.exists())
+
+    # Scenario (#566): the analysis helper folder is passed to the build and both apps are checked for the helper program.
+    def test_the_analysis_helper_is_passed_on_and_checked_in_both_apps(self):
+        result = self.run_script(MEEDYA_ANALYSIS_HELPER_BUILD='/helper dir/meedya-analysis-block')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        build = next(line for line in self.commands() if line.startswith('BuildApp'))
+        self.assertIn('HELPER=/helper dir/meedya-analysis-block', build)
+        # Without the variable the build says plainly that it has no helper, and the build is not given one.
+        self.log.unlink()
+        shutil.rmtree(self.repo / 'build')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('no analysis-summary helper', result.stdout)
+        self.assertIn('HELPER=unset', next(line for line in self.commands() if line.startswith('BuildApp')))
+
+    # Scenario (#566): a helper was named but an app does not contain it. The run stops with a plain message.
+    def test_a_missing_helper_in_an_app_stops_the_run(self):
+        self.old_results()
+        result = self.run_script(MEEDYA_ANALYSIS_HELPER_BUILD='/h/meedya-analysis-block', SHIM_HELPER='no')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('meedya-analysis-block', result.stderr)
+        self.assertTrue((self.test_dir / 'MeedyaMuxer.app' / 'OLD').exists())
 
     # Scenario: the profile is missing. The script stops before building, with the exact advice, and shows nothing Apple said.
     def test_a_missing_profile_stops_before_building_with_the_exact_message(self):
