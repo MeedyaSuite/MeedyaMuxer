@@ -10,6 +10,8 @@
 #   * Advanced Security has been bought and the owner has set the repository
 #     variable CODEQL_ENABLED to true (Settings > Secrets and variables >
 #     Actions > Variables).
+# (Scheduled runs carry no repository details, so the test also checks that
+# they exist; otherwise a weekly run would count as "public" and fail.)
 # Nothing in this file needs editing on that day; the scan simply starts.
 # See docs/security-automation.md for the step by step.
 #
@@ -38,7 +40,7 @@ permissions:
 jobs:
   analyze-python-actions:
     name: Analyze (${{ matrix.language }})
-    if: github.event.repository.private == false || vars.CODEQL_ENABLED == 'true'
+    if: (github.event.repository && github.event.repository.private == false) || vars.CODEQL_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -55,19 +57,19 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-and-quality
       - name: Analyze
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: "/language:${{ matrix.language }}"
 
   analyze-swift:
     name: Analyze (swift)
-    if: github.event.repository.private == false || vars.CODEQL_ENABLED == 'true'
+    if: (github.event.repository && github.event.repository.private == false) || vars.CODEQL_ENABLED == 'true'
     runs-on: macos-latest
     timeout-minutes: 60
     permissions:
@@ -80,7 +82,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: swift
           build-mode: manual
@@ -109,6 +111,6 @@ jobs:
           xcrun swiftc -parse-as-library -swift-version 5 -o "$out/AppleAudioCopy" AppleAudioCopy.swift
           xcrun swiftc -parse-as-library -swift-version 5 -o "$out/ImagePrepare" image_prepare.swift
       - name: Analyze
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: "/language:swift"

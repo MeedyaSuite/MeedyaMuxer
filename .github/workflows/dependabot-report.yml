@@ -33,7 +33,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read   # to list open Dependabot pull requests
-      security-events: read # asked for the alerts; GitHub may still refuse it
     steps:
       - name: Write the report
         env:

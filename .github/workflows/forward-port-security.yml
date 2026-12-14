@@ -79,14 +79,19 @@ jobs:
           # labels are outside input, so they only go through jq, never
           # into the shell as code.
           prs=$(gh api "repos/${REPO}/commits/${SHA}/pulls" \
-                --jq '.[] | {author: .user.login, ref: .head.ref, labels: [.labels[].name]}' | jq -c .)
+                --jq '.[] | {author: .user.login, ref: .head.ref, title: .title, labels: [.labels[].name]}' | jq -c .)
           while IFS= read -r pr; do
             [ -z "$pr" ] && continue
             author=$(jq -r .author <<<"$pr")
             ref=$(jq -r .ref <<<"$pr")
             has_label=$(jq -r '.labels | index("security") != null' <<<"$pr")
             if [ "$has_label" = "true" ]; then security=true; fi
-            if [ "$author" = "dependabot[bot]" ] && [[ "$ref" != *actions-minor-patch* ]]; then security=true; fi
+            # Ungrouped Dependabot pull requests are security fixes, except plain
+            # major-version bumps (their title says "bump X from 4 to 5").
+            title=$(jq -r .title <<<"$pr")
+            major=false
+            if [[ "$title" =~ from\ ([0-9]+)(\.[0-9.]*)?\ to\ ([0-9]+) ]] && [ "${BASH_REMATCH[1]}" != "${BASH_REMATCH[3]}" ]; then major=true; fi
+            if [ "$author" = "dependabot[bot]" ] && [[ "$ref" != *actions-minor-patch* ]] && [ "$major" = "false" ]; then security=true; fi
           done <<<"$prs"
           if gh api "repos/${REPO}/commits/${SHA}" --jq '.files[].filename' | grep -q '^\.github/workflows/'; then
             touches=true
@@ -130,6 +135,15 @@ jobs:
           new="security-forward/${CHANNEL}-${short}"
           title="Forward security fix ${short} to ${CHANNEL}"
 
+          # This repository merges pull requests with merge commits. A merge
+          # commit has two parents, and cherry-pick then needs -m 1 (keep the
+          # main-line side) or it refuses.
+          if [ "$(git rev-list --parents -n 1 "$SHA" | wc -w)" -gt 2 ]; then
+            PICK_OPTS="-m 1 "
+          else
+            PICK_OPTS=""
+          fi
+
           open_issue() {
             # $1 = the reason, in plain words. One open issue per fix and channel.
             if gh issue list --repo "$REPO" --state open --search "\"${title}\" in:title" --json title --jq '.[].title' | grep -qxF "$title"; then
@@ -144,7 +158,7 @@ jobs:
 
               git fetch origin
               git switch -c ${new} origin/${CHANNEL}
-              git cherry-pick -x ${SHA}
+              git cherry-pick -x ${PICK_OPTS}${SHA}
               git push origin ${new}
 
           Then open a pull request from ${new} into ${CHANNEL}. Do not push to ${CHANNEL} directly."
@@ -165,7 +179,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$new" "origin/${CHANNEL}"
-          if ! git cherry-pick -x "$SHA"; then
+          if ! git cherry-pick -x ${PICK_OPTS} "$SHA"; then
             git cherry-pick --abort || true
             open_issue "the change does not apply cleanly to ${CHANNEL} (it has drifted from main)."
             exit 0

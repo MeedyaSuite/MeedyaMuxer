@@ -47,5 +47,7 @@ Either route needs no file change:
 
 - Pull requests opened by a workflow do not start other workflows by themselves. For a `security-forward/...` pull request, close and reopen it to run the checks.
 - The workflow setting "Allow GitHub Actions to create and approve pull requests" must be on for the forward-port pull requests; if it is off, the workflow opens an issue instead.
-- `security-scan.yml` uses a baseline file for bandit (`.bandit-baseline.json`) holding the three findings present on the first run, and a `.gitleaksignore` entry for one fake test key. Both are listed so they are visible, not hidden; new findings still fail the job.
+- `security-scan.yml` uses a baseline file for bandit (`.bandit-baseline.json`) holding the four findings present on the wip tree, and a `.gitleaksignore` entry for one fake test key. Both are listed so they are visible, not hidden; new findings still fail the job.
+- semgrep: two reviewed false alarms (an owner-only `chmod 0o700` in `src/chapter_signals.py`; a fixed-argument `swiftc` call in `tools/ocr_eval/make_set.py`) are silenced for those two files only, in two scan steps in `security-scan.yml`; every other rule and file is still checked.
+- The forward-port gate treats an ungrouped Dependabot pull request as a security fix unless its title shows a major-version bump ("from 4 to 5"). A security fix that is itself a major bump is therefore missed; open the forward-port by hand then.
 - None of this has run on GitHub yet; the files were checked locally only (YAML parses, zizmor, bandit, semgrep, gitleaks).
