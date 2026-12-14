@@ -205,6 +205,26 @@ if [[ -n "$analysis_helper" ]]; then
     fi
     # Sign the copy like the other bundled tools (hardened runtime for a real certificate), replacing any signature it had.
     "${sign[@]}" --force "$helper_binary"
+    # The helper holds open-source Rust libraries, and licences such as MIT ask for their notice in every copy (D-409).
+    # tools/make_helper_notices.zsh makes the folder of notices; MEEDYA_ANALYSIS_HELPER_NOTICES names it.
+    helper_notices=${MEEDYA_ANALYSIS_HELPER_NOTICES:-}
+    # A folder that holds the list of libraries is a real notices folder.
+    if [[ -n "$helper_notices" && -f "$helper_notices/LIBRARIES.txt" ]]; then
+        # Create the notices folder inside the app.
+        mkdir -p "$bundle/Contents/Resources/Analysis Helper Notices"
+        # Copy everything in it (the list and one folder per library).
+        cp -R "$helper_notices/." "$bundle/Contents/Resources/Analysis Helper Notices/"
+    # A release must not bundle the helper without its notices.
+    elif [[ "$release_build" == true ]]; then
+        # Explain the refusal.
+        print -u2 "A release build cannot bundle meedya-analysis-block without the licence notices of its libraries (a missing notice would break their licences). Run tools/make_helper_notices.zsh <MeedyaSuite-core clone> <empty folder> and set MEEDYA_ANALYSIS_HELPER_NOTICES to that folder."
+        # Abort.
+        exit 1
+    # A local build only warns.
+    else
+        # Say plainly what is missing.
+        print -u2 "Warning: no MEEDYA_ANALYSIS_HELPER_NOTICES, so this local build has the helper without its library notices. A release build refuses this."
+    fi
 else
     # Say plainly that this build has no helper.
     print 'No MEEDYA_ANALYSIS_HELPER_BUILD set: this build has no analysis-summary helper, so the summary in the .meedyameta file is off.'
@@ -562,6 +582,13 @@ cp "$sources/../third_party/auro3d/NOTICE.txt" "$bundle/Contents/Resources/Auro-
 mkdir -p "$bundle/Contents/Resources/OCR Note Glyph Notices"
 # Copy the notice and the three licence texts.
 cp "$sources/../third_party/ocr-note-glyphs/"* "$bundle/Contents/Resources/OCR Note Glyph Notices/"
+# The language list is the IANA Language Subtag Registry (CC0); its notice goes with it (D-409).
+# Create the notices folder.
+mkdir -p "$bundle/Contents/Resources/Language Registry Notices"
+# Copy the notice.
+cp "$sources/../third_party/iana-language-registry/NOTICE.txt" "$bundle/Contents/Resources/Language Registry Notices/"
+# The text the standard About window shows by itself (D-409).
+cp "$sources/Credits.html" "$bundle/Contents/Resources/Credits.html"
 # The in-app guide is the repository's user guide.
 # Copy the guide.
 cp "$sources/../docs/USER_GUIDE.md" "$bundle/Contents/Resources/"

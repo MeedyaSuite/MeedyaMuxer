@@ -522,6 +522,8 @@ enum BundledTool {
         let licence: String
         // The folder in the app's Resources folder with its licence and notices.
         let notices: String
+        // The file inside the app that must exist for the entry to be shown (nil: always shown). The file is what counts (D-339, D-409).
+        var onlyWithFile: String? = nil
     }
 
     /// The tools every build contains.
@@ -531,7 +533,40 @@ enum BundledTool {
         Entry(name: "IAMF reference decoder (libiamf)", use: "checks each Eclipsa Audio file the app makes", licence: "BSD-3-Clause-Clear, with the AOM patent licences, and others", notices: "IAMF Decoder Notices"),
         Entry(name: "HDR tools (dovi_tool and hdr10plus_tool)", use: "read and write Dolby Vision and HDR10+ information", licence: "MIT", notices: "HDR Tool Notices"),
         Entry(name: "Auro-3D detection", use: "spots Auro-3D sound so it is never damaged", licence: "MIT (rewritten from MIT-licensed code)", notices: "Auro-3D Detection Notices"),
+        // The music-note shapes used to read subtitle pictures (D-391). The folder holds the Bitstream Vera licence, which asks for its notice to go with every copy.
+        Entry(name: "Music-note shapes for reading subtitles", use: "made from the DejaVu Sans, Noto Music and Liberation fonts (shapes only, no font file is inside the app)", licence: "Bitstream Vera Fonts licence (DejaVu changes are public domain) and SIL Open Font License 1.1", notices: "OCR Note Glyph Notices"),
+        // The analysis summary helper (D-389): our own program, with open-source Rust libraries inside it. Shown only when the helper file is in the app.
+        Entry(name: "Analysis summary helper", use: "made by MWBM Partners from MeedyaSuite-core; it contains open-source Rust libraries", licence: "each library's own (MIT, Apache-2.0 and similar), listed in the notices folder", notices: "Analysis Helper Notices", onlyWithFile: analysisHelperFile),
+        // The language list.
+        Entry(name: "Language list", use: "the IANA Language Subtag Registry", licence: "CC0 (no conditions)", notices: "Language Registry Notices"),
+        // Our own LGPL FFmpeg (D-403, D-410). Shown only when its file is in the app.
+        Entry(name: "FFmpeg (our own LGPL build, with zimg and libopus)", use: "used only to make chapter pictures from HDR video", licence: "FFmpeg LGPL-2.1-or-later; zimg WTFPL; libopus BSD-3-Clause", notices: "FFmpeg Notices", onlyWithFile: ownFFmpegFile),
     ]
+
+    /// The analysis helper's file inside the app (D-389).
+    static let analysisHelperFile = "Contents/MacOS/meedya-analysis-block"
+
+    /// Our own LGPL FFmpeg's file inside the app (D-410); only a private copy has it.
+    static let ownFFmpegFile = "Contents/MacOS/ffmpeg-lgpl"
+
+    /// The entries to show: those with no file condition, and those whose file really is in this app.
+    /// - Parameter bundle: the app (a test passes a folder that does or does not hold the files).
+    static func shown(in bundle: URL = Bundle.main.bundleURL) -> [Entry] {
+        // Keep an entry when it has no file condition or its file exists.
+        all.filter { entry in
+            guard let file = entry.onlyWithFile else { return true }
+            return FileManager.default.fileExists(atPath: bundle.appendingPathComponent(file).path)
+        }
+    }
+
+    /// The sentence about FFmpeg that is always shown: the app has none inside and uses the person's own (D-200).
+    static let ffmpegLine = "MeedyaMuxer uses the FFmpeg you installed yourself (for example with Homebrew). It is not part of this app, and its licence is the one chosen by whoever built it."
+
+    /// The longer FDK line, shown with the marked line when the encoder file is in this copy (D-333).
+    static let fdkLicenceLine = "FFmpeg with Fraunhofer FDK AAC. Licence: FFmpeg LGPL-2.1-or-later; FDK AAC: Fraunhofer's own licence, which does not allow it to be given to others. Licence texts: the FDK Licenses folder."
+
+    /// The plain statement that this screen is information, not legal advice (D-403).
+    static let notLegalAdvice = "This list says what is inside the app and what each licence asks for, as read from the licence files. It is not legal advice."
 
     /// The encoder file that local builds carry inside the app (D-333). The standard build does not contain it.
     static let fdkFile = "Contents/MacOS/ffmpeg-fdk"
@@ -548,7 +583,7 @@ enum BundledTool {
     static let fdkLine = "This copy contains Fraunhofer FDK AAC for internal testing. It must not be distributed."
 }
 
-/// The Credits page: the attribution the catalog providers require (TheTVDB, the complete TMDB notice, IMDb) and the MKVToolNix licence note.
+/// The Credits and Licences page: the attribution the catalog providers require (TheTVDB, the complete TMDB notice, IMDb) and the MKVToolNix licence note.
 struct CatalogCredits: View {
     // The page content.
     /// The credits page's content: where each catalog's data comes from and its licence.
@@ -603,7 +638,7 @@ struct CatalogCredits: View {
             // The bundled tools, each with its licence and the folder that holds its notices (D-339, #531).
             Text("Bundled tools").font(.headline).accessibilityAddTraits(.isHeader)
             // One block of text per tool.
-            ForEach(BundledTool.all, id: \.name) { tool in
+            ForEach(BundledTool.shown(), id: \.name) { tool in
                 Text("\(tool.name): \(tool.use). Licence: \(tool.licence). Licence and notices: the \(tool.notices) folder in the app's Resources folder.")
                     .font(.footnote) // small text
                     .lineLimit(nil) // the whole line must be shown
@@ -617,7 +652,36 @@ struct CatalogCredits: View {
                     .lineLimit(nil) // the whole line must be shown
                     .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
                     .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
+                // The longer description with its licences.
+                Text(BundledTool.fdkLicenceLine)
+                    .font(.footnote) // small text
+                    .lineLimit(nil) // the whole line must be shown
+                    .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
+                    .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
             }
+            // FFmpeg: the app has none of its own in the standard build; it uses the person's.
+            Text("FFmpeg").font(.headline).accessibilityAddTraits(.isHeader)
+            Text(BundledTool.ffmpegLine)
+                .font(.footnote) // small text
+                .lineLimit(nil) // the whole line must be shown
+                .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
+                .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
+            // Opens the Finder at the app's Resources folder, where every licence text is.
+            Button("Show Licence Files") {
+                // Select the Resources folder in a Finder window.
+                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.resourceURL ?? Bundle.main.bundleURL])
+            }
+            Text("Every licence text is in the app's Resources folder.")
+                .font(.footnote) // small text
+                .lineLimit(nil) // the whole line must be shown
+                .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
+                .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
+            // The plain statement that this is not legal advice.
+            Text(BundledTool.notLegalAdvice)
+                .font(.footnote) // small text
+                .lineLimit(nil) // the whole line must be shown
+                .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
+                .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
         }
     }
 }
