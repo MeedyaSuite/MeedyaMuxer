@@ -59,7 +59,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .subtitles: return "Subtitles" // sidebar and page title for the Subtitles section
         case .audio: return "Audio" // sidebar and page title for the Audio section
         case .catalogs: return "Catalogs" // sidebar and page title for the Catalogs section
-        case .credits: return "Credits" // sidebar and page title for the Credits section
+        case .credits: return "Credits and Licences" // sidebar and page title for the Credits and Licences section
         }
     }
 
