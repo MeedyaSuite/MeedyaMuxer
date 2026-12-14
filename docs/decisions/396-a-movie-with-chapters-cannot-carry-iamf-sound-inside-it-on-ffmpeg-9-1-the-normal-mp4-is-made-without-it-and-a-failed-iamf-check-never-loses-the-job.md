@@ -8,3 +8,4 @@
 **Rules out:** failing a whole job, after hours of work, because the IAMF part failed; claiming an IAMF-in-movie file with chapters was made.
 **Where:** build 85, `src/iamf_create.py` (`-map_chapters -1`, `IamfSoundFailed`), `src/remux_helper.py`, the guide.
 **Refines:** [D-356](356-iamf-sound-as-an-extra-track-inside-the-mp4-movie-is-a-per-job-tick-box-off-by-default-mp4-only-never-the-default-sound.md).
+**Superseded in part by:** D-397 (point 2).

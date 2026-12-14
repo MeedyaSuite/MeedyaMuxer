@@ -1538,6 +1538,29 @@ def video_own_colour(movie, stream, field):
         return None
 
 
+# Compares a wanted chapter list with the chapters found in a file (count, start, end and title of each). Input: wanted and found
+# (FFprobe chapter lists) and whether the file is Matroska. Output: none; raises RuntimeError in plain words at the first difference.
+def verify_chapter_list(wanted, found, matroska):
+    # The two lists side by side.
+    chapters = wanted, found
+    # The same number of chapters is needed.
+    if len(chapters[0]) != len(chapters[1]):
+        # The two lists have different lengths, so some chapter was added or lost.
+        raise RuntimeError('Chapter count changed.')
+    # Compare chapters in order, numbering from 1.
+    for number, (source, output) in enumerate(zip(*chapters), 1):
+        # A Matroska chapter may hold sub-chapters, which FFprobe lists after it with the parent still running to the end of
+        # the last one. A flat chapter list (MP4) ends the parent where the next chapter starts, so that is what is expected.
+        wanted_end = float(source['end_time'])
+        if not matroska and number < len(chapters[0]):
+            wanted_end = min(wanted_end, max(float(source['start_time']), float(chapters[0][number]['start_time'])))
+        # A chapter fails when its tags differ or its start or end moved by more than 2 milliseconds (0.002 seconds).
+        if user_tags(source) != user_tags(output) or abs(float(source['start_time']) - float(output['start_time'])) > 0.002 \
+                or abs(wanted_end - float(output['end_time'])) > 0.002:
+            # Say it in plain words: which chapter, what it should run from and to, and what it came out as.
+            raise RuntimeError(chapter_mismatch_message(number, source, output))
+
+
 # Compare expected and written tracks before publication, including playback-affecting fields.
 def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_both=False, shape_tracks=()):
     # The streams (tracks) before and after the copy.
@@ -1680,24 +1703,8 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
         if written != value:
             # Name the field so the person can see which file-level tag was lost or changed.
             raise RuntimeError(f'File metadata field {key} did not survive.')
-    # The chapters before and after.
-    chapters = before.get('chapters', []), after.get('chapters', [])
-    # The same number of chapters is needed.
-    if len(chapters[0]) != len(chapters[1]):
-        # The two lists have different lengths, so some chapter was added or lost.
-        raise RuntimeError('Chapter count changed.')
-    # Compare chapters in order, numbering from 1.
-    for number, (source, output) in enumerate(zip(*chapters), 1):
-        # A Matroska chapter may hold sub-chapters, which FFprobe lists after it with the parent still running to the end of
-        # the last one. A flat chapter list (MP4) ends the parent where the next chapter starts, so that is what is expected.
-        wanted_end = float(source['end_time'])
-        if not matroska and number < len(chapters[0]):
-            wanted_end = min(wanted_end, max(float(source['start_time']), float(chapters[0][number]['start_time'])))
-        # A chapter fails when its tags differ or its start or end moved by more than 2 milliseconds (0.002 seconds).
-        if user_tags(source) != user_tags(output) or abs(float(source['start_time']) - float(output['start_time'])) > 0.002 \
-                or abs(wanted_end - float(output['end_time'])) > 0.002:
-            # Say it in plain words: which chapter, what it should run from and to, and what it came out as.
-            raise RuntimeError(chapter_mismatch_message(number, source, output))
+    # The chapters before and after must agree (count, times, titles).
+    verify_chapter_list(before.get('chapters', []), after.get('chapters', []), matroska)
     # Return the output's tracks, for the caller's further checks.
     return new
 
@@ -8012,13 +8019,18 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         chapter_input = '0'
         # Use the plain list when given.
         listed_chapters = plain_chapters
+        # With IAMF sound inside the movie FFmpeg writes no chapters at all (its own chapter track breaks the IAMF read-back,
+        # D-397); the chapters are written by our own chapter writer afterwards.
+        if iamf_in_movie is not None:
+            # No list file and no chapters from any input.
+            listed_chapters = None
         # Carrying edit lists needs the chapters read separately.
         if carry and listed_chapters is None and before.get('chapters'):
             # Read without the edit lists, FFmpeg would give the chapters other times.
             # Use the chapters as probed.
             listed_chapters = before['chapters']
         # If a chapter list is to be written as a file.
-        if listed_chapters is not None:
+        if listed_chapters is not None and iamf_in_movie is None:
             # The ffmetadata file name.
             listing = Path(stage) / 'plain-chapters.ffmeta'
             # Write it (all chapters with zero offset).
@@ -8028,7 +8040,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Add it as an ffmetadata input.
             command.extend(('-f', 'ffmetadata', '-i', str(listing)))
         # Map chapters from that input, avoid shifting times, and keep chapters and metadata of the first input.
-        command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', chapter_input,
+        command.extend(('-avoid_negative_ts', 'disabled', '-map_chapters', '-1' if iamf_in_movie is not None else chapter_input,
                         # Copy all streams without re-encoding.
                         '-map_metadata', '0', '-c', 'copy'))
         # Add the recording's tag options.
@@ -8087,8 +8099,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                                if key.lower() != 'title'}
             # Set the new title.
             chapter['tags']['title'] = title
-            # Tell FFmpeg the title.
-            command.extend((f'-metadata:c:{index}', f'title={title}'))
+            # Tell FFmpeg the title; with IAMF sound inside it writes no chapters, so the title goes with the chapters written later.
+            if iamf_in_movie is None:
+                # Name the chapter.
+                command.extend((f'-metadata:c:{index}', f'title={title}'))
         # The best sound track is marked as default, in an MKV made from an MKV too (D-061). Such a copy keeps
         # every other flag of every track (D-058).
         # The default track.
@@ -8923,6 +8937,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Gaps between chapters are closed for MP4 and MOV.
         chapter_gaps = (close_chapter_gaps(expected.get('chapters', []))
                         if extension in QUICKTIME_EXTENSIONS else [])
+        # With IAMF sound inside the movie the chapters are written after FFmpeg has finished (D-397): keep the list the output
+        # is expected to have (first chapter at 0, gaps closed), which is what FFmpeg itself would have written.
+        # Edited chapters are written over the file by their own step, so only the source's own chapters are kept here.
+        deferred_chapters = ((deepcopy(expected.get('chapters') or []) or None)
+                             if iamf_in_movie is not None and edited_chapters is None else None)
         # Video tracks expected.
         videos = [stream for stream in expected['streams'] if is_motion_video(stream)]
         # The MP4 muxer enables the first video track when none is marked default. A disabled
@@ -9224,7 +9243,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         checks.next()
         # Compare each written track's details with the expected description; refuses when something differs that
         # should not.
-        tracks = verify_metadata(expected, actual, verify_fallbacks_separately=rewrite_fallbacks,
+        # With IAMF sound inside the movie the file holds no chapters yet (D-397); they are written and checked further on.
+        tracks = verify_metadata(dict(expected, chapters=[]) if iamf_in_movie is not None else expected, actual,
+                                 verify_fallbacks_separately=rewrite_fallbacks,
                                  quantize_both=bool(hdr_writes), shape_tracks=set(shapes_kept))
         # The inventory check (E.1 step 1): what else the new file no longer holds, named, never passed. Converted
         # tracks are left out. So are the SEI messages and parameter sets of video that this export rewrites itself
@@ -9703,7 +9724,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # When a library package follows (B81-b), the package's own last step moves the index to the front and checks every
         # sample (D-116), so the file is written once and not twice. Only when nothing later edits this file in place: edited
         # chapters and carried chapter pictures use the reserve that this step leaves behind the index.
-        if (package_follows and extension in QUICKTIME_EXTENSIONS and edited_chapters is None
+        if (package_follows and extension in QUICKTIME_EXTENSIONS and edited_chapters is None and deferred_chapters is None
                 and source.suffix.lower() not in CHAPTER_PICTURE_SOURCES and web_optimised.enabled()):
             # Say why the index stays where it is for now.
             report('The index is not moved to the front here: the library package that follows moves it once, '
@@ -9807,8 +9828,22 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Edited chapters, or the source's chapter pictures, or pictures made for chapters without one (D-370, D-373).
         if edited_chapters is not None or extension in QUICKTIME_EXTENSIONS:
             # One step does all three; the pictures always come from the source file, never from the new output.
-            chapter_picture_step(source, partial, extension, report, edited_chapters, picture_source, make_chapter_pictures,
-                                 update_progress, report_statistics)
+            # With IAMF sound inside, a failure here must give the normal MP4 back, never lose the movie (D-397).
+            try:
+                chapter_picture_step(source, partial, extension, report, edited_chapters, picture_source, make_chapter_pictures,
+                                     update_progress, report_statistics, chapter_list=deferred_chapters)
+                # The chapters written now must be the ones a normal run would have given (count, times, titles).
+                if deferred_chapters is not None:
+                    # Read the finished file and compare; the output is not Matroska.
+                    verify_chapter_list(deferred_chapters, probe(partial).get('chapters', []), False)
+            # Not Cancelled: that is a BaseException and passes through.
+            except (ValueError, RuntimeError, OSError, struct.error) as failed:
+                # Only when IAMF sound is being added; a plain job keeps its old behaviour.
+                if iamf_added is None:
+                    # Raise the same error again.
+                    raise
+                # The job is made again without the IAMF sound.
+                raise iamf_create.IamfSoundFailed(f'the chapters could not be written beside the IAMF sound ({failed})')
         # Other outputs cannot hold chapter pictures: say how many are lost.
         elif source.suffix.lower() in CHAPTER_PICTURE_SOURCES and (kept := chapter_picture_losses(source)):
             # Say how many chapter pictures the chosen format cannot hold.
@@ -19842,8 +19877,8 @@ def carry_chapter_pictures(source, partial, report):
 
 
 # Reads the source's chapter pictures and gives them to the output's own chapters, when both have the same chapters.
-# Input: source, partial, report, folder (the working folder). Output: (the output's chapter document with the pictures, the number of pictures carried), or (None, 0) when there is nothing to carry or the chapters differ. Nothing is written.
-def _carried_document(source, partial, report, folder):
+# Input: source, partial, report, folder (the working folder), output (the output's own chapter document when the caller already has it, for a file whose chapters are not written yet; None reads them from partial). Output: (the output's chapter document with the pictures, the number of pictures carried), or (None, 0) when there is nothing to carry or the chapters differ. Nothing is written.
+def _carried_document(source, partial, report, folder, output=None):
     # try: the source may not hold readable chapters.
     try:
         # Read the MP4 chapters and extract their pictures into folder; the second value is not needed.
@@ -19865,8 +19900,10 @@ def _carried_document(source, partial, report, folder):
         return None, 0
     # Find the chapter writing tools.
     tools = chapter_tools()
-    # Read the chapters of the new file.
-    output, _ = chapter_files.read_document(partial, tools)
+    # Read the chapters of the new file, unless the caller has them already.
+    if output is None:
+        # Read them from the new file.
+        output, _ = chapter_files.read_document(partial, tools)
     # All source chapters in plain form.
     wanted = chapters.plain_chapters(document)
     # All chapters of the new file.
@@ -19933,9 +19970,10 @@ def refuse_mixed_chapter_pictures(edited_chapters, extension, make_pictures):
 
 # The one chapter step of a remux (D-370, D-373): choose the chapter document, make the pictures it lacks, write it once.
 # Input: source (what the remux read), partial (the new file), extension, report, edited_chapters (the person's, or None), picture_source (a list of (output start, output end or None, file, shift) in seconds saying where each stretch of the output's pictures come from; None means the source from time 0), make_pictures (the job's choice), update_progress and report_statistics (or None).
+# chapter_list (FFprobe chapters, or None) is the source's chapters for a file that holds none yet (IAMF sound inside the movie, D-397): they are written even when no picture is added.
 # Output: none. Frames come from the source files, never from the new output; the document written never carries `automaticPictures`.
 def chapter_picture_step(source, partial, extension, report, edited_chapters, picture_source, make_pictures,
-                         update_progress=None, report_statistics=None):
+                         update_progress=None, report_statistics=None, chapter_list=None):
     # The working folder for pictures read from the source or taken from it.
     folder = tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
     # try/finally: the folder is removed even if the step fails.
@@ -19956,6 +19994,26 @@ def chapter_picture_step(source, partial, extension, report, edited_chapters, pi
             folder_in_use = document.get('pictureFolder') or folder
             # Tell the writer.
             document['pictureFolder'] = folder_in_use
+        # Not edited, the file holds no chapters yet: build them from the list, then carry the source's pictures into them.
+        elif chapter_list is not None:
+            # One chapter per entry, named as FFmpeg would have named it (its chapter track says English).
+            rows = [chapters.new_chapter(int(round(Fraction(item['start_time']) * 1_000_000_000)),
+                                         [{'name': user_tags(item).get('title', ''), 'language': 'en'}])
+                    for item in chapter_list]
+            # Only the last chapter has an end (D-056, D-057); the others end where the next starts.
+            rows[-1]['end'] = int(round(Fraction(chapter_list[-1]['end_time']) * 1_000_000_000))
+            # The document, in the shape the readers give.
+            document = {'origin': 'mp4', 'editions': [chapters.new_edition(rows, default=True)]}
+            # Where its pictures are made or kept.
+            document['pictureFolder'] = folder
+            # The folder the document uses.
+            folder_in_use = folder
+            # MP4 family sources may hold pictures for these chapters.
+            if source.suffix.lower() in CHAPTER_PICTURE_SOURCES:
+                # Carry them in; when none can be carried the document stays as built.
+                carried_document, carried = _carried_document(source, partial, report, folder, output=document)
+                # Use the document with the pictures when there is one.
+                document = carried_document if carried_document is not None else document
         # Not edited: the source's own pictures, carried (MP4 family sources only).
         elif source.suffix.lower() in CHAPTER_PICTURE_SOURCES:
             # The carried document, or none.
@@ -20040,6 +20098,10 @@ def chapter_picture_step(source, partial, extension, report, edited_chapters, pi
         if edited_chapters is not None:
             # Edited chapters.
             report(f'Wrote {written} edited chapters into the new file and checked them.')
+        # Chapters written for a file that held none, with no pictures at all.
+        elif chapter_list is not None and not added and not carried:
+            # Say what was written.
+            report(f'Wrote {written} chapters into the new file beside the IAMF sound and checked them.')
         # Only the source's own pictures were carried.
         elif not added:
             # The message the carrying step has always given.
@@ -20527,11 +20589,6 @@ def prepare_iamf_in_movie(options, source, movie, report):
     plan = choice['chosen']
     if not plan['coding']['lossless'] and not has_opus:
         raise RuntimeError('This FFmpeg has no Opus encoder, which compressed IAMF sound needs. Nothing was saved.')
-    # Chapters and IAMF cannot share one MP4 with FFmpeg 9.1: the file cannot be read back (measured on 13 December 2026). The
-    # movie must keep its chapters, so the movie is made without the IAMF sound, before any work is done.
-    if movie.get('chapters'):
-        raise iamf_create.IamfSoundFailed(f"this movie has {len(movie['chapters'])} chapters, and FFmpeg cannot keep chapters and "
-                                          'IAMF sound together in one MP4')
     report(f"IAMF: adding IAMF sound made from track {plan['track'] + 1} ({plan['sourceLayout']}, {plan['layout']}, "
            f"{plan['sourceBits'] or '?'}-bit, {plan['sourceRate']} Hz): {len(plan['substreams'])} sound streams of "
            f"{plan['coding']['label']} ({plan['kind']}).")

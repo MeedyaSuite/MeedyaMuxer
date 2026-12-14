@@ -1,7 +1,7 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 13 December 2026 (build 85 built).
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 14 December 2026 (build 85 built; chapters with IAMF added after).
 
 ## Build 85 (v0.34.0 build 85): built, tested, NOT published
 
@@ -10,7 +10,8 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 13 Dece
 - Notarised internal test pair in `build/test/`: `MeedyaMuxer.app` and `MeedyaMuxerPlus.app` (build 85, helper bundled). The older `MeedyaMuxer Plus.app` there is build 84 and can go once the owner agrees.
 - The real analysis key is outside every repository in `Build Infrastructure/Config/meedyameta-analysis-key/`; the helper is built from MeedyaSuite-core (`cargo build --profile release-helper -p meedya-analysis-block` with `MEEDYA_ANALYSIS_KEY_FILE` and `MEEDYA_ANALYSIS_KEY_ID=1`) and passed to the build as `MEEDYA_ANALYSIS_HELPER_BUILD` (the program file, not a folder).
 - Not verified: the new screens by hand, queue restore after a real quit or crash, FDK path (not installed here), a real dialnorm other than -31, live artwork look-ups, real TrueHD, IAMF playback on a device, OCR on real disc subtitles.
-- Register: highest decision D-396 (a movie with chapters gets no in-movie IAMF sound; a failed IAMF check never loses the job); next free number D-397.
+- Chapters with IAMF inside (D-397, 14 December, on `wip`, not yet reviewed, not in the notarised test pair): FFmpeg writes the IAMF movie with no chapters and `chapter_picture_step` adds them from the deferred list; any failure re-runs the job without IAMF. Tests: `tests/test_b85_iamf_with_chapters.py`.
+- Register: highest decision D-397 (D-396 point 2 superseded); a failed IAMF check never loses the job; next free number D-398.
 
 ## Next
 
