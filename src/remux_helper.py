@@ -8702,6 +8702,20 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         iamf_added = None
         if iamf_in_movie is not None:
             iamf_added = prepare_iamf_in_movie(iamf_in_movie, source, before, report)
+            # The copy may run in the FDK AAC build of FFmpeg, which can lack the IAMF writer or the Opus encoder that the
+            # ordinary FFmpeg checked above has. Ask the program that will really do the copy, so the job falls back to the
+            # normal MP4 at once and not after a long run (the failure seen on 13 December).
+            if command[0] != tool('ffmpeg'):
+                try:
+                    copy_muxers = run(command[0], '-hide_banner', '-v', 'error', '-muxers')
+                    copy_encoders = run(command[0], '-hide_banner', '-v', 'error', '-encoders')
+                except (RuntimeError, OSError):
+                    copy_muxers = copy_encoders = ''
+                if not re.search(r'^\s*\S*E\S*\s+iamf\b', copy_muxers, re.M) or (
+                        not iamf_added['plan']['coding']['lossless'] and 'libopus' not in copy_encoders):
+                    raise iamf_create.IamfSoundFailed(
+                        'the FFmpeg that also writes the AAC sound (the Fraunhofer FDK build) cannot write IAMF sound with '
+                        'Opus, so the movie is saved without the IAMF track')
             first_iamf = len(expected['streams'])
             pieces = iamf_create.iamf_arguments(iamf_added['plan'], iamf_added['loudness'], first_iamf)
             command.extend(pieces['filter'] + pieces['maps'] + pieces['codecs'] + pieces['groups'])
