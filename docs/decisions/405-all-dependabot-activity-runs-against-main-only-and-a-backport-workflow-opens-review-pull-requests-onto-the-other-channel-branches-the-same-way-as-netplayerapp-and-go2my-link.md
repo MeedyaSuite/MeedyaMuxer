@@ -8,3 +8,4 @@
 **Rules out:** one Dependabot entry per channel branch; any workflow that merges or pushes to a channel branch.
 **Where:** `.github/dependabot.yml`, `.github/workflows/backport-dependency-security.yml`, `docs/ci/dependency-security-multi-branch.md` on the branch `security-config`; the sibling repositories' files are the model.
 **Supersedes in part:** [D-404](404-dependency-and-security-checks-use-the-free-github-features-and-free-open-source-tools-on-every-channel-branch-with-nothing-merged-automatically-codeql-waits-for-a-public-repo-or-advanced-security.md) (point 2, the per-branch entries, and the forward-port workflow of point 5).
+**Refined by:** D-406

@@ -1,0 +1,10 @@
+# D-406 · Dependency and security updates arrive as one grouped pull request per target, so they cannot race each other at merge time (a standing rule for every repository)
+
+**Date:** 2026-12-14
+**Status:** in force
+
+**Question:** When GitHub Security or Dependabot watches, updates and secures dependencies, how many pull requests should it open for a branch?
+**Answer:** The owner's words (14 December 2026): when using GitHub Security or Dependabot to monitor, update and secure dependencies, single pull requests should be created for all updates targeting a specific branch; this avoids or minimises the risk of pull request merge race conditions. Added as a repo-level and a system-level standing rule. In practice: (1) every Dependabot ecosystem entry groups all its updates (major, minor and patch) into one pull request, and all security updates into one pull request (`groups` with `patterns: ["*"]`, `applies-to: version-updates` and `security-updates`). (2) GitHub cannot put two ecosystems, or two folders, into one group, so the fewest pull requests possible is one per ecosystem and folder; where a repository has several, they are kept few and are merged one at a time, each after the last. (3) A backport of a merged update opens one pull request per channel branch for the whole merged change, never one per package. (4) Any tool or workflow that proposes dependency or security updates follows the same rule. (5) A repository that cannot meet it records why in its own decision register.
+**Rules out:** one pull request per package; separate pull requests per update type; workflows that open several update pull requests for the same branch at once.
+**Where:** `.github/dependabot.yml` (branch `security-config`, pull requests #572 to #575); `docs/ci/dependency-security-multi-branch.md`; the owner's global instructions in `~/.claude/CLAUDE.md`.
+**Refines:** [D-405](405-all-dependabot-activity-runs-against-main-only-and-a-backport-workflow-opens-review-pull-requests-onto-the-other-channel-branches-the-same-way-as-netplayerapp-and-go2my-link.md).
