@@ -2,6 +2,8 @@
 # Run with: PYTHONPATH=src:tests python3 -m unittest test_publish_republish
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Generated files only: no network and no real Trash are used."""
+# errno names the error a drive without hard links gives.
+import errno
 # JSON for the staged manifest.
 import json
 # Path handles file locations.
@@ -14,6 +16,8 @@ import sys
 import tempfile
 # unittest is the test framework.
 import unittest
+# mock fakes the link call.
+from unittest import mock
 
 # Make the application source importable.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -197,6 +201,113 @@ class RepublishTests(unittest.TestCase):
             self.publish('one')
         # The media is unchanged.
         self.assertEqual((self.out / NAME).read_bytes(), b'original')
+
+    # Scenario: on a drive without hard links the sidecars are COPIED, so the staged package stays whole (D-399).
+    def test_no_hard_links_copies_sidecars(self):
+        # A staged package.
+        stage = self.stage('one')
+        # A link call that always says the drive has no hard links.
+        def no_links(source, target, **kwargs):
+            # The error a drive without hard links gives.
+            raise OSError(errno.EXDEV, 'no hard links here')
+        # Publish with the fake drive.
+        with mock.patch('library_metadata.os.link', no_links):
+            # The media is placed by the caller; the sidecars use the library's own step.
+            library.publish_flat_package(stage, self.out, NAME, lambda media: shutil.copyfile(media, self.out / NAME),
+                                         note=lambda line: None, trash=self.trash)
+        # The new files are in the library.
+        self.assertEqual((self.out / f'{STEM}.nfo').read_bytes(), f'{STEM}.nfo-one'.encode())
+        # And every sidecar is still in the staged package, so a saved copy of it is whole.
+        self.assertEqual((stage / f'{STEM}.nfo').read_bytes(), f'{STEM}.nfo-one'.encode())
+        # The poster too.
+        self.assertTrue((stage / 'poster.jpg').is_file())
+        # A name taken by a link is still never replaced on such a drive.
+        (self.out / 'taken.nfo').symlink_to('elsewhere')
+        # Copying refuses to replace it.
+        with mock.patch('library_metadata.os.link', no_links), self.assertRaises(FileExistsError):
+            # Publish.
+            library.publish_sidecar(stage / f'{STEM}.nfo', self.out / 'taken.nfo')
+
+    # Scenario: the Trash step is the very last step: when anything is handed to the Trash, the new media and sidecars are in place.
+    def test_trash_is_last_step(self):
+        # First run, then remove the media like a replace would.
+        self.publish('one')
+        # Gone.
+        (self.out / NAME).unlink()
+        # What the library held at the moment each old file was trashed.
+        seen = []
+        # A Trash that looks around before it removes the old file.
+        def watching(path):
+            # The new media and the new sidecar are both there already.
+            seen.append(((self.out / NAME).is_file(), (self.out / f'{STEM}.nfo').read_bytes()))
+            # Then the normal fake Trash.
+            self.trash(path)
+        # Second run.
+        library.publish_flat_package(self.stage('two'), self.out, NAME, None, note=lambda line: None, trash=watching)
+        # Something was trashed.
+        self.assertTrue(seen)
+        # Every time, the media and the new nfo were already in place.
+        self.assertEqual(set(seen), {(True, f'{STEM}.nfo-two'.encode())})
+
+    # Scenario: a log line failing (before or after the Trash step) never undoes a finished publish.
+    def test_failing_log_line_keeps_new_files(self):
+        # A Trash that refuses, so the last note is written too.
+        def refuse(path):
+            # Simulated refusal.
+            raise OSError('no trash')
+        # Run one.
+        self.publish('one')
+        # Remove the media.
+        (self.out / NAME).unlink()
+        # A note callback that always fails.
+        def bad_note(line):
+            # Simulated failure.
+            raise RuntimeError('late')
+        # No error comes out and the new file stays.
+        library.publish_flat_package(self.stage('two'), self.out, NAME, None, note=bad_note, trash=refuse)
+        # The new version is in place.
+        self.assertEqual((self.out / f'{STEM}.nfo').read_bytes(), f'{STEM}.nfo-two'.encode())
+        # The new media is in place.
+        self.assertEqual((self.out / NAME).read_bytes(), b'media-two')
+
+    # Scenario: an old manifest replaced under the lookup rule (D-376) is kept aside and goes to the Trash like the other old files.
+    def test_old_manifest_goes_to_trash(self):
+        # First run.
+        self.publish('one')
+        # Remove the media.
+        (self.out / NAME).unlink()
+        # Second run with a lookup role, so the manifest takes the lookup swap path.
+        library.publish_flat_package(self.stage('two'), self.out, NAME, None, note=lambda line: None,
+                                     replace_roles={'poster'}, trash=self.trash)
+        # The old manifest was handed to the Trash under its own name.
+        self.assertIn(f'{STEM}.manifest.json', [name for name, _ in self.trashed])
+        # The new one is in place.
+        self.assertTrue((self.out / f'{STEM}.manifest.json').is_file())
+
+    # Scenario: a package kept after a failed publish holds .plexignore and .ignore files and takes the next free number.
+    def test_unpublished_folder_has_ignore_files(self):
+        # A package folder.
+        package = self.root / 'package'
+        # Make it.
+        package.mkdir()
+        # A media file in it.
+        (package / NAME).write_bytes(b'media')
+        # Keep it.
+        saved, failed = library.keep_unpublished_package(package, self.out, STEM)
+        # The name and the files.
+        self.assertEqual(saved.name, f'{STEM} (not published)')
+        # Both ignore files skip everything.
+        self.assertEqual((saved / '.plexignore').read_text(), '*\n')
+        # Jellyfin's file.
+        self.assertEqual((saved / '.ignore').read_text(), '*\n')
+        # The media is still there and nothing failed.
+        self.assertEqual(((saved / NAME).read_bytes(), failed), (b'media', []))
+        # A second kept package takes number 2.
+        (self.root / 'package').mkdir()
+        # Keep again.
+        again, _ = library.keep_unpublished_package(self.root / 'package', self.out, STEM)
+        # Numbered.
+        self.assertEqual(again.name, f'{STEM} (not published) 2')
 
 
 # Run when called directly.

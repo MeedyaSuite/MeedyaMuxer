@@ -291,6 +291,12 @@ Every new file shows its name before the job starts, and you can change it.
 
 **Save Tagged Media and Sidecars** writes tags into the new file and library files beside it. Under it you can turn on catalog lookup, artwork download and Jellyfin seek previews.
 
+#### Saving a file again, and when saving fails
+
+Saving the same file again with its library files replaces that file's own earlier ones (its pictures, `.nfo`, `.vsmeta`, `.plexmatch`, manifest and `.trickplay` folder). Another title's files are never replaced. Each old file is kept aside until the whole save has worked, and only then is it moved to the Trash, under its own name; that is the very last step, so a failure earlier never leaves an old file in the Trash. If anything fails, the old files are put back as they were. The old manifest is treated the same way as the other old files.
+
+If saving fails, the checked package is kept in a folder called `<name> (not published)` beside where it should have gone (with a number added if that name is taken). The app puts `.plexignore` and `.ignore` files in that folder, so Plex, Jellyfin and Synology should skip it rather than list a duplicate; if the app cannot write them, the Run Log says so and you can add them or move the folder. On a drive that has no hard links, the library files are copied rather than moved, so the kept folder still holds all of them. Tried with generated files and a pretend drive without hard links (the link call faked to fail); not tried on a real network drive, nor with a real Plex, Jellyfin or Synology server, so whether each one honours those files is not confirmed.
+
 ## Joining
 
 1. Click **Add Clips…** or drop MKV, MP4, M4V or MOV files, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MPEG, EVO, MOD, TOD, VRO).
