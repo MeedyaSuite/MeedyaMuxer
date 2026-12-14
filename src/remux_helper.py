@@ -1001,7 +1001,7 @@ def cover_conversion_phrase(stream, container, before, after):
     # Return the sentence naming the track, the old and new formats, the reason and the picture sizes.
     return (f'cover picture converted: the cover picture on track {stream["index"] + 1} is converted from '
             f'{cover_conversion_name(stream)} to JPEG, because {container} files hold JPEG, PNG and BMP cover pictures '
-            f'({before[0]} x {before[1]} to {after[0]} x {after[1]})')
+            f'({before[0]} x {before[1]} to at most {after[0]} x {after[1]})')
 
 
 def predicted_cover_conversions(path, errors):
@@ -1142,7 +1142,7 @@ def audio_cover_phrase(stream, extension, before, after):
                 f'{limit // 1_000_000} MB')
     # Build the loss sentence with track number, formats, reason and picture sizes.
     return (f'cover picture converted: the cover picture on track {stream["index"] + 1} is converted from '
-            f'{cover_conversion_name(stream)} to JPEG, because {why} ({before[0]} x {before[1]} to {after[0]} x {after[1]})')
+            f'{cover_conversion_name(stream)} to JPEG, because {why} ({before[0]} x {before[1]} to at most {after[0]} x {after[1]})')
 
 
 def audio_cover_left_out(source, extension, movie):
