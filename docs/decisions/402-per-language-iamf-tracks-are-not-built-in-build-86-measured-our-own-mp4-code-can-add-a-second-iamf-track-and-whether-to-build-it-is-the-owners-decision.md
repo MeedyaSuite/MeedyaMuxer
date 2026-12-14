@@ -8,3 +8,4 @@
 **Rules out:** shipping a grafted IAMF track without a real-player test and an app check that covers each track; assuming an IAMF track's stream position instead of finding it in the file; running the grafted file through FFmpeg again (that destroys the IAMF groups).
 **Where:** `docs/plans/iamf-graft-measurement.md` (the measurement); the throwaway scripts were in the scratch folder and are not kept; GitHub #561. No code changed.
 **Refines:** [D-393](393-iamf-track-order-is-lossless-then-lossy-each-by-most-channels-including-spatial-main-role-only-and-per-language-tracks-wait-for-a-writer-that-can-make-them.md) (the writer it waits for now has a measured route).
+**Refined by:** [D-415](415-per-language-iamf-tracks-are-planned-for-build-87-and-not-built-now.md) (planned for build 87).
