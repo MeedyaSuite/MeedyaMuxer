@@ -290,7 +290,13 @@ def report_failure(stage, error):
     LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
     # The message and the traceback can carry text from a file, so they are cleaned like any progress line.
     print(defang(f'{stage} failed: {type(error).__name__}: {error}'), file=sys.stderr, flush=True)
-    # The full traceback stays in the saved log file only (LOG.error above); the Run Log shows the plain line.
+    # The technical trace goes in the Run Log AFTER the plain line (D-416), under a heading and indented by four spaces. The
+    # app takes a worker's last un-indented 'X failed: Type: reason' line as the row's reason, and a line of the trace that
+    # happens to contain such words must never replace it; indented lines are never taken as the reason.
+    trace = ''.join(traceback.format_exception(type(error), error, error.__traceback__)).rstrip('\n')
+    # defang keeps file text in the trace from posing as a protocol line; each line is then indented.
+    print('Technical details for support:', file=sys.stderr, flush=True)
+    print('\n'.join('    ' + line for line in defang(trace).split('\n')), file=sys.stderr, flush=True)
 
 
 # Format a tool exit status and its stderr without treating a signal as a normal exit.

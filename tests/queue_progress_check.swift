@@ -73,6 +73,9 @@ struct QueueProgressCheck {
         expect(!FailureReason.isFinalFailureLine("Our cover check failed: the picture was small"), "a side check without an error type does not count")
         expect(!FailureReason.isFinalFailureLine("Catalog lookup failed: ConnectionError: offline"), "a catalog lookup line is never the reason")
         expect(!FailureReason.isFinalFailureLine("Saving the tags"), "an ordinary line does not count")
+        // The technical trace after the plain line is indented and never the reason (D-416).
+        expect(!FailureReason.isFinalFailureLine("    RuntimeError: Join failed: ValueError: inner detail"), "an indented trace line does not count")
+        expect(!FailureReason.isFinalFailureLine("\tFile \"x.py\", line 3, in f"), "a tab-indented trace line does not count")
         // Error-type words always give a plain sentence (#560 item 7).
         expect(FailureReason.sentence(fromLine: "Remux failed: PictureRefused: the cover is too large")
                == "Failed. The cover is too large.", "an unusual type word is removed")
