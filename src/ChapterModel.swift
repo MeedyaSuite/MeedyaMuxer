@@ -2797,6 +2797,17 @@ enum ChapterListRules {
         return !rest.isEmpty && rest.allSatisfy { $0 >= "0" && $0 <= "9" }
     }
 
+    /// The default name for a new chapter numbered `number`, written in the style of the list it joins. A list whose
+    /// generated names have no leading zero ("Chapter 1", "Chapter 2") gets "Chapter 2"; a list of padded names
+    /// ("Chapter 01") or a list with no generated names gets two digits ("Chapter 02"). The first generated name found decides.
+    static func defaultName(number: Int, among siblings: [Chapter]) -> String {
+        // The first generated name in the list shows the style in use.
+        let sample = siblings.lazy.map { $0.firstName }.first { isGeneratedName($0) }
+        // Padded unless that name is plainly written without a leading zero.
+        let padded = sample.map { $0.dropFirst("Chapter ".count).hasPrefix("0") } ?? true
+        return String(format: padded ? "Chapter %02d" : "Chapter %d", number)
+    }
+
     /// A generated name ("Chapter 7", "Chapter 07", "Chapter 007") counted again as `number`. The number keeps the width the
     /// old one had when it was zero-padded, so "Chapter 01" becomes "Chapter 02", not "Chapter 2". A name that is not
     /// generated is returned as it is. The words are kept as they are, not replaced by English.

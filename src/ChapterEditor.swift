@@ -1297,8 +1297,10 @@ final class ChapterSession: ObservableObject, Identifiable {
         let number = index + 1
         // The given time, or one worked out by `newStart`.
         let start = time ?? .nanoseconds(newStart(in: parent, at: index, player: player))
-        // `String(format:)` pads the number to two digits; the name uses the list's main language.
-        return document.makeChapter(start: start, name: String(format: "Chapter %02d", number), language: mainLanguage)
+        // The chapters already in the list the new one joins, so the name follows their style (two digits unless they have none).
+        let siblings = list(in: parent)
+        // The name uses the list's main language.
+        return document.makeChapter(start: start, name: ChapterListRules.defaultName(number: number, among: siblings), language: mainLanguage)
     }
 
     /// The set a new top-level chapter goes in: the selected one, or the one holding the selection, or the first
@@ -1671,7 +1673,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             // Needs a chapter, because a set has no position to number.
             guard let position = path.chapter.last else { return }
             // A default name from its position.
-            let text = String(format: "Chapter %02d", position + 1)
+            let text = ChapterListRules.defaultName(number: position + 1, among: path.parent.map { list(in: $0) } ?? [])
             // One undo step for the whole change.
             change("Name Chapter") { document in
                 // Change the chapter in place inside the copy of the list.
