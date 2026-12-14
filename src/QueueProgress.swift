@@ -93,6 +93,8 @@ enum FailureReason {
     /// lines that also contain " failed: " (a catalog-lookup warning, a failed side check). Only the final line says why a job failed.
     /// - Parameter line: one line of the worker's output.
     static func isFinalFailureLine(_ line: String) -> Bool {
+        // An indented line is part of the technical trace the worker prints after the plain line (D-416), never the reason.
+        if let first = line.first, first == " " || first == "\t" { return false }
         // A catalog lookup that did not answer is a warning the job carries on past, never the reason.
         if line.lowercased().contains("catalog lookup failed") { return false }
         // The final line has an error-type word and a colon straight after " failed: ", for example "KeyError: 'streams'".

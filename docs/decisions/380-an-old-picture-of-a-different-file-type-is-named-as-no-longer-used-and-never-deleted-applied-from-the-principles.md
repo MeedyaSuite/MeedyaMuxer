@@ -9,3 +9,4 @@
 **Where:** `src/library_metadata.py` (`publish_flat_package`), `tests/test_sidecar_artwork.py`, `docs/USER_GUIDE.md`; GitHub #558 item 3, #556 item 4.
 **Refines:** [D-376](376-artwork-is-always-the-biggest-available-never-a-small-copy-it-is-embedded-too-and-a-new-lookup-replaces-earlier-sidecar-artwork.md).
 **Supersedes:** none.
+**Superseded in part by:** [D-417](417-an-old-picture-of-a-different-file-type-goes-to-the-trash-when-a-new-lookup-saves-its-replacement-and-stays-if-the-trash-refuses.md) (the old picture now goes to the Trash).

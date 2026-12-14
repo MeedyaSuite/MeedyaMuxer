@@ -6387,9 +6387,13 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 # Sentence.
                 say('Kept the earlier picture because it has more pixels than the new one: ' + ', '.join(kept_larger) + '.')
             # Old leftovers.
-            if unused:
+            # Old pictures of a different file type go to the Trash further down when a Trash is available (D-417); only the
+            # others, and all of them when there is no Trash, are named here for the person to delete.
+            named = [old for old in unused if not (trash and old in different_type)]
+            # Anything left to name.
+            if named:
                 # Sentence.
-                say('No longer used (you can delete it): ' + ', '.join(unused) + '.')
+                say('No longer used (you can delete it): ' + ', '.join(named) + '.')
         # Say which season pictures were kept (the Run Log line, when the caller gave one).
         if kept and note:
             # The sentence for the person.
@@ -6454,6 +6458,40 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             pending_names.clear()
             # The shared Plex file is final as well.
             plex_update = None
+        # The old picture of the same role in another file type (poster.png after a new poster.jpg) is no longer used: it goes to the
+        # Trash, where it can be got back (D-417, which supersedes D-380 in part). Only the exact names found above, in this same folder,
+        # are touched, and only while each is still a plain file. If the Trash refuses, the picture stays and the Run Log says so.
+        if trash and different_type:
+            # Moved to the Trash.
+            trashed_pictures = []
+            # Kept because the Trash refused.
+            kept_pictures = []
+            # One at a time, so one refusal does not stop the others.
+            for twin in different_type:
+                # The old picture's place in the destination folder.
+                old_picture = output / twin
+                # Only a plain file is moved; a link, a folder or a missing file is left alone.
+                try:
+                    # Check again at the last moment.
+                    if not old_picture.is_file() or old_picture.is_symlink():
+                        # Nothing to do for this one.
+                        continue
+                    # To the Trash.
+                    trash(old_picture)
+                    # Done.
+                    trashed_pictures.append(twin)
+                # The Trash refused or failed: the file is still where it was.
+                except Exception:
+                    # Kept.
+                    kept_pictures.append(twin)
+            # Say what happened (a failure to write a log line never undoes the publish).
+            if note and trashed_pictures:
+                # Sentence.
+                say('Moved the old picture to the Trash because the new one has a different file type (you can get it back from the Trash): ' + ', '.join(trashed_pictures) + '.')
+            # Kept ones.
+            if note and kept_pictures:
+                # Sentence.
+                say('Could not move the old picture to the Trash, so it was kept where it was (it is no longer used, and you can delete it): ' + ', '.join(kept_pictures) + '.')
         # Old ones that could not be moved to the Trash.
         if note and leftover:
             # Sentence; the work is finished, so a failure to write it down is ignored by say().
