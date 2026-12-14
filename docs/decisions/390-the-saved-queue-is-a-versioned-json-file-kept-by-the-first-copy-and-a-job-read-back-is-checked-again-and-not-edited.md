@@ -9,3 +9,4 @@
 **Where:** `src/QueueStore.swift` (`QueueStore`, `QueueRestore`), `src/MacRemuxHelperApp.swift` (`restoreSavedQueue`, `saveQueueNow`, the re-check in `startRun`); checks `tests/queue_store_check.swift` and `tests/test_queue_store.py`; `docs/USER_GUIDE.md` (Queue).
 **Refines:** [D-315](315-queued-joins-and-metadata-jobs-run-one-at-a-time-are-set-up-before-the-queue-runs-and-everything-is-asked-when-the-job-is-added.md), [D-387](387-build-85-queue-iamf-and-loudness-details-applied-from-the-principles.md), [D-378](378-a-failed-job-can-be-put-back-in-the-queue-with-the-answers-it-was-added-with.md).
 **Supersedes:** none.
+**Refined by:** [D-400](400-the-saved-queue-keeps-file-facts-from-when-a-job-was-added-and-also-keeps-review-and-put-back-rows-and-sound-settings.md) (file facts taken once, review and Put Back rows kept, launch clashes, update hand-over, quit wording).

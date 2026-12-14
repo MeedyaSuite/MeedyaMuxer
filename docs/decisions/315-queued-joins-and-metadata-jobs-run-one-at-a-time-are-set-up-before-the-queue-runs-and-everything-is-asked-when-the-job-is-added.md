@@ -11,4 +11,6 @@
 **Refined by:** [D-387](387-build-85-queue-iamf-and-loudness-details-applied-from-the-principles.md) (waiting jobs come back after a quit).
 **Refines:** [D-313](313-joins-and-metadata-tagging-jobs-are-queueable-and-trackable-in-the-queue-tab-like-remuxes-in-build-81.md) (its issue line points at #306, the output names issue; the queueing issue is 503).
 
+**Refined by:** [D-400](400-the-saved-queue-keeps-file-facts-from-when-a-job-was-added-and-also-keeps-review-and-put-back-rows-and-sound-settings.md) (sound settings kept with the job; saved queue hardening).
+
 **Issue:** [#503](https://github.com/MeedyaSuite/MeedyaMuxer/issues/503)

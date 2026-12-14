@@ -46,6 +46,60 @@ struct SavedJob: Codable, Equatable {
     var metadataEdits: String?
     /// The Auro-3D "protect tracks that cannot be checked" setting as it was when the job was added.
     var protectsUnchecked: Bool
+    /// The Opus quality (1 to 5) for IAMF sound as it was when the job was added (D-400). Absent in a queue saved by an
+    /// older build: the setting is then read when the job runs, as before.
+    var opusLevel: Int? = nil
+    /// The AAC encoder ("libfdk_aac" or "aac_at") as it was when the job was added (D-400). Absent: read when the job runs.
+    var aacEncoder: String? = nil
+    /// The AAC quality (1 to 5) as it was when the job was added (D-400). Absent: read when the job runs.
+    var aacLevel: Int? = nil
+}
+
+/// The sound settings a job keeps from the moment it is added, so changing Settings while it waits does not change it (D-400).
+struct FrozenAudio: Equatable {
+    /// The Opus quality, 1 to 5.
+    var opusLevel: Int
+    /// The AAC encoder's name.
+    var aacEncoder: String
+    /// The AAC quality, 1 to 5.
+    var aacLevel: Int
+
+    /// The settings as a worker's environment variables (the same names the app gives a worker that reads them live).
+    var environment: [String: String] {
+        // A value outside 1 to 5 reads as the middle one, as the live settings do.
+        ["MEEDYA_OPUS_LEVEL": String((1...5).contains(opusLevel) ? opusLevel : 3), "MEEDYA_AAC_ENCODER": aacEncoder,
+         "MEEDYA_FDK_VBR": String((1...5).contains(aacLevel) ? aacLevel : 3)]
+    }
+
+    /// The settings as given.
+    init(opusLevel: Int, aacEncoder: String, aacLevel: Int) {
+        self.opusLevel = opusLevel
+        self.aacEncoder = aacEncoder
+        self.aacLevel = aacLevel
+    }
+
+    /// The settings a saved job holds, or nil when any part is missing (an older queue file): the job then reads the
+    /// settings when it runs, as it always did.
+    init?(_ record: SavedJob) {
+        guard let opus = record.opusLevel, let encoder = record.aacEncoder, let level = record.aacLevel else { return nil }
+        self.init(opusLevel: opus, aacEncoder: encoder, aacLevel: level)
+    }
+}
+
+/// A job that stopped because a detail was not on the agreed list, kept so it can be looked at after a restart (D-400).
+struct SavedReview: Codable, Equatable {
+    /// The job that stopped.
+    var job: SavedJob
+    /// The details that were not on the agreed list, as the app's own JSON text (empty when they could not be written).
+    var items: String
+}
+
+/// A failed job that offers Put Back in Queue, kept with the sentence its row showed (D-400).
+struct SavedPutBack: Codable, Equatable {
+    /// The failed job.
+    var job: SavedJob
+    /// The sentence on its Finished Jobs row.
+    var note: String
 }
 
 /// Everything that is kept: the waiting jobs, and the job that was running, so a crash can be told about it.
@@ -56,6 +110,10 @@ struct SavedQueue: Codable, Equatable {
     var waiting: [SavedJob]
     /// The job that was running when the file was last written, or nil.
     var running: SavedJob?
+    /// Jobs stopped for review (D-400). Absent in a file from an older build: there are none.
+    var review: [SavedReview]? = nil
+    /// Failed jobs that offer Put Back in Queue (D-400). Absent in a file from an older build: there are none.
+    var putBack: [SavedPutBack]? = nil
 }
 
 /// The ways reading the file can end.
@@ -70,8 +128,10 @@ enum QueueLoad: Equatable {
 
 /// Reads and writes the saved queue in one folder.
 struct QueueStore {
-    /// The format number this program writes and reads.
-    static let currentVersion = 1
+    /// The highest format number this program reads. A file that has any of the D-400 fields (review or put-back rows, or the
+    /// sound settings of a job) is written as version 2, so a build that only knows version 1 sets it aside instead of
+    /// loading it and losing those fields; a file without them stays version 1, as before.
+    static let currentVersion = 2
     /// The file's name inside the folder.
     static let fileName = "queue.json"
 
@@ -83,12 +143,17 @@ struct QueueStore {
 
     /// Write the queue. The file is replaced in one step, so a crash while writing leaves the old file whole.
     /// An empty queue is written as an empty list; the file is never deleted.
-    func save(waiting: [SavedJob], running: SavedJob?) throws {
+    /// `review` and `putBack` are the stopped-for-review jobs and the failed jobs that can be put back (D-400); an empty list is left out.
+    func save(waiting: [SavedJob], running: SavedJob?, review: [SavedReview] = [], putBack: [SavedPutBack] = []) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         // A stable layout makes the file easy to read and compare.
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(SavedQueue(version: Self.currentVersion, waiting: waiting, running: running))
+        // Version 2 whenever a field only this build knows is present (D-400).
+        let usesNew = !review.isEmpty || !putBack.isEmpty
+            || (waiting + [running].compactMap { $0 }).contains { $0.opusLevel != nil || $0.aacEncoder != nil || $0.aacLevel != nil }
+        let data = try encoder.encode(SavedQueue(version: usesNew ? 2 : 1, waiting: waiting, running: running,
+                                                 review: review.isEmpty ? nil : review, putBack: putBack.isEmpty ? nil : putBack))
         // .atomic writes to a temporary file and renames it over the old one.
         try data.write(to: file, options: .atomic)
     }
@@ -204,20 +269,32 @@ enum QueueRestore {
     /// - A job that clashes with an earlier one, or saves under the same output name, is a failure with the reason.
     /// - The job that was running at a crash is a failure that offers Put Back in Queue (D-378).
     /// Nothing is started.
-    static func settle(_ queue: SavedQueue, facts: FileFacts) -> (waiting: [SavedJob], failed: [Failure]) {
+    /// `existing` and `reserved` are the files and the output names of jobs added since the app opened, before this read-back
+    /// finished (files opened at launch, D-400). A restored job that clashes with one of them is a failed row that offers Put Back.
+    static func settle(_ queue: SavedQueue, facts: FileFacts, existing: [QueueFiles] = [],
+                       reserved: Set<String> = []) -> (waiting: [SavedJob], failed: [Failure]) {
         var waiting: [SavedJob] = []
         var failed: [Failure] = []
         var names: Set<String> = []
         for job in queue.waiting {
             if let gone = missing(job, facts) {
                 failed.append(Failure(job: job, sentence: missingSentence(gone), canPutBack: false))
+            } else if let file = QueueJobRules.clash(new: files(job), existing: existing) {
+                // A job added since the app opened needs the same file.
+                failed.append(Failure(job: job, sentence: "Failed. \(file.lastPathComponent) is needed by a job added since MeedyaMuxer opened, "
+                                      + "and one of the two would move it to the Trash or replace it. Remove that job, then put this one back in the queue.",
+                                      canPutBack: true))
+            } else if reserved.contains(job.destinationKey) {
+                // A job added since the app opened already saves under this name.
+                failed.append(Failure(job: job, sentence: "Failed. A job added since MeedyaMuxer opened already saves under the name \(job.outputName). "
+                                      + "Remove that job, then put this one back in the queue.", canPutBack: true))
             } else if names.contains(job.destinationKey) {
                 failed.append(Failure(job: job, sentence: "Failed. Another waiting job saves under the same name (\(job.outputName)).",
                                       canPutBack: false))
             } else if let folder = pictureFolder(of: job), !facts.exists(folder) {
                 // The pictures its chapters carry were cleared away, so it could only fail later; say so now.
                 failed.append(Failure(job: job, sentence: picturesGoneSentence, canPutBack: false))
-            } else if let file = QueueJobRules.orderProblem((waiting + [job]).map(files)) {
+            } else if let file = QueueJobRules.orderProblem(existing + (waiting + [job]).map(files)) {
                 // The saved order was approved when the jobs were added, so only "a later job reads a file an earlier one
                 // removed" is refused here; an IAMF copy saved just before its file's own job is fine.
                 failed.append(Failure(job: job, sentence: "Failed. \(file.lastPathComponent) is moved to the Trash or replaced by a job before it, so this job could not read it.",
@@ -239,6 +316,14 @@ enum QueueRestore {
             }
         }
         return (waiting, failed)
+    }
+
+    /// A job kept for a review row or a Put Back row that comes back, or its failure row (D-400): its file must be there and its
+    /// chapter pictures, if any, must be kept. Nothing is ever dropped. Returns nil when the job comes back as it was.
+    static func keptProblem(_ job: SavedJob, facts: FileFacts) -> String? {
+        if let gone = missing(job, facts) { return missingSentence(gone) }
+        if let folder = pictureFolder(of: job), !facts.exists(folder) { return picturesGoneSentence }
+        return nil
     }
 
     /// The reason a restored job must not run now, or nil when it may. Looked at just before it starts.

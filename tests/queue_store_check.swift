@@ -36,7 +36,7 @@ struct QueueStoreCheck {
         try store.save(waiting: [one, two], running: nil)
         if case .loaded(let queue) = store.load() {
             check(queue.waiting == [one, two], "the waiting jobs read back in order with their answers")
-            check(queue.version == QueueStore.currentVersion, "the version is kept")
+            check(queue.version == 1, "a queue with no D-400 field is still written as version 1")
             check(queue.waiting[0].agreedCount == 2 && queue.waiting[0].typedName == "typed", "answers kept")
         } else { check(false, "a saved queue loads") }
         // The file is JSON with a version number.
@@ -132,6 +132,65 @@ struct QueueStoreCheck {
         // A metadata save's name is its own file's, so it is not checked as an output.
         let meta = job(b, name: "taken.mkv", kind: "metadataSave")
         check(QueueRestore.recheck(meta, facts: facts) == nil, "a metadata save skips the name check")
+
+        // 8. D-400: jobs stopped for review and failed jobs that offer Put Back are kept, and an older file without them still reads.
+        let reviewed = SavedReview(job: job(a, name: "r-out.mkv"), items: "[]")
+        let backed = SavedPutBack(job: job(b, name: "pb-out.mkv"), note: "Failed. Something broke.")
+        try store.save(waiting: [], running: nil, review: [reviewed], putBack: [backed])
+        if case .loaded(let queue) = store.load() {
+            check(queue.review == [reviewed] && queue.putBack == [backed], "review and put-back jobs read back as written")
+        } else { check(false, "a queue with review rows loads") }
+        // Empty lists are left out of the file, so a queue without them looks as it always did.
+        try store.save(waiting: [one], running: nil)
+        let plain = try String(contentsOf: store.file, encoding: .utf8)
+        check(!plain.contains("\"review\"") && !plain.contains("\"putBack\""), "empty review and put-back lists are not written")
+        // A file from the build before this one (no such keys, no sound settings in the job) reads, with nothing invented.
+        let oldJob = "{\"kind\":\"remux\",\"inputs\":[],\"folder\":\"/x\",\"destinationKey\":\"/x/o.mkv\",\"trashesSource\":false,\"replacesOriginal\":false,\"settingsSummary\":\"\",\"arguments\":[],\"agreedCount\":0,\"outputName\":\"o.mkv\",\"protectsUnchecked\":true}"
+        try Data("{\"version\":1,\"waiting\":[\(oldJob)]}".utf8).write(to: store.file)
+        if case .loaded(let queue) = store.load() {
+            check(queue.review == nil && queue.putBack == nil, "an older file has no review or put-back jobs")
+            check(queue.waiting.count == 1 && FrozenAudio(queue.waiting[0]) == nil, "an older job has no frozen sound settings: it reads them when it runs")
+        } else { check(false, "an older file loads") }
+
+        // 9. D-400: the sound settings a job keeps, and the worker variables they give.
+        var withAudio = job(a, name: "au-out.mkv")
+        withAudio.opusLevel = 4; withAudio.aacEncoder = "aac_at"; withAudio.aacLevel = 2
+        check(FrozenAudio(withAudio) == FrozenAudio(opusLevel: 4, aacEncoder: "aac_at", aacLevel: 2), "frozen sound settings read from a record")
+        withAudio.aacLevel = nil
+        check(FrozenAudio(withAudio) == nil, "one missing part means none are taken as frozen")
+        let environment = FrozenAudio(opusLevel: 9, aacEncoder: "aac_at", aacLevel: 2).environment
+        check(environment["MEEDYA_OPUS_LEVEL"] == "3" && environment["MEEDYA_AAC_ENCODER"] == "aac_at" && environment["MEEDYA_FDK_VBR"] == "2",
+              "worker variables, a level outside 1 to 5 reads as 3")
+
+        // 9b. D-400: any field only this build knows makes the file version 2, so an older build sets it aside; this build reads 1 and 2.
+        func versionWritten(waiting: [SavedJob], review: [SavedReview] = [], putBack: [SavedPutBack] = []) throws -> Int? {
+            try store.save(waiting: waiting, running: nil, review: review, putBack: putBack)
+            if case .loaded(let queue) = store.load() { return queue.version }
+            return nil
+        }
+        var audioJob = job(a, name: "v-out.mkv")
+        audioJob.opusLevel = 3; audioJob.aacEncoder = "libfdk_aac"; audioJob.aacLevel = 3
+        check(try versionWritten(waiting: [audioJob]) == 2, "a job with sound settings makes version 2")
+        check(try versionWritten(waiting: [one], review: [reviewed]) == 2, "review rows make version 2")
+        check(try versionWritten(waiting: [one], putBack: [backed]) == 2, "put-back rows make version 2")
+        check(try versionWritten(waiting: [one]) == 1, "a queue with none of them stays version 1")
+        try Data("{\"version\":2,\"waiting\":[]}".utf8).write(to: store.file)
+        if case .loaded = store.load() {} else { check(false, "version 2 is read") }
+
+        // 10. D-400: a job restored beside jobs added during launch is checked against them.
+        try Data("aaaa".utf8).write(to: a) // the file as the saved jobs saw it
+        let launchTrash = QueueFiles(inputs: [a], removes: [a])
+        let beside = QueueRestore.settle(SavedQueue(version: 1, waiting: [one], running: nil), facts: facts, existing: [launchTrash])
+        check(beside.waiting.isEmpty && beside.failed.count == 1 && beside.failed[0].canPutBack, "a clash with a launch-time job is a failed row that offers Put Back")
+        let sameName = QueueRestore.settle(SavedQueue(version: 1, waiting: [one, two], running: nil), facts: facts, reserved: [one.destinationKey])
+        check(sameName.waiting == [two] && sameName.failed.first?.sentence.contains("added since MeedyaMuxer opened") == true, "a name taken at launch is a failed row")
+        let free = QueueRestore.settle(SavedQueue(version: 1, waiting: [one, two], running: nil), facts: facts, existing: [QueueFiles(inputs: [a])], reserved: ["/other"])
+        check(free.waiting == [one, two] && free.failed.isEmpty, "a launch-time job that clashes with nothing changes nothing")
+
+        // 11. D-400: a kept job whose file is gone, or whose pictures are gone, says so; otherwise it comes back as it was.
+        check(QueueRestore.keptProblem(one, facts: facts) == nil, "a kept job with its file comes back")
+        check(QueueRestore.keptProblem(missing, facts: facts)?.contains("Source missing") == true, "a kept job with no file says so")
+        check(QueueRestore.keptProblem(withPictures(data.appendingPathComponent("remux-gone")), facts: facts) == QueueRestore.picturesGoneSentence, "a kept job with no pictures says so")
 
         // 7. A write that cannot happen throws instead of replacing anything.
         let blocked = QueueStore(folder: URL(fileURLWithPath: "/dev/null/queue"))
