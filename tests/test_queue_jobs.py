@@ -145,7 +145,7 @@ class QuitWithWaitingJobs(unittest.TestCase):
         quit = function('func applicationShouldTerminate(')
         self.assertIn('if waiting > 0 && !Workflow.shared.running && !Workflow.shared.powerOffRequested {', quit)
         self.assertLess(quit.index('"Stay"'), quit.index('"Quit")'))
-        self.assertEqual(quit.count('QueueJobRules.waitingWords(waiting)'), 2)
+        self.assertEqual(quit.count('QueueJobRules.waitingWords(waiting, kept: Workflow.shared.queueIsKept)'), 2)
 
 
 class QueuedMetadataSave(unittest.TestCase):

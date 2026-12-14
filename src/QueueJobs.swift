@@ -107,8 +107,15 @@ enum QueueJobRules {
     }
 
     /// The sentence the quit question uses for waiting jobs.
-    static func waitingWords(_ count: Int) -> String {
-        count == 1 ? "1 job is waiting in the queue. It is kept and will be waiting when you open MeedyaMuxer again; nothing starts by itself."
+    /// `kept` is false when this copy is not keeping a saved queue (it is not the first open copy, the saved file is blocked, or the
+    /// last write failed): the sentence then says the waiting jobs will be lost, rather than promising they are kept (D-400).
+    static func waitingWords(_ count: Int, kept: Bool = true) -> String {
+        // The jobs are not being kept: say so plainly.
+        if !kept {
+            return count == 1 ? "1 job is waiting in the queue. This copy of MeedyaMuxer is not keeping a saved queue, so it will be lost if you quit."
+                : "\(count) jobs are waiting in the queue. This copy of MeedyaMuxer is not keeping a saved queue, so they will be lost if you quit."
+        }
+        return count == 1 ? "1 job is waiting in the queue. It is kept and will be waiting when you open MeedyaMuxer again; nothing starts by itself."
             : "\(count) jobs are waiting in the queue. They are kept and will be waiting when you open MeedyaMuxer again; nothing starts by itself."
     }
 }

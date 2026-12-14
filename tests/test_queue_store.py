@@ -109,5 +109,54 @@ class AuroSettingIsFrozen(unittest.TestCase):
         self.assertIn('protectUnchecked: job.protects', APP)
 
 
+class SavedQueueHardening(unittest.TestCase):
+    # Scenario: D-400 (#566, #506). Source rules for how the app uses the new parts; the pure rules are in the compiled check.
+    def test_file_facts_are_taken_once_when_the_job_is_added(self):
+        # The save uses the facts taken at add time; the disk is read at save time only when they are missing.
+        save = function('func saveQueueNow()')
+        self.assertIn('job.saved(added: addedFacts[job.id], facts: facts)', save)
+        self.assertIn('addedFacts[job.id] == nil && !job.restored', function('private func noteAddedFacts()'))
+        # It runs on every change, before the save is thought about, so a job's facts are never taken late.
+        schedule = function('private func scheduleQueueSave()')
+        self.assertLess(schedule.index('noteAddedFacts()'), schedule.index('guard savedQueueRead'))
+
+    def test_review_and_put_back_rows_are_saved_and_come_back(self):
+        save = function('func saveQueueNow()')
+        self.assertIn('review: review, putBack: putBack', save)
+        restore = function('func restoreSavedQueue()')
+        self.assertIn('queue.review ?? []', restore)
+        self.assertIn('queue.putBack ?? []', restore)
+        # A changed list is saved soon, like the waiting list.
+        for name in ('stoppedReviews: [StoppedReview] = [] { didSet { scheduleQueueSave() } }',
+                     'finishedJobs: [FinishedJob] = [] { didSet { scheduleQueueSave() } }',
+                     'FailedJobShelf<QueuedRemux>() { didSet { scheduleQueueSave() } }'):
+            self.assertIn(name, APP)
+
+    def test_restored_jobs_are_checked_against_jobs_added_during_launch(self):
+        self.assertIn('existing: queuedFiles, reserved: reservedDestinations', function('func restoreSavedQueue()'))
+
+    def test_an_in_place_update_never_writes_over_the_new_copy(self):
+        move = APP[APP.index('private static func openAndQuit('):]
+        move = move[:move.index('/// Shows an alert and returns the index')]
+        self.assertLess(move.index('Workflow.shared.handOverQueue()'), move.index('ThisCopy.slots.release()'))
+        self.assertIn('Workflow.shared.resumeQueue()', move)
+        self.assertIn('!queueHandedOver', function('func saveQueueNow()'))
+        self.assertIn('!queueHandedOver', function('private func scheduleQueueSave()'))
+
+    def test_the_quit_question_does_not_over_promise(self):
+        self.assertEqual(APP.count('QueueJobRules.waitingWords(waiting, kept: Workflow.shared.queueIsKept)'), 2)
+        self.assertNotIn('QueueJobRules.waitingWords(waiting)', APP)
+
+    def test_the_chapter_save_also_asks_about_jobs_stopped_for_review(self):
+        start = APP.index('target.queueClash = { [weak self] file in')
+        self.assertIn('self.stoppedReviews.map(\\.job.files)', APP[start:start + 700])
+
+    def test_sound_settings_are_frozen_with_the_job(self):
+        self.assertIn('var frozenAudio: FrozenAudio? = AudioSettings.frozenNow', APP)
+        self.assertIn('audio: job.frozenAudio', APP)
+        self.assertIn('if let audio { environment.merge(audio.environment)', APP)
+        self.assertIn('frozenAudio: FrozenAudio(record)', APP)
+
+
 if __name__ == '__main__':
     unittest.main()

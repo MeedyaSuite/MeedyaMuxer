@@ -1,0 +1,20 @@
+# D-400 · The saved queue keeps each file's facts from when the job was added, also keeps review and Put Back rows and the sound settings, and never saves over a copy that is taking its place
+
+**Date:** 2026-12-14
+**Status:** in force
+
+**Question:** The build 85 review (#566) found gaps in the saved queue (D-390): the file facts were read again at each save, stopped-for-review rows and Put Back rows were not kept, restored jobs were not checked against jobs added during launch, the quit question over-promised, an in-place update might let two copies write one file, and the Opus and AAC settings were read when a job ran. What should each do?
+**Answer:** Applied from the principles (never lose the only good copy of the person's work; when unsure change nothing or keep both; preferences are kept with the job); the owner may veto.
+1. **File facts are taken once.** A job's file sizes and last-changed times are looked at when the job is added and kept; saving the queue never looks again, so a file that changed after it was added is caught after a restart. Putting a failed job back counts as adding it again.
+2. **Review and Put Back rows are saved.** Jobs stopped for review, and failed jobs that offer Put Back in Queue, are written to the saved file (two new optional lists, `review` and `putBack`) and come back as the same rows. If their file or chapter pictures are gone, the row says so and is not dropped. Nothing runs until the person chooses.
+3. **Restored jobs are checked against jobs added during launch.** A restored job that needs a file, or an output name, that a job added since the app opened also uses comes back as a failed row that offers Put Back in Queue, with the reason.
+4. **An in-place update writes the queue once, then stops.** The copy that is handing over writes the saved queue one last time and then writes nothing more, so it cannot save over what the new copy has begun to keep. If the new copy cannot be opened, it keeps the queue again.
+5. **The quit question is honest.** It says the waiting jobs are kept only when this copy really is keeping the queue; otherwise it says they will be lost.
+6. **A chapter-editor Save asks about jobs stopped for review as well** as waiting and running jobs, using the same clash rule (#506 point 1; the waiting-job check itself was already in place).
+7. **The sound settings are kept with the job.** The Opus quality, the AAC encoder and the AAC quality are kept as they were when the job was added, in three optional fields. A queue file without them (saved by an older build) reads them when the job runs, as before. The queue file's version number stays 1; older files read as they always did, and a file from a newer version is still set aside, never misread.
+**Rules out:** reading the file facts again at save time; dropping a stopped-for-review or Put Back row at a restart; a restored job that quietly takes a file or name a newer job already holds; two copies writing one queue file during an update; telling the person jobs are kept when this copy is not keeping them; changing a waiting job's sound settings by changing Settings.
+**Where:** `src/QueueStore.swift` (`FrozenAudio`, `SavedReview`, `SavedPutBack`, `QueueRestore.settle`, `QueueRestore.keptProblem`), `src/QueueJobs.swift` (`waitingWords`), `src/MacRemuxHelperApp.swift` (`QueuedRemux.saved(added:facts:)`, `noteAddedFacts`, `saveQueueNow`, `restoreSavedQueue`, `handOverQueue`, `resumeQueue`, the chapter `queueClash`, `workerEnvironment`); checks `tests/queue_store_check.swift`, `tests/queue_jobs_check.swift`, `tests/test_queue_store.py`; `docs/USER_GUIDE.md` (Queue).
+**Refines:** [D-390](390-the-saved-queue-is-a-versioned-json-file-kept-by-the-first-copy-and-a-job-read-back-is-checked-again-and-not-edited.md), [D-315](315-queued-joins-and-metadata-jobs-run-one-at-a-time-are-set-up-before-the-queue-runs-and-everything-is-asked-when-the-job-is-added.md).
+**Supersedes:** none.
+
+**Issue:** [#566](https://github.com/MeedyaSuite/MeedyaMuxer/issues/566), [#506](https://github.com/MeedyaSuite/MeedyaMuxer/issues/506)

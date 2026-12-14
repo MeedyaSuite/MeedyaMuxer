@@ -61,6 +61,10 @@ struct QueueJobsCheck {
         check(QueueJobRules.clashMessage(a).contains("a.mkv"), "the message names the file")
         check(QueueJobRules.waitingWords(1).hasPrefix("1 job is"), "one job")
         check(QueueJobRules.waitingWords(3).hasPrefix("3 jobs are"), "three jobs")
+        // D-400: a queue that is not being kept is not promised as kept.
+        check(QueueJobRules.waitingWords(1, kept: true).contains("is kept"), "a kept queue says it is kept")
+        check(!QueueJobRules.waitingWords(2, kept: false).contains("are kept") && QueueJobRules.waitingWords(2, kept: false).contains("lost"),
+              "a queue that is not kept says it will be lost")
 
         // Put Back in Queue (D-378): the same clash check, and the output name must be free.
         check(PutBack.decide(files: trashA, destinationKey: "out-a", existing: [trashC], reservedKeys: ["out-c"]) == .allowed,
