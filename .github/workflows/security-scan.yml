@@ -10,6 +10,7 @@
 #   * semgrep   - looks for risky patterns in the Python code and workflows
 #   * bandit    - a second Python security checker (different rules to semgrep)
 #   * zizmor    - checks these workflow files themselves for unsafe settings
+# Two more jobs check the workflow files (actionlint) and the zsh scripts (zsh -n).
 # Each is a separate job so a failure shows which tool complained.
 #
 # WHAT IT NEVER DOES
@@ -180,3 +181,54 @@ jobs:
         # (such as looking up whether a pinned action has a known flaw) are
         # skipped. Dependabot already watches those.
         run: zizmor --offline .github/workflows
+
+  actionlint:
+    name: Workflow syntax (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      ACTIONLINT_VERSION: "1.7.12"
+      # Published checksum of actionlint_1.7.12_linux_amd64.tar.gz.
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same idea as the owner's Go2My.Link repository (a workflow linter),
+      # but as a checksum-verified program instead of a container.
+      - name: Download actionlint and verify its checksum
+        run: |
+          curl -sSfL -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          tar -xzf actionlint.tar.gz -C "$RUNNER_TEMP/actionlint" actionlint
+      - name: Lint workflows
+        run: '"$RUNNER_TEMP/actionlint/actionlint" -color'
+
+  zsh-syntax:
+    name: Script syntax (zsh -n)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # NetPLAYERapp runs shellcheck, but shellcheck cannot read zsh and every
+      # script here (BuildApp.command, Launch.command, tools/*.zsh) is zsh.
+      # `zsh -n` reads each script without running it and fails on a syntax error.
+      - name: Install zsh
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+      - name: Check every zsh script parses
+        run: |
+          status=0
+          for f in BuildApp.command Launch.command tools/*.zsh; do
+            if ! zsh -n "$f"; then echo "::error file=$f::zsh syntax error"; status=1; fi
+          done
+          exit "$status"

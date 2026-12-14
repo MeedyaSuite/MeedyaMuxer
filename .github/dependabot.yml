@@ -1,37 +1,40 @@
-# Dependabot version updates for MeedyaMuxer.
+# Dependabot configuration for MeedyaMuxer.
 #
-# WHAT THIS REPOSITORY HAS TO UPDATE
-# ----------------------------------
-# Only the GitHub Actions used by the workflows in .github/workflows/. There is
-# no package.json, Cargo.toml, requirements.txt or Package.swift: the Python
-# app uses only the standard library, and the few pieces of outside code it
-# ships are copied into third_party/ and checked by tools/check_vendored.py
-# (Dependabot cannot update those; a person does, on purpose).
+# BRANCH MODEL: READ THIS FIRST
+# -----------------------------
+# This repository has four long-lived branches: main (the GitHub default
+# branch), alpha, beta and release-candidate.
 #
+# Dependabot SECURITY updates can only ever target the default branch, main.
+# That is a GitHub rule, not a setting we can change. Worse, giving an entry
+# below a `target-branch` switches security updates OFF for that entry. So this
+# file deliberately has NO `target-branch` lines: ALL Dependabot activity goes
+# to main only. Once a Dependabot pull request is merged into main (by a
+# person: nothing here merges anything), the workflow
+#   .github/workflows/backport-dependency-security.yml
+# copies the merged change onto alpha, beta and release-candidate as ordinary
+# pull requests for review. Full explanation and set-up steps:
+#   docs/ci/dependency-security-multi-branch.md
+#
+# WHAT THERE IS TO UPDATE
+# -----------------------
+# Only the GitHub Actions used by the workflows. There is no package.json,
+# Cargo.toml, requirements.txt or Package.swift: the Python app uses only the
+# standard library, and the few pieces of outside code it ships live in
+# third_party/ (checked by tools/check_vendored.py; updated by hand).
 # If a manifest is ever added, uncomment the matching block at the bottom.
 #
-# ROUTINE UPDATES VS SECURITY UPDATES (read before editing)
-# ---------------------------------------------------------
-# GitHub runs two separate Dependabot systems and only one reads this file:
-#   * ROUTINE updates (the weekly grouped bumps below) honour `target-branch`,
-#     so this file repeats the same entry once per channel branch: main, alpha,
-#     beta and release-candidate. Each channel then gets its own weekly bump
-#     instead of waiting for a person to promote changes forward.
-#   * SECURITY updates (a known vulnerability was found) ALWAYS go to the
-#     default branch, main, and IGNORE `target-branch`. Nothing in this file
-#     can change that. .github/workflows/forward-port-security.yml covers the
-#     gap by opening a pull request per channel branch once a fix lands on main.
-#
-# Nothing here merges anything. Every Dependabot pull request waits for the
-# owner's approval, as the project rules require for changes to channel branches.
+# LABELS: Dependabot ignores a label that does not exist, so create
+# `dependencies` (and `backport`) once; see the set-up steps in the document above.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
-    target-branch: "main"
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "06:00"
+      timezone: "Europe/London"
     # Wait a week after a release before proposing it, so a bad or hijacked
     # release is more likely to have been pulled before we see it.
     cooldown:
@@ -42,54 +45,11 @@ updates:
       actions-minor-patch:
         update-types: ["minor", "patch"]
 
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    target-branch: "alpha"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    cooldown:
-      default-days: 7
-    labels:
-      - "dependencies"
-    groups:
-      actions-minor-patch:
-        update-types: ["minor", "patch"]
-
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    target-branch: "beta"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    cooldown:
-      default-days: 7
-    labels:
-      - "dependencies"
-    groups:
-      actions-minor-patch:
-        update-types: ["minor", "patch"]
-
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    target-branch: "release-candidate"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    cooldown:
-      default-days: 7
-    labels:
-      - "dependencies"
-    groups:
-      actions-minor-patch:
-        update-types: ["minor", "patch"]
-
-  # ---- Enable only if a manifest is added. Repeat once per channel branch. ----
+  # ---- Enable only if a manifest is added (still no target-branch) ----
   #
   # - package-ecosystem: "pip"          # needs requirements.txt or pyproject.toml
   #   directory: "/"
-  #   target-branch: "main"
-  #   schedule: { interval: "weekly", day: "monday" }
+  #   schedule: { interval: "weekly", day: "monday", time: "06:00", timezone: "Europe/London" }
   #   cooldown: { default-days: 7 }
   #   labels: ["dependencies"]
   #   groups:
@@ -97,8 +57,7 @@ updates:
   #
   # - package-ecosystem: "swift"        # needs a Package.swift
   #   directory: "/"
-  #   target-branch: "main"
-  #   schedule: { interval: "weekly", day: "monday" }
+  #   schedule: { interval: "weekly", day: "monday", time: "06:00", timezone: "Europe/London" }
   #   cooldown: { default-days: 7 }
   #   labels: ["dependencies"]
   #   groups:
