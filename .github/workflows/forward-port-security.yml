@@ -1,0 +1,179 @@
+# Forward-port security fixes to the channel branches, as pull requests.
+#
+# WHY THIS EXISTS
+# ---------------
+# Dependabot SECURITY updates always open against the default branch (main)
+# and ignore `target-branch` in .github/dependabot.yml. Without this workflow a
+# security fix would sit on main only, and alpha, beta and release-candidate
+# would stay exposed to the weakness it fixed.
+#
+# WHAT IT DOES
+# ------------
+# When a Dependabot security fix has merged to main, this workflow copies that
+# one change (a "cherry-pick") onto a NEW branch for each channel branch and
+# opens a pull request for you to review:
+#     security-forward/alpha-<first 7 characters of the commit>
+#     security-forward/beta-<...>
+#     security-forward/release-candidate-<...>
+# It NEVER merges, and NEVER pushes to main, alpha, beta, release-candidate or
+# wip. Merging stays the owner's decision. If the copy cannot be done safely it
+# opens an issue with the exact commands to do it by hand instead.
+#
+# WHAT COUNTS AS A SECURITY FIX
+# -----------------------------
+# A pull request merged to main that was written by dependabot[bot] and is not
+# one of the weekly grouped updates (those have "actions-minor-patch" in their
+# branch name and already get their own direct pull request on every channel),
+# or any merged pull request carrying the `security` label.
+#
+# WHY THESE PERMISSIONS
+# ---------------------
+#   contents: write       only to create its OWN new security-forward/* branch.
+#                         The push below names that branch explicitly.
+#   pull-requests: write  to open the pull request.
+#   issues: write         for the "do it by hand" fallback issue.
+# The trigger is a push to main (not pull_request_target), so no untrusted
+# pull request code ever runs here: the change is already reviewed and merged.
+#
+# KNOWN LIMIT: GitHub never lets the automatic token change files under
+# .github/workflows/. A fix to a GitHub Action touches those files, so for
+# those the workflow goes straight to the fallback issue. Also, pull requests
+# opened with the automatic token do not start other workflows by themselves;
+# close and reopen the pull request (or push to it) to run its checks.
+
+name: Forward-port security fixes
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: forward-port-security
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Is this a security fix?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      security: ${{ steps.check.outputs.security }}
+      touches_workflows: ${{ steps.check.outputs.touches_workflows }}
+    steps:
+      - name: Check
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          security=false
+          touches=false
+          # The pull request(s) this commit came from. Branch names and
+          # labels are outside input, so they only go through jq, never
+          # into the shell as code.
+          prs=$(gh api "repos/${REPO}/commits/${SHA}/pulls" \
+                --jq '.[] | {author: .user.login, ref: .head.ref, labels: [.labels[].name]}' | jq -c .)
+          while IFS= read -r pr; do
+            [ -z "$pr" ] && continue
+            author=$(jq -r .author <<<"$pr")
+            ref=$(jq -r .ref <<<"$pr")
+            has_label=$(jq -r '.labels | index("security") != null' <<<"$pr")
+            if [ "$has_label" = "true" ]; then security=true; fi
+            if [ "$author" = "dependabot[bot]" ] && [[ "$ref" != *actions-minor-patch* ]]; then security=true; fi
+          done <<<"$prs"
+          if gh api "repos/${REPO}/commits/${SHA}" --jq '.files[].filename' | grep -q '^\.github/workflows/'; then
+            touches=true
+          fi
+          echo "security=${security}" >> "$GITHUB_OUTPUT"
+          echo "touches_workflows=${touches}" >> "$GITHUB_OUTPUT"
+          echo "Commit ${SHA:0:7}: security fix = ${security}; touches workflow files = ${touches}"
+
+  forward:
+    name: Forward to ${{ matrix.channel }}
+    needs: gate
+    if: needs.gate.outputs.security == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [alpha, beta, release-candidate]
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # The token stays so this job can push its own new branch.
+          persist-credentials: true
+
+      - name: Copy the fix onto a new branch and open a pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          CHANNEL: ${{ matrix.channel }}
+          TOUCHES_WORKFLOWS: ${{ needs.gate.outputs.touches_workflows }}
+        run: |
+          set -u
+          short="${SHA:0:7}"
+          new="security-forward/${CHANNEL}-${short}"
+          title="Forward security fix ${short} to ${CHANNEL}"
+
+          open_issue() {
+            # $1 = the reason, in plain words. One open issue per fix and channel.
+            if gh issue list --repo "$REPO" --state open --search "\"${title}\" in:title" --json title --jq '.[].title' | grep -qxF "$title"; then
+              echo "An issue for this already exists; leaving it."
+              return 0
+            fi
+            body="A security fix merged to main as ${SHA} and has not reached ${CHANNEL}.
+
+          Why this was not done automatically: $1
+
+          To do it by hand:
+
+              git fetch origin
+              git switch -c ${new} origin/${CHANNEL}
+              git cherry-pick -x ${SHA}
+              git push origin ${new}
+
+          Then open a pull request from ${new} into ${CHANNEL}. Do not push to ${CHANNEL} directly."
+            gh issue create --repo "$REPO" --title "$title" --body "$body"
+          }
+
+          if git merge-base --is-ancestor "$SHA" "origin/${CHANNEL}"; then
+            echo "${CHANNEL} already contains this commit. Nothing to do."; exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$new" >/dev/null 2>&1; then
+            echo "Branch ${new} already exists. Nothing to do."; exit 0
+          fi
+          if [ "$TOUCHES_WORKFLOWS" = "true" ]; then
+            open_issue "the fix changes files under .github/workflows/, which GitHub never lets an automatic workflow change."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$new" "origin/${CHANNEL}"
+          if ! git cherry-pick -x "$SHA"; then
+            git cherry-pick --abort || true
+            open_issue "the change does not apply cleanly to ${CHANNEL} (it has drifted from main)."
+            exit 0
+          fi
+
+          # Push ONLY the new branch, by full name. Never a channel branch.
+          git push origin "refs/heads/${new}:refs/heads/${new}"
+          if ! gh pr create --repo "$REPO" --base "$CHANNEL" --head "$new" --title "$title" \
+                 --body "Automatic copy of the security fix in ${SHA} (merged to main) onto ${CHANNEL}. Review it, and merge only when you are happy. Nothing has been merged automatically."; then
+            open_issue "the branch ${new} was pushed but GitHub would not open the pull request (the repository setting that lets Actions create pull requests may be off)."
+          fi

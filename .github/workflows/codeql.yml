@@ -1,0 +1,114 @@
+# CodeQL: GitHub's own code scanner. SKIPPED while the repository is private.
+#
+# WHY EVERY JOB HAS AN `if:` LINE
+# -------------------------------
+# CodeQL is free for public repositories only. On a private repository it needs
+# the paid GitHub Advanced Security add-on, and without it the upload step
+# fails and the run shows red. This repository is private on the Free plan, so
+# each job below is skipped (it shows as "skipped", not as a failure) unless:
+#   * the repository has been made public, or
+#   * Advanced Security has been bought and the owner has set the repository
+#     variable CODEQL_ENABLED to true (Settings > Secrets and variables >
+#     Actions > Variables).
+# Nothing in this file needs editing on that day; the scan simply starts.
+# See docs/security-automation.md for the step by step.
+#
+# The free tools in security-scan.yml cover the gap in the meantime.
+#
+# Languages: python (src, tools, tests), actions (the workflow files) and
+# swift (the app itself, which needs a macOS runner and a real build).
+
+name: CodeQL
+
+on:
+  push:
+    branches: [main, alpha, beta, release-candidate]
+  pull_request:
+    branches: [main, alpha, beta, release-candidate]
+  schedule:
+    - cron: "43 5 * * 2"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  analyze-python-actions:
+    name: Analyze (${{ matrix.language }})
+    if: github.event.repository.private == false || vars.CODEQL_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read          # CodeQL reads workflow run details
+      security-events: write # to upload results to the Security tab
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, actions]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-and-quality
+      - name: Analyze
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  analyze-swift:
+    name: Analyze (swift)
+    if: github.event.repository.private == false || vars.CODEQL_ENABLED == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          languages: swift
+          build-mode: manual
+          queries: security-and-quality
+      # Swift needs a real build so CodeQL can watch the compiler. The app is
+      # built with swiftc by BuildApp.command (no Xcode project), and src/
+      # holds several separate programs, so the files cannot be compiled as one.
+      # This compiles the main app and the helpers below, copied from
+      # BuildApp.command; the results are thrown away. If BuildApp.command's
+      # file list changes, update the list here too (otherwise CodeQL simply
+      # scans a little less, it does not fail).
+      - name: Build the Swift sources
+        run: |
+          out="$RUNNER_TEMP/codeql-build"
+          mkdir -p "$out"
+          cd src
+          xcrun swiftc -parse-as-library -swift-version 5 -o "$out/MeedyaMuxer" \
+            MacRemuxHelperApp.swift CatalogSettings.swift LanguageSuggestionField.swift CatalogChoices.swift \
+            AppIdentity.swift TrimPlayer.swift HelpGuide.swift LossNotice.swift CompanionPlans.swift \
+            ChapterModel.swift ChapterPlayer.swift ChapterEditor.swift ChapterPictures.swift ResizableSheet.swift \
+            SettingsStore.swift PaneSplit.swift InstallPlace.swift OutputName.swift OutputNameViews.swift \
+            ProgressEstimate.swift ProgressViews.swift OutputPump.swift WorkerText.swift CompletionAction.swift \
+            PropertiesModel.swift PropertiesView.swift PropertiesReading.swift FormatBadge.swift \
+            PropertiesTextView.swift SettingsLayout.swift MainWindowLayout.swift
+          xcrun swiftc -swift-version 5 -o "$out/TrashOriginal" TrashOriginal.swift
+          xcrun swiftc -parse-as-library -swift-version 5 -o "$out/AppleAudioCopy" AppleAudioCopy.swift
+          xcrun swiftc -parse-as-library -swift-version 5 -o "$out/ImagePrepare" image_prepare.swift
+      - name: Analyze
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          category: "/language:swift"

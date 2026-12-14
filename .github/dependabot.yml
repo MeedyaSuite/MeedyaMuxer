@@ -1,0 +1,105 @@
+# Dependabot version updates for MeedyaMuxer.
+#
+# WHAT THIS REPOSITORY HAS TO UPDATE
+# ----------------------------------
+# Only the GitHub Actions used by the workflows in .github/workflows/. There is
+# no package.json, Cargo.toml, requirements.txt or Package.swift: the Python
+# app uses only the standard library, and the few pieces of outside code it
+# ships are copied into third_party/ and checked by tools/check_vendored.py
+# (Dependabot cannot update those; a person does, on purpose).
+#
+# If a manifest is ever added, uncomment the matching block at the bottom.
+#
+# ROUTINE UPDATES VS SECURITY UPDATES (read before editing)
+# ---------------------------------------------------------
+# GitHub runs two separate Dependabot systems and only one reads this file:
+#   * ROUTINE updates (the weekly grouped bumps below) honour `target-branch`,
+#     so this file repeats the same entry once per channel branch: main, alpha,
+#     beta and release-candidate. Each channel then gets its own weekly bump
+#     instead of waiting for a person to promote changes forward.
+#   * SECURITY updates (a known vulnerability was found) ALWAYS go to the
+#     default branch, main, and IGNORE `target-branch`. Nothing in this file
+#     can change that. .github/workflows/forward-port-security.yml covers the
+#     gap by opening a pull request per channel branch once a fix lands on main.
+#
+# Nothing here merges anything. Every Dependabot pull request waits for the
+# owner's approval, as the project rules require for changes to channel branches.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "main"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    # Wait a week after a release before proposing it, so a bad or hijacked
+    # release is more likely to have been pulled before we see it.
+    cooldown:
+      default-days: 7
+    labels:
+      - "dependencies"
+    groups:
+      actions-minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "alpha"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    labels:
+      - "dependencies"
+    groups:
+      actions-minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "beta"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    labels:
+      - "dependencies"
+    groups:
+      actions-minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "release-candidate"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    labels:
+      - "dependencies"
+    groups:
+      actions-minor-patch:
+        update-types: ["minor", "patch"]
+
+  # ---- Enable only if a manifest is added. Repeat once per channel branch. ----
+  #
+  # - package-ecosystem: "pip"          # needs requirements.txt or pyproject.toml
+  #   directory: "/"
+  #   target-branch: "main"
+  #   schedule: { interval: "weekly", day: "monday" }
+  #   cooldown: { default-days: 7 }
+  #   labels: ["dependencies"]
+  #   groups:
+  #     pip-minor-patch: { update-types: ["minor", "patch"] }
+  #
+  # - package-ecosystem: "swift"        # needs a Package.swift
+  #   directory: "/"
+  #   target-branch: "main"
+  #   schedule: { interval: "weekly", day: "monday" }
+  #   cooldown: { default-days: 7 }
+  #   labels: ["dependencies"]
+  #   groups:
+  #     swift-minor-patch: { update-types: ["minor", "patch"] }
