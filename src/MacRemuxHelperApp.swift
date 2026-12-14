@@ -2979,13 +2979,13 @@ private enum SavedChoices {
 
 /// Decides from the worker's arguments whether it may look up a catalog.
 private enum CatalogNeed {
-    /// True when the question for the person may be asked in the app's sheet (D-305): only a remux job or a join that may look
-    /// up a catalog. The by-hand lookups (Metadata, Advanced) stay system dialogs until #493, so they get no answer channel.
+    /// True when the question for the person may be asked in the app's sheet (D-305): only a remux job, a join or a queued Look Up & Tag that
+    /// may look up a catalog. The by-hand lookups (Metadata, Advanced) stay system dialogs until #493, so they get no answer channel.
     static func asksInApp(arguments: [String]) -> Bool {
         // The same --batch strip as `applies`.
         let request = arguments.first == "--batch" ? Array(arguments.dropFirst()) : arguments
         // Only these two kinds of run reach the automatic lookup question.
-        return applies(to: arguments) && (request.first == "--job" || request.first == "--join")
+        return applies(to: arguments) && (request.first == "--job" || request.first == "--join" || request.first == "--metadata-lookup")
     }
 
     /// Looks at the worker's command line and says whether this run may look up a catalog online, which decides whether the catalog password prompt may be needed. `--batch` is skipped first.
@@ -2995,8 +2995,8 @@ private enum CatalogNeed {
         // The first remaining word says what kind of run it is.
         switch request.first {
         // A metadata run always may look up.
-        case "--metadata":
-            // Yes.
+        case "--metadata", "--metadata-lookup":
+            // Yes (the queued Look Up & Tag, D-401, looks up too).
             return true
         // A remux job: needs a lookup only if both packaging and lookup are on.
         case "--job":
@@ -4722,6 +4722,7 @@ final class Workflow: ObservableObject {
         case .join: what = "a join"
         case .metadataSave: what = "a metadata save"
         case .iamfCopy: what = "an IAMF copy"
+        case .lookupTag: what = "a look-up and tag"
         }
         var wants = job.inputs.map { FileClaims.Want(path: $0.path, role: .source, what: what) }
         if !job.outputName.isEmpty {
@@ -4832,6 +4833,9 @@ final class Workflow: ObservableObject {
         case .metadataSave: editMetadataJob(job)
         // The copy belongs to its file's own job; edit that one.
         case .iamfCopy: break
+        // A queued look-up has no screen of its own to go back to (D-401).
+        case .lookupTag:
+            status = "\(job.name) is a look-up and tag job and cannot be edited. Remove it and add the file again to change it."
         }
     }
 
@@ -5772,6 +5776,76 @@ final class Workflow: ObservableObject {
         if queueRunning { updateQueueProgress() } else { status = metadataStatus }
     }
 
+    /// Adds a look-up and tag job to the queue for each chosen file (D-401). It asks twice: which files, then which folder the
+    /// library packages are saved in. Each file is its own row, so each can fail, be stopped or be put back on its own, and
+    /// nothing is looked up until the queue reaches the row. The original files are never changed.
+    func queueLookups() {
+        guard canChangeWaitingJobs, !inspecting, !loadingDrop else { return }
+        // Refused at once, before any question, when the person has switched every catalog off for both kinds of video.
+        let store = UserDefaults.standard
+        if CatalogChoices.providers(episode: true, in: store)?.isEmpty == true,
+           CatalogChoices.providers(episode: false, in: store)?.isEmpty == true {
+            metadataStatus = "Tick at least one catalog in Settings, Catalogs, under Automatic Lookup."
+            return
+        }
+        let chosen = selectMedia(multiple: true, types: MediaTypes.video)
+        guard !chosen.isEmpty, canChangeWaitingJobs else { return }
+        let picker = NSOpenPanel()
+        picker.title = "Choose where to save the library packages"
+        picker.message = "Each file gets its own folder named after it."
+        picker.prompt = "Choose"
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.canCreateDirectories = true
+        picker.allowsMultipleSelection = false
+        guard picker.runModal() == .OK, let folder = picker.url, canChangeWaitingJobs else { return }
+        var added: [QueuedRemux] = []
+        var refused: [String] = []
+        var seen: [URL] = []
+        for file in chosen {
+            // The same checks as every other kind of job: type, name, the queue, and other copies of the app.
+            let name = LookupQueueRules.packageName(file)
+            let key = OutputNamer.reservationKey(folder: folder, name: name)
+            let reason = LookupQueueRules.refusal(
+                file: file, alreadyChosen: seen, folder: folder,
+                folderHas: { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) },
+                isReserved: { reservedDestinations.contains(OutputNamer.reservationKey(folder: folder, name: $0)) },
+                existing: queuedFiles + added.map(\.files))
+                ?? claimRefusal([.init(path: file.path, role: .source, what: "a look-up and tag"),
+                                 .init(path: folder.appendingPathComponent(name).path, role: .output, what: "a look-up and tag")])
+            seen.append(file)
+            if let reason {
+                refused.append(reason)
+                continue
+            }
+            let request: [String: String] = ["source": file.path, "destination": folder.path]
+            guard let data = try? JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]) else {
+                refused.append("\(file.lastPathComponent) could not be prepared.")
+                continue
+            }
+            reservedDestinations.insert(key)
+            let job = QueuedRemux(source: file, folder: folder, destinationKey: key, trashesSourceAfterExport: false,
+                                  settingsSummary: "Look up & tag · catalogs from Settings · tagged copy and sidecars",
+                                  arguments: ["--metadata-lookup", String(decoding: data, as: UTF8.self)],
+                                  outputName: name, jobKind: .lookupTag)
+            added.append(job)
+            // Claims are taken as each job joins the list, so the next file in this choice sees them.
+            pendingJobs.append(job)
+        }
+        if !added.isEmpty { askTimeMachineSoon(for: added) }
+        let summary = added.isEmpty ? "No files were added to the queue."
+            : added.count == 1 ? "1 file was added to the queue." : "\(added.count) files were added to the queue."
+        metadataStatus = summary
+        if queueRunning { updateQueueProgress() } else { status = summary }
+        if !refused.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = refused.count == 1 ? "1 file was not added" : "\(refused.count) files were not added"
+            alert.informativeText = refused.joined(separator: "\n")
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
     /// Confirm same-path replacement or choose a package destination before invoking the verified editor.
     /// Two modes. replaceOriginal true: after a confirmation, the verified edits are written at the current path and the original goes to the Trash. Otherwise: a new library package folder is written where the person picks and the original is untouched. The worker is run with --metadata-edit and the edits as JSON.
     fileprivate func saveMetadata(_ document: MetadataDocument, fields: [String: String], tracks: [String: String],
@@ -5858,7 +5932,7 @@ final class Workflow: ObservableObject {
         let isJoin = joining || activeJob?.jobKind == .join
         // A job of a queue run goes back to the front of the queue.
         let queued = queueProgress?.includesWaitingJobs == true
-        let isTags = activeJob?.jobKind == .metadataSave
+        let isTags = activeJob?.jobKind == .metadataSave || activeJob?.jobKind == .lookupTag
         alert.messageText = isJoin ? "Stop joining?" : isTags ? "Stop saving the tags?" : "Stop this remux?"
         // Body: what is removed and what is kept; a stopped remux puts a waiting job back at the front and stops the queue.
         alert.informativeText = isJoin
@@ -8590,7 +8664,7 @@ final class Workflow: ObservableObject {
                     if aloneJoin { joinedFile = job.folder.appendingPathComponent(job.outputName) }
                     outcome = .done
                 // The user stopped it.
-                } else if lastRunStopped, job.jobKind == .metadataSave, let savedPath = savedByWorker {
+                } else if lastRunStopped, job.jobKind == .metadataSave || job.jobKind == .lookupTag, let savedPath = savedByWorker {
                     // The save was already in place when Stop arrived: the job is done and is not put back, because running
                     // it again would fail. The queue still stops.
                     stopped = true
@@ -8605,7 +8679,7 @@ final class Workflow: ObservableObject {
                     finishedJobs.append(FinishedJob(name: job.name, state: .stopped, note: aloneJoin
                         ? "Stopped. Nothing was saved. The clips are still in the Joining tab."
                         // A copy finished as Stop was pressed is kept by the worker, so nothing is claimed about that.
-                        : job.jobKind == .metadataSave ? "Stopped. The job is waiting again. See the Run Log for anything already saved."
+                        : job.jobKind == .metadataSave || job.jobKind == .lookupTag ? "Stopped. The job is waiting again. See the Run Log for anything already saved."
                         : "Stopped. Nothing was saved. The job is waiting again."))
                     // A stopped job returns to the waiting list (front of the queue) or to its single-job slot so it can be run again.
                     if includesWaiting { pendingJobs.insert(job, at: 0) } else { restore(job) }
@@ -10401,6 +10475,8 @@ private struct MetadataEditor: View {
                     Button("Look Up & Tag…", action: workflow.searchAndTag)
                         // Not for files the worker says are read-only, and not while a queue runs (it works at once).
                         .disabled(document.readOnlyReason != nil || workflow.running)
+                    // Queue the look-up and tag of several files at once (D-401).
+                    LookUpSeveralButton(workflow: workflow)
                     // Open the chapter editor for this file, not for a remux.
                     Button("Chapters…") { if let source = workflow.metadataSource { workflow.showChapters(of: source, forRemux: false) } }
                         // Only for file types the chapter editor supports; disabled when no file is chosen or a queue runs.
@@ -10915,6 +10991,19 @@ private struct AppCommands: Commands {
     private func tabButton(_ title: String, _ tab: WorkflowTab, _ key: KeyEquivalent) -> some View {
         // Setting workflow.tab switches the visible tab; the key becomes Command-<key>.
         Button(title) { workflow.tab = tab }.keyboardShortcut(key)
+    }
+}
+
+/// The Metadata tab's button that puts the look-up and tag of several files in the queue, one row per file (D-401).
+private struct LookUpSeveralButton: View {
+    @ObservedObject var workflow: Workflow
+
+    var body: some View {
+        Button("Look Up & Tag Several Files…", action: workflow.queueLookups)
+            // Jobs may be added while a queue runs, but not while a single task holds the app.
+            .disabled(!workflow.canChangeWaitingJobs || workflow.inspecting)
+            .help("Choose several files and add a look-up and tag job for each to the Queue. Each file is looked up in the catalogs ticked in Settings, "
+                  + "and a tagged copy is saved in a new folder. The original is never changed.")
     }
 }
 
@@ -11893,7 +11982,7 @@ struct MacRemuxHelperApp: App {
                             // Gap.
                             Spacer()
                             // Back to its tab (locked while a run is active), up and down (the running job stays first).
-                            if job.jobKind != .iamfCopy {
+                            if job.jobKind != .iamfCopy && job.jobKind != .lookupTag {
                                 Button { workflow.editPendingJob(job.id) } label: { Image(systemName: "pencil") }
                                     .buttonStyle(.borderless)
                                     .help("Take this job back to its tab to change it")
@@ -12663,6 +12752,8 @@ struct MacRemuxHelperApp: App {
                 Button("Choose File…", action: workflow.chooseMetadataSource)
                     // Not while another task is busy.
                     .disabled(workflow.metadataLocked || workflow.inspecting || workflow.joining)
+                // Queue the look-up and tag of several files at once (D-401).
+                LookUpSeveralButton(workflow: workflow)
                 // If a file is chosen...
                 if let source = workflow.metadataSource {
                     // ...show its name and folder.

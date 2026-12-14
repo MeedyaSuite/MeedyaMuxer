@@ -18,7 +18,7 @@ struct SavedFile: Codable, Equatable {
 
 /// One job as it is kept on disk: the answers it was added with (D-350) and the frozen request for the worker.
 struct SavedJob: Codable, Equatable {
-    /// The kind of job: the raw text of `QueueJobKind` ("remux", "iamfCopy", "join" or "metadataSave").
+    /// The kind of job: the raw text of `QueueJobKind` ("remux", "iamfCopy", "join", "metadataSave" or "lookupTag").
     var kind: String
     /// Every file the job reads, in order. The first is the job's own file (a join's first clip).
     var inputs: [SavedFile]
@@ -150,7 +150,9 @@ struct QueueStore {
         // A stable layout makes the file easy to read and compare.
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         // Version 2 whenever a field only this build knows is present (D-400).
-        let usesNew = !review.isEmpty || !putBack.isEmpty
+        // A queued look-up job (D-401) is also a reason: build 85 would otherwise read it as a remux.
+        let everyJob = waiting + [running].compactMap { $0 } + review.map(\.job) + putBack.map(\.job)
+        let usesNew = !review.isEmpty || !putBack.isEmpty || everyJob.contains { $0.kind == QueueJobKind.lookupTag.rawValue }
             || (waiting + [running].compactMap { $0 }).contains { $0.opusLevel != nil || $0.aacEncoder != nil || $0.aacLevel != nil }
         let data = try encoder.encode(SavedQueue(version: usesNew ? 2 : 1, waiting: waiting, running: running,
                                                  review: review.isEmpty ? nil : review, putBack: putBack.isEmpty ? nil : putBack))
@@ -245,6 +247,12 @@ enum QueueRestore {
         "Failed. Source missing: \(URL(fileURLWithPath: file.path).lastPathComponent) is no longer where it was, so the job was not run."
     }
 
+    /// The sentence for a job whose kind this program does not know (D-401): it is never turned into a remux.
+    static let unknownKindSentence = "Failed. This job was saved by a newer MeedyaMuxer and cannot be run by this one."
+
+    /// Whether this program knows the kind of job.
+    private static func knowsKind(_ job: SavedJob) -> Bool { QueueJobKind(rawValue: job.kind) != nil }
+
     /// The sentence for a job whose chapter pictures were cleared away.
     static let picturesGoneSentence = "Failed. The chapter pictures for this job were removed, so it cannot run; open the file again to redo the chapters."
 
@@ -277,7 +285,9 @@ enum QueueRestore {
         var failed: [Failure] = []
         var names: Set<String> = []
         for job in queue.waiting {
-            if let gone = missing(job, facts) {
+            if !knowsKind(job) {
+                failed.append(Failure(job: job, sentence: unknownKindSentence, canPutBack: false))
+            } else if let gone = missing(job, facts) {
                 failed.append(Failure(job: job, sentence: missingSentence(gone), canPutBack: false))
             } else if let file = QueueJobRules.clash(new: files(job), existing: existing) {
                 // A job added since the app opened needs the same file.
@@ -305,7 +315,9 @@ enum QueueRestore {
             }
         }
         if let job = queue.running {
-            if let gone = missing(job, facts) {
+            if !knowsKind(job) {
+                failed.insert(Failure(job: job, sentence: unknownKindSentence, canPutBack: false), at: 0)
+            } else if let gone = missing(job, facts) {
                 failed.insert(Failure(job: job, sentence: missingSentence(gone), canPutBack: false), at: 0)
             } else if let folder = pictureFolder(of: job), !facts.exists(folder) {
                 failed.insert(Failure(job: job, sentence: picturesGoneSentence, canPutBack: false), at: 0)
@@ -321,6 +333,7 @@ enum QueueRestore {
     /// A job kept for a review row or a Put Back row that comes back, or its failure row (D-400): its file must be there and its
     /// chapter pictures, if any, must be kept. Nothing is ever dropped. Returns nil when the job comes back as it was.
     static func keptProblem(_ job: SavedJob, facts: FileFacts) -> String? {
+        if !knowsKind(job) { return unknownKindSentence }
         if let gone = missing(job, facts) { return missingSentence(gone) }
         if let folder = pictureFolder(of: job), !facts.exists(folder) { return picturesGoneSentence }
         return nil

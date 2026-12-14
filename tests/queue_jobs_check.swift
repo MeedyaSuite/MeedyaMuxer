@@ -57,7 +57,7 @@ struct QueueJobsCheck {
               "metadata row")
 
         // Words.
-        check(QueueJobKind.allCases.map(\.bannerWord) == ["Remux", "IAMF copy", "Join", "Metadata"], "banner words")
+        check(QueueJobKind.allCases.map(\.bannerWord) == ["Remux", "IAMF copy", "Join", "Metadata", "Look up & tag"], "banner words")
         check(QueueJobRules.clashMessage(a).contains("a.mkv"), "the message names the file")
         check(QueueJobRules.waitingWords(1).hasPrefix("1 job is"), "one job")
         check(QueueJobRules.waitingWords(3).hasPrefix("3 jobs are"), "three jobs")
@@ -77,6 +77,28 @@ struct QueueJobsCheck {
               "a failed job is refused when another job saves to the same name")
         check(PutBack.decide(files: readA, destinationKey: "out-a", existing: [], reservedKeys: []) == .allowed,
               "an empty queue always takes it back")
+
+        // D-401: the queued Look Up & Tag.
+        check(QueueJobKind.lookupTag.rawValue == "lookupTag", "the saved word for the kind")
+        check(QueueJobKind.lookupTag.rowTitle(source: "Film.mkv", clips: 0, output: "Film - library package")
+              == "Look up & tag · Film.mkv → Film - library package", "lookup row")
+        check(QueueJobKind.lookupTag.runningWords == "Looking up and tagging", "lookup running words")
+        let folder = URL(fileURLWithPath: "/tmp/queue-jobs-check/out", isDirectory: true)
+        func refusal(_ name: String, chosen: [URL] = [], has: Set<String> = [], reserved: Set<String> = [],
+                     existing: [QueueFiles] = []) -> String? {
+            LookupQueueRules.refusal(file: file(name), alreadyChosen: chosen, folder: folder, folderHas: { has.contains($0) },
+                                     isReserved: { reserved.contains($0) }, existing: existing)
+        }
+        check(LookupQueueRules.packageName(file("Film.mkv")) == "Film - library package", "package name")
+        check(refusal("Film.mkv") == nil, "a plain MKV is accepted")
+        check(refusal("Film.MOV") == nil, "capitals in the type are fine")
+        check(refusal("Show.ts")?.contains("television recording") == true, "a television recording is refused")
+        check(refusal("Song.mp3")?.contains("not an MKV") == true, "another type is refused")
+        check(refusal("Film.mkv", chosen: [file("FILM.mkv")])?.contains("chosen twice") == true, "the same file twice")
+        check(refusal("Film.mkv", has: ["Film - library package"])?.contains("already in that folder") == true, "folder already there")
+        check(refusal("Film.mkv", reserved: ["Film - library package"])?.contains("already saves") == true, "name kept by a queued job")
+        check(refusal("a.mkv", existing: [trashA]) == QueueJobRules.clashMessage(a), "clash with a waiting job")
+        check(refusal("a.mkv", existing: [readA]) == nil, "a reader does not block a lookup")
 
         if failures > 0 { exit(1) }
         print("OK")
