@@ -508,11 +508,11 @@ The preview shows HDR video without converting its colours, so it can look dull.
 
 ## Queue
 
-**Run Queue** works through the waiting jobs one at a time, in the order of the list. The list holds remuxes (and their IAMF copies), joins and saved metadata changes together. Each job keeps the settings it had when you queued it, so later changes do not affect it.
+**Run Queue** works through the waiting jobs one at a time, in the order of the list. The list holds remuxes (and their IAMF copies), joins, saved metadata changes and look-up and tag jobs together. Each job keeps the settings it had when you queued it, so later changes do not affect it.
 
 Beside each waiting job:
 
-- **Edit** (the pencil) takes it back to the tab it was set up on: a remux to the Remux list, a join to the Joining tab, metadata changes to the Metadata tab. Its name is let go, and adding it again asks every question again. If that tab already holds clips or unsaved changes, the app asks before replacing them. An IAMF copy has no Edit of its own; edit the file's remux job.
+- **Edit** (the pencil) takes it back to the tab it was set up on: a remux to the Remux list, a join to the Joining tab, metadata changes to the Metadata tab. Its name is let go, and adding it again asks every question again. If that tab already holds clips or unsaved changes, the app asks before replacing them. An IAMF copy has no Edit of its own; edit the file's remux job. A look-up and tag job has no Edit either: remove it and add the file again.
 - **Move up** and **Move down** change the order. A move that would put a job that moves a file to the Trash, or replaces it, before a job that still needs that file is greyed out.
 - **Remove** (the minus button) takes the job out of the list. Your files are not changed.
 
@@ -627,6 +627,7 @@ Click **Chapters…** to edit the file's chapters (see **Chapter editor**). Clic
 - **Save Changes…** checks the edited file, keeps its name and place, and moves the earlier version to the Trash after you agree.
 - **Export Library Package…** saves a separate copy with sidecars.
 - **Look Up & Tag…** searches online catalogs and saves a tagged copy.
+- **Look Up & Tag Several Files…** does the same for many files at once, as jobs in the queue (see below).
 
 ### Custom tags and headphone marks
 
@@ -647,7 +648,9 @@ A value the app does not recognise is shown as **Existing value** and kept unles
 
 In MP4, M4V and MOV, a new title replaces the earlier one in each place the file records it, so players do not show both. A title the file also holds in another language is kept.
 
-After changing tags you can save them straight away, or choose **Add to Queue** and then **Export Library Package…** (a tagged copy) or **Replace Original…**. The folder, or the confirmation that the original goes to the Trash, is asked when you add the job. The job fails, changing nothing, if the file has changed by the time it runs. The job's row in the queue says which marks and how many tag changes it holds. A queued export shows no message of its own when it finishes; see **Finished Jobs**. **Look Up & Tag…** asks questions as it goes, so it always runs straight away.
+After changing tags you can save them straight away, or choose **Add to Queue** and then **Export Library Package…** (a tagged copy) or **Replace Original…**. The folder, or the confirmation that the original goes to the Trash, is asked when you add the job. The job fails, changing nothing, if the file has changed by the time it runs. The job's row in the queue says which marks and how many tag changes it holds. A queued export shows no message of its own when it finishes; see **Finished Jobs**. **Look Up & Tag…** asks questions as it goes, so it always runs straight away. Only **Look Up & Tag Several Files…** is queued.
+
+**Look Up & Tag Several Files…** (D-401) sits beside **Look Up & Tag…**, and is also there before any file is open. It opens a file chooser where you can pick many MKV, MP4, M4V or MOV files, then asks where to save, one time for all of them. Each file becomes its own row in the Queue tab, for example "Look up & tag · Film.mkv → Film - library package", so each file can fail, be stopped or be put back on its own. When the queue reaches a row, the file is looked up in the catalogs you ticked under **Settings, Catalogs, Automatic Lookup**, and a tagged copy with its sidecar files is saved in a new folder named "<file name> - library package" in the folder you chose. The original file is never changed, and replacing the original is not offered for queued look-ups. It never asks which catalogs to use, even when Settings says to ask each time. Nothing pops up for each file: when a match is not sure, the setting **When a lookup is not sure** applies. With **Hold for review and carry on at the end** the file is listed under **Needs review**, and with the other choices the app asks or skips as described there. A file with no sure match is not saved: its row under **Finished Jobs** says so, and you can use **Look Up & Tag…** on it by hand. A file whose name and own tags name different episodes is not looked up or saved either. A television recording is refused. If no catalog is ticked for films or episodes, the button says so and adds nothing. A look-up row has no **Edit**: remove it and add the file again to change it.
 
 ### Automatic catalog lookup
 
@@ -660,7 +663,7 @@ Lookup runs on its own wherever a file is tagged from a catalog: a single **Remu
 - **Stop and quit.** Stop ends a question that is open and the job it belongs to, and nothing is saved from that job. Quitting does the same.
 - **Names with a dash.** If a name such as `Law & Order - Special Victims Unit` finds nothing, every catalog is searched again with `Law & Order: Special Victims Unit`, and then without a trailing year or country, before you are asked. The Run Log says "Searched 'X' then 'Y'". The other way round is not tried, and a hyphen without spaces (Spider-Man) is never changed.
 - **The Run Log** records, for every file, which catalogs were searched, what each found (for example "3 close matches: ..."), why a question was asked, and what was applied or left out.
-- **Look Up & Tag…** in the Metadata tab stays fully manual.
+- **Look Up & Tag…** in the Metadata tab stays fully manual (the queued **Look Up & Tag Several Files…** uses the automatic lookup).
 
 ### Music lookup (MusicBrainz)
 

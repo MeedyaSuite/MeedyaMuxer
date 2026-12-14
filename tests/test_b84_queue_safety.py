@@ -82,7 +82,7 @@ class SavedMarker(unittest.TestCase):
     # Scenario: the app trusts the line only with this run's token, and keeps the job done.
     def test_the_app_reads_the_token_line_and_does_not_put_the_job_back(self):
         self.assertIn('line.hasPrefix("MEEDYA_SAVED=\\(runToken):")', APP)
-        branch = block(APP, 'lastRunStopped, job.jobKind == .metadataSave, let savedPath = savedByWorker', '} else if lastRunStopped {')
+        branch = block(APP, 'lastRunStopped, job.jobKind == .metadataSave || job.jobKind == .lookupTag, let savedPath = savedByWorker', '} else if lastRunStopped {')
         self.assertIn('Stop came after it finished', branch)
         self.assertIn('state: .done', branch)
         # It is not inserted back into the waiting list.

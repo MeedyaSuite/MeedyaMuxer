@@ -12,6 +12,8 @@ enum QueueJobKind: String, CaseIterable {
     case iamfCopy
     case join
     case metadataSave
+    /// Look up the catalogs and save a tagged copy, for one file (D-401).
+    case lookupTag
 
     /// The words the Run Log banner uses for the job.
     var bannerWord: String {
@@ -20,6 +22,7 @@ enum QueueJobKind: String, CaseIterable {
         case .iamfCopy: return "IAMF copy"
         case .join: return "Join"
         case .metadataSave: return "Metadata"
+        case .lookupTag: return "Look up & tag"
         }
     }
 
@@ -30,6 +33,7 @@ enum QueueJobKind: String, CaseIterable {
         case .iamfCopy: return "IAMF copy · \(source) → \(output)"
         case .join: return "Join · \(clips == 1 ? "1 clip" : "\(clips) clips") → \(output)"
         case .metadataSave: return "Metadata · \(source) → \(output)"
+        case .lookupTag: return "Look up & tag · \(source) → \(output)"
         }
     }
 
@@ -40,6 +44,7 @@ enum QueueJobKind: String, CaseIterable {
         case .iamfCopy: return "Making the IAMF copy of"
         case .join: return "Joining"
         case .metadataSave: return "Saving the tags of"
+        case .lookupTag: return "Looking up and tagging"
         }
     }
 }
@@ -117,6 +122,48 @@ enum QueueJobRules {
         }
         return count == 1 ? "1 job is waiting in the queue. It is kept and will be waiting when you open MeedyaMuxer again; nothing starts by itself."
             : "\(count) jobs are waiting in the queue. They are kept and will be waiting when you open MeedyaMuxer again; nothing starts by itself."
+    }
+}
+
+/// The rules for one file chosen for a queued Look Up & Tag (D-401). Window-free, so tests/queue_jobs_check.swift can test it.
+enum LookupQueueRules {
+    /// The file types the lookup takes (the Metadata tab's: MKV, MP4, M4V and MOV).
+    static let acceptedTypes: Set<String> = ["mkv", "mp4", "m4v", "mov"]
+    /// The television recording types, which are shown as they are and never tagged.
+    static let televisionTypes: Set<String> = ["ts", "m2ts", "mts"]
+
+    /// The name of the folder a file's package goes in.
+    static func packageName(_ file: URL) -> String { file.deletingPathExtension().lastPathComponent + " - library package" }
+
+    /// One plain sentence saying why `file` cannot be added, or nil when it can.
+    /// - Parameters:
+    ///   - file: the chosen file.
+    ///   - alreadyChosen: the files chosen before it in this same choice.
+    ///   - folder: the folder the packages are saved in.
+    ///   - folderHas: whether a name already exists in that folder.
+    ///   - isReserved: whether a job already in the queue keeps that package name in the folder.
+    ///   - existing: the files of the jobs already in the queue.
+    static func refusal(file: URL, alreadyChosen: [URL], folder: URL, folderHas: (String) -> Bool,
+                        isReserved: (String) -> Bool, existing: [QueueFiles]) -> String? {
+        let kind = file.pathExtension.lowercased()
+        if televisionTypes.contains(kind) {
+            return "\(file.lastPathComponent) is a television recording. It is shown as it is and cannot be tagged."
+        }
+        if !acceptedTypes.contains(kind) {
+            return "\(file.lastPathComponent) is not an MKV, MP4, M4V or MOV file."
+        }
+        if alreadyChosen.contains(where: { QueueJobRules.key($0) == QueueJobRules.key(file) }) {
+            return "\(file.lastPathComponent) was chosen twice, so it was added once."
+        }
+        let name = packageName(file)
+        if folderHas(name) { return "\(name) is already in that folder." }
+        if isReserved(name) {
+            return "A job in the queue already saves \(name) there."
+        }
+        if let taken = QueueJobRules.clash(new: QueueFiles(inputs: [file]), existing: existing) {
+            return QueueJobRules.clashMessage(taken)
+        }
+        return nil
     }
 }
 

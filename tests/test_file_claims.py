@@ -238,6 +238,7 @@ class WorkerEntryTests(ClaimCase):
             'join': (['--join', json.dumps({'sources': [str(source), str(source)], 'destination': output})], None),
             'metadata': (['--metadata', str(source)], None),
             'metadata save': (['--metadata-edit', str(source)], {'metadataEdits': '{}'}),
+            'look-up and tag': (['--metadata-lookup', json.dumps({'source': str(source), 'destination': str(self.base)})], None),
             'chapter save': (['--save-chapters', json.dumps({'source': str(source)})], None),
             'advanced': ([str(source)], None),
         }

@@ -34500,6 +34500,118 @@ def run_metadata_job(path, mode="--metadata", edits=None, batch=False):
         close_run_log(handler)
 
 
+# The reasons a queued Look Up & Tag saves nothing. Each ends the job with one final "Look up failed: <Type>: <reason>" line.
+class NoSureMatch(Exception):
+    """The lookup found no sure catalog match, or was told to hold or skip the file."""
+
+
+class IdentityConflict(Exception):
+    """The file name and the file's own tags name different episodes, so nothing is looked up."""
+
+
+# The one place the queued Look Up & Tag reads its request (D-401). Input: the JSON text of the request. Output: (source, destination)
+# as Paths. Anything but an object with exactly the keys source and destination, both non-empty text, is refused with ValueError.
+def lookup_request(text):
+    # The text must be JSON.
+    try:
+        request = json.loads(text)
+    except (TypeError, ValueError):
+        raise ValueError('The look-up request could not be read.')
+    # An object with exactly these two keys, both text.
+    if not isinstance(request, dict) or set(request) != {'source', 'destination'} or not all(
+            isinstance(request[key], str) and request[key] for key in request):
+        raise ValueError('The look-up request must hold exactly a source file and a destination folder.')
+    return Path(request['source']).expanduser().absolute(), Path(request['destination']).expanduser().absolute()
+
+
+# Downloads the catalog pictures of a lookup that was applied, at full size (D-376), into artwork (a dict of file name to bytes).
+# Each role replaces the local picture of that role; fan art is kept only as JPEG; a failed download is a Run Log line and the
+# others go on. Inputs: catalog ({role: address}), artwork (changed in place), record (optional; remembers each address).
+def download_catalog_artwork(catalog, artwork, record=None):
+    for role, url in catalog.items():
+        try:
+            extension, image, size_note = library.catalog_artwork_full(url)
+            # Say when only the small picture could be had.
+            if size_note:
+                progress(f'{role.capitalize()}: {size_note}')
+            # Fan art is used only as JPEG.
+            if role == 'fanart' and extension != '.jpg':
+                continue
+            # The new picture replaces the local one of that role.
+            for suffix in ('.jpg', '.png'):
+                artwork.pop(role + suffix, None)
+            artwork[role + extension] = image
+            if record is not None:
+                record.setdefault('sources', {})[role + '_artwork'] = url
+        except (OSError, ValueError) as error:
+            progress(f'Could not download {role} artwork. {error}')
+
+
+# The queued Look Up & Tag (D-401, issue #503): looks one file up in the catalogs ticked in Settings with no question about which
+# catalogs, and saves a tagged copy with its sidecar files in a new "<name> - library package" folder. The original is never
+# changed. When there is no sure match nothing is saved and the job fails with a plain reason. Input: the request text
+# {"source": path, "destination": folder}. Exits non-zero on any failure.
+def run_lookup_tag_job(text, batch=True):
+    log_path, handler = start_run_log()
+    try:
+        progress(f'Run log: {log_path}')
+        # Everything is checked before any network call.
+        source, destination = lookup_request(text)
+        if source.suffix.lower() not in JOIN_INPUTS or not source.is_file():
+            raise ValueError('Choose an existing MKV, MP4, M4V or MOV file.')
+        if source.suffix.lower() in plain_copy.TELEVISION:
+            raise ValueError(TELEVISION_READ_ONLY)
+        if not destination.is_dir():
+            raise ValueError('Choose an existing destination folder.')
+        output = destination / (source.stem + ' - library package')
+        if output.exists():
+            raise ValueError(f'"{output.name}" is already in that folder, so nothing was saved.')
+        progress(f'Reading metadata: {source.name}')
+        # The same reading as the hands-on Look Up & Tag.
+        read_from = source.resolve(strict=True)
+        matroska = matroska_package_tools() if read_from.suffix.lower() == '.mkv' else None
+        movie = probe(read_from)
+        record = library.from_embedded(read_from, lambda _: movie, matroska[1] if matroska else None)
+        episode_hint = library.episode_from_filename(source)
+        # A file name and file tags that disagree about the episode: look up nothing, save nothing.
+        if episode_hint and record.get('type') == 'episode' and (
+                any(record.get(key) is not None and record[key] != episode_hint[key] for key in ('season', 'episode'))
+                or (catalog_identity(record.get('show')) and catalog_identity(record['show']) != catalog_identity(episode_hint['show']))):
+            raise IdentityConflict(f'the file name and the tags of {source.name} name different episodes, so nothing was looked up '
+                                   'or saved. Use Look Up & Tag in the Metadata tab to choose by hand.')
+        apply_filename_episode(record, episode_hint)
+        # The automatic lookup: never the "which catalogs" question; destination None so Needs review points at the source.
+        outcome = lookup_automatic(record, source, episode_hint, None)
+        if outcome != 'applied':
+            held = ' It is listed under Needs review.' if outcome == 'held' else ''
+            raise NoSureMatch(f'no sure catalog match for {source.name}, so nothing was saved. Use Look Up & Tag in the '
+                              f'Metadata tab to choose the entry by hand.{held}')
+        # Local artwork is kept; catalog pictures replace the matching role.
+        artwork = library.local_artwork(source)
+        download_catalog_artwork(record.pop('catalog_artwork', {}), artwork, record)
+        faststart = None if matroska else layout_step(keep_fast_start=library.movie_layout(source)['fast_start'])
+        leftovers.tidy(destination, progress)
+        progress('Writing media tags and library files…')
+        with job_progress.writing('Writing and checking the library package', source, destination, output.name):
+            existed = output.exists()
+            try:
+                library.package(source, output, record, probe, artwork, None, faststart, None, matroska_tools=matroska)
+                job_control.note_saved(output)
+            # A stop that arrived as the package went into place: the finished package stays and the app is told.
+            except job_control.Cancelled:
+                if not existed and output.is_dir():
+                    job_control.note_saved(output)
+                    announce_saved(output)
+                raise
+        announce_saved(output)
+        progress(f'Saved tagged copy and sidecars: {output}')
+    except Exception as error:
+        report_failure('Look up', error)
+        raise SystemExit(1)
+    finally:
+        close_run_log(handler)
+
+
 # The chapter editor's commands (docs/plans/chapter-editor-and-release-items.md, packages C1 to C5): JSON in, one
 # MEEDYA_CHAPTERS= line out. A failure is a plain message on standard error and exit status 1.
 # The generator block of a .meedyameta entry: this app's name and, when the app told the worker, its version and build number.
@@ -34700,7 +34812,7 @@ def save_chapters(job, tools):
 # The commands the user can stop. dispatch() switches stop handling on for them and the end of the program winds it down.
 # One list for both places, so a command can never be switched on and then not wound down.
 STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
-                      ['--metadata-edit'])
+                      ['--metadata-edit'], ['--metadata-lookup'])
 
 
 # Hold this command's claims (D-326) while it runs. wanted is a list of (path, role) pairs; a path that is missing or not
@@ -34891,6 +35003,16 @@ def dispatch():
         wanted = [] if sys.argv[1] == '--metadata-inspect' else [(sys.argv[2], 'source')]
         with claimed_for_job(wanted, 'a metadata save'):
             run_metadata_job(sys.argv[2], sys.argv[1], edits, batch=batch)
+    # --metadata-lookup: the queued Look Up & Tag for one file (D-401); it claims the file and the package folder it writes.
+    elif len(sys.argv) == 3 and sys.argv[1] == '--metadata-lookup':
+        # A request that cannot be read claims nothing; the job itself refuses it with the reason.
+        try:
+            wanted_source, wanted_folder = lookup_request(sys.argv[2])
+            wanted = [(str(wanted_source), 'source'), (str(wanted_folder / (wanted_source.stem + ' - library package')), 'output')]
+        except ValueError:
+            wanted = []
+        with claimed_for_job(wanted, 'a look-up and tag'):
+            run_lookup_tag_job(sys.argv[2], batch=batch)
     # Chapter commands (the CHAPTER_COMMANDS list).
     elif len(sys.argv) == 3 and sys.argv[1] in CHAPTER_COMMANDS:
         try:

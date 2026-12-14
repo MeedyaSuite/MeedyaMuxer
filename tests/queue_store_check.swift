@@ -192,6 +192,22 @@ struct QueueStoreCheck {
         check(QueueRestore.keptProblem(missing, facts: facts)?.contains("Source missing") == true, "a kept job with no file says so")
         check(QueueRestore.keptProblem(withPictures(data.appendingPathComponent("remux-gone")), facts: facts) == QueueRestore.picturesGoneSentence, "a kept job with no pictures says so")
 
+        // 12. D-401: a queued look-up job makes version 2; a job of an unknown kind never becomes a remux.
+        let lookup = job(a, name: "a - library package", kind: "lookupTag")
+        check(try versionWritten(waiting: [lookup]) == 2, "a look-up job makes version 2")
+        check(try versionWritten(waiting: [one], review: [], putBack: [SavedPutBack(job: lookup, note: "x")]) == 2, "a put-back look-up job makes version 2")
+        let alien = job(a, name: "alien-out.mkv", kind: "somethingNew")
+        let strange = QueueRestore.settle(SavedQueue(version: 2, waiting: [alien, two], running: alien), facts: facts)
+        check(strange.waiting == [two], "an unknown kind does not wait")
+        check(strange.failed.count == 2 && strange.failed.allSatisfy { $0.sentence == QueueRestore.unknownKindSentence && !$0.canPutBack },
+              "an unknown kind, waiting or running, is a failed row with no Put Back")
+        check(QueueRestore.keptProblem(alien, facts: facts) == QueueRestore.unknownKindSentence, "a kept job of an unknown kind says so")
+        let packageFolder = data.appendingPathComponent("a - library package", isDirectory: true)
+        check(QueueRestore.recheck(lookup, facts: facts) == nil, "a look-up job whose package folder is free may run")
+        try fm.createDirectory(at: packageFolder, withIntermediateDirectories: true)
+        check(QueueRestore.recheck(lookup, facts: facts)?.contains("already in the output folder") == true, "a look-up job fails when its package folder exists")
+        try fm.removeItem(at: packageFolder)
+
         // 7. A write that cannot happen throws instead of replacing anything.
         let blocked = QueueStore(folder: URL(fileURLWithPath: "/dev/null/queue"))
         var threw = false
