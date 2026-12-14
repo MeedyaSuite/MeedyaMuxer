@@ -6403,20 +6403,25 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         if trash:
             # Each old one goes under its own name inside a hidden folder, so the Trash shows what it was.
             holder = staging / '.earlier-run'
-            # Folder for the names. If it cannot be made the old files simply stay in staging and the publish still stands.
+            # Folder for the names. If it cannot be made, each old one takes the same fallback as one that cannot reach the Trash:
+            # it is kept beside the new ones under a hidden name and listed, so the working folder's removal never loses it (#579).
+            holder_made = True
             try:
                 # Make it.
                 holder.mkdir(exist_ok=True)
             # A full disk or a refusal.
             except OSError:
-                # Nothing is trashed; the old files stay where they are.
-                old_things = []
+                # No holder: every old one goes straight to the fallback below.
+                holder_made = False
             # One at a time, so one failure does not stop the others.
             for index, (name, where) in enumerate(old_things):
                 # Where it is until it is moved.
                 parked = where
                 # A failure leaves that old one where it is and says so.
                 try:
+                    # No holder folder: skip to the fallback.
+                    if not holder_made:
+                        raise OSError('no holder folder')
                     # Its own sub-folder keeps equal names apart.
                     (holder / str(index)).mkdir()
                     # Under its real name.

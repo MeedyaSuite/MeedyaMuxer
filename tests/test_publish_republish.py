@@ -146,6 +146,32 @@ class RepublishTests(unittest.TestCase):
         # Both old nfo versions.
         self.assertEqual(sorted(kept), sorted([f'{STEM}.nfo-one'.encode(), f'{STEM}.nfo-two'.encode()]))
 
+    # Scenario (#579): the holder folder for the old files cannot be made; each old file is kept beside the new ones, never left only in the working folder.
+    def test_holder_folder_failure_keeps_old_files(self):
+        # First run.
+        self.publish('one')
+        # The media is replaced by hand between runs.
+        (self.out / NAME).unlink()
+        # The real mkdir.
+        real = Path.mkdir
+        # A mkdir that refuses only the holder folder.
+        def refuse_holder(path, *args, **kwargs):
+            # Simulated failure.
+            if path.name == '.earlier-run':
+                raise OSError('no room')
+            return real(path, *args, **kwargs)
+        # Notes the run gives.
+        notes = []
+        # Second run with the holder folder refused.
+        with mock.patch.object(Path, 'mkdir', refuse_holder):
+            library.publish_flat_package(self.stage('two'), self.out, NAME, None, note=notes.append, trash=self.trash)
+        # The old nfo from run one is kept beside the new files under a hidden name.
+        kept = [p.read_bytes() for p in self.out.iterdir() if p.name.startswith('.replaced-') and f'{STEM}.nfo' in p.name]
+        # Its bytes survived.
+        self.assertEqual(kept, [f'{STEM}.nfo-one'.encode()])
+        # The Run Log says so.
+        self.assertTrue([line for line in notes if 'Could not move' in line])
+
     # Scenario: a step failing part-way puts every old file and folder back byte for byte.
     def test_failure_restores_everything(self):
         # First run.
