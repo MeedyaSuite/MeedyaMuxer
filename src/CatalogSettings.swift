@@ -539,14 +539,14 @@ enum BundledTool {
         Entry(name: "Analysis summary helper", use: "made by MWBM Partners from MeedyaSuite-core; it contains open-source Rust libraries", licence: "each library's own (MIT, Apache-2.0 and similar), listed in the notices folder", notices: "Analysis Helper Notices", onlyWithFile: analysisHelperFile),
         // The language list.
         Entry(name: "Language list", use: "the IANA Language Subtag Registry", licence: "CC0 (no conditions)", notices: "Language Registry Notices"),
-        // Our own LGPL FFmpeg (D-403, D-410). Shown only when its file is in the app.
+        // Our own LGPL FFmpeg (D-403). Shown only when its file is in the app.
         Entry(name: "FFmpeg (our own LGPL build, with zimg and libopus)", use: "used only to make chapter pictures from HDR video", licence: "FFmpeg LGPL-2.1-or-later; zimg WTFPL; libopus BSD-3-Clause", notices: "FFmpeg Notices", onlyWithFile: ownFFmpegFile),
     ]
 
     /// The analysis helper's file inside the app (D-389).
     static let analysisHelperFile = "Contents/MacOS/meedya-analysis-block"
 
-    /// Our own LGPL FFmpeg's file inside the app (D-410); only a private copy has it.
+    /// Our own LGPL FFmpeg's file inside the app (D-403); only a private copy has it.
     static let ownFFmpegFile = "Contents/MacOS/ffmpeg-lgpl"
 
     /// The entries to show: those with no file condition, and those whose file really is in this app.

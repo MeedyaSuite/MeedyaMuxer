@@ -79,10 +79,10 @@ for package_id in sorted(seen, key=lambda i: (packages[i]['name'], packages[i]['
     lines.append('%s %s  %s' % (info['name'], info['version'], licence))
     if copied == 0:
         missing.append(info['name'] + ' ' + info['version'])
+if missing:
+    sys.exit('No licence file found for: ' + ', '.join(missing) + '. Do not bundle the helper until each has its notice.')
 with open(os.path.join(output, 'LIBRARIES.txt'), 'w', encoding='utf-8') as handle:
     handle.write('Open-source libraries inside the analysis summary helper (name, version, licence)\n\n')
     handle.write('\n'.join(lines) + '\n')
-if missing:
-    sys.exit('No licence file found for: ' + ', '.join(missing) + '. Do not bundle the helper until each has its notice.')
 print('Wrote notices for %d libraries into %s' % (len(lines), output))
 PY

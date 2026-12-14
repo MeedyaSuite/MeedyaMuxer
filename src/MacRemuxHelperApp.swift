@@ -9226,6 +9226,9 @@ final class Workflow: ObservableObject {
             // Only a job that finished adds to the list of files held for review.
             // Exit status 0 means success; the guard takes the else path then and returns true.
             guard worker.terminationStatus != 0 else { heldLookups.append(contentsOf: heldByThisJob); return true }
+            // A queued look-up held for review ends with a failed row on purpose (nothing is saved), yet the file
+            // must still be listed under Needs review, as the row's message and the guide say.
+            if arguments.first == "--metadata-lookup" { heldLookups.append(contentsOf: heldByThisJob) }
             // Status 130 is the worker's own "stopped". Signal 15 means it ended before it could listen.
             // Only if Stop was allowed for this run.
             if stoppable {

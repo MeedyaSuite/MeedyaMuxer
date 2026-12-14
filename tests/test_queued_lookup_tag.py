@@ -311,6 +311,10 @@ class AppSide(unittest.TestCase):
         self.assertIn('unknownKindSentence', store)
         self.assertIn('QueueJobKind.lookupTag.rawValue', store)
 
+    def test_a_look_up_held_for_review_is_listed_under_needs_review(self):
+        # The worker ends a held look-up with status 1 on purpose (nothing is saved); the file must still be listed.
+        self.assertIn('if arguments.first == "--metadata-lookup" { heldLookups.append(contentsOf: heldByThisJob) }', APP)
+
 
 if __name__ == '__main__':
     unittest.main()
