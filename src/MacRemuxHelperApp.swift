@@ -3590,7 +3590,7 @@ final class Workflow: ObservableObject {
     private var queueSaveFailed = false
     /// True while this copy has handed the queue to a copy that is opening in its place: it writes nothing more, so it can
     /// never save over the file the new copy has started to use (D-400).
-    private var queueHandedOver = false
+    fileprivate private(set) var queueHandedOver = false
     /// The size and modified time of each job's files, taken once when the job was added and kept until it is added again (D-400).
     private var addedFacts: [UUID: [SavedFile]] = [:]
 
@@ -3610,7 +3610,8 @@ final class Workflow: ObservableObject {
     /// next, and this copy must not write over what it saves (D-400).
     func handOverQueue() {
         saveQueueNow()
-        queueHandedOver = true
+        // If that last write failed, this copy keeps writing (at quit) rather than going silent on a queue nobody else has.
+        if !queueSaveFailed { queueHandedOver = true }
     }
 
     /// The hand-over did not happen (the other copy could not be opened): this copy keeps the queue again.
@@ -3668,8 +3669,7 @@ final class Workflow: ObservableObject {
                     // Never dropped: the row says why it cannot be looked at.
                     finishedJobs.append(FinishedJob(name: job.name, state: .failed, note: why))
                 } else if let items = Self.decodedItems(kept.items) {
-                    // Its output name stays kept, as it was before the restart.
-                    reservedDestinations.insert(job.destinationKey)
+                    // A job stopped for review holds no output name while it sits in the list (Run Again checks the name then).
                     stoppedReviews.append(StoppedReview(job: job, items: items))
                     finishedJobs.append(FinishedJob(name: job.name, state: .stopped, note: "Stopped for details to review. Nothing was saved."))
                 } else {
@@ -3742,7 +3742,7 @@ final class Workflow: ObservableObject {
     /// The same clash check as a new job is made again; nothing runs until the person presses Run Queue.
     func putBackInQueue(row: UUID) {
         // Waiting jobs may be added while idle or beside a running queue (D-355).
-        guard canChangeWaitingJobs, let job = failedJobShelf.job(forRow: row) else { return }
+        guard canChangeWaitingJobs, var job = failedJobShelf.job(forRow: row) else { return }
         // The jobs waiting now and the one running, with the output names they keep.
         let others = pendingJobs + (activeJob.map { [$0] } ?? [])
         // Every output name kept now counts, including those the Joining tab and the other screens reserved, so the
@@ -3766,8 +3766,9 @@ final class Workflow: ObservableObject {
         }
         // Back at the end of the waiting list, its name kept again; the row no longer offers the button.
         reservedDestinations.insert(job.destinationKey)
-        // Put back is adding it again: its files are looked at afresh (D-400).
+        // Put back is adding it again: its files are looked at afresh (D-400), also for a job read back from the saved queue.
         addedFacts[job.id] = nil
+        if let record = job.savedRecord { job.savedRecord?.inputs = record.inputs.map { FileFacts.live.saved($0.path) } }
         pendingJobs.append(job)
         failedJobShelf.release(row: row)
         // A queue is running: the bar and the "n of m" line count the longer queue.
@@ -9663,7 +9664,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Waiting jobs are saved and come back next time, still waiting (D-315, D-387): asked first, but never holding up a shut down.
         // When a job is also running, its own question below says it too.
         let waiting = Workflow.shared.pendingJobs.count
-        if waiting > 0 && !Workflow.shared.running && !Workflow.shared.powerOffRequested {
+        // Not asked when the queue was just handed to a copy opening in place of this one: that copy has the jobs (D-400).
+        if waiting > 0 && !Workflow.shared.running && !Workflow.shared.powerOffRequested && !Workflow.shared.queueHandedOver {
             let alert = NSAlert()
             alert.messageText = "Quit with jobs waiting?"
             alert.informativeText = QueueJobRules.waitingWords(waiting, kept: Workflow.shared.queueIsKept) + " Your files are not changed."
@@ -9695,7 +9697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Body: says what Stop and Quit does.
             alert.informativeText = "Stop and Quit ends it as Stop does: the unfinished output and its working files are "
                 + "removed and your files are not changed. Keep Running leaves it and does not quit."
-                + (waiting > 0 ? " " + QueueJobRules.waitingWords(waiting, kept: Workflow.shared.queueIsKept) : "")
+                + (waiting > 0 && !Workflow.shared.queueHandedOver ? " " + QueueJobRules.waitingWords(waiting, kept: Workflow.shared.queueIsKept) : "")
             // Safe default button.
             alert.addButton(withTitle: "Keep Running")
             // Second button stops and quits.

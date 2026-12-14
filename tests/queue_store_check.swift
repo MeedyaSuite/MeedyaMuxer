@@ -36,7 +36,7 @@ struct QueueStoreCheck {
         try store.save(waiting: [one, two], running: nil)
         if case .loaded(let queue) = store.load() {
             check(queue.waiting == [one, two], "the waiting jobs read back in order with their answers")
-            check(queue.version == QueueStore.currentVersion, "the version is kept")
+            check(queue.version == 1, "a queue with no D-400 field is still written as version 1")
             check(queue.waiting[0].agreedCount == 2 && queue.waiting[0].typedName == "typed", "answers kept")
         } else { check(false, "a saved queue loads") }
         // The file is JSON with a version number.
@@ -161,6 +161,21 @@ struct QueueStoreCheck {
         let environment = FrozenAudio(opusLevel: 9, aacEncoder: "aac_at", aacLevel: 2).environment
         check(environment["MEEDYA_OPUS_LEVEL"] == "3" && environment["MEEDYA_AAC_ENCODER"] == "aac_at" && environment["MEEDYA_FDK_VBR"] == "2",
               "worker variables, a level outside 1 to 5 reads as 3")
+
+        // 9b. D-400: any field only this build knows makes the file version 2, so an older build sets it aside; this build reads 1 and 2.
+        func versionWritten(waiting: [SavedJob], review: [SavedReview] = [], putBack: [SavedPutBack] = []) throws -> Int? {
+            try store.save(waiting: waiting, running: nil, review: review, putBack: putBack)
+            if case .loaded(let queue) = store.load() { return queue.version }
+            return nil
+        }
+        var audioJob = job(a, name: "v-out.mkv")
+        audioJob.opusLevel = 3; audioJob.aacEncoder = "libfdk_aac"; audioJob.aacLevel = 3
+        check(try versionWritten(waiting: [audioJob]) == 2, "a job with sound settings makes version 2")
+        check(try versionWritten(waiting: [one], review: [reviewed]) == 2, "review rows make version 2")
+        check(try versionWritten(waiting: [one], putBack: [backed]) == 2, "put-back rows make version 2")
+        check(try versionWritten(waiting: [one]) == 1, "a queue with none of them stays version 1")
+        try Data("{\"version\":2,\"waiting\":[]}".utf8).write(to: store.file)
+        if case .loaded = store.load() {} else { check(false, "version 2 is read") }
 
         // 10. D-400: a job restored beside jobs added during launch is checked against them.
         try Data("aaaa".utf8).write(to: a) // the file as the saved jobs saw it

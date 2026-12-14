@@ -128,8 +128,10 @@ enum QueueLoad: Equatable {
 
 /// Reads and writes the saved queue in one folder.
 struct QueueStore {
-    /// The format number this program writes and reads.
-    static let currentVersion = 1
+    /// The highest format number this program reads. A file that has any of the D-400 fields (review or put-back rows, or the
+    /// sound settings of a job) is written as version 2, so a build that only knows version 1 sets it aside instead of
+    /// loading it and losing those fields; a file without them stays version 1, as before.
+    static let currentVersion = 2
     /// The file's name inside the folder.
     static let fileName = "queue.json"
 
@@ -147,7 +149,10 @@ struct QueueStore {
         let encoder = JSONEncoder()
         // A stable layout makes the file easy to read and compare.
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(SavedQueue(version: Self.currentVersion, waiting: waiting, running: running,
+        // Version 2 whenever a field only this build knows is present (D-400).
+        let usesNew = !review.isEmpty || !putBack.isEmpty
+            || (waiting + [running].compactMap { $0 }).contains { $0.opusLevel != nil || $0.aacEncoder != nil || $0.aacLevel != nil }
+        let data = try encoder.encode(SavedQueue(version: usesNew ? 2 : 1, waiting: waiting, running: running,
                                                  review: review.isEmpty ? nil : review, putBack: putBack.isEmpty ? nil : putBack))
         // .atomic writes to a temporary file and renames it over the old one.
         try data.write(to: file, options: .atomic)

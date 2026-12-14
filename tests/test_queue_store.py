@@ -143,6 +143,24 @@ class SavedQueueHardening(unittest.TestCase):
         self.assertIn('!queueHandedOver', function('func saveQueueNow()'))
         self.assertIn('!queueHandedOver', function('private func scheduleQueueSave()'))
 
+    def test_review_jobs_hold_no_output_name_after_a_restart(self):
+        # A job stopped for review holds no name in a session, so restoring one must not reserve a name either.
+        review = function('func restoreSavedQueue()')
+        review = review[review.index('queue.review ?? []'):review.index('queue.putBack ?? []')]
+        self.assertNotIn('reservedDestinations.insert', review)
+
+    def test_no_question_after_the_queue_was_handed_over(self):
+        self.assertEqual(APP.count('!Workflow.shared.queueHandedOver'), 2)
+        self.assertIn('if !queueSaveFailed { queueHandedOver = true }', APP)
+
+    def test_a_put_back_refreshes_the_file_facts_of_a_restored_job(self):
+        self.assertIn('job.savedRecord?.inputs = record.inputs.map { FileFacts.live.saved($0.path) }', function('func putBackInQueue('))
+
+    def test_the_file_is_version_2_when_it_has_a_new_field(self):
+        store = (ROOT / 'src' / 'QueueStore.swift').read_text(encoding='utf-8')
+        self.assertIn('static let currentVersion = 2', store)
+        self.assertIn('version: usesNew ? 2 : 1', store)
+
     def test_the_quit_question_does_not_over_promise(self):
         self.assertEqual(APP.count('QueueJobRules.waitingWords(waiting, kept: Workflow.shared.queueIsKept)'), 2)
         self.assertNotIn('QueueJobRules.waitingWords(waiting)', APP)
