@@ -301,10 +301,10 @@ class ChapterIamfTests(Base):
     def test_missing_mediainfo_does_not_fail_the_job(self):
         source = self.chaptered('nomi.mkv', [(0, 1000, 'One'), (1000, 2000, 'Two')])
         real = worker.tool
-        def without_mediainfo(name):
+        def without_mediainfo(name, needs=()):
             if name == 'mediainfo':
                 raise RuntimeError('mediainfo was not found.')
-            return real(name)
+            return real(name, needs)
         with mock.patch.object(worker, 'tool', without_mediainfo):
             code, text = self.run_job(self.job_for(source, 'nomi.mp4', iamfInMovie={'agreed': True}))
         self.assert_iamf(code, text, self.folder / 'nomi.mp4')

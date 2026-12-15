@@ -324,7 +324,7 @@ class SettingTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         # Compile the app's setting code with the check; check=True makes a failed build raise at once.
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                        str(root / 'src/TrimPlayer.swift'), str(root / 'src/ResizableSheet.swift'), str(root / 'src/SettingsStore.swift'),
+                        str(root / 'src/TrimPlayer.swift'), str(root / 'src/FFmpegSide.swift'), str(root / 'src/ResizableSheet.swift'), str(root / 'src/SettingsStore.swift'),
                         str(root / 'tests/picture_shape_check.swift'),
                         '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
 

@@ -311,7 +311,7 @@ class EveryLaunchTests(unittest.TestCase):
 class SettingTests(unittest.TestCase):
     # The Swift setting exists with the three values, is shown in Settings and reaches every worker launch.
     def test_swift_setting_is_wired(self):
-        pictures = (ROOT / 'src' / 'ChapterPictures.swift').read_text(encoding='utf-8')
+        pictures = (ROOT / 'src' / 'FFmpegSide.swift').read_text(encoding='utf-8')
         block = pictures.split('enum FFmpegChoiceSetting')[1].split('\n}')[0]
         self.assertIn('"MEEDYA_FFMPEG_CHOICE"', block)
         self.assertIn('["automatic", "bundled", "installed"]', block)

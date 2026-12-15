@@ -73,3 +73,35 @@ enum FFmpegSide {
         return found
     }
 }
+
+/// "FFmpeg to use" (Settings, Remuxing; D-432). Automatic unless changed: the installed FFmpeg is used first only when it has FDK AAC,
+/// libx265 or a software AV1 decoder that the app's own copy lacks (D-434); otherwise the app's own copy. Every worker launch passes it as MEEDYA_FFMPEG_CHOICE.
+enum FFmpegChoiceSetting {
+    // The UserDefaults key.
+    static let key = "ffmpegChoice"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_FFMPEG_CHOICE"
+    // The three values, in the order the picker shows them.
+    static let all = ["automatic", "bundled", "installed"]
+    // The stored value, or automatic when nothing or something unknown is stored.
+    static var selected: String {
+        // Read the text; a value outside the three counts as automatic.
+        let stored = UserDefaults.standard.string(forKey: key) ?? "automatic"
+        return all.contains(stored) ? stored : "automatic"
+    }
+    // The words shown for each value.
+    static func title(_ value: String) -> String {
+        switch value {
+        case "bundled": return "The one inside the app"
+        case "installed": return "The one installed on this Mac"
+        default: return "Automatic (Default)"
+        }
+    }
+    // The one-entry environment to merge into a worker's environment.
+    static var environment: [String: String] { [environmentKey: selected] }
+    // The app's environment with the setting added: every launch of the worker uses this (D-434), so none can miss it.
+    static func workerBase(_ base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        // Copy, then add the one key; a dictionary merge keeps the new value.
+        base.merging(environment) { _, new in new }
+    }
+}
