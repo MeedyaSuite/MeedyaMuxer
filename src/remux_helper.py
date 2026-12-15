@@ -502,8 +502,14 @@ def tool(name):
         # The ffmpeg-full folders come first, then the default folders (the * unpacks that tuple), then the plain ffmpeg ones.
         directories = ('/opt/homebrew/opt/ffmpeg-full/bin', '/usr/local/opt/ffmpeg-full/bin',
                        *directories, '/opt/homebrew/opt/ffmpeg/bin', '/usr/local/opt/ffmpeg/bin')
-    # Search the folders in that order.
-    path = find_tool(name, directories)
+    # ffmpeg and ffprobe go through the bundled-or-installed choice (D-432): the installed copy is looked for as before, and
+    # the chooser decides between it and the app's own LGPL copy, always taking the pair from the same side.
+    if name in ('ffmpeg', 'ffprobe'):
+        # Look for the installed copy of one program in the same folder order as above.
+        path = ffmpeg_choice.pick(name, lambda program: find_tool(program, directories))
+    # Every other program: search the folders in that order.
+    else:
+        path = find_tool(name, directories)
     # The search found nothing in any of the folders.
     if path is None:
         # A required program is missing, so fail now with its name instead of failing later in the middle of a job.
@@ -15149,6 +15155,10 @@ def report_ffmpeg_choice():
     # Show each line.
     for line in lines:
         # Send the line to the progress output.
+        progress(line)
+    # Say which FFmpeg side was used and why (D-432), in one plain line; empty when an override folder decided.
+    if line := ffmpeg_choice.choice_line():
+        # Send it to the Run Log.
         progress(line)
 
 

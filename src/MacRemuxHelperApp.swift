@@ -452,6 +452,8 @@ private struct RemuxSettings: View {
     @AppStorage(ThreeDNameWordSetting.key) private var addThreeDNameWord = false
     // Clean-up-picture-subtitle-text default on (D-300 step 3): the draft stays a draft, every change is listed.
     @AppStorage(OcrCleanupSetting.key) private var ocrCleanup = true
+    // Which FFmpeg to use (D-432): automatic is the default.
+    @AppStorage(FFmpegChoiceSetting.key) private var ffmpegChoice = "automatic"
     // Trash-the-source default off so originals are never removed without opt-in.
     @AppStorage(Self.trashSourceKey) private var trashSource = false
     // Which picture shape an MKV declares when a recording switches between 4:3 and 16:9; "longest" is the default.
@@ -556,6 +558,21 @@ private struct RemuxSettings: View {
                         detail: "A television recording can switch between 4:3 and 16:9. MP4 and MOV keep every shape. MKV can "
                         + "state only one: the part shown longest, the first part, or the one you pick for each file. "
                         + "The Run Log says where the other shape is shown.")
+            // Which FFmpeg to use (D-432).
+            Picker("FFmpeg to use", selection: Binding(
+                // Read: validate the stored value against the known options.
+                get: { FFmpegChoiceSetting.all.contains(ffmpegChoice) ? ffmpegChoice : "automatic" },
+                // Write the user's pick.
+                set: { ffmpegChoice = $0 })) {
+                // One entry per choice, titled by FFmpegChoiceSetting.title.
+                ForEach(FFmpegChoiceSetting.all, id: \.self) { Text(FFmpegChoiceSetting.title($0)).tag($0) }
+            }
+            // Plain caption: what automatic does and that the Run Log names the one used.
+            SettingNote(summary: "Automatic uses an FFmpeg installed on this Mac only when it can do more than the one inside the app.",
+                        detail: "The app carries its own FFmpeg and FFprobe. Automatic uses the one installed on this Mac first only when "
+                        + "it can do everything the app's own can and at least one more thing (for example FDK AAC); otherwise the app's "
+                        + "own is used. ffmpeg and ffprobe always come from the same one. If the one you choose is missing, the other "
+                        + "is used and the Run Log says so. The Run Log names the one used and why.")
         }
     }
 }
@@ -8890,6 +8907,8 @@ final class Workflow: ObservableObject {
         environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
         // The picture-subtitle cleanup switch (D-300 step 3): "1" on, "0" off. The main job is the one that reads picture subtitles.
         environment[OcrCleanupSetting.environmentKey] = OcrCleanupSetting.isOn ? "1" : "0"
+        // Which FFmpeg to use (D-432): automatic, bundled or installed.
+        environment[FFmpegChoiceSetting.environmentKey] = FFmpegChoiceSetting.selected
         // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
         // The two IAMF choices from Settings, Audio (D-309).

@@ -104,6 +104,8 @@ export MEEDYA_FDK_BUILD=${MEEDYA_FDK_BUILD:-$tool_builds/fdk}
 build_env=("MEEDYA_MEDIAINFO_BUILD=$MEEDYA_MEDIAINFO_BUILD" "MEEDYA_IAMFDEC_BUILD=$MEEDYA_IAMFDEC_BUILD" "MEEDYA_FDK_BUILD=$MEEDYA_FDK_BUILD")
 # Add MKVToolNix when it is set and not empty.
 if [[ -n "${MEEDYA_MKVTOOLNIX_BUILD:-}" ]]; then build_env+=("MEEDYA_MKVTOOLNIX_BUILD=$MEEDYA_MKVTOOLNIX_BUILD"); fi
+# The app's own LGPL FFmpeg (D-432): passed on when set; BuildApp.command builds without it and says so otherwise.
+if [[ -n "${MEEDYA_FFMPEG_LGPL_BUILD:-}" ]]; then build_env+=("MEEDYA_FFMPEG_LGPL_BUILD=$MEEDYA_FFMPEG_LGPL_BUILD"); fi
 # The analysis-summary helper program (#566), passed on only when set.
 if [[ -n "${MEEDYA_ANALYSIS_HELPER_BUILD:-}" ]]; then build_env+=("MEEDYA_ANALYSIS_HELPER_BUILD=$MEEDYA_ANALYSIS_HELPER_BUILD"); fi
 # Where BuildApp.command --release writes the apps and the DMG in this checkout.

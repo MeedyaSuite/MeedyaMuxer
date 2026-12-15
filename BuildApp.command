@@ -519,6 +519,47 @@ for iamf_file in "$iamf_notes"/*(.N); do
 done
 # The line that goes into the release notes: the version and the hash of the signed program.
 iamf_line="IAMF reference decoder: libiamf $(<"$iamf_notes/VERSION") (no AAC), sha256 $(/usr/bin/shasum -a 256 "$iamf_target" | /usr/bin/awk '{ print $1 }')"
+# The app's own LGPL FFmpeg and FFprobe, with their notices (D-432, #590). Folder given by MEEDYA_FFMPEG_LGPL_BUILD: the
+# unpacked public FFmpeg archive (ffmpeg-lgpl, ffprobe-lgpl and a "FFmpeg Notices" folder with SOURCE-OFFER.txt). Not set: the
+# build still works, carries no FFmpeg of its own, and says so.
+ffmpeg_lgpl_build=${MEEDYA_FFMPEG_LGPL_BUILD:-}
+# Whether the two programs were bundled, so they are signed below.
+ffmpeg_lgpl_bundled=false
+if [[ -z "$ffmpeg_lgpl_build" ]]; then
+    print "NOTE: MEEDYA_FFMPEG_LGPL_BUILD is not set, so this app carries no FFmpeg of its own and uses the installed one."
+else
+    for ffmpeg_lgpl_name in ffmpeg-lgpl ffprobe-lgpl; do
+        # Each program must be a runnable file.
+        if [[ ! -x "$ffmpeg_lgpl_build/$ffmpeg_lgpl_name" ]]; then
+            print -u2 "MEEDYA_FFMPEG_LGPL_BUILD has no runnable $ffmpeg_lgpl_name."
+            exit 1
+        fi
+    done
+    if [[ ! -s "$ffmpeg_lgpl_build/FFmpeg Notices/SOURCE-OFFER.txt" ]]; then
+        print -u2 "MEEDYA_FFMPEG_LGPL_BUILD has no 'FFmpeg Notices/SOURCE-OFFER.txt'."
+        exit 1
+    fi
+    for ffmpeg_lgpl_name in ffmpeg-lgpl ffprobe-lgpl; do
+        ffmpeg_lgpl_file="$ffmpeg_lgpl_build/$ffmpeg_lgpl_name"
+        # The public app refuses FDK AAC code in either program (the same scan the tool fetcher uses) and any GPL or non-free build.
+        /usr/bin/python3 -I "$repo/tools/tool_pins.py" scan public "$ffmpeg_lgpl_file" \
+            || { print -u2 "$ffmpeg_lgpl_name contains FDK AAC code, which the standard app must never carry (D-117, D-403)."; exit 1; }
+        ffmpeg_lgpl_config=$("$ffmpeg_lgpl_file" -hide_banner -version 2>&1)
+        if [[ "$ffmpeg_lgpl_config" == *--enable-gpl* || "$ffmpeg_lgpl_config" == *--enable-nonfree* ]]; then
+            print -u2 "$ffmpeg_lgpl_name was built with --enable-gpl or --enable-nonfree, which the standard app must never carry (D-403)."
+            exit 1
+        fi
+        cp -L "$ffmpeg_lgpl_file" "$bundle/Contents/MacOS/$ffmpeg_lgpl_name"
+        /bin/chmod 755 "$bundle/Contents/MacOS/$ffmpeg_lgpl_name"
+    done
+    # The notices, with the source offer; the same FDK scan covers them, as the tool fetcher's does.
+    /usr/bin/python3 -I "$repo/tools/tool_pins.py" scan public "$ffmpeg_lgpl_build/FFmpeg Notices" \
+        || { print -u2 "The FFmpeg notices mention FDK AAC; the standard app must not carry them (D-117, D-403)."; exit 1; }
+    /bin/mkdir -p "$bundle/Contents/Resources"
+    cp -R "$ffmpeg_lgpl_build/FFmpeg Notices" "$bundle/Contents/Resources/"
+    ffmpeg_lgpl_bundled=true
+    print "Bundled the app's own LGPL FFmpeg and FFprobe from $ffmpeg_lgpl_build."
+fi
 # Keep the FDK-enabled binary and its licences in the local build only.
 # Local builds only. fdk_build is the folder given by MEEDYA_FDK_BUILD, or empty.
 if [[ "$release_build" == false ]]; then
@@ -675,6 +716,11 @@ PLIST
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
 # --force replaces the signature the compiler already put on the program, as for the other helpers, so it carries the hardened runtime (D-095).
 "${sign[@]}" --force "$bundle/Contents/MacOS/TrashOriginal"
+# The app's own LGPL FFmpeg and FFprobe, signed like the other bundled tools.
+if [[ "$ffmpeg_lgpl_bundled" == true ]]; then
+    "${sign[@]}" --force "$bundle/Contents/MacOS/ffmpeg-lgpl"
+    "${sign[@]}" --force "$bundle/Contents/MacOS/ffprobe-lgpl"
+fi
 # Local builds only: sign the FDK program.
 if [[ "$release_build" == false ]]; then
     # Sign it.

@@ -347,6 +347,33 @@ enum OcrCleanupSetting {
     static var environment: [String: String] { [environmentKey: isOn ? "1" : "0"] }
 }
 
+/// "FFmpeg to use" (Settings, Remuxing; D-432). Automatic unless changed: the installed FFmpeg is used first only when it can do
+/// everything the app's own copy can and more; otherwise the app's own copy. Every worker launch passes it as MEEDYA_FFMPEG_CHOICE.
+enum FFmpegChoiceSetting {
+    // The UserDefaults key.
+    static let key = "ffmpegChoice"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_FFMPEG_CHOICE"
+    // The three values, in the order the picker shows them.
+    static let all = ["automatic", "bundled", "installed"]
+    // The stored value, or automatic when nothing or something unknown is stored.
+    static var selected: String {
+        // Read the text; a value outside the three counts as automatic.
+        let stored = UserDefaults.standard.string(forKey: key) ?? "automatic"
+        return all.contains(stored) ? stored : "automatic"
+    }
+    // The words shown for each value.
+    static func title(_ value: String) -> String {
+        switch value {
+        case "bundled": return "The one inside the app"
+        case "installed": return "The one installed on this Mac"
+        default: return "Automatic (Default)"
+        }
+    }
+    // The one-entry environment to merge into a worker's environment.
+    static var environment: [String: String] { [environmentKey: selected] }
+}
+
 // Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in
 // ChapterEditor.swift. This part holds the picture actions: set, remove, take a frame, choose a file, find bars.
 /// Picture actions of a chapter session: set, remove, take a frame, choose a file and find black bars.

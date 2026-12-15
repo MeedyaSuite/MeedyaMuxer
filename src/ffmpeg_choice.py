@@ -116,3 +116,123 @@ def describe(path):
                      'checks is not saved.')
     # Return the one or two lines.
     return lines
+
+
+# ---- The automatic choice between the app's own FFmpeg and the installed one (D-432, issue #590) ----
+# The setting "FFmpeg to use" reaches the worker as this environment variable: automatic (the default), bundled or installed.
+CHOICE_VARIABLE = 'MEEDYA_FFMPEG_CHOICE'
+# The three values the setting may have; anything else counts as automatic.
+CHOICES = ('automatic', 'bundled', 'installed')
+# The app's own LGPL programs, inside the app's Contents/MacOS folder: program name -> file name there.
+BUNDLED_NAMES = {'ffmpeg': 'ffmpeg-lgpl', 'ffprobe': 'ffprobe-lgpl'}
+# The abilities compared: ability name -> (the ffmpeg list to read, the word to look for in the list's name column).
+ABILITIES = {'libfdk_aac': ('-encoders', 'libfdk_aac'), 'libopus': ('-encoders', 'libopus'),
+             'zscale': ('-filters', 'zscale'), 'iamf': ('-muxers', 'iamf')}
+# Cache: (path, modification time, size) -> frozenset of abilities, so each program is asked once while it is unchanged.
+_abilities = {}
+# Cache: (installed ffmpeg path, bundled ffmpeg path, setting) -> (side, plain line for the Run Log).
+_decisions = {}
+# The newest decision made, for the Run Log line.
+_last_line = ['']
+
+
+# The folder holding the app's own tools (Contents/MacOS), a separate function so the tests can point it elsewhere.
+def bundled_folder():
+    """Contents/MacOS beside the app's Resources folder, where this script lives."""
+    return Path(__file__).resolve().parent.parent / 'MacOS'
+
+
+# The app's own copy of a program, or None. Input: 'ffmpeg' or 'ffprobe'. Only a runnable regular file counts.
+def bundled_path(name):
+    """The path of the bundled ffmpeg-lgpl / ffprobe-lgpl, or None when the build carries none."""
+    file = bundled_folder() / BUNDLED_NAMES.get(name, name + '-lgpl')
+    return str(file) if file.is_file() and os.access(file, os.X_OK) else None
+
+
+# The saved setting: automatic, bundled or installed (anything else, or nothing, is automatic).
+def setting():
+    """The value of MEEDYA_FFMPEG_CHOICE, lower-case, falling back to 'automatic'."""
+    value = os.environ.get(CHOICE_VARIABLE, '').strip().lower()
+    return value if value in CHOICES else 'automatic'
+
+
+# Which of the compared abilities the ffmpeg at `path` has. Input: path. Output: a frozenset of ability names (empty when
+# it cannot be run). Side effects: runs `path -hide_banner -encoders`, `-filters` and `-muxers` once per file version.
+def abilities(path):
+    """The abilities (libfdk_aac, libopus, zscale, iamf) that the ffmpeg at path has."""
+    # A file's identity: where it is, when it changed and how big it is, so a replaced program is asked again.
+    try:
+        info = os.stat(path)
+        key = (path, info.st_mtime_ns, info.st_size)
+    except OSError:
+        return frozenset()
+    if key not in _abilities:
+        found = set()
+        # One run per list; the three lists are read at most once each.
+        lists = {}
+        for ability, (option, word) in ABILITIES.items():
+            if option not in lists:
+                try:
+                    done = subprocess.run([path, '-hide_banner', option], capture_output=True, text=True, timeout=60,
+                                          stdin=subprocess.DEVNULL)
+                    lists[option] = done.stdout
+                except Exception:  # an unrunnable program simply has no abilities
+                    lists[option] = ''
+            # A listing line reads "flags name description"; match the name word exactly.
+            if re.search(r'^\s*\S+\s+' + re.escape(word) + r'(\s|$)', lists[option], re.M):
+                found.add(ability)
+        _abilities[key] = frozenset(found)
+    return _abilities[key]
+
+
+# Decide the side from the two ffmpeg programs. Input: installed path (or None), bundled path (or None), the setting.
+# Output: (side, line): side is 'installed' or 'bundled'; line is one plain sentence saying which and why. Pure apart from
+# running abilities(), so the tests can feed it fake programs.
+def decide(installed, bundled, choice):
+    """The side to use and the Run Log sentence that says why (D-432)."""
+    if not installed and not bundled:
+        return 'installed', 'No FFmpeg was found.'
+    # Only one of them exists: that one, with a note if the person forced the other.
+    if not bundled:
+        note = ' The bundled FFmpeg you chose is not in this build, so the installed one is used.' if choice == 'bundled' else ''
+        return 'installed', "Using the installed FFmpeg (this build carries none of its own)." + note
+    if not installed:
+        note = ' The installed FFmpeg you chose was not found, so the one inside the app is used.' if choice == 'installed' else ''
+        return 'bundled', "Using the FFmpeg inside the app (no installed FFmpeg was found)." + note
+    if choice == 'bundled':
+        return 'bundled', 'Using the FFmpeg inside the app, as chosen in Settings.'
+    if choice == 'installed':
+        return 'installed', 'Using the installed FFmpeg, as chosen in Settings.'
+    mine, theirs = abilities(installed), abilities(bundled)
+    # The installed one wins only when it can do everything the bundled one can and at least one thing more.
+    if mine >= theirs and len(mine) > len(theirs):
+        extra = ', '.join(sorted(mine - theirs))
+        return 'installed', f'Using the installed FFmpeg because it can do more than the one inside the app ({extra}).'
+    return 'bundled', 'Using the FFmpeg inside the app because the installed one can do nothing more.'
+
+
+# Pick the program path for `name`. Input: 'ffmpeg' or 'ffprobe' and a function that finds the installed copy of any
+# program by name (returning None when absent). Output: the path to run, or None when neither side has it. ffmpeg and
+# ffprobe always come from the same side because the decision is made once from the ffmpeg pair.
+def pick(name, find_installed):
+    """The path of `name` from the chosen side (the automatic rule, or the Settings choice), or None."""
+    choice = setting()
+    installed_ffmpeg = find_installed('ffmpeg')
+    installed_name = find_installed(name)
+    # The bundled side counts only when both of its programs are present, so the pair never splits.
+    bundled_ffmpeg = bundled_path('ffmpeg') if bundled_path('ffprobe') else None
+    key = (installed_ffmpeg, bundled_ffmpeg, choice)
+    if key not in _decisions:
+        _decisions[key] = decide(installed_ffmpeg, bundled_ffmpeg, choice)
+    side, line = _decisions[key]
+    _last_line[0] = line
+    if side == 'bundled' and bundled_ffmpeg:
+        return bundled_path(name) or installed_name
+    # The installed side; if its own copy of this one program is missing, the bundled one fills in.
+    return installed_name or (bundled_path(name) if bundled_ffmpeg else None)
+
+
+# The one plain Run Log line saying which side was used and why (empty before any program was picked).
+def choice_line():
+    """The sentence from the latest decision."""
+    return _last_line[0]
