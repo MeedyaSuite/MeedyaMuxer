@@ -407,6 +407,22 @@ class FlatSeasonPicture(unittest.TestCase):
         self.assertTrue(any('Moved the old picture to the Trash' in line and 'Show S39E12-poster.png' in line for line in notes), notes)
         self.assertFalse(any(line.startswith('No longer used') and 'poster.png' in line for line in notes), notes)
 
+    # Scenario (#581): one run stages a poster in two file types and the folder already holds an old poster.png. Expectation: the new png
+    # is a name this run publishes, so it is never treated as an old twin and never sent to the Trash.
+    def test_a_picture_published_by_this_run_is_never_trashed(self):
+        (self.out / 'Show S39E12-poster.png').write_bytes(b'old')
+        stage = Path(tempfile.mkdtemp(dir=self.base))
+        (stage / 'Show S39E12.mp4').write_bytes(b'x')
+        (stage / 'poster.jpg').write_bytes(JPEG)
+        (stage / 'poster.png').write_bytes(PNG)
+        (stage / 'manifest.json').write_text(json.dumps({'artwork': ['poster.jpg', 'poster.png'], 'nfo_aliases': []}))
+        sent = []
+        library.publish_flat_package(stage, self.out, 'Show S39E12.mp4', None, note=lambda line: None, replace_roles={'poster'}, trash=sent.append)
+        # The swapped-out old png may go to the Trash from its holder folder, but nothing is taken from the published names.
+        self.assertEqual([path for path in sent if path.parent == self.out], [])
+        self.assertEqual((self.out / 'Show S39E12-poster.jpg').read_bytes(), JPEG)
+        self.assertEqual((self.out / 'Show S39E12-poster.png').read_bytes(), PNG)
+
     # Scenario (D-417): the Trash refuses. Expectation: the old png stays exactly as it was and the Run Log says it was kept; the publish still works.
     def test_a_refusing_trash_keeps_the_old_picture(self):
         # The old picture.

@@ -6208,7 +6208,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             # The old twin: a plain file (never a link), not the file just written, and not already listed.
             twin = f'{base}.{other}'
             # Test it.
-            if other != extension.lower() and twin not in different_type and (output / twin).is_file() and not (output / twin).is_symlink():
+            # A name this run publishes itself is never an old twin, so a new picture can never be sent to the Trash (#581).
+            if (other != extension.lower() and twin not in different_type and twin not in names.values()
+                    and (output / twin).is_file() and not (output / twin).is_symlink()):
                 # Remember it; it is named but never touched.
                 different_type.append(twin)
     # The staged picture names, before they are rewritten, so only pictures are listed as replaced pictures.
