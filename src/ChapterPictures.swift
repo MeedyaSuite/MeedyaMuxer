@@ -347,8 +347,8 @@ enum OcrCleanupSetting {
     static var environment: [String: String] { [environmentKey: isOn ? "1" : "0"] }
 }
 
-/// "FFmpeg to use" (Settings, Remuxing; D-432). Automatic unless changed: the installed FFmpeg is used first only when it can do
-/// everything the app's own copy can and more; otherwise the app's own copy. Every worker launch passes it as MEEDYA_FFMPEG_CHOICE.
+/// "FFmpeg to use" (Settings, Remuxing; D-432). Automatic unless changed: the installed FFmpeg is used first only when it has FDK AAC,
+/// libx265 or a software AV1 decoder that the app's own copy lacks (D-434); otherwise the app's own copy. Every worker launch passes it as MEEDYA_FFMPEG_CHOICE.
 enum FFmpegChoiceSetting {
     // The UserDefaults key.
     static let key = "ffmpegChoice"

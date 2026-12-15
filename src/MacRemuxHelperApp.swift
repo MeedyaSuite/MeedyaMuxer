@@ -568,11 +568,12 @@ private struct RemuxSettings: View {
                 ForEach(FFmpegChoiceSetting.all, id: \.self) { Text(FFmpegChoiceSetting.title($0)).tag($0) }
             }
             // Plain caption: what automatic does and that the Run Log names the one used.
-            SettingNote(summary: "Automatic uses an FFmpeg installed on this Mac only when it can do more than the one inside the app.",
+            SettingNote(summary: "Automatic uses an FFmpeg installed on this Mac only when it can do something the one inside the app cannot.",
                         detail: "The app carries its own FFmpeg and FFprobe. Automatic uses the one installed on this Mac first only when "
-                        + "it can do everything the app's own can and at least one more thing (for example FDK AAC); otherwise the app's "
-                        + "own is used. ffmpeg and ffprobe always come from the same one. If the one you choose is missing, the other "
-                        + "is used and the Run Log says so. The Run Log names the one used and why.")
+                        + "it has FDK AAC, the x265 encoder or an AV1 decoder that the app's own lacks; otherwise the app's own is used. "
+                        + "Exact HDR chapter pictures and IAMF audio use whichever one can do them. ffmpeg and ffprobe always come from "
+                        + "the same one. If the one you choose is missing, the other is used and the Run Log says so. "
+                        + "The Run Log names the one used and why.")
         }
     }
 }
