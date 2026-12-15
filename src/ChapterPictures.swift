@@ -372,6 +372,11 @@ enum FFmpegChoiceSetting {
     }
     // The one-entry environment to merge into a worker's environment.
     static var environment: [String: String] { [environmentKey: selected] }
+    // The app's environment with the setting added: every launch of the worker uses this (D-434), so none can miss it.
+    static func workerBase(_ base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        // Copy, then add the one key; a dictionary merge keeps the new value.
+        base.merging(environment) { _, new in new }
+    }
 }
 
 // Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in

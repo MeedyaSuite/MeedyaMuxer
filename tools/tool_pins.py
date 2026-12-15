@@ -142,6 +142,28 @@ def has_fdk_anywhere(path):
     return False
 
 
+# Text that says FDK AAC IS INCLUDED in a build (its build options or a library name), as opposed to an upstream licence text
+# that only mentions FDK AAC (FFmpeg's own LICENSE.md says "The Fraunhofer FDK AAC and OpenSSL libraries are under licenses...").
+FDK_INCLUDED_MARKS = (b'libfdk_aac', b'libfdk-aac', b'--enable-libfdk', b'fdk-aac')
+
+
+def fdk_included_in_notices(folder):
+    """For a bundled FFmpeg's notices folder only (D-432): True when a notice file is named like an FDK or Fraunhofer licence,
+    is a link, or says FDK AAC is included in the build (its build options or library name). Upstream licence texts that only
+    mention FDK AAC are allowed. The fetch path keeps the strict has_fdk_anywhere scan; this is a separate, named check."""
+    for where, folders, files in os.walk(folder):
+        for name in folders + files:
+            full = os.path.join(where, name)
+            if os.path.islink(full) or FDK_NAME.search(name):
+                return True
+            if os.path.isfile(full):
+                with open(full, 'rb') as handle:
+                    data = handle.read()
+                if any(mark in data for mark in FDK_INCLUDED_MARKS):
+                    return True
+    return False
+
+
 def main(argv):
     """Command line entry; returns the exit code."""
     # list PRODUCT
@@ -163,7 +185,13 @@ def main(argv):
                     print(f'{name} contains FDK AAC code; the public build refuses it (D-333, D-422).', file=sys.stderr)
                     return 1
         return 0
-    print('usage: tool_pins.py list PRODUCT | scan PRODUCT PATH...', file=sys.stderr)
+    # scan-notices FOLDER: the notices folder of the app's own LGPL FFmpeg (see fdk_included_in_notices).
+    if len(argv) == 2 and argv[0] == 'scan-notices':
+        if fdk_included_in_notices(argv[1]):
+            print(f'{argv[1]} says FDK AAC is included in this build; the standard app refuses it (D-117, D-403).', file=sys.stderr)
+            return 1
+        return 0
+    print('usage: tool_pins.py list PRODUCT | scan PRODUCT PATH... | scan-notices FOLDER', file=sys.stderr)
     return 2
 
 

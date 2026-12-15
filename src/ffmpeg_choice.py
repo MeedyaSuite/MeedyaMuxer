@@ -118,21 +118,31 @@ def describe(path):
     return lines
 
 
-# ---- The automatic choice between the app's own FFmpeg and the installed one (D-432, issue #590) ----
+# ---- The automatic choice between the app's own FFmpeg and the installed one (D-432, D-433, D-434, issue #590) ----
 # The setting "FFmpeg to use" reaches the worker as this environment variable: automatic (the default), bundled or installed.
 CHOICE_VARIABLE = 'MEEDYA_FFMPEG_CHOICE'
 # The three values the setting may have; anything else counts as automatic.
 CHOICES = ('automatic', 'bundled', 'installed')
 # The app's own LGPL programs, inside the app's Contents/MacOS folder: program name -> file name there.
 BUNDLED_NAMES = {'ffmpeg': 'ffmpeg-lgpl', 'ffprobe': 'ffprobe-lgpl'}
-# The abilities compared: ability name -> (the ffmpeg list to read, the word to look for in the list's name column).
-ABILITIES = {'libfdk_aac': ('-encoders', 'libfdk_aac'), 'libopus': ('-encoders', 'libopus'),
-             'zscale': ('-filters', 'zscale'), 'iamf': ('-muxers', 'iamf')}
+# The installed copies are looked for in these folders, in this order (Homebrew's ffmpeg-full first), by every caller.
+INSTALLED_DIRECTORIES = ('/opt/homebrew/opt/ffmpeg-full/bin', '/usr/local/opt/ffmpeg-full/bin', '/opt/homebrew/bin',
+                         '/usr/local/bin', '/usr/bin', '/opt/homebrew/opt/ffmpeg/bin', '/usr/local/opt/ffmpeg/bin')
+# The abilities read from a program: ability name -> (the ffmpeg list to read, the names that count in its name column).
+ABILITIES = {'libfdk_aac': ('-encoders', ('libfdk_aac',)), 'libx265': ('-encoders', ('libx265',)),
+             'libopus': ('-encoders', ('libopus',)), 'zscale': ('-filters', ('zscale',)), 'iamf': ('-muxers', ('iamf',)),
+             'av1_software': ('-decoders', ('libdav1d', 'libaom-av1'))}
+# The abilities that decide the general choice (D-434): the installed pair is used for ordinary jobs when it has any of these
+# that the app's own pair lacks, because the app needs each of them (FDK AAC output, exact starts and re-compression, AV1 sources).
+DECIDING = ('libfdk_aac', 'libx265', 'av1_software')
+# What a feature needs from whichever side has it: exact HDR chapter pictures need zscale; creating IAMF needs the IAMF writer and Opus.
+IAMF_NEEDS = ('iamf', 'libopus')
+ZSCALE_NEEDS = ('zscale',)
 # Cache: (path, modification time, size) -> frozenset of abilities, so each program is asked once while it is unchanged.
 _abilities = {}
-# Cache: (installed ffmpeg path, bundled ffmpeg path, setting) -> (side, plain line for the Run Log).
+# Cache: (stamps of the programs, setting, needs) -> (side, plain line for the Run Log).
 _decisions = {}
-# The newest decision made, for the Run Log line.
+# The newest decision's line for the Run Log.
 _last_line = ['']
 
 
@@ -156,21 +166,35 @@ def setting():
     return value if value in CHOICES else 'automatic'
 
 
-# Which of the compared abilities the ffmpeg at `path` has. Input: path. Output: a frozenset of ability names (empty when
-# it cannot be run). Side effects: runs `path -hide_banner -encoders`, `-filters` and `-muxers` once per file version.
-def abilities(path):
-    """The abilities (libfdk_aac, libopus, zscale, iamf) that the ffmpeg at path has."""
-    # A file's identity: where it is, when it changed and how big it is, so a replaced program is asked again.
+# The override folder for one program. ffmpeg and ffprobe count only when the folder holds BOTH, so the pair never splits.
+def override_for(name):
+    """The MEEDYA_FFMPEG_DIR folder when it may supply `name`, else None."""
+    folder = override_directory() if name in PROGRAMS else None
+    if folder and name in ('ffmpeg', 'ffprobe') and not all(os.access(f'{folder}/{n}', os.X_OK) for n in ('ffmpeg', 'ffprobe')):
+        return None
+    return folder
+
+
+# A file's identity: where it is, when it changed and how big it is (None when it cannot be read).
+def _stamp(path):
     try:
         info = os.stat(path)
-        key = (path, info.st_mtime_ns, info.st_size)
-    except OSError:
+        return (path, info.st_mtime_ns, info.st_size)
+    except (OSError, TypeError):
+        return None
+
+
+# Which of the compared abilities the ffmpeg at `path` has. Input: path. Output: a frozenset of ability names (empty when
+# it cannot be run). Side effects: runs `path -hide_banner -encoders` (and -filters, -muxers, -decoders) once per file version.
+def abilities(path):
+    """The abilities (see ABILITIES) that the ffmpeg at path has."""
+    key = _stamp(path)
+    if key is None:
         return frozenset()
     if key not in _abilities:
         found = set()
-        # One run per list; the three lists are read at most once each.
         lists = {}
-        for ability, (option, word) in ABILITIES.items():
+        for ability, (option, words) in ABILITIES.items():
             if option not in lists:
                 try:
                     done = subprocess.run([path, '-hide_banner', option], capture_output=True, text=True, timeout=60,
@@ -179,57 +203,82 @@ def abilities(path):
                 except Exception:  # an unrunnable program simply has no abilities
                     lists[option] = ''
             # A listing line reads "flags name description"; match the name word exactly.
-            if re.search(r'^\s*\S+\s+' + re.escape(word) + r'(\s|$)', lists[option], re.M):
+            if any(re.search(r'^\s*\S+\s+' + re.escape(word) + r'(\s|$)', lists[option], re.M) for word in words):
                 found.add(ability)
         _abilities[key] = frozenset(found)
     return _abilities[key]
 
 
-# Decide the side from the two ffmpeg programs. Input: installed path (or None), bundled path (or None), the setting.
-# Output: (side, line): side is 'installed' or 'bundled'; line is one plain sentence saying which and why. Pure apart from
-# running abilities(), so the tests can feed it fake programs.
-def decide(installed, bundled, choice):
-    """The side to use and the Run Log sentence that says why (D-432)."""
+# The complete pair of one side: (ffmpeg, ffprobe) or None when either is missing. Never half a pair.
+def _pair(side, find_installed):
+    if side == 'bundled':
+        pair = (bundled_path('ffmpeg'), bundled_path('ffprobe'))
+    else:
+        pair = (find_installed('ffmpeg'), find_installed('ffprobe'))
+    return pair if all(pair) else None
+
+
+# Words for a list of ability names, for the Run Log.
+def _words(names):
+    return ', '.join(sorted(names)) or 'none of those'
+
+
+# Decide the side. Input: the two complete pairs (or None), the setting, and what the feature needs (empty for general jobs).
+# Output: (side, line): side is 'installed' or 'bundled'; line is one plain sentence saying which, why and which ability
+# decided it. Pure apart from running abilities(), so the tests can feed it fake programs.
+def decide(installed, bundled, choice, needs=()):
+    """The side to use and the Run Log sentence that says why (D-434)."""
     if not installed and not bundled:
-        return 'installed', 'No FFmpeg was found.'
-    # Only one of them exists: that one, with a note if the person forced the other.
+        return 'installed', 'No complete FFmpeg and FFprobe pair was found.'
+    mine = abilities(installed[0]) if installed else frozenset()
+    theirs = abilities(bundled[0]) if bundled else frozenset()
+    facts = f' (installed: {_words(mine)}; inside the app: {_words(theirs)})'
+    # Only one complete pair exists: that one, with a note when the person forced the other.
     if not bundled:
-        note = ' The bundled FFmpeg you chose is not in this build, so the installed one is used.' if choice == 'bundled' else ''
-        return 'installed', "Using the installed FFmpeg (this build carries none of its own)." + note
+        note = ' The bundled FFmpeg you chose is not complete in this build, so the installed one is used.' if choice == 'bundled' else ''
+        return 'installed', 'Using the installed FFmpeg (this build carries no complete FFmpeg of its own).' + note + facts
     if not installed:
-        note = ' The installed FFmpeg you chose was not found, so the one inside the app is used.' if choice == 'installed' else ''
-        return 'bundled', "Using the FFmpeg inside the app (no installed FFmpeg was found)." + note
+        note = ' The installed FFmpeg you chose is missing or incomplete, so the one inside the app is used.' if choice == 'installed' else ''
+        return 'bundled', 'Using the FFmpeg inside the app (no complete installed FFmpeg was found).' + note + facts
     if choice == 'bundled':
-        return 'bundled', 'Using the FFmpeg inside the app, as chosen in Settings.'
-    if choice == 'installed':
-        return 'installed', 'Using the installed FFmpeg, as chosen in Settings.'
-    mine, theirs = abilities(installed), abilities(bundled)
-    # The installed one wins only when it can do everything the bundled one can and at least one thing more.
-    if mine >= theirs and len(mine) > len(theirs):
-        extra = ', '.join(sorted(mine - theirs))
-        return 'installed', f'Using the installed FFmpeg because it can do more than the one inside the app ({extra}).'
-    return 'bundled', 'Using the FFmpeg inside the app because the installed one can do nothing more.'
+        side, line = 'bundled', 'Using the FFmpeg inside the app, as chosen in Settings.'
+    elif choice == 'installed':
+        side, line = 'installed', 'Using the installed FFmpeg, as chosen in Settings.'
+    else:
+        extra = [name for name in DECIDING if name in mine and name not in theirs]
+        if extra:
+            side, line = 'installed', f'Using the installed FFmpeg because it has {_words(extra)}, which the one inside the app lacks.'
+        else:
+            side, line = 'bundled', 'Using the FFmpeg inside the app because the installed one has no FDK AAC, x265 or software AV1 decoding that it lacks.'
+    # A feature that needs an ability the chosen side lacks uses the other side when that has it (never a half-and-half mix).
+    wanted = set(needs)
+    have = mine if side == 'installed' else theirs
+    other_side = 'bundled' if side == 'installed' else 'installed'
+    other_have = theirs if side == 'installed' else mine
+    if wanted and not wanted <= have and wanted <= other_have:
+        label = 'installed' if other_side == 'installed' else "app's own"
+        return other_side, f'Using the {label} FFmpeg for this feature because it has {_words(wanted)}.' + facts
+    return side, line + facts
 
 
-# Pick the program path for `name`. Input: 'ffmpeg' or 'ffprobe' and a function that finds the installed copy of any
-# program by name (returning None when absent). Output: the path to run, or None when neither side has it. ffmpeg and
-# ffprobe always come from the same side because the decision is made once from the ffmpeg pair.
-def pick(name, find_installed):
+# Pick the program path for `name`. Input: 'ffmpeg' or 'ffprobe', a function that finds the installed copy of any program by
+# name (None when absent), and the abilities a feature needs (none for general jobs). Output: the path to run, or None when the
+# chosen side lacks that program. ffmpeg and ffprobe always come from the same side, because the decision is made once for
+# the complete pairs.
+def pick(name, find_installed, needs=()):
     """The path of `name` from the chosen side (the automatic rule, or the Settings choice), or None."""
     choice = setting()
-    installed_ffmpeg = find_installed('ffmpeg')
-    installed_name = find_installed(name)
-    # The bundled side counts only when both of its programs are present, so the pair never splits.
-    bundled_ffmpeg = bundled_path('ffmpeg') if bundled_path('ffprobe') else None
-    key = (installed_ffmpeg, bundled_ffmpeg, choice)
+    installed, bundled = _pair('installed', find_installed), _pair('bundled', find_installed)
+    key = (tuple(_stamp(p) for p in (installed or ())), tuple(_stamp(p) for p in (bundled or ())), choice, tuple(needs))
     if key not in _decisions:
-        _decisions[key] = decide(installed_ffmpeg, bundled_ffmpeg, choice)
+        _decisions[key] = decide(installed, bundled, choice, needs)
     side, line = _decisions[key]
     _last_line[0] = line
-    if side == 'bundled' and bundled_ffmpeg:
-        return bundled_path(name) or installed_name
-    # The installed side; if its own copy of this one program is missing, the bundled one fills in.
-    return installed_name or (bundled_path(name) if bundled_ffmpeg else None)
+    pair = bundled if side == 'bundled' else installed
+    if pair:
+        return pair[0] if name == 'ffmpeg' else pair[1]
+    # Neither side is complete: give the installed program if there is one, else the bundled one, but never a mix with a pair.
+    return find_installed(name) or bundled_path(name)
 
 
 # The one plain Run Log line saying which side was used and why (empty before any program was picked).

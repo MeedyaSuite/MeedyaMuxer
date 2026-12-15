@@ -151,13 +151,14 @@ def find(name):
     # A folder named by MEEDYA_FFMPEG_DIR comes first (D-200), the same as in the remux worker.
     # A folder named in MEEDYA_FFMPEG_DIR is used first, but only for the programs ffmpeg_choice lists (ffmpeg,
     # ffprobe, qt-faststart). The conditional expression gives None otherwise.
-    chosen = ffmpeg_choice.override_directory() if name in ffmpeg_choice.PROGRAMS else None
+    chosen = ffmpeg_choice.override_for(name)
     # Finds the installed copy of any program: the override folder if any, then the fixed folders, then the PATH search.
     def installed(program):
         # The override folder only applies to the programs ffmpeg_choice lists.
-        folder_override = chosen if program in ffmpeg_choice.PROGRAMS else None
+        folder_override = chosen if program in ffmpeg_choice.PROGRAMS else None  # chosen is None unless the folder may supply this pair
         # Search order: the override folder if any, then the fixed folders in TOOL_DIRECTORIES.
-        tool_order = ((folder_override,) if folder_override else ()) + TOOL_DIRECTORIES
+        tool_order = ((folder_override,) if folder_override else ()) + (
+            ffmpeg_choice.INSTALLED_DIRECTORIES if program in ffmpeg_choice.PROGRAMS else TOOL_DIRECTORIES)
         # The first executable candidate, else the PATH search (None when not installed).
         return next((candidate for candidate in (f'{folder}/{program}' for folder in tool_order)
                      if os.access(candidate, os.X_OK)), None) or shutil.which(program)

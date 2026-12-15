@@ -1547,7 +1547,7 @@ private struct AuroTrack: Decodable, Identifiable {
             // -B: do not write .pyc files; -X faulthandler: print a traceback on a crash; then the script and its mode flag.
             worker.arguments = ["-B", "-X", "faulthandler", script.path, "--auro-tracks", source.path]
             // Start from this app's environment...
-            var environment = ProcessInfo.processInfo.environment
+            var environment = FFmpegChoiceSetting.workerBase()
             // ...and add the version line so the worker can put it in its own logs.
             environment["MEEDYA_APP_VERSION"] = appVersionDetail
             // The second-eye check switch (D-298).
@@ -1597,7 +1597,7 @@ private struct AuroState: Decodable {
         // -B no .pyc files, -X faulthandler for crash tracebacks, --auro-detect asks for the detection mode.
         worker.arguments = ["-B", "-X", "faulthandler", script.path, "--auro-detect", source.path]
         // Copy the environment...
-        var environment = ProcessInfo.processInfo.environment
+        var environment = FFmpegChoiceSetting.workerBase()
         // ...and pass the app version to the worker.
         environment["MEEDYA_APP_VERSION"] = appVersionDetail
         // The second-eye check switch (D-298).
@@ -3918,6 +3918,8 @@ final class Workflow: ObservableObject {
             worker.arguments = ["-B", script.path] + arguments
             // Run beside the script so its relative imports of sibling modules work.
             worker.currentDirectoryURL = script.deletingLastPathComponent()
+            // The app's environment with the FFmpeg choice (D-434).
+            worker.environment = FFmpegChoiceSetting.workerBase()
             // Send normal output to the pipe.
             worker.standardOutput = pipe
             // Send error output to the same pipe so nothing is lost and order is kept.
@@ -4593,7 +4595,7 @@ final class Workflow: ObservableObject {
                     // -B no .pyc files; -X faulthandler prints a traceback if Python itself crashes, which helps diagnose failures.
                     worker.arguments = ["-B", "-X", "faulthandler", script.path, "--queue-inspect", url.path]
                     // Start from the app's environment so PATH and HOME are inherited.
-                    var environment = ProcessInfo.processInfo.environment
+                    var environment = FFmpegChoiceSetting.workerBase()
                     // Lets the worker include the app version in tags and logs.
                     environment["MEEDYA_APP_VERSION"] = appVersionDetail
                     // Merge picture settings; the closure keeps the new value if a key exists in both.
@@ -5382,6 +5384,8 @@ final class Workflow: ObservableObject {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         // -u turns off output buffering so progress lines arrive at once.
         process.arguments = ["-B", "-u", script.path, source.path, stages]
+        // The app's environment with the FFmpeg choice (D-434).
+        process.environment = FFmpegChoiceSetting.workerBase()
         // Collect output.
         process.standardOutput = output
         // Collect errors too.
@@ -8884,7 +8888,7 @@ final class Workflow: ObservableObject {
     /// queued job froze when it was added; nil reads the setting now.
     private func workerEnvironment(protectUnchecked: Bool?, audio: FrozenAudio? = nil) -> [String: String] {
         // Start from the app's environment and add the worker's switches.
-        var environment = ProcessInfo.processInfo.environment
+        var environment = FFmpegChoiceSetting.workerBase()
         // AAC encoder chosen in Settings, defaulting to the fdk-aac library.
         environment["MEEDYA_AAC_ENCODER"] = UserDefaults.standard.string(forKey: AudioSettings.encoderKey)
             ?? "libfdk_aac"
@@ -8907,8 +8911,6 @@ final class Workflow: ObservableObject {
         environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
         // The picture-subtitle cleanup switch (D-300 step 3): "1" on, "0" off. The main job is the one that reads picture subtitles.
         environment[OcrCleanupSetting.environmentKey] = OcrCleanupSetting.isOn ? "1" : "0"
-        // Which FFmpeg to use (D-432): automatic, bundled or installed.
-        environment[FFmpegChoiceSetting.environmentKey] = FFmpegChoiceSetting.selected
         // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
         // The two IAMF choices from Settings, Audio (D-309).

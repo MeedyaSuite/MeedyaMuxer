@@ -519,42 +519,21 @@ for iamf_file in "$iamf_notes"/*(.N); do
 done
 # The line that goes into the release notes: the version and the hash of the signed program.
 iamf_line="IAMF reference decoder: libiamf $(<"$iamf_notes/VERSION") (no AAC), sha256 $(/usr/bin/shasum -a 256 "$iamf_target" | /usr/bin/awk '{ print $1 }')"
-# The app's own LGPL FFmpeg and FFprobe, with their notices (D-432, #590). Folder given by MEEDYA_FFMPEG_LGPL_BUILD: the
-# unpacked public FFmpeg archive (ffmpeg-lgpl, ffprobe-lgpl and a "FFmpeg Notices" folder with SOURCE-OFFER.txt). Not set: the
-# build still works, carries no FFmpeg of its own, and says so.
+# The app's own LGPL FFmpeg and FFprobe, with their notices (D-432, #590). MEEDYA_FFMPEG_LGPL_BUILD names the ROOT of the
+# unpacked public FFmpeg archive: bin/ffmpeg-lgpl, bin/ffprobe-lgpl and 'FFmpeg Notices/' (with SOURCE-OFFER.txt) beside bin/.
+# Not set: the build still works, carries no FFmpeg of its own, and says so.
 ffmpeg_lgpl_build=${MEEDYA_FFMPEG_LGPL_BUILD:-}
 # Whether the two programs were bundled, so they are signed below.
 ffmpeg_lgpl_bundled=false
 if [[ -z "$ffmpeg_lgpl_build" ]]; then
     print "NOTE: MEEDYA_FFMPEG_LGPL_BUILD is not set, so this app carries no FFmpeg of its own and uses the installed one."
 else
+    # Refuses FDK AAC code, --enable-gpl, --enable-nonfree and --enable-version3 builds, and a missing source offer.
+    /bin/zsh "$repo/tools/check_ffmpeg_lgpl.zsh" "$ffmpeg_lgpl_build" || exit 1
     for ffmpeg_lgpl_name in ffmpeg-lgpl ffprobe-lgpl; do
-        # Each program must be a runnable file.
-        if [[ ! -x "$ffmpeg_lgpl_build/$ffmpeg_lgpl_name" ]]; then
-            print -u2 "MEEDYA_FFMPEG_LGPL_BUILD has no runnable $ffmpeg_lgpl_name."
-            exit 1
-        fi
-    done
-    if [[ ! -s "$ffmpeg_lgpl_build/FFmpeg Notices/SOURCE-OFFER.txt" ]]; then
-        print -u2 "MEEDYA_FFMPEG_LGPL_BUILD has no 'FFmpeg Notices/SOURCE-OFFER.txt'."
-        exit 1
-    fi
-    for ffmpeg_lgpl_name in ffmpeg-lgpl ffprobe-lgpl; do
-        ffmpeg_lgpl_file="$ffmpeg_lgpl_build/$ffmpeg_lgpl_name"
-        # The public app refuses FDK AAC code in either program (the same scan the tool fetcher uses) and any GPL or non-free build.
-        /usr/bin/python3 -I "$repo/tools/tool_pins.py" scan public "$ffmpeg_lgpl_file" \
-            || { print -u2 "$ffmpeg_lgpl_name contains FDK AAC code, which the standard app must never carry (D-117, D-403)."; exit 1; }
-        ffmpeg_lgpl_config=$("$ffmpeg_lgpl_file" -hide_banner -version 2>&1)
-        if [[ "$ffmpeg_lgpl_config" == *--enable-gpl* || "$ffmpeg_lgpl_config" == *--enable-nonfree* ]]; then
-            print -u2 "$ffmpeg_lgpl_name was built with --enable-gpl or --enable-nonfree, which the standard app must never carry (D-403)."
-            exit 1
-        fi
-        cp -L "$ffmpeg_lgpl_file" "$bundle/Contents/MacOS/$ffmpeg_lgpl_name"
+        cp -L "$ffmpeg_lgpl_build/bin/$ffmpeg_lgpl_name" "$bundle/Contents/MacOS/$ffmpeg_lgpl_name"
         /bin/chmod 755 "$bundle/Contents/MacOS/$ffmpeg_lgpl_name"
     done
-    # The notices, with the source offer; the same FDK scan covers them, as the tool fetcher's does.
-    /usr/bin/python3 -I "$repo/tools/tool_pins.py" scan public "$ffmpeg_lgpl_build/FFmpeg Notices" \
-        || { print -u2 "The FFmpeg notices mention FDK AAC; the standard app must not carry them (D-117, D-403)."; exit 1; }
     /bin/mkdir -p "$bundle/Contents/Resources"
     cp -R "$ffmpeg_lgpl_build/FFmpeg Notices" "$bundle/Contents/Resources/"
     ffmpeg_lgpl_bundled=true
@@ -688,7 +667,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/CatalogQuestion.swift" "$sources/AppIdentity.swift" "$sources/InstanceSlots.swift" "$sources/FileClaims.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/TrimUnitSwitch.swift" "$sources/StereoChoice.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/SuggestChaptersSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/AnalysisProgress.swift" "$sources/QueueProgress.swift" "$sources/QueueJobs.swift" "$sources/QueueStore.swift" "$sources/TimeMachineDrive.swift" "$sources/MetadataMarks.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" "$sources/AudioReencodeViews.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/FFmpegSide.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/CatalogQuestion.swift" "$sources/AppIdentity.swift" "$sources/InstanceSlots.swift" "$sources/FileClaims.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/TrimUnitSwitch.swift" "$sources/StereoChoice.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/SuggestChaptersSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/AnalysisProgress.swift" "$sources/QueueProgress.swift" "$sources/QueueJobs.swift" "$sources/QueueStore.swift" "$sources/TimeMachineDrive.swift" "$sources/MetadataMarks.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" "$sources/AudioReencodeViews.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 # Compile TrashOriginal, the separate helper that moves a file to the Trash.
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \

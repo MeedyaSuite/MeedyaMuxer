@@ -9,3 +9,4 @@
 **Where:** `src/ffmpeg_choice.py` (`decide`, `pick`), `src/media_analysis.py` (`find`), `src/remux_helper.py` (`tool`), `src/ChapterPictures.swift` (`FFmpegChoiceSetting`), `src/MacRemuxHelperApp.swift`, `tests/test_ffmpeg_automatic_choice.py`.
 **Refines:** D-432.
 **Supersedes:** none.
+**Refined by:** D-434.

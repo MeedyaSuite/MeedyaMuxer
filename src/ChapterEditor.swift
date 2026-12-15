@@ -152,7 +152,7 @@ enum ChapterWorker {
             // a traceback if Python itself crashes. Then the script, the mode switch and its single argument.
             worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, mode, argument]
             // Start from the app's own environment so the helper finds the same PATH and home folder.
-            var environment = ProcessInfo.processInfo.environment
+            var environment = FFmpegChoiceSetting.workerBase()
             // The app's Info.plist as a dictionary (empty if it cannot be read).
             let info = Bundle.main.infoDictionary ?? [:]
             // Tell the helper which app version is running; it writes the version into its log file.
@@ -163,8 +163,6 @@ enum ChapterWorker {
             environment["MEEDYA_WEB_OPTIMISED"] = WebOptimisedSetting.isOn ? "1" : "0"
             // The second-eye check switch (D-298).
             environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
-            // Which FFmpeg to use (D-432).
-            environment[FFmpegChoiceSetting.environmentKey] = FFmpegChoiceSetting.selected
             // The picture limits and the location setting (Settings, Pictures; D-129, D-131), as the main launch passes them.
             // merge(...) copies the picture settings in; the closure picks the new value if a key exists twice.
             environment.merge(PictureSettings.environment) { _, new in new }
@@ -244,14 +242,12 @@ enum ChapterWorker {
             worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3") // the system Python 3, as in `reply`
             worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, mode, argument] // same flags as `reply`: no .pyc files, unbuffered output, crash tracebacks, then script, mode and argument
             // The same environment as `reply`: the app's own, the version, the web-optimised setting and the picture limits.
-            var environment = ProcessInfo.processInfo.environment
+            var environment = FFmpegChoiceSetting.workerBase()
             let info = Bundle.main.infoDictionary ?? [:] // the app's Info.plist as a dictionary, empty if unreadable
             environment["MEEDYA_APP_VERSION"] = "v" + (info["CFBundleShortVersionString"] as? String ?? "unknown") // the helper writes the app version into its log
             environment["MEEDYA_WEB_OPTIMISED"] = WebOptimisedSetting.isOn ? "1" : "0" // "1" when the web-optimised setting is on, "0" when off
             // The second-eye check switch (D-298).
             environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
-            // Which FFmpeg to use (D-432).
-            environment[FFmpegChoiceSetting.environmentKey] = FFmpegChoiceSetting.selected
             environment.merge(PictureSettings.environment) { _, new in new } // merge the picture settings in; on a duplicate key the new value wins
             worker.environment = environment // hand the finished environment to the process
             worker.currentDirectoryURL = script.deletingLastPathComponent() // run in the script's folder, as `reply` does (reason not recorded)

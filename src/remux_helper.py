@@ -467,7 +467,8 @@ MKV_LOGGED = []
 
 
 # Resolve a required tool and fail early when it is missing. Prefer bundled MediaInfo.
-def tool(name):
+def tool(name, needs=()):
+    # `needs` names abilities a feature needs from ffmpeg (D-434); only ffmpeg and ffprobe use it.
     # The four MKVToolNix programs go through the bundled-or-installed choice.
     if name in MKV_TOOLS:
         # Ask the bundled-or-installed chooser for the program's path (None if it is nowhere).
@@ -483,7 +484,7 @@ def tool(name):
     directories = ('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin')
     # For the FFmpeg family, an override folder (the MEEDYA_FFMPEG_DIR setting) is tried before the default folders; the
     # walrus operator names the folder while testing it.
-    if name in ffmpeg_choice.PROGRAMS and (chosen := ffmpeg_choice.override_directory()):
+    if name in ffmpeg_choice.PROGRAMS and (chosen := ffmpeg_choice.override_for(name)):
         # A folder named by MEEDYA_FFMPEG_DIR (D-200) is looked at first; the installed copy is the fallback.
         if found := find_tool(name, (chosen,)):
             # Look for the program in that folder only.
@@ -497,16 +498,14 @@ def tool(name):
             # Return the bundled MediaInfo's path as text.
             return str(bundled)
     # For FFmpeg, FFprobe and qt-faststart, prefer the Homebrew 'ffmpeg-full' build, and try the plain 'ffmpeg' build
-    # last.
+    # last (the same folders media_analysis.find uses, kept in ffmpeg_choice.INSTALLED_DIRECTORIES).
     if name in {'ffmpeg', 'ffprobe', 'qt-faststart'}:
-        # The ffmpeg-full folders come first, then the default folders (the * unpacks that tuple), then the plain ffmpeg ones.
-        directories = ('/opt/homebrew/opt/ffmpeg-full/bin', '/usr/local/opt/ffmpeg-full/bin',
-                       *directories, '/opt/homebrew/opt/ffmpeg/bin', '/usr/local/opt/ffmpeg/bin')
-    # ffmpeg and ffprobe go through the bundled-or-installed choice (D-432): the installed copy is looked for as before, and
+        directories = ffmpeg_choice.INSTALLED_DIRECTORIES
+    # ffmpeg and ffprobe go through the bundled-or-installed choice (D-434): the installed copy is looked for as before, and
     # the chooser decides between it and the app's own LGPL copy, always taking the pair from the same side.
     if name in ('ffmpeg', 'ffprobe'):
-        # Look for the installed copy of one program in the same folder order as above.
-        path = ffmpeg_choice.pick(name, lambda program: find_tool(program, directories))
+        # Look for the installed copy of one program in the same folders, then the PATH search, as media_analysis.find does.
+        path = ffmpeg_choice.pick(name, lambda program: find_tool(program, directories) or shutil.which(program), needs)
     # Every other program: search the folders in that order.
     else:
         path = find_tool(name, directories)
@@ -10099,7 +10098,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if iamf_added is not None:
             if report_statistics:
                 report_statistics('Checking the IAMF sound')
-            verdict = iamf_create.verify_file(tool('ffmpeg'), tool('ffprobe'), source, partial, iamf_added['plan'],
+            verdict = iamf_create.verify_file(tool('ffmpeg', ffmpeg_choice.IAMF_NEEDS), tool('ffprobe', ffmpeg_choice.IAMF_NEEDS), source, partial, iamf_added['plan'],
                                               iamf_added['decoder'], first=iamf_added['first'],
                                               loudness=iamf_added['loudness'])
             if not verdict['ok']:
@@ -15156,6 +15155,10 @@ def report_ffmpeg_choice():
     for line in lines:
         # Send the line to the progress output.
         progress(line)
+    # A MEEDYA_FFMPEG_DIR folder that holds only one of ffmpeg and ffprobe is not used, so the pair never splits.
+    if ffmpeg_choice.override_directory() and not ffmpeg_choice.override_for('ffmpeg'):
+        # Say so once.
+        progress('The folder named in MEEDYA_FFMPEG_DIR does not hold both ffmpeg and ffprobe, so it is not used.')
     # Say which FFmpeg side was used and why (D-432), in one plain line; empty when an override folder decided.
     if line := ffmpeg_choice.choice_line():
         # Send it to the Run Log.
@@ -20880,7 +20883,7 @@ iamf_settings = {'coding': os.environ.get('MEEDYA_IAMF_CODING') if os.environ.ge
 # muxers and encoders; a missing FFmpeg means neither.
 def iamf_tool_support():
     try:
-        muxers = run(tool('ffmpeg'), '-hide_banner', '-v', 'error', '-muxers')
+        muxers = run(tool('ffmpeg', ffmpeg_choice.IAMF_NEEDS), '-hide_banner', '-v', 'error', '-muxers')
         encoders = run(tool('ffmpeg'), '-hide_banner', '-v', 'error', '-encoders')
     except (RuntimeError, OSError):
         return False, False
@@ -21001,7 +21004,7 @@ def prepare_iamf_in_movie(options, source, movie, report):
     # A loss is stated first and must have been agreed (D-082 pattern); an exact copy is only stated.
     if plan['kind'] != 'exact' and options.get('agreed') is not True:
         raise RuntimeError(f"This IAMF sound is {plan['kind']} and was not agreed to, so it was not added. Nothing was saved.")
-    loudness = iamf_create.measure_loudness(tool('ffmpeg'), source, plan)
+    loudness = iamf_create.measure_loudness(tool('ffmpeg', ffmpeg_choice.IAMF_NEEDS), source, plan)
     stereo = loudness['stereo']
     report(f"IAMF: loudness measured on FFmpeg's own mix: stereo {stereo['integrated']} LUFS, true peak {stereo['true_peak']} dBTP.")
     # The source's own dialogue level, copied into the optional dialogue-anchored loudness field when it is a real one (#561).
@@ -21068,16 +21071,16 @@ def run_iamf_job(job, source, destination, movie, statistics):
             progress(f"IAMF: the {len(movie['chapters'])} chapters of the source are not copied into the IAMF file (FFmpeg cannot "
                      'keep chapters and IAMF sound in one MP4). The original keeps them.')
         statistics('Measuring the loudness')
-        loudness = iamf_create.measure_loudness(tool('ffmpeg'), source, plan)
+        loudness = iamf_create.measure_loudness(tool('ffmpeg', ffmpeg_choice.IAMF_NEEDS), source, plan)
         stereo = loudness['stereo']
         progress(f"IAMF: loudness measured on FFmpeg's own mix: stereo {stereo['integrated']} LUFS, "
                  f"true peak {stereo['true_peak']} dBTP.")
         # The source's own dialogue level, copied into the optional dialogue-anchored loudness field when it is a real one (#561).
         progress(iamf_create.add_dialogue_level(loudness, optional_tool('mediainfo'), source, movie, plan))
         statistics('Writing the IAMF file')
-        run(*iamf_create.build_command(tool('ffmpeg'), source, plan, partial, loudness))
+        run(*iamf_create.build_command(tool('ffmpeg', ffmpeg_choice.IAMF_NEEDS), source, plan, partial, loudness))
         statistics('Checking the IAMF file')
-        verdict = iamf_create.verify_file(tool('ffmpeg'), tool('ffprobe'), source, partial, plan, decoder)
+        verdict = iamf_create.verify_file(tool('ffmpeg', ffmpeg_choice.IAMF_NEEDS), tool('ffprobe', ffmpeg_choice.IAMF_NEEDS), source, partial, plan, decoder)
         if not verdict['ok']:
             raise RuntimeError(f"IAMF copy not saved: {verdict['problems'][0]}. Nothing was kept.")
         progress('IAMF: checked: ' + '; '.join(verdict['lines']) + f". Checker used: {verdict['method']}. Not checked: "

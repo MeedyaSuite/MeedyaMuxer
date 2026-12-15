@@ -1,0 +1,11 @@
+# D-434 · General jobs use the installed FFmpeg when it has FDK AAC, x265 or a software AV1 decoder that the bundled one lacks; features that need zscale or IAMF use whichever side has them
+
+**Date:** 2026-12-15
+**Status:** in force; built in `src/ffmpeg_choice.py` and `src/FFmpegSide.swift` (issue #590, not yet reviewed)
+
+**Question:** D-433 chose the installed FFmpeg only if it could do everything the bundled one can and more. A review ran it: the bundled FFmpeg had zscale, the installed one had x265 and AV1 decoding, so automatic chose the bundled one and the app then failed on exact starts, re-compression and AV1 sources. What is the rule?
+**Answer:** Applied from the principle "never lose a capability". For ordinary jobs, the installed pair is used when it has any of FDK AAC (`libfdk_aac`), the x265 encoder (`libx265`) or a software AV1 decoder (`libdav1d` or `libaom-av1`) that the bundled pair lacks; otherwise the bundled pair. A feature that needs zscale (exact HDR chapter pictures) or Opus with the IAMF writer (IAMF creation) uses whichever side has what it needs, even against the general choice. ffmpeg and ffprobe always come from the same side: a side missing either program is not used, and the other side's complete pair is used with a Run Log note. A `MEEDYA_FFMPEG_DIR` folder is used only when it holds both. The Settings choice (automatic, bundled, installed) still forces a side for ordinary jobs. The Run Log line names the ability that decided it and lists what each side has. The trim and chapter players follow the same rule (Swift mirror in `src/FFmpegSide.swift`, compared with the Python rule in a test).
+**Rules out:** choosing the bundled FFmpeg when the installed one has an ability the app uses and the bundled one lacks; mixing an installed ffmpeg with a bundled ffprobe; saying "can do nothing more" while the installed one has extra abilities.
+**Where:** `src/ffmpeg_choice.py` (`decide`, `pick`, `override_for`), `src/FFmpegSide.swift`, `src/TrimPlayer.swift` (`MediaTools`), `src/remux_helper.py` (`tool`, IAMF calls), `src/ChapterPictures.swift` (`FFmpegChoiceSetting.workerBase`), `tests/test_ffmpeg_automatic_choice.py`.
+**Refines:** D-433, D-432.
+**Supersedes:** none.
