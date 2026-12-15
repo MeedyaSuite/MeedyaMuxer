@@ -1058,6 +1058,24 @@ def core_signature(nals):
     return signature
 
 
+def parse_rpu_summary(text):
+    # Read the "Profile:" line of `dovi_tool info --summary` (checked against dovi_tool 2.3.4: "Profile: 7 (FEL)",
+    # "Profile: 7 (MEL)", "Profile: 8"). Returns {'profile': number or None, 'el_type': 'FEL', 'MEL' or None}.
+    """Profile number and second-layer type from dovi_tool's summary text."""
+    found = re.search(r'^\s*Profile:\s*(\d+)(?:\s*\((FEL|MEL)\))?', text or '', re.MULTILINE)
+    # No such line: nothing can be said.
+    if not found:
+        return {'profile': None, 'el_type': None}
+    return {'profile': int(found.group(1)), 'el_type': found.group(2)}
+
+
+def rpu_file_bytes(units):
+    # Write RPU NAL units (with their 2-byte header) as dovi_tool's RPU file: a 00 00 00 01 start code, then the unit
+    # without its header, exactly as `dovi_tool extract-rpu` writes it. Emulation prevention bytes stay as stored.
+    """dovi_tool RPU file contents for a list of type 62 NAL units."""
+    return b''.join(b'\x00\x00\x00\x01' + unit[2:] for unit in units)
+
+
 def split_annexb(data):
     # Split an Annex B byte stream (NAL units separated by 00 00 01 start codes) into NAL units without start codes.
     # Used for dovi_tool output.

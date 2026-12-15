@@ -12913,6 +12913,27 @@ def video_track_titles(path, movie):
     return titles
 
 
+# Finds out whether a Dolby Vision 7 video has a minimal (MEL) or a full (FEL) second layer, from the data of its first pictures.
+# Input: path, stream (ffprobe video stream). Output: 'MEL', 'FEL', or None when it could not be told (no dovi_tool, a failure, a slow file). Side effects: runs ffmpeg and dovi_tool on the first pictures only; failures are logged, never raised.
+def probe_second_layer(path, stream):
+    """'FEL', 'MEL' or None for a profile 7 video; reads only the first HDR_SAMPLE_FRAMES x 2 pictures."""
+    dovi_tool = find_hdr_tools(('dovi_tool',)).get('dovi_tool')
+    if not dovi_tool:
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            rpu = Path(folder) / 'rpu.bin'
+            # ffmpeg copies the first pictures as a raw HEVC stream; dovi_tool reads the Dolby Vision data from it.
+            run_pipeline([tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream["index"]}',
+                          '-c:v', 'copy', '-frames:v', str(hdr_metadata.HDR_SAMPLE_FRAMES * 2),
+                          '-bsf:v', 'hevc_mp4toannexb', '-f', 'hevc', '-'],
+                         [dovi_tool, 'extract-rpu', '-i', '-', '-o', str(rpu)])
+            return hdr_metadata.parse_rpu_summary(run(dovi_tool, 'info', '-i', str(rpu), '--summary'))['el_type']
+    except (RuntimeError, OSError, ValueError) as error:
+        LOG.info('The second layer of video track %s could not be identified: %s', stream['index'] + 1, error)
+        return None
+
+
 # Read the HDR details of every video stream. Input: path and movie. Output: dict from stream index to the analysis dict from hdr_metadata
 # (with extra keys track, blocker, eligible and reasons). Failures to read extra data are logged and ignored. Side effects: runs ffprobe.
 def analyze_movie_hdr(path, movie):
@@ -12966,6 +12987,9 @@ def analyze_movie_hdr(path, movie):
         analysis['blocker'] = blocker
         # Whether the track is eligible for HDR editing and the reasons.
         analysis['eligible'], analysis['reasons'] = hdr_metadata.eligibility(analysis, blocker)
+        # A Dolby Vision 7 video that can be changed to 8.1: say whether its second layer is minimal (MEL) or full (FEL).
+        if 'dv-to-81' in analysis['eligible']:
+            analysis['dolby_vision']['el_type'] = probe_second_layer(path, stream)
         # Store the analysis.
         results[stream['index']] = analysis
     # Return all analyses.
@@ -19457,6 +19481,57 @@ def check_staged_stream(label, expected, found, expected_record):
         raise RuntimeError(f'The HDR {label} Dolby Vision configuration {record!r} does not match {expected_record!r}.')
 
 
+# Reads the Dolby Vision RPU (per-picture metadata, NAL type 62) of every picture of the staged copy, in decode order.
+# Input: split (staged MP4), layout (its video track layout). Output: list of NAL units, one per sample. Errors: RuntimeError unless every sample holds exactly one.
+def collect_rpu_units(split, layout):
+    """One type 62 unit per sample, in decode order, or a plain-English RuntimeError."""
+    units = []
+    for k, sample in enumerate(hdr_metadata.iter_samples(split, layout)):
+        found = [nal for nal in hdr_metadata.split_nals(sample, layout['length_size'])
+                 if hdr_metadata.nal_type(nal) == hdr_metadata.RPU_NAL]
+        if len(found) != 1:
+            raise RuntimeError(f'Picture {k + 1} holds {len(found)} Dolby Vision data units instead of one, '
+                               'so it cannot be changed to 8.1. Nothing was saved.')
+        units.append(found[0])
+    return units
+
+
+# Changes the per-picture Dolby Vision data of the staged copy from profile 7 to 8.1 with `dovi_tool editor` (mode 2).
+# Input: split, layout, count (pictures), ops, analysis, source_record (the source's Dolby Vision record), dovi_tool (path), folder, report.
+# Output: (converted RPU units in decode order, Dolby Vision level for the new record). Errors: RuntimeError when the data is not profile 7, the second layer is a FEL that was not approved, the tool fails, or the counts or profile of its output are wrong. Writes rpu.bin, edit.json, rpu81.bin in folder.
+def convert_rpus_to_81(split, layout, count, ops, analysis, source_record, dovi_tool, folder, report):
+    """Run dovi_tool mode 2 over every picture's RPU and check the result before anything is written."""
+    units = collect_rpu_units(split, layout)
+    if len(units) != count:
+        raise RuntimeError('The number of Dolby Vision data units does not match the number of pictures.')
+    (folder / 'rpu.bin').write_bytes(hdr_metadata.rpu_file_bytes(units))
+    # What the data really is, before any change.
+    before = hdr_metadata.parse_rpu_summary(run(dovi_tool, 'info', '-i', str(folder / 'rpu.bin'), '--summary'))
+    if before['profile'] != 7:
+        raise RuntimeError(f'The Dolby Vision data is profile {before["profile"]}, not 7. Nothing was saved.')
+    if before['el_type'] is None:
+        raise RuntimeError('The second layer of this Dolby Vision 7 video could not be identified. Nothing was saved.')
+    # A full second layer holds extra detail that the change removes: only with the person's approval for this file.
+    if before['el_type'] == 'FEL' and not ops.get('accept_fel'):
+        raise RuntimeError('This video has a full second layer (FEL), but only the loss-free change (minimal second layer) '
+                           'was approved. Nothing was saved.')
+    report(f'Changing Dolby Vision 7 ({before["el_type"]}) to 8.1…')
+    # Mode 2 converts to 8.1 and leaves the picture alone (mode 5 would change more).
+    (folder / 'edit.json').write_text(json.dumps({'mode': 2}), encoding='utf-8')
+    run(dovi_tool, 'editor', '-i', str(folder / 'rpu.bin'), '-j', str(folder / 'edit.json'),
+        '-o', str(folder / 'rpu81.bin'))
+    # One converted unit per picture (this raises on a wrong count or a malformed record).
+    converted = hdr_metadata.generated_rpu_nals((folder / 'rpu81.bin').read_bytes(), count)
+    after = hdr_metadata.parse_rpu_summary(run(dovi_tool, 'info', '-i', str(folder / 'rpu81.bin'), '--summary'))
+    if after['profile'] != 8 or after['el_type'] is not None:
+        raise RuntimeError(f'dovi_tool produced profile {after["profile"]}, expected 8. Nothing was saved.')
+    # The level stays what the source declared; otherwise it is chosen from the picture size and rate.
+    level = (source_record or {}).get('dv_level')
+    if not isinstance(level, int) or isinstance(level, bool):
+        level = hdr_metadata.dovi_level(analysis['width'], analysis['height'], Fraction(analysis['frame_rate']))
+    return converted, level
+
+
 # Walks two MP4 video tracks sample by sample and proves that only the intended HDR metadata changed.
 # Input: split (original staging file), converted (rewritten file), ops (what was requested), rpus (generated Dolby Vision RPU data per picture), ranks (maps decode order to display order), length_size (bytes in each NAL length prefix).
 # Output: number of samples checked. Errors: RuntimeError if sample counts differ, if anything outside the HDR metadata changed, or if Dolby Vision or HDR10+ data is not exactly what was requested. Reads both files fully.
@@ -19485,8 +19560,11 @@ def verify_converted_samples(split, converted, ops, rpus, ranks, length_size):
             before = [nal for nal in old_nals if hdr_metadata.nal_type(nal) == kind]
             # NAL units of this kind after the change.
             after = [nal for nal in new_nals if hdr_metadata.nal_type(nal) == kind]
+            # Changing 7 to 8.1: the one RPU must equal the converted unit for this sample, and no enhancement layer unit may remain.
+            if ops.get('to81'):
+                wanted = [rpus[ranks[k]]] if kind == hdr_metadata.RPU_NAL else []
             # When generating Dolby Vision, the only RPU expected is the generated one for this picture (by display order).
-            if kind == hdr_metadata.RPU_NAL and ops['generate']:
+            elif kind == hdr_metadata.RPU_NAL and ops['generate']:
                 # Look up the generated RPU through the display-order rank.
                 wanted = [rpus[ranks[k]]]
             # When stripping Dolby Vision, nothing of this kind may remain.
@@ -19789,11 +19867,17 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         except ValueError:
             # Log it and rely on the summary instead.
             LOG.info('dovi_tool info -f did not return JSON. Relying on the summary.')
+    # Only when changing Dolby Vision 7 to 8.1: convert the per-picture data with dovi_tool (#582, D-429).
+    if ops.get('to81'):
+        rpus, level = convert_rpus_to_81(split, layout, count, ops, analysis, source_record, tools['dovi_tool'], folder, report)
     # Report 40 percent done.
     update(0.40)
 
     # Decide the Dolby Vision record the output should carry.
-    if ops['generate']:
+    if ops.get('to81'):
+        # Profile 8, compatibility 1, RPU present, no enhancement layer, base layer present.
+        record = hdr_metadata.dovi_record(8, level, 1, rpu=True, el=False, bl=True)
+    elif ops['generate']:
         # Generating: profile 8, the chosen level, compatibility id 1.
         record = hdr_metadata.dovi_record(8, level, 1)
     # Stripping Dolby Vision: the output will carry no Dolby Vision record.
@@ -19806,8 +19890,12 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         record = hdr_metadata.record_from_side_data(source_record) if source_record else None
     # Display-order ranks of each packet (from presentation times), needed because RPUs are generated in display order.
     ranks = hdr_metadata.presentation_ranks([packet[0] for packet in split_times[1]]) if ops['generate'] else []
+    # A converted RPU list is already in decode order, so each sample uses its own number.
+    if ops.get('to81'):
+        ranks = list(range(count))
     # Which removals to perform on each sample.
-    transform_ops = {'strip_dolby_vision': ops['strip_dolby_vision'], 'strip_hdr10plus': ops['strip_hdr10plus']}
+    transform_ops = {'strip_dolby_vision': ops['strip_dolby_vision'], 'strip_hdr10plus': ops['strip_hdr10plus'],
+                     'to81': bool(ops.get('to81'))}
     # Counters of what was removed, for the check afterwards.
     totals = {'rpu_removed': 0, 'el_removed': 0, 'hdr10plus_removed': 0}
 
@@ -19829,11 +19917,11 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
                 raise RuntimeError('Dolby Vision RPU data appears after the sampled frames. Re-inspect the file.')
         # Apply the strip and insert operations, adding the generated RPU for this picture when generating.
         new, stats = hdr_metadata.transform_sample(sample, length_size, transform_ops,
-                                                   rpus[ranks[k]] if ops['generate'] else None)
+                                                   rpus[ranks[k]] if ops['generate'] or ops.get('to81') else None)
         # Add each count to the running totals.
         for key, value in stats.items():
             # Add this sample's count to the running total used for the final report and checks.
-            totals[key] += value
+            totals[key] = totals.get(key, 0) + value
         # Return the rewritten sample.
         return new
 
