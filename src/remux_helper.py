@@ -1298,6 +1298,52 @@ def picture_bytes(source, index):
 
 
 # Hash encoded packets by stream to check copied media without decoding it.
+# The packets a video track holds before its first key picture cannot be decoded, and an MP4 leaves them out (D-425). This reads
+# one video track's packets and gives the running hash of every packet from its first key picture on, and how many packets came
+# before that. `lines` are FFprobe packet lines ('compact=p=0' with flags and data_hash). Returns (hex digest, packets skipped), or
+# None when no key picture is found.
+def digest_from_first_key(lines):
+    digest, skipped, started = hashlib.sha256(), 0, False
+    for line in lines:
+        fields = dict(piece.split('=', 1) for piece in line.strip().split('|') if '=' in piece)
+        if 'data_hash' not in fields:
+            continue
+        if not started:
+            # The first packet marked as a key picture starts the real stream.
+            if 'K' not in fields.get('flags', ''):
+                skipped += 1
+                continue
+            started = True
+        digest.update(bytes.fromhex(fields['data_hash'].split(':', 1)[1]))
+    return (digest.hexdigest(), skipped) if started else None
+
+
+# The same for a file on disk: one stream, read by FFprobe.
+def video_digest_from_first_key(path, index):
+    command = [tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-show_packets',
+               '-show_entries', 'packet=size,flags,data_hash', '-show_data_hash', 'sha256', '-of', 'compact=p=0', str(path)]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as process:
+        found = digest_from_first_key(process.stdout)
+        process.stdout.close()
+    return found
+
+
+# Whether a spatial audio track's codec configuration changed (profile or setup data). Matroska keeps no codec setup data for AC-3
+# and E-AC-3, so an MP4 that gains the setup box FFmpeg writes from the audio itself is not a change while the profile, which names
+# Dolby Atmos, is the same (D-425). Any other difference, and any other codec, still counts.
+def spatial_configuration_changed(original, written):
+    if original.get('profile') != written.get('profile'):
+        return True
+    if original.get('extradata_hash') == written.get('extradata_hash'):
+        return False
+    return not (original.get('extradata_hash') is None and written.get('extradata_hash') is not None
+                and original.get('codec_name') in ('ac3', 'eac3') and written.get('codec_name') == original.get('codec_name'))
+
+
+# The most packets before the first key picture that are allowed to be left out of the new file.
+MOST_LEAD_IN_PACKETS_LEFT_OUT = 16
+
+
 def packet_hashes(path):
     # A join's own check has just read and hashed every packet of this same unchanged file: use that (#519).
     if (known := packet_memory.digests(path)) is not None:
@@ -1982,6 +2028,22 @@ def verify_video_offset(source_path, source, output_path, output):
             verify_track_offset(dict(source, start_time=keys[0]), dict(output, start_time=keys[1]))
             progress(f'Video track {source["index"] + 1}: the source has a leading picture stamped {float(Fraction(starts[0])):.3f} s, before its '
                      f'first key picture at {float(Fraction(keys[0])):.3f} s. The new file starts at that key picture, the same place.')
+
+
+# Check an audio or other track's start offset by its first packet when the two containers report it differently. Matroska can say
+# a track starts at 0 while its first packet is much later (a dub that opens after the logos); an MP4 states the real start. When
+# the first packet is at the same time in both files, the track starts in the same place (D-427).
+def verify_first_packet_offset(source_path, source, output_path, output):
+    try:
+        verify_track_offset(source, output)
+    except RuntimeError as error:
+        starts = (earliest_presentation_time(source_path, source['index']),
+                  earliest_presentation_time(output_path, output['index']))
+        if None in starts:
+            raise error
+        verify_track_offset(dict(source, start_time=starts[0]), dict(output, start_time=starts[1]))
+        progress(f'Track {source["index"] + 1}: the source file says it starts at {source.get("start_time")} s, but its first sound is '
+                 f'at {float(Fraction(starts[0])):.3f} s. The new file starts there too, the same place.')
 
 
 # The two QuickTime-family output types (MP4 and MOV) that share the same box structure.
@@ -9429,7 +9491,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # A join into MP4 or MOV places each sound track from the sources' own facts afterwards, and
                 # checks that place there.
                 # Check the written track's start offset against the original's.
-                verify_track_offset(original, written)
+                verify_first_packet_offset(source, original, partial, written)
             # A matrix (downmix) companion: its end time must agree with the source within one codec frame.
             if codec and targets[index].get('matrix'):
                 # Frame length in samples: 1536 for AC-3, 1024 for AAC.
@@ -9539,6 +9601,18 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         and copied_stream_hash(source, original['index']) == copied_stream_hash(partial, written['index'])):
                     # The samples match, so go to the next track.
                     continue
+                # A video source can open with a few packets that come before its first key picture. They cannot be decoded, so the
+                # new file starts at the key picture. Accept only that: the new file must start on a key picture and every packet
+                # from there on must match (D-425).
+                if original.get('codec_type') == 'video' and written.get('codec_type') == 'video':
+                    from_source = video_digest_from_first_key(source, original['index'])
+                    from_output = video_digest_from_first_key(partial, written['index'])
+                    if (from_source and from_output and from_output[1] == 0
+                            and 0 < from_source[1] <= MOST_LEAD_IN_PACKETS_LEFT_OUT and from_source[0] == from_output[0]):
+                        report(f'Track {original["index"] + 1}: the source holds {from_source[1]} packet(s) before its first key '
+                               'picture. They cannot be decoded, so the new file starts at the key picture; every packet from '
+                               'there on is the same.')
+                        continue
                 # Only mov_text may differ, and only in how empty samples are stored.
                 if original.get('codec_name') != 'mov_text' or written.get('codec_name') != 'mov_text':
                     # Refuse: the packets differ, and the track is not a timed text track whose only change can be
@@ -9562,7 +9636,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Spatial audio: its codec configuration must be unchanged.
             elif original['codec_type'] == 'audio' and (is_spatial_audio(original) or original['index'] in iamf_tracks):
                 # Compare the profile and the hash of the setup data.
-                if any(original.get(field) != written.get(field) for field in ('profile', 'extradata_hash')):
+                if spatial_configuration_changed(original, written):
                     # Refuse: the spatial audio's profile or setup-data hash changed, so a player might not decode it
                     # as before.
                     raise RuntimeError(f'Track {original["index"] + 1} changed its spatial codec configuration.')

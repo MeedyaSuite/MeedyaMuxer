@@ -1,0 +1,11 @@
+# D-426 · Tools mirror and FFmpeg-complete build plan: yt-dlp keeps auto-publishing, the IAMF routine is published under MIT, Mac builds run by hand, uploads use a GitHub App
+
+**Date:** 2026-12-15
+**Status:** in force
+
+**Question:** How are the shared tools mirror and the Plus FFmpeg build automated, and who approves what?
+**Answer:** Owner's answers, 15 December 2026 (question tool), on top of [D-422](422-meedyasuite-tools-formerly-meedyadl-tools-is-the-shared-source-of-bundled-tool-binaries-for-all-meedyasuite-apps.md), [D-423](423-the-private-plus-ffmpeg-is-built-by-ffmpeg-complete-from-the-newest-ffmpeg-fdk-aac-with-xhe-aac-opus-and-zimg-and-stays-a-helper.md) and [D-424](424-ffmpeg-complete-packages-and-updates-its-builds-automatically-in-the-same-way-as-meedyasuite-tools-with-one-grouped-pull-request-per-target.md): (1) MeedyaSuite-tools publishes yt-dlp automatically (it breaks often and MeedyaDL needs fixes fast); every other tool arrives as ONE grouped update pull request and publishes only after the owner merges it. (2) Our one replacement routine for the IAMF checker (convex_hull_mw.c) is published under the MIT licence, so iamfdec can be built in the public tools repository. (3) FFmpeg-complete's Mac builds are run by hand on the owner's Mac with one command (no billed GitHub Mac minutes); uploads happen after the owner approves. (4) FFmpeg-complete writes to the private companion repository through a GitHub App owned by the organisation, which the owner creates. Settled from the principles: the private repository is named MeedyaSuite-tools-private (created only when the owner approves); FFmpeg-complete's source versions are tracked only in FFmpeg-complete; Fraunhofer encoders are never built in public workflows; release builds accept only pinned, checksum-verified tool downloads. The planner's build order is: tools #33 and the grouped Dependabot fix, tools #35 notices, tools #32, FFmpeg-complete lock and checks (first real build run by hand here, evidence only), its workflows, MeedyaMuxer #583, then the rename links #36.
+**Rules out:** billed hosted Mac runners for now; one pull request per tool; publishing anything automatically except yt-dlp.
+**Where:** MeedyaSuite-tools issues 32 to 36; FFmpeg-complete issue 10; MeedyaMuxer #583.
+**Refines:** none.
+**Supersedes:** none.

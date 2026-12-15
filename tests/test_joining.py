@@ -1183,6 +1183,72 @@ class LeadingPictureStartTests(unittest.TestCase):
             self.check(['0.001000', '0.042000'], [None, '0.042000'])
 
 
+# A dub that opens after the logos: Matroska says it starts at 0, the MP4 states its real start (D-427).
+class LateFirstPacketTests(unittest.TestCase):
+    def check(self, earliest):
+        source = {'index': 19, 'codec_type': 'audio', 'start_time': '0.000000', 'time_base': '1/1000'}
+        output = {'index': 19, 'codec_type': 'audio', 'start_time': '25.306000', 'time_base': '1/48000'}
+        with patch.object(worker, 'earliest_presentation_time', side_effect=earliest), patch.object(worker, 'progress'):
+            worker.verify_first_packet_offset('in.mkv', source, 'out.mp4', output)
+
+    # Scenario: the first packet is at 25.306 s in both files, so the track starts in the same place.
+    def test_accepts_when_the_first_packet_matches(self):
+        self.check(['25.306000', '25.306000'])
+
+    # Scenario: the output's first packet is 1 s later than the source's; that is a real shift.
+    def test_rejects_a_real_shift(self):
+        with self.assertRaises(RuntimeError):
+            self.check(['25.306000', '26.306000'])
+
+
+# A Dolby Atmos E-AC-3 track from MKV to MP4: the setup box appears, the profile stays (D-425).
+class SpatialConfigurationTests(unittest.TestCase):
+    ATMOS = 'Dolby Digital Plus + Dolby Atmos'
+
+    # Scenario: MKV has no setup data, the MP4 has the box FFmpeg wrote, and the Atmos profile is the same: not a change.
+    def test_a_setup_box_gained_from_the_audio_is_not_a_change(self):
+        self.assertFalse(worker.spatial_configuration_changed(
+            {'codec_name': 'eac3', 'profile': self.ATMOS, 'extradata_hash': None},
+            {'codec_name': 'eac3', 'profile': self.ATMOS, 'extradata_hash': 'SHA256:aa'}))
+
+    # Scenario: the profile changed (Atmos lost), or both have different setup data, or another codec: still a change.
+    def test_other_differences_still_count(self):
+        self.assertTrue(worker.spatial_configuration_changed(
+            {'codec_name': 'eac3', 'profile': self.ATMOS, 'extradata_hash': None},
+            {'codec_name': 'eac3', 'profile': 'Dolby Digital Plus', 'extradata_hash': 'SHA256:aa'}))
+        self.assertTrue(worker.spatial_configuration_changed(
+            {'codec_name': 'eac3', 'profile': self.ATMOS, 'extradata_hash': 'SHA256:bb'},
+            {'codec_name': 'eac3', 'profile': self.ATMOS, 'extradata_hash': 'SHA256:aa'}))
+        self.assertTrue(worker.spatial_configuration_changed(
+            {'codec_name': 'truehd', 'profile': 'Dolby TrueHD + Dolby Atmos', 'extradata_hash': None},
+            {'codec_name': 'truehd', 'profile': 'Dolby TrueHD + Dolby Atmos', 'extradata_hash': 'SHA256:aa'}))
+
+
+# Packets before a video track's first key picture (D-425).
+class LeadInPacketTests(unittest.TestCase):
+    # Packet lines in FFprobe's compact form with a fake hash (the byte value repeated).
+    def lines(self, *items):
+        return [f'flags={flags}|data_hash=SHA256:{byte * 32}' for flags, byte in items]
+
+    # Scenario: one packet before the key picture is skipped; the rest hash the same as an output that starts at the key picture.
+    def test_skips_packets_before_the_first_key_picture(self):
+        source = worker.digest_from_first_key(self.lines(('___', '11'), ('K__', '22'), ('___', '33')))
+        output = worker.digest_from_first_key(self.lines(('K__', '22'), ('___', '33')))
+        self.assertEqual(source[1], 1)
+        self.assertEqual(output[1], 0)
+        self.assertEqual(source[0], output[0])
+
+    # Scenario: a changed packet after the key picture gives a different digest, so the check still refuses it.
+    def test_a_changed_later_packet_is_still_seen(self):
+        source = worker.digest_from_first_key(self.lines(('___', '11'), ('K__', '22'), ('___', '33')))
+        output = worker.digest_from_first_key(self.lines(('K__', '22'), ('___', '34')))
+        self.assertNotEqual(source[0], output[0])
+
+    # Scenario: no key picture at all gives nothing, so the allowance cannot apply.
+    def test_no_key_picture_gives_nothing(self):
+        self.assertIsNone(worker.digest_from_first_key(self.lines(('___', '11'))))
+
+
 # Tests of comparing H.265 (HEVC) setup data while ignoring the 'array completeness' bit.
 class HevcSetupTests(unittest.TestCase):
     # Test helper: build minimal HEVC decoder setup bytes with a completeness mark and one parameter set.
