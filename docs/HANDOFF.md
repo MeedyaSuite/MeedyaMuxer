@@ -9,7 +9,7 @@ Branch chain (each built on the one before; all pushed): `b86-int` (071825e, bui
 
 ## Not verified
 
-The notarised test pair in `build/test/` was rebuilt from `b87-ffmpeg` (e017d82, includes the public FFmpeg in the standard app; notarised and accepted) but BEFORE the caption fix b467888 and without the analysis helper (needs the owner's key via MEEDYA_ANALYSIS_HELPER_BUILD, so no 'Keep a summary'). Its version still says 0.35.0 build 86. Not seen in a window: the Settings picker, the players, the Dolby Vision screens; no real-file Dolby Vision check (#582); IAMF-with-Opus read-back with the new FFmpeg; full test suite.
+The notarised test pair in `build/test/` is version 0.36.0 build 87, built from `b87-ffmpeg` (d5f3e8e plus later test fixes): standard app has our own LGPL ffmpeg/ffprobe, the analysis helper (reused from the earlier build, with its notices) and dovi_tool; Plus also has the OLD ffmpeg-fdk (not yet swapped for the new FFmpeg-complete FDK build). Notarised, stapled, accepted. Checked: full suite on the head before the last fixes (4010 tests; 11 failures all from the new Swift file and one test stub, fixed and re-run); IAMF tests (95) with the new FFmpeg and the real decoder; the chooser inside the built app; real profile 5, 8.1 and 20 files give the right plain refusals. NOT checked: any window (Settings picker, players, Dolby Vision screens); a real profile 7 file (none in _ENCODES, so the 7 to 8.1 job ran only on synthetic files); IAMF inside a movie MP4 as a whole job with the new FFmpeg; a clean-Mac run.
 
 ## Waiting on the owner
 
