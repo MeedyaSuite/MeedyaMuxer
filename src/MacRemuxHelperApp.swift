@@ -1325,7 +1325,7 @@ private struct QueueOptions {
             return HDRStreamJob(stream: video.stream, generate_dolby_vision: plan.generate,
                                 strip_dolby_vision: plan.stripDolbyVision, strip_hdr10plus: plan.stripHDR10Plus,
                                 convert_dolby_vision_81: plan.convertTo81,
-                                accept_fel_loss: plan.convertTo81 && plan.losesFullLayer && approvedFullLayer.contains(video.track))
+                                accept_fel_loss: (plan.convertTo81 || plan.stripDolbyVision) && plan.losesFullLayer && approvedFullLayer.contains(video.track))
         }
     }
 

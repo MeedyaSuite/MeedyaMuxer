@@ -12916,7 +12916,30 @@ def video_track_titles(path, movie):
 # Finds out whether a Dolby Vision 7 video has a minimal (MEL) or a full (FEL) second layer, from the data of its first pictures.
 # Input: path, stream (ffprobe video stream). Output: 'MEL', 'FEL', or None when it could not be told (no dovi_tool, a failure, a slow file). Side effects: runs ffmpeg and dovi_tool on the first pictures only; failures are logged, never raised.
 def probe_second_layer(path, stream):
-    """'FEL', 'MEL' or None for a profile 7 video; reads only the first HDR_SAMPLE_FRAMES x 2 pictures."""
+    """'FEL', 'MEL' or None for a profile 7 video; reads only the first HDR_SAMPLE_FRAMES x 2 pictures. Cached per file and track,
+    and limited to SECOND_LAYER_PROBE_SECONDS, so it does not run twice or hang."""
+    # The cache key changes when the file does.
+    try:
+        info = os.stat(path)
+        key = (str(path), stream['index'], info.st_mtime_ns, info.st_size)
+    except OSError:
+        key = None
+    if key is not None and key in SECOND_LAYER_CACHE:
+        return SECOND_LAYER_CACHE[key]
+    found = _probe_second_layer_now(path, stream)
+    # Only a real answer is kept; a failure or a missing tool is tried again next time.
+    if key is not None and found is not None:
+        SECOND_LAYER_CACHE[key] = found
+    return found
+
+
+# Seconds the second-layer probe may take, and its answers so far (file, track, modified time and size to answer).
+SECOND_LAYER_PROBE_SECONDS = 60
+SECOND_LAYER_CACHE = {}
+
+
+# The probe itself: see probe_second_layer.
+def _probe_second_layer_now(path, stream):
     dovi_tool = find_hdr_tools(('dovi_tool',)).get('dovi_tool')
     if not dovi_tool:
         return None
@@ -12927,9 +12950,10 @@ def probe_second_layer(path, stream):
             run_pipeline([tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{stream["index"]}',
                           '-c:v', 'copy', '-frames:v', str(hdr_metadata.HDR_SAMPLE_FRAMES * 2),
                           '-bsf:v', 'hevc_mp4toannexb', '-f', 'hevc', '-'],
-                         [dovi_tool, 'extract-rpu', '-i', '-', '-o', str(rpu)])
-            return hdr_metadata.parse_rpu_summary(run(dovi_tool, 'info', '-i', str(rpu), '--summary'))['el_type']
-    except (RuntimeError, OSError, ValueError) as error:
+                         [dovi_tool, 'extract-rpu', '-i', '-', '-o', str(rpu)], timeout=SECOND_LAYER_PROBE_SECONDS)
+            return hdr_metadata.parse_rpu_summary(
+                run_with_timeout(dovi_tool, 'info', '-i', str(rpu), '--summary', timeout=SECOND_LAYER_PROBE_SECONDS))['el_type']
+    except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         LOG.info('The second layer of video track %s could not be identified: %s', stream['index'] + 1, error)
         return None
 
@@ -19410,8 +19434,8 @@ def ensure_hdr_tools(needed, interactive):
 # Runs two programs connected like the shell pipe "first | second" and raises a readable error if either fails.
 # Input: first and second, command lists. Output: none. Errors: the exception from command_failure with the program name, status and its error text.
 # Side effects: starts two processes; the second's output is discarded (it writes its own files).
-def run_pipeline(first, second):
-    """Run `first | second`, raising a readable error if either side fails."""
+def run_pipeline(first, second, timeout=None):
+    """Run `first | second`, raising a readable error if either side fails or `timeout` seconds pass (None waits for ever)."""
     # Two temporary files collect each program's error text without risking a full pipe.
     with tempfile.TemporaryFile(mode='w+t') as errors_first, tempfile.TemporaryFile(mode='w+t') as errors_second:
         # Start the first program with its output going into a pipe.
@@ -19421,8 +19445,14 @@ def run_pipeline(first, second):
                                   stdout=subprocess.DEVNULL) as downstream:
                 # Close our copy of the pipe so the second program sees end-of-input when the first finishes.
                 upstream.stdout.close()
-                # Wait for the second program to finish.
-                status_second = downstream.wait()
+                # Wait for the second program to finish (for a limited time when asked).
+                try:
+                    status_second = downstream.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    # Out of time: stop both programs and say so plainly.
+                    downstream.kill()
+                    upstream.kill()
+                    raise RuntimeError(f'{Path(second[0]).name} did not finish within {timeout} seconds.') from None
             # Wait for the first program to finish.
             status_first = upstream.wait()
         # Check both programs, in the order first then second.
@@ -19528,7 +19558,11 @@ def convert_rpus_to_81(split, layout, count, ops, analysis, source_record, dovi_
     # The level stays what the source declared; otherwise it is chosen from the picture size and rate.
     level = (source_record or {}).get('dv_level')
     if not isinstance(level, int) or isinstance(level, bool):
-        level = hdr_metadata.dovi_level(analysis['width'], analysis['height'], Fraction(analysis['frame_rate']))
+        try:
+            level = hdr_metadata.dovi_level(analysis['width'], analysis['height'], Fraction(analysis['frame_rate']))
+        except (ValueError, ZeroDivisionError, TypeError) as error:
+            raise RuntimeError(f'Could not choose a Dolby Vision level for this video, because its frame rate is missing or '
+                               f'unreadable. Nothing was saved. ({error})') from error
     return converted, level
 
 
@@ -19867,6 +19901,13 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         except ValueError:
             # Log it and rely on the summary instead.
             LOG.info('dovi_tool info -f did not return JSON. Relying on the summary.')
+    # Removing Dolby Vision from a profile 7 film drops its second layer: a full or unidentified one needs the person's approval (#589).
+    if ops['strip_dolby_vision'] and not ops.get('to81') and not ops.get('accept_fel') \
+            and (analysis.get('dolby_vision') or {}).get('profile') == 7:
+        found = (analysis['dolby_vision'].get('el_type')) or probe_second_layer(source, stream)
+        if found != 'MEL':
+            raise RuntimeError('Removing Dolby Vision from this profile 7 video would drop a full or unidentified second layer, '
+                               'and that loss was not approved. Nothing was saved.')
     # Only when changing Dolby Vision 7 to 8.1: convert the per-picture data with dovi_tool (#582, D-429).
     if ops.get('to81'):
         rpus, level = convert_rpus_to_81(split, layout, count, ops, analysis, source_record, tools['dovi_tool'], folder, report)

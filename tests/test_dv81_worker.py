@@ -49,6 +49,10 @@ class Summary(unittest.TestCase):
         self.assertEqual(hdr.parse_rpu_summary(SUMMARY_MEL), {'profile': 7, 'el_type': 'MEL'})
         self.assertEqual(hdr.parse_rpu_summary(SUMMARY_81), {'profile': 8, 'el_type': None})
         self.assertEqual(hdr.parse_rpu_summary('nothing useful'), {'profile': None, 'el_type': None})
+        # A film with both kinds of picture counts as FEL (needs approval); only a MEL-only summary is MEL.
+        for text in ('  Profile: 7 (FEL, MEL)', '  Profile: 7 (MEL, FEL)', '  Profile: 7 (FEL, FEL)'):
+            self.assertEqual(hdr.parse_rpu_summary(text), {'profile': 7, 'el_type': 'FEL'})
+        self.assertEqual(hdr.parse_rpu_summary('  Profile: 7 (MEL, MEL)'), {'profile': 7, 'el_type': 'MEL'})
 
     def test_rpu_file_is_start_code_then_data_without_the_nal_header(self):
         self.assertEqual(hdr.rpu_file_bytes([unit('fel_orig.bin')]), (FIXTURES / 'fel_orig.bin').read_bytes())
@@ -108,6 +112,59 @@ class Offline(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.verify(old, bad, converted)
 
+    def test_a_mixed_summary_needs_approval_and_a_missing_frame_rate_stops_plainly(self):
+        fake = self.folder / 'dovi_tool_mixed'
+        fake.write_text('#!%s\nimport shutil, sys\na = sys.argv[1:]\n'
+                        'if a[0] == "editor":\n    shutil.copy(a[a.index("-i") + 1], a[a.index("-o") + 1])\n'
+                        'else:\n    print("Summary:\\n  Frames: 1\\n  Profile: 7 (FEL, MEL)")\n' % sys.executable)
+        fake.chmod(0o755)
+        path = self.make('mixed.mp4', self.samples(*[(nal(1, b'\x01'), unit('mel_orig.bin')) for k in range(5)]))
+        folder = self.folder / 'work_mixed'
+        folder.mkdir()
+        with self.assertRaises(RuntimeError) as caught:
+            worker.convert_rpus_to_81(path, hdr.read_video_track(path), 5, ops(), {}, None, str(fake), folder, lambda _: None)
+        self.assertIn('full second layer', str(caught.exception))
+
+    def test_the_second_layer_probe_is_remembered_per_file_and_track(self):
+        from unittest import mock
+        path = self.folder / 'cache.bin'
+        path.write_bytes(b'x')
+        worker.SECOND_LAYER_CACHE.clear()
+        with mock.patch.object(worker, '_probe_second_layer_now', return_value='FEL') as probe:
+            self.assertEqual(worker.probe_second_layer(path, {'index': 0}), 'FEL')
+            self.assertEqual(worker.probe_second_layer(path, {'index': 0}), 'FEL')
+            self.assertEqual(probe.call_count, 1)
+            worker.probe_second_layer(path, {'index': 1})
+            self.assertEqual(probe.call_count, 2)
+        # A failure (None) is not remembered.
+        worker.SECOND_LAYER_CACHE.clear()
+        with mock.patch.object(worker, '_probe_second_layer_now', return_value=None) as probe:
+            worker.probe_second_layer(path, {'index': 0})
+            worker.probe_second_layer(path, {'index': 0})
+            self.assertEqual(probe.call_count, 2)
+
+    def test_a_pipeline_that_overruns_its_time_limit_is_stopped(self):
+        with self.assertRaises(RuntimeError) as caught:
+            worker.run_pipeline([sys.executable, '-c', 'import time; time.sleep(30)'],
+                                [sys.executable, '-c', 'import sys; sys.stdin.read()'], timeout=1)
+        self.assertIn('within 1 seconds', str(caught.exception))
+
+    def test_a_missing_frame_rate_stops_with_a_plain_message(self):
+        fake = self.folder / 'dovi_tool_ok'
+        fake.write_text('#!%s\nimport shutil, sys\na = sys.argv[1:]\n'
+                        'if a[0] == "editor":\n    shutil.copy(a[a.index("-i") + 1], a[a.index("-o") + 1])\n'
+                        'else:\n    print("Summary:\\n  Frames: 1\\n  Profile: 8")\n' % sys.executable)
+        fake.chmod(0o755)
+        path = self.make('nofps.mp4', self.samples(*[(nal(1, b'\x01'), unit('mel_orig.bin')) for k in range(5)]))
+        folder = self.folder / 'work_fps'
+        folder.mkdir()
+        # The stand-in reports profile 7 only through the real summary text, so use a MEL one for the first call.
+        with mock_summary():
+            with self.assertRaises(RuntimeError) as caught:
+                worker.convert_rpus_to_81(path, hdr.read_video_track(path), 5, ops(), {'width': 3840, 'height': 2160, 'frame_rate': None},
+                                          None, str(fake), folder, lambda _: None)
+        self.assertIn('frame rate', str(caught.exception))
+
     def test_a_tool_that_gives_back_profile_7_stops_the_job(self):
         # A stand-in dovi_tool that reports profile 7 (MEL) for everything and copies the file for the editor.
         fake = self.folder / 'dovi_tool'
@@ -122,6 +179,14 @@ class Offline(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             worker.convert_rpus_to_81(path, hdr.read_video_track(path), 5, ops(), {}, None, str(fake), folder, lambda _: None)
         self.assertIn('expected 8', str(caught.exception))
+
+
+def mock_summary():
+    # Reports profile 7 (MEL) before the change and profile 8 after it, whatever the tool says.
+    from unittest import mock
+    answers = iter(['Profile: 7 (MEL)', 'Profile: 8'])
+    return mock.patch.object(worker, 'run', side_effect=lambda *a: next(answers) if a[1] == 'info' else
+                             __import__('shutil').copy(a[a.index('-i') + 1], a[a.index('-o') + 1]) and '')
 
 
 # A one second 10-bit HEVC clip, made Dolby Vision 7: every picture gets a real profile 7 RPU and a stand-in second layer unit.

@@ -51,6 +51,15 @@ class Eligibility(unittest.TestCase):
         blocker = hdr.stream_blocker(dual, {'streams': [dual]})
         self.assertEqual(self.reason(analyze(dual), blocker), (False, hdr.TO81_REASONS['dual-stream']))
 
+    def test_profile_7_needs_the_base_layer_and_compatibility_6(self):
+        self.assertEqual(hdr.to81_decision({'profile': 7, 'compatibility': 6, 'rpu': True, 'bl': True}), (True, ''))
+        self.assertEqual(hdr.to81_decision({'profile': 7, 'compatibility': 6, 'rpu': True, 'bl': False}),
+                         (False, hdr.TO81_REASONS['dual-stream']))
+        for compatibility in (1, 0, 2, None):
+            self.assertEqual(hdr.to81_decision({'profile': 7, 'compatibility': compatibility, 'rpu': True, 'bl': True}),
+                             (False, hdr.TO81_REASONS['p7-base']))
+        self.assertEqual(self.reason(analyze(video([dovi(7, 1, el=1)]))), (False, hdr.TO81_REASONS['p7-base']))
+
     def test_the_action_is_listed(self):
         self.assertIn('dv-to-81', hdr.ACTIONS)
 

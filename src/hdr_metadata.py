@@ -378,6 +378,8 @@ TO81_REASONS = {
     'p20': 'Dolby Vision 20 holds two-view spatial video, and no conversion to 8.1 exists for it.',
     'old': 'Dolby Vision 4, 9 and 10 are not changed to 8.1.',
     'other': 'Only Dolby Vision 7 is changed to 8.1.',
+    'p7-base': ('This Dolby Vision 7 video does not have the base picture that changing to 8.1 needs (an HDR10 base, '
+                'compatibility 6), so it is not changed.'),
     'dual-stream': ('This Dolby Vision 7 video is held in two separate streams (a base picture and an extra-detail '
                     'picture). Changing it to 8.1 is not offered for that layout yet.'),
 }
@@ -397,6 +399,12 @@ def to81_decision(dolby_vision):
         return False, TO81_REASONS['unknown']
     # Profile 7: the one profile this changes, provided the per-picture data is there.
     if profile == 7:
+        # Two separate streams (the base layer is not in this stream): not offered.
+        if not dolby_vision.get('bl', True):
+            return False, TO81_REASONS['dual-stream']
+        # The base picture must be HDR10 compatible (compatibility 6); anything else is refused up front.
+        if compatibility != 6:
+            return False, TO81_REASONS['p7-base']
         # The conversion rewrites the per-picture data, so it must exist.
         return (True, '') if dolby_vision.get('rpu', True) else (False, TO81_REASONS['no-rpu'])
     # Profile 5: wrong colours without a re-encode.
@@ -1062,11 +1070,14 @@ def parse_rpu_summary(text):
     # Read the "Profile:" line of `dovi_tool info --summary` (checked against dovi_tool 2.3.4: "Profile: 7 (FEL)",
     # "Profile: 7 (MEL)", "Profile: 8"). Returns {'profile': number or None, 'el_type': 'FEL', 'MEL' or None}.
     """Profile number and second-layer type from dovi_tool's summary text."""
-    found = re.search(r'^\s*Profile:\s*(\d+)(?:\s*\((FEL|MEL)\))?', text or '', re.MULTILINE)
+    found = re.search(r'^\s*Profile:\s*(\d+)([^\n]*)', text or '', re.MULTILINE)
     # No such line: nothing can be said.
     if not found:
         return {'profile': None, 'el_type': None}
-    return {'profile': int(found.group(1)), 'el_type': found.group(2)}
+    # A mixed film prints "7 (FEL, MEL)": any FEL counts as FEL (it needs approval); only a MEL-only summary is MEL.
+    kinds = set(re.findall(r'\b(FEL|MEL)\b', found.group(2)))
+    el_type = 'FEL' if 'FEL' in kinds else ('MEL' if kinds else None)
+    return {'profile': int(found.group(1)), 'el_type': el_type}
 
 
 def rpu_file_bytes(units):
