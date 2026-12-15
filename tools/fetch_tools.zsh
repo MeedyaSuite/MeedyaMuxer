@@ -4,8 +4,10 @@
 #
 #   tools/fetch_tools.zsh public|plus DESTINATION [--pins FILE]
 #
-# - Fails closed: a placeholder pin, a checksum mismatch, a missing tool or (public) any FDK AAC program stops the run with a
-#   non-zero exit and leaves DESTINATION without the refused file. The build then uses its local copy (nothing is half-fetched).
+# - Fails closed and all or nothing: a placeholder pin, a checksum mismatch, a missing tool or (public) FDK AAC code in ANY
+#   installed file (program or notices) stops the run with a non-zero exit. Everything is first put in a scratch folder and is
+#   copied into DESTINATION only when every tool succeeded, so a failure leaves DESTINATION untouched. The build then uses
+#   its local copy.
 # - Never reads or prints a credential. The public product uses plain curl. The Plus product comes from a private repository
 #   and is downloaded with `gh release download`, which uses the owner's own GitHub sign-in without this script touching it.
 # - MEEDYA_TOOLS_BASE_URL (default https://github.com) replaces the host; the tests point it at a folder with file://.
@@ -46,7 +48,9 @@ except tool_pins.PinError as error:
 # Each download goes into its own new, empty folder; nothing downloaded is run.
 work=$(/usr/bin/mktemp -d)
 trap '/bin/rm -rf -- "$work"' EXIT
-/bin/mkdir -p "$dest"
+# Everything is built up here first and only copied to the destination at the end (all or nothing).
+stage="$work/stage"
+/bin/mkdir -p "$stage"
 
 while IFS=$'\t' read -r name pin_repo tag asset sha binary install notices; do
     print "Fetching $name ($tag)…"
@@ -74,19 +78,23 @@ while IFS=$'\t' read -r name pin_repo tag asset sha binary install notices; do
         print -u2 "REFUSED $name: '$binary' is not inside $asset."
         exit 1
     fi
-    # The public build refuses any program that contains FDK AAC code, whatever its name or pin says.
-    "${helper[@]}" scan "$product" "$found" || exit 1
-    # Install the program, then its notices (a folder named notices/ inside the archive) when it has them.
-    /bin/mkdir -p "$dest/${install:h}"
-    /bin/cp "$found" "$dest/$install"
-    /bin/chmod 755 "$dest/$install"
+    # The notices (a folder named notices/ inside the archive), when it has them.
     notes=$(/usr/bin/find "$folder/unpacked" -type d -name notices | /usr/bin/head -n 1)
+    # The public build refuses FDK AAC code in ANY file it would install, whatever the name or pin says: the program and the whole notices folder (a link counts as a refusal).
+    "${helper[@]}" scan "$product" "$found" ${notes:+"$notes"} || exit 1
+    # Put the program and notices in the scratch stage.
+    /bin/mkdir -p "$stage/${install:h}"
+    /bin/cp "$found" "$stage/$install"
+    /bin/chmod 755 "$stage/$install"
     if [[ -n $notes ]]; then
-        /bin/mkdir -p "$dest/Contents/Resources/$notices"
-        /bin/cp -R "$notes"/. "$dest/Contents/Resources/$notices"/
+        /bin/mkdir -p "$stage/Contents/Resources/$notices"
+        /bin/cp -R "$notes"/. "$stage/Contents/Resources/$notices"/
     else
         print -u2 "Note: $name has no notices folder in $asset; its Credits entry needs one before a release (D-409)."
     fi
     print "  $name: SHA-256 matched and installed at $install"
 done <<< "$list"
+# Every tool succeeded: only now is anything put in the destination.
+/bin/mkdir -p "$dest"
+/bin/cp -R "$stage"/. "$dest"/
 print "Fetched the $product tools into $dest."

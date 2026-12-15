@@ -25,7 +25,7 @@ import tool_pins  # noqa: E402
 SCRIPT = ROOT / 'tools' / 'fetch_tools.zsh'
 
 
-def make_release(base, content, notices=True):
+def make_release(base, content, notices=True, extra=None):
     """Write a fake release asset tool.tar.gz under `base` (file:// layout) and return its SHA-256."""
     # The folder a release download URL maps to.
     folder = Path(base, 'Org', 'Repo', 'releases', 'download', 'v1')
@@ -42,13 +42,19 @@ def make_release(base, content, notices=True):
         archive.add(stage / 'dovi_tool', arcname='dovi_tool')
         if notices:
             archive.add(stage / 'notices', arcname='notices')
+        # Extra files by archive name (for the notices-folder cases).
+        for arcname, data in (extra or {}).items():
+            member = tarfile.TarInfo(arcname)
+            member.size = len(data)
+            import io
+            archive.addfile(member, io.BytesIO(data))
     return hashlib.sha256(asset.read_bytes()).hexdigest()
 
 
-def pin_file(path, sha, product='public', name='dovi_tool', binary='dovi_tool', repo='Org/Repo'):
-    """Write a one-tool pin file and return its path."""
+def pin_file(path, sha, product='public', name='dovi_tool', binary='dovi_tool', repo='Org/Repo', **more):
+    """Write a one-tool pin file and return its path; `more` replaces fields of the entry."""
     entry = {'name': name, 'product': product, 'version': '1', 'repo': repo, 'tag': 'v1', 'asset': 'tool.tar.gz',
-             'sha256': sha, 'binary': binary, 'install': 'Contents/MacOS/' + binary, 'notices_folder': 'HDR Tool Notices'}
+             'sha256': sha, 'binary': binary, 'install': 'Contents/MacOS/' + binary, 'notices_folder': 'HDR Tool Notices', **more}
     Path(path).write_text(json.dumps({'schema': 1, 'tools': [entry]}))
     return str(path)
 
@@ -132,6 +138,70 @@ class FetchTests(unittest.TestCase):
             self.assertTrue(tool_pins.has_fdk(program))
 
 
+# Protects the public app from FDK code hidden in a notices folder, from odd pin fields, and from a half-finished fetch.
+class HardeningTests(unittest.TestCase):
+    # Scenario: FDK content in a notices file is refused, wherever the notices folder sits, and nothing is installed.
+    def test_fdk_in_notices_is_refused_and_nothing_installed(self):
+        cases = ({'notices': True, 'extra': {'notices/ffmpeg-fdk': b'libfdk_aac'}},
+                 {'notices': False, 'extra': {'other/notices/evil': b'xx FDK Tools xx'}})
+        for case in cases:
+            with tempfile.TemporaryDirectory() as folder:
+                sha = make_release(folder, b'#!/bin/sh\necho ok\n', **case)
+                done = fetch('public', Path(folder, 'out'), pin_file(Path(folder, 'pins.json'), sha), folder)
+                self.assertEqual(done.returncode, 1, (case, done.stderr))
+                self.assertFalse(Path(folder, 'out').exists(), case)
+
+    # Scenario: the library's own labels are caught even without FFmpeg's wrapper text.
+    def test_library_labels_are_marks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for text in (b'FDK Tools', b'AAC Decoder Lib', b'aacDecoder_Open', b'aacEncOpen'):
+                program = Path(folder, 'x')
+                program.write_bytes(b'zz' + text + b'zz')
+                self.assertTrue(tool_pins.has_fdk(program), text)
+
+    # Scenario: a symbolic link in a scanned folder is refused, and a folder is walked.
+    def test_folder_scan_and_links(self):
+        with tempfile.TemporaryDirectory() as folder:
+            notices = Path(folder, 'notices')
+            notices.mkdir()
+            (notices / 'a.txt').write_text('MIT')
+            self.assertFalse(tool_pins.has_fdk_anywhere(notices))
+            (notices / 'b.txt').write_bytes(b'aacEncOpen')
+            self.assertTrue(tool_pins.has_fdk_anywhere(notices))
+            (notices / 'b.txt').unlink()
+            (notices / 'link').symlink_to('/etc/hosts')
+            self.assertTrue(tool_pins.has_fdk_anywhere(notices))
+
+    # Scenario: name, asset and tag may not carry a slash, '..', a leading dash, a tab or a line break; a sha with a trailing line break is no sha.
+    def test_odd_pin_fields_are_refused(self):
+        sha = 'a' * 64
+        with tempfile.TemporaryDirectory() as folder:
+            for field in ('name', 'asset', 'tag'):
+                for bad in ('a/b', '..', 'x..y', '-x', 'a\tb', 'a\nb'):
+                    pins = pin_file(Path(folder, 'p.json'), sha, **{field: bad})
+                    with self.assertRaises(tool_pins.PinError, msg=(field, bad)):
+                        tool_pins.for_product('public', pins)
+            for bad in (sha + '\n', sha.upper()):
+                with self.assertRaises(tool_pins.PinError, msg=bad):
+                    tool_pins.for_product('public', pin_file(Path(folder, 'p.json'), bad))
+            with self.assertRaises(tool_pins.PinError):
+                tool_pins.for_product('public', pin_file(Path(folder, 'p.json'), sha, repo='Org/PRIVATE-tools'))
+
+    # Scenario: the second of two tools fails its checksum; the first is not left installed.
+    def test_failure_on_the_second_tool_leaves_nothing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            sha = make_release(folder, b'#!/bin/sh\necho ok\n')
+            first = {'name': 'dovi_tool', 'product': 'public', 'version': '1', 'repo': 'Org/Repo', 'tag': 'v1',
+                     'asset': 'tool.tar.gz', 'sha256': sha, 'binary': 'dovi_tool', 'install': 'Contents/MacOS/dovi_tool',
+                     'notices_folder': 'HDR Tool Notices'}
+            second = {**first, 'name': 'other', 'sha256': ('0' if sha[0] != '0' else '1') + sha[1:], 'install': 'Contents/MacOS/other'}
+            pins = Path(folder, 'pins.json')
+            pins.write_text(json.dumps({'schema': 1, 'tools': [first, second]}))
+            done = fetch('public', Path(folder, 'out'), pins, folder)
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertFalse(Path(folder, 'out').exists())
+
+
 def stand_in_ffmpeg(folder, name, filters):
     """A program that prints a filter list like `ffmpeg -filters` does."""
     path = Path(folder, name)
@@ -161,6 +231,16 @@ class BundledZscaleTests(unittest.TestCase):
             tools = {'ffmpeg': stand_in_ffmpeg(folder, 'installed', ' T.. zscale  V->V'),
                      'ffmpeg_bundled': stand_in_ffmpeg(folder, 'bundled', ' T.. zscale  V->V')}
             self.assertEqual(pictures.ffmpeg_for(tools, pictures.TONE_CHAIN), tools['ffmpeg'])
+
+    # Scenario: FFmpeg's filter list is asked for once per unchanged program, so the choice cannot flip between pictures.
+    def test_filter_list_is_asked_once(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as folder:
+            tools = {'ffmpeg': stand_in_ffmpeg(folder, 'installed', ' T.. zscale  V->V')}
+            with mock.patch.object(pictures, '_run', wraps=pictures._run) as run:
+                for _ in range(3):
+                    self.assertTrue(pictures.tonemapping_available(tools))
+                self.assertEqual(run.call_count, 1)
 
     # Scenario: neither has it (or there is no bundled one): the approximate chain and the installed program.
     def test_approximate_fallback_remains(self):

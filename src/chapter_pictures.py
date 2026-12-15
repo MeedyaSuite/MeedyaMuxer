@@ -620,13 +620,32 @@ def _video_facts(path, tools, index):
             'range': stream.get('color_range', ''), 'primaries': stream.get('color_primaries', ''), 'peak': peak}
 
 
+# The answers already found, so FFmpeg's filter list is asked for once per program and file state, never once per picture.
+_ZSCALE_ANSWERS = {}
+
+
 def tonemapping_available(tools):
     """True when this FFmpeg has `zscale` (the filter that makes PQ and HLG frames linear and back); measured absent
-    in the FFmpeg tested (plan section 11)."""
+    in the FFmpeg tested (plan section 11). The answer is remembered for the same program file (same path, size and time),
+    so the choice cannot change in the middle of a job."""
+    # The program's identity: where it is and what state the file is in.
+    try:
+        info = os.stat(tools['ffmpeg'])
+        key = (tools['ffmpeg'], info.st_size, info.st_mtime_ns)
+    except OSError:
+        key = None
+    # Already asked.
+    if key is not None and key in _ZSCALE_ANSWERS:
+        return _ZSCALE_ANSWERS[key]
     # Ask FFmpeg for its filter list.
     done = _run([tools['ffmpeg'], '-hide_banner', '-filters'], 'FFmpeg')
     # True when 'zscale' appears as a whole word.
-    return bool(re.search(rb'\bzscale\b', done.stdout))
+    answer = bool(re.search(rb'\bzscale\b', done.stdout))
+    # Remember it.
+    if key is not None:
+        _ZSCALE_ANSWERS[key] = answer
+    # Done.
+    return answer
 
 
 def zscale_ffmpeg(tools):
