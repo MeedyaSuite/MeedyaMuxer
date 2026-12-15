@@ -34751,7 +34751,7 @@ def run_lookup_tag_job(text, batch=True):
         with job_progress.writing('Writing and checking the library package', source, destination, output.name):
             existed = output.exists()
             try:
-                library.package(source, output, record, probe, artwork, None, faststart, None, matroska_tools=matroska)
+                library.package(source, output, record, probe, artwork, None, faststart, None, matroska_tools=matroska, note=progress)
                 job_control.note_saved(output)
             # A stop that arrived as the package went into place: the finished package stays and the app is told.
             except job_control.Cancelled:

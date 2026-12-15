@@ -69,6 +69,7 @@ class LookupJobCase(unittest.TestCase):
         def package(source, output, record, probe, artwork, *more, **named):
             self.calls['package'] += 1
             self.calls['record'], self.calls['artwork'] = record, dict(artwork)
+            self.calls['note'] = named.get('note')
             Path(output).mkdir()
             return {'quality': 'SD', 'width': 1, 'height': 1}
 
@@ -238,6 +239,15 @@ class NameAndTagsDisagree(LookupJobCase):
         code, _, _ = self.run_job()
         self.assertIsNone(code)
         self.assertEqual(self.calls['package'], 1)
+
+
+class PackageNotesReachTheLog(LookupJobCase):
+    # Scenario (#579 point 5): the package is told to report its notes (for example about pictures) to the Run Log. A failure
+    # means those notes are lost in a queued look-up.
+    def test_the_package_is_given_the_progress_reporter(self):
+        self.run_job()
+        self.assertEqual(self.calls['package'], 1)
+        self.assertIs(self.calls['note'], worker.progress)
 
 
 class WhichCatalogsQuestion(unittest.TestCase):
