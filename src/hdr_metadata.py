@@ -55,7 +55,7 @@ EOS_EOB = {36, 37}
 # provider oriented code 0x0001, application id 4 (SMPTE ST 2094-40).
 HDR10PLUS_T35 = b'\xb5\x00\x3c\x00\x01\x04'
 # The conversion names offered to the app and accepted by validate_ops.
-ACTIONS = ('dv-from-hdr10plus', 'dv-from-hdr10', 'strip-dv', 'strip-hdr10plus')
+ACTIONS = ('dv-from-hdr10plus', 'dv-from-hdr10', 'strip-dv', 'strip-hdr10plus', 'dv-to-81')
 # Actions that are named in the interface but not yet available.
 RESERVED_ACTIONS = ('dv84-from-hlg',)
 # The reason shown for a reserved action; #21 is the tracker issue for HLG to Dolby Vision 8.4.
@@ -295,6 +295,10 @@ def summary_text(analysis):
 
 # ---------------------------------------------------------------- eligibility
 
+# The reason given when the enhancement layer is held in a second video track.
+DUAL_TRACK_BLOCKER = 'Dual-track Dolby Vision layout is not supported.'
+
+
 # Decide whether a stream cannot be changed and return the reason as text, or None when it can. stream and movie are
 # ffprobe dictionaries; mkv_signal is (set of EBML element ids found, track relationships) for Matroska files or None.
 def stream_blocker(stream, movie, mkv_signal=None):
@@ -326,14 +330,14 @@ def stream_blocker(stream, movie, mkv_signal=None):
     if stream.get('disposition', {}).get('dependent'):
         # Dual-track Dolby Vision keeps the enhancement layer in a second video track, which this editing cannot
         # handle.
-        return 'Dual-track Dolby Vision layout is not supported.'
+        return DUAL_TRACK_BLOCKER
     # Check the other video streams too: the dependent track may be a different stream.
     for other in movie.get('streams', []):
         # Another video stream in the same file is marked as the dependent (enhancement) track of this one.
         if (other is not stream and other.get('codec_type') == 'video'
                 and other.get('disposition', {}).get('dependent')):
             # Refuse: the dual-track layout is not supported.
-            return 'Dual-track Dolby Vision layout is not supported.'
+            return DUAL_TRACK_BLOCKER
     # Interlaced video is not supported; progressive and unknown are fine.
     if stream.get('field_order') not in (None, 'progressive', 'unknown'):
         # Refuse: interlaced pictures are not handled by this code.
@@ -360,12 +364,70 @@ def stream_blocker(stream, movie, mkv_signal=None):
     return None
 
 
+# Plain-English reasons the Dolby Vision 7 to 8.1 choice is greyed out (#582, D-429).
+TO81_REASONS = {
+    'none': 'This video has no Dolby Vision.',
+    'unknown': 'The Dolby Vision profile of this video could not be read.',
+    'no-rpu': 'This Dolby Vision video carries no per-picture data to convert.',
+    'p5': ('Dolby Vision 5 stores its picture in Dolby\'s own colour format, so changing only the data would show wrong '
+           'colours. Converting it means re-encoding the video, which is not offered yet.'),
+    'p81': 'This video is already Dolby Vision 8.1.',
+    'p82': 'Dolby Vision 8.2 is not changed to 8.1: its base picture is not an HDR10 picture.',
+    'p84': ('Dolby Vision 8.4 has an HLG picture underneath, so it cannot become 8.1 without changing the picture '
+            '(HLG to Dolby Vision 8.4 is tracked in #21).'),
+    'p20': 'Dolby Vision 20 holds two-view spatial video, and no conversion to 8.1 exists for it.',
+    'old': 'Dolby Vision 4, 9 and 10 are not changed to 8.1.',
+    'other': 'Only Dolby Vision 7 is changed to 8.1.',
+    'dual-stream': ('This Dolby Vision 7 video is held in two separate streams (a base picture and an extra-detail '
+                    'picture). Changing it to 8.1 is not offered for that layout yet.'),
+}
+
+
+def to81_decision(dolby_vision):
+    # Decide whether Dolby Vision 7 to 8.1 is allowed for a Dolby Vision record. Returns (ok, reason).
+    # No record at all.
+    if not dolby_vision:
+        # Nothing to convert.
+        return False, TO81_REASONS['none']
+    # The profile number and the base compatibility id.
+    profile, compatibility = dolby_vision.get('profile'), dolby_vision.get('compatibility')
+    # Without a number nothing safe can be said.
+    if profile is None:
+        # The record came from frame data only.
+        return False, TO81_REASONS['unknown']
+    # Profile 7: the one profile this changes, provided the per-picture data is there.
+    if profile == 7:
+        # The conversion rewrites the per-picture data, so it must exist.
+        return (True, '') if dolby_vision.get('rpu', True) else (False, TO81_REASONS['no-rpu'])
+    # Profile 5: wrong colours without a re-encode.
+    if profile == 5:
+        # Refused for now.
+        return False, TO81_REASONS['p5']
+    # Profile 8: say which kind.
+    if profile == 8:
+        # 8.1 is the target already; 8.2 and 8.4 are not converted.
+        return False, TO81_REASONS.get({1: 'p81', 2: 'p82', 4: 'p84'}.get(compatibility), TO81_REASONS['other'])
+    # Two-view spatial video.
+    if profile == 20:
+        # No dovi_tool mode exists for it.
+        return False, TO81_REASONS['p20']
+    # The old profiles.
+    if profile in (4, 9, 10):
+        # Not converted.
+        return False, TO81_REASONS['old']
+    # Anything else.
+    return False, TO81_REASONS['other']
+
+
 def eligibility(analysis, blocker=None):
     # Work out which conversion actions are allowed for an analysed stream. Returns (set of allowed action names,
     # dictionary of action to the reason it is unavailable). blocker is a reason from stream_blocker, or None.
     """Return (eligible action set, {action: reason for actions that are unavailable})."""
     # A blocker disables every real action with the same reason.
     reasons = {action: blocker for action in ACTIONS} if blocker else {}
+    # The two-streams layout of profile 7 gets the plain reason written for the Dolby Vision 7 to 8.1 choice.
+    if blocker == DUAL_TRACK_BLOCKER:
+        reasons['dv-to-81'] = TO81_REASONS['dual-stream']
     # The reserved actions always carry their own reason.
     reasons.update({action: RESERVED_REASON for action in RESERVED_ACTIONS})
     # With a blocker nothing is allowed.
@@ -422,6 +484,8 @@ def eligibility(analysis, blocker=None):
     # Removing HDR10+ needs HDR10+ present.
     decide('strip-hdr10plus', 'hdr10plus' in formats,
            scan_reason if not complete else 'No HDR10+ metadata.')
+    # Changing Dolby Vision 7 to 8.1 (#582, D-429): only profile 7 qualifies; every other profile gets its own plain reason.
+    decide('dv-to-81', *to81_decision(dolby_vision))
     # Return the allowed actions and the reason for every action that is not allowed.
     return eligible, reasons
 
@@ -455,6 +519,13 @@ def normalize_ops(item):
             raise ValueError(f'{key} must be true or false.')
         # Store the validated switch in the result.
         ops[key] = value
+    # Dolby Vision 7 to 8.1 (#582): a yes/no choice, plus whether the person approved losing a full second layer (FEL).
+    for key, name in (('convert_dolby_vision_81', 'to81'), ('accept_fel_loss', 'accept_fel')):
+        # A missing switch means False; only real true or false is accepted.
+        value = item.get(key, False)
+        if not isinstance(value, bool):
+            raise ValueError(f'{key} must be true or false.')
+        ops[name] = value
     # Return the checked operations dictionary used by the rest of this module.
     return ops
 
@@ -463,7 +534,7 @@ def normalize_ops(item):
 # Return True when at least one HDR change is requested.
 def ops_active(ops):
     # bool() of the 'or' chain: True when any Dolby Vision source is chosen or either strip switch is on.
-    return bool(ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'])
+    return bool(ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81'))
 
 
 # Require every requested action to be eligible for the inspected stream.
@@ -486,6 +557,12 @@ def validate_ops(analysis, ops, blocker=None):
     if ops['generate'] and ops['strip_dolby_vision']:
         # Reject the combination before looking at individual actions.
         raise ValueError('Generating and removing Dolby Vision cannot be combined.')
+    # Changing 7 to 8.1 rewrites Dolby Vision, so it cannot be combined with adding or removing it.
+    if ops.get('to81') and (ops['generate'] or ops['strip_dolby_vision']):
+        raise ValueError('Changing Dolby Vision 7 to 8.1 cannot be combined with adding or removing Dolby Vision.')
+    # The conversion needs its own action to be allowed (profile 7 and so on).
+    if ops.get('to81'):
+        require('dv-to-81')
     # Generate from HDR10+ needs that action to be allowed.
     if ops['generate'] == 'hdr10plus':
         # require() raises ValueError with the reason when this action is not eligible.
@@ -510,7 +587,9 @@ def validate_ops(analysis, ops, blocker=None):
 def required_tools(ops):
     # Dictionary lookup keyed by the generate choice; .get returns an empty set when nothing is generated, because
     # stripping needs no external tool.
-    return {'hdr10plus': {'hdr10plus_tool', 'dovi_tool'}, 'hdr10': {'dovi_tool'}}.get(ops['generate'], set())
+    needed = {'hdr10plus': {'hdr10plus_tool', 'dovi_tool'}, 'hdr10': {'dovi_tool'}}.get(ops['generate'], set())
+    # Changing 7 to 8.1 runs dovi_tool's editor.
+    return needed | {'dovi_tool'} if ops.get('to81') else needed
 
 
 # Describe which formats should remain after the requested operations.
@@ -531,6 +610,11 @@ def predicted_result(analysis, ops):
         # no enhancement layer and a base layer.
         dolby_vision = {'profile': 8, 'compatibility': 1, 'level': None, 'rpu': True,
                         'el': False, 'bl': True, 'source': 'generated'}
+    # Changing 7 to 8.1: still Dolby Vision, now profile 8 with an HDR10-compatible base, no second layer.
+    converted = bool(ops.get('to81'))
+    if converted:
+        dolby_vision = {'profile': 8, 'compatibility': 1, 'level': (dolby_vision or {}).get('level'), 'rpu': True,
+                        'el': False, 'bl': True, 'source': 'converted'}
     # Removing Dolby Vision drops it from the list.
     if ops['strip_dolby_vision']:
         # Drop 'dolby-vision' from the predicted formats (the list comprehension keeps the rest in order).
@@ -542,7 +626,11 @@ def predicted_result(analysis, ops):
         # Drop 'hdr10plus' from the predicted formats.
         formats = [name for name in formats if name != 'hdr10plus']
     # Return the prediction: remux_helper.py uses it for the track title and the job summary.
-    return {'formats': formats, 'dolby_vision': dolby_vision, 'generated_from': generated}
+    result = {'formats': formats, 'dolby_vision': dolby_vision, 'generated_from': generated}
+    # Say that the Dolby Vision came from a profile 7 conversion (only added when it applies).
+    if converted:
+        result['converted_from'] = 7
+    return result
 
 
 def title_variants(result):
@@ -583,6 +671,9 @@ def describe_ops(ops, analysis=None):
     if ops['generate']:
         # Name the source the metadata is made from.
         parts.append('Dolby Vision 8.1 from ' + ('HDR10+' if ops['generate'] == 'hdr10plus' else 'HDR10'))
+    # Changing 7 to 8.1.
+    if ops.get('to81'):
+        parts.append('Dolby Vision 7 to 8.1')
     # Removing Dolby Vision with an analysis gives a more precise sentence that says what stays.
     if ops['strip_dolby_vision'] and analysis is not None:
         # Both removals requested: only the HDR10 base layer stays.
@@ -879,6 +970,15 @@ def transform_sample(sample, length_size, ops, rpu=None):
     nals = split_nals(sample, length_size)
     # Counters for the report: RPUs, enhancement layer units and HDR10+ messages removed.
     stats = {'rpu_removed': 0, 'el_removed': 0, 'hdr10plus_removed': 0}
+    # Changing 7 to 8.1: the converted RPU replaces the one RPU of the sample in place, and enhancement layer units go.
+    to81 = bool(ops.get('to81'))
+    if to81:
+        # The converted unit must be given, and the sample must hold exactly one RPU (type 62) to replace.
+        if rpu is None:
+            raise ValueError('The converted Dolby Vision RPU is missing.')
+        if sum(1 for nal in nals if nal_type(nal) == RPU_NAL) != 1:
+            raise ValueError('The sample does not hold exactly one Dolby Vision RPU.')
+        stats['rpu_replaced'] = 0
     # The NAL units to keep, in their original order.
     result = []
     # Visit each NAL unit of the sample in order.
@@ -890,6 +990,14 @@ def transform_sample(sample, length_size, ops, rpu=None):
             # Count which kind it was (RPU or enhancement layer).
             stats['rpu_removed' if kind == RPU_NAL else 'el_removed'] += 1
             # continue leaves this unit out of the result, which removes it from the sample.
+            continue
+        # Changing 7 to 8.1: drop the enhancement layer unit and swap the RPU where it stands.
+        if to81 and kind == EL_NAL:
+            stats['el_removed'] += 1
+            continue
+        if to81 and kind == RPU_NAL:
+            stats['rpu_replaced'] += 1
+            result.append(rpu)
             continue
         # Removing HDR10+ means editing prefix SEI units.
         if ops.get('strip_hdr10plus') and kind == PREFIX_SEI:
@@ -904,7 +1012,7 @@ def transform_sample(sample, length_size, ops, rpu=None):
         # Keep the unit (possibly edited) in the result.
         result.append(nal)
     # A new RPU was supplied: insert it into this sample.
-    if rpu is not None:
+    if rpu is not None and not to81:
         # A sample must never end up with two RPUs, which would break Dolby Vision decoding.
         if any(nal_type(nal) == RPU_NAL for nal in result):
             # Stop with a message rather than write a broken stream.
