@@ -1939,6 +1939,21 @@ def earliest_presentation_time(path, index):
     return str(min(times)) if times else None
 
 
+# The presentation time of the first key picture (the first picture a player can start from), from the opening packets of one
+# stream. A broadcast-style source can open with leading pictures that are stamped before it; those cannot be shown first.
+def first_keyframe_time(path, index):
+    # The packets of the first 64 in file order, with their time and flags (K = a key picture).
+    output = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', '%+#64',
+                 '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', str(path))
+    # The first line with a decimal time and a K in its flags.
+    for line in output.splitlines():
+        match = re.match(r'^(-?\d+\.\d+),(\S*)', line.strip())
+        if match and 'K' in match.group(2):
+            return match.group(1)
+    # No key picture in the opening packets.
+    return None
+
+
 # Check a video start offset by displayed time when the two containers report it differently.
 def verify_video_offset(source_path, source, output_path, output):
     try:
@@ -1955,7 +1970,18 @@ def verify_video_offset(source_path, source, output_path, output):
             raise error
         # Compare again using the displayed times in place of the reported start times (dict(source, start_time=...)
         # makes a modified copy); this raises if they still differ.
-        verify_track_offset(dict(source, start_time=starts[0]), dict(output, start_time=starts[1]))
+        try:
+            verify_track_offset(dict(source, start_time=starts[0]), dict(output, start_time=starts[1]))
+        except RuntimeError as still:
+            # A source can open with leading pictures stamped before its first key picture (open-GOP broadcast video, D-420). An
+            # MP4 cannot show them first. What a player shows first, and how it lines up with the sound, is the first key picture:
+            # when that matches to the tolerance, the start is the same. If it cannot be read or differs, the failure stands.
+            keys = (first_keyframe_time(source_path, source['index']), first_keyframe_time(output_path, output['index']))
+            if None in keys:
+                raise still
+            verify_track_offset(dict(source, start_time=keys[0]), dict(output, start_time=keys[1]))
+            progress(f'Video track {source["index"] + 1}: the source has a leading picture stamped {float(starts[0]):.3f} s, before its '
+                     f'first key picture at {float(keys[0]):.3f} s. The new file starts at that key picture, the same place.')
 
 
 # The two QuickTime-family output types (MP4 and MOV) that share the same box structure.

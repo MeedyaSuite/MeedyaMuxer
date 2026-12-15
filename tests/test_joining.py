@@ -1158,6 +1158,31 @@ class StartOffsetTests(unittest.TestCase):
             self.check(['0.040000', '0.000000'])
 
 
+# A source that opens with a leading picture before its first key picture (The Prince of Egypt UHD remux, D-420).
+class LeadingPictureStartTests(unittest.TestCase):
+    # Run the check with fake earliest-picture times and first-key-picture times, each (source, output).
+    def check(self, earliest, keys):
+        source = {'index': 0, 'codec_type': 'video', 'start_time': '0.126000', 'time_base': '1/1000'}
+        output = dict(source, start_time='0.042000', time_base='1/90000')
+        with patch.object(worker, 'earliest_presentation_time', side_effect=earliest), \
+                patch.object(worker, 'first_keyframe_time', side_effect=keys), patch.object(worker, 'progress'):
+            worker.verify_video_offset('in.mkv', source, 'out.mp4', output)
+
+    # Scenario: the first key picture is at 0.042 s in both files, though the source also has a leading picture at 0.001 s.
+    def test_accepts_when_the_first_key_picture_matches(self):
+        self.check(['0.001000', '0.042000'], ['0.042000', '0.042000'])
+
+    # Scenario: the first key picture itself moved by 0.04 s; that is a real shift.
+    def test_rejects_when_the_first_key_picture_moved(self):
+        with self.assertRaises(RuntimeError):
+            self.check(['0.001000', '0.042000'], ['0.002000', '0.042000'])
+
+    # Scenario: no key picture can be read; the original failure stands.
+    def test_rejects_when_no_key_picture_can_be_read(self):
+        with self.assertRaises(RuntimeError):
+            self.check(['0.001000', '0.042000'], [None, '0.042000'])
+
+
 # Tests of comparing H.265 (HEVC) setup data while ignoring the 'array completeness' bit.
 class HevcSetupTests(unittest.TestCase):
     # Test helper: build minimal HEVC decoder setup bytes with a completeness mark and one parameter set.
