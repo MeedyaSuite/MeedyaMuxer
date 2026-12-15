@@ -214,6 +214,35 @@ struct HDRFacts: Decodable, Equatable {
     var reasons: [String: String] = [:] // dictionary from operation name to reason; an operation missing here has no reason on file
     /// The track number as people count it (the first video is track 1). Nil from an older worker.
     var track: Int?
+    /// What the worker found out about the track's Dolby Vision (its profile, and for profile 7 whether the second layer is
+    /// minimal or full). Nil for an older worker or a video with no Dolby Vision.
+    var dolbyVision: DolbyVisionFacts?
+
+    /// The second layer of a Dolby Vision 7 video: "MEL" (minimal), "FEL" (full), or nil when it was not found out.
+    var elType: String? { dolbyVision?.elType }
+}
+
+/// The part of the worker's Dolby Vision record that the rules read (#582, D-429).
+struct DolbyVisionFacts: Decodable, Equatable {
+    /// The profile number (7, 8 and so on), or nil when the worker could not tell.
+    var profile: Int?
+    /// "MEL" (minimal second layer), "FEL" (full second layer) or nil (not looked at, or could not be told apart).
+    var elType: String?
+
+    /// The worker's keys: its second-layer word is `el_type`.
+    enum CodingKeys: String, CodingKey { case profile, elType = "el_type" }
+
+    init(profile: Int? = nil, elType: String? = nil) { // used by the checks
+        self.profile = profile
+        self.elType = elType
+    }
+
+    /// Reads what is there; a wrong type for either field leaves it nil rather than making the whole inspection unreadable.
+    init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: CodingKeys.self)
+        profile = try? keys.decodeIfPresent(Int.self, forKey: .profile)
+        elType = try? keys.decodeIfPresent(String.self, forKey: .elType)
+    }
 }
 
 /// Holds editable HDR selections independently from the inspection that validates them.
@@ -226,6 +255,41 @@ struct HDRChoices: Equatable {
     var removeDolbyVision = false
     /// Strip HDR10+.
     var removeHDR10Plus = false
+    /// Change Dolby Vision 7 to 8.1 (#582, D-429). Off unless the person turns it on.
+    var dolbyVision7To81 = false
+
+    /// Sets one choice the way the screen does. "Change Dolby Vision 7 to 8.1" and the other Dolby Vision choices (add from
+    /// HDR10+, add from HDR10, remove) cannot be combined, so turning one on turns the others off (D-429).
+    mutating func set(_ key: WritableKeyPath<HDRChoices, Bool>, to value: Bool) {
+        self[keyPath: key] = value
+        guard value else { return } // turning a choice off never changes another
+        if key == \HDRChoices.dolbyVision7To81 { // the change turns the three other Dolby Vision choices off
+            dolbyVisionFromHDR10Plus = false
+            dolbyVisionFromHDR10 = false
+            removeDolbyVision = false
+        } else if key == \HDRChoices.dolbyVisionFromHDR10Plus || key == \HDRChoices.dolbyVisionFromHDR10
+                    || key == \HDRChoices.removeDolbyVision {
+            dolbyVision7To81 = false // one of those three turns the change off
+        }
+    }
+}
+
+/// What the job does to one video track once the choices and the worker's verdicts are put together (#582).
+struct HDRPlan: Equatable {
+    /// "hdr10plus" or "hdr10" when Dolby Vision is to be made, else nil.
+    var generate: String?
+    /// Remove Dolby Vision.
+    var stripDolbyVision = false
+    /// Remove HDR10+.
+    var stripHDR10Plus = false
+    /// Change Dolby Vision 7 to 8.1.
+    var convertTo81 = false
+    /// The track's full second layer (FEL) would be lost and the person must approve that for this file. A second layer that
+    /// could not be identified counts as full.
+    var losesFullLayer = false
+
+    /// True when the track needs no change at all.
+    var isEmpty: Bool { generate == nil && !stripDolbyVision && !stripHDR10Plus && !convertTo81 }
 }
 
 /// Everything the rules need to know about one inspected file. Decodes straight from a worker inspection.
@@ -716,6 +780,11 @@ enum OptionRules {
                     || (choice.cea708 && captions(kind: 708, facts: facts, choice: choice).isEnabled) // a chosen, offered CEA
                 if wantsCEA { return .doesNotApply(hdrWithCEA) } // cannot be combined yet
             }
+            // A Dolby Vision 7 film going into MP4 or MOV: a hint only, nothing is ticked for the person (D-429).
+            if action == "dv-to-81" && ["MP4", "MOV", "M4V"].contains(choice.format)
+                && judged.contains(where: { $0.eligible.contains(action) && $0.dolbyVision?.profile == 7 }) {
+                return .unknown(dolbyVision7InMovieHint)
+            }
             return .applies // no clash found: the HDR change applies
         }
         // None of the tracks can take it: the common worker reason if they agree, else a general one.
@@ -864,6 +933,47 @@ enum OptionRules {
         return usable ? BatchApplicability(enabled: true, caption: nil, tooltip: nil)
             : BatchApplicability(enabled: false, caption: noSecondVideoForDV, tooltip: noSecondVideoForDV)
     }
+
+    /// The one rule that turns the choices and the worker's verdicts into what happens to a track (job, row text and loss row).
+    /// Changing 7 to 8.1 is exclusive with adding and removing Dolby Vision: when it is chosen and possible it alone is done.
+    static func hdrPlan(facts: HDRFacts, choices: HDRChoices) -> HDRPlan {
+        var plan = HDRPlan()
+        plan.convertTo81 = choices.dolbyVision7To81 && facts.eligible.contains("dv-to-81")
+        if !plan.convertTo81 {
+            // HDR10+ source wins over plain HDR10, as before.
+            plan.generate = choices.dolbyVisionFromHDR10Plus && facts.eligible.contains("dv-from-hdr10plus")
+                ? "hdr10plus"
+                : (choices.dolbyVisionFromHDR10 && facts.eligible.contains("dv-from-hdr10") ? "hdr10" : nil)
+            plan.stripDolbyVision = plan.generate == nil && choices.removeDolbyVision && facts.eligible.contains("strip-dv")
+        }
+        plan.stripHDR10Plus = choices.removeHDR10Plus && facts.eligible.contains("strip-hdr10plus")
+        // Removing Dolby Vision from a profile 7 film drops its second layer; a full (or unidentified) one is a loss.
+        let fullLayerKept = plan.convertTo81 || (plan.stripDolbyVision && facts.dolbyVision?.profile == 7)
+        plan.losesFullLayer = fullLayerKept && facts.elType != "MEL"
+        return plan
+    }
+
+    /// The kind word of the "full second layer" loss row.
+    static let fullLayerKind = "dolby-vision-full-layer"
+
+    /// The loss row for one track whose full second layer would be lost. It is never cosmetic, so the setting that agrees to
+    /// cosmetic details never agrees to it, and it must be approved for each file (D-113, D-082, D-429).
+    static func fullLayerLoss(track: Int, converting: Bool, identified: Bool) -> LossItem {
+        let what = converting ? "Changing Dolby Vision 7 to 8.1" : "Removing Dolby Vision"
+        let unsure = identified ? "" : " The app could not tell whether the second layer is minimal or full, so it is treated as full."
+        return LossItem(itemID: "dolby-vision-full-layer-track-\(track)", scope: "track", track: track,
+                        trackLabel: "Video track \(track)", kind: fullLayerKind,
+                        detail: "Dolby Vision full second layer (FEL)",
+                        effect: what + " removes the full second layer, which holds extra brightness and colour detail only the "
+                            + "best Dolby Vision players use. The main picture is not changed. It cannot be put back into the new file; "
+                            + "your original file is not changed." + unsure,
+                        severity: .playback)
+    }
+
+    /// The hint under "Change Dolby Vision 7 to 8.1" when the output is MP4 or MOV and a video track is Dolby Vision 7. Nothing is
+    /// ticked for the person.
+    static let dolbyVision7InMovieHint = "This film is Dolby Vision 7, which most players cannot play from an MP4 or MOV file. "
+        + "Changing it to 8.1 makes a version most players and phones can play."
 
     /// The picker's reason when no later video track can take Dolby Vision.
     static let noSecondVideoForDV = "No second video track in these files can take Dolby Vision."

@@ -556,6 +556,64 @@ struct OptionRulesCheck {
         for action in ["strip-dv", "strip-hdr10plus"] {
             expect(judge(.hdr(action), twoVideos, everyScope) == judge(.hdr(action), twoVideos), "removals do not depend on the scope: \(action)")
         }
+
+        // --- Change Dolby Vision 7 to 8.1 (#582, D-429) ---------------------------------------------------------------
+        let mel = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv","dv-to-81"],"reasons":{},"dolbyVision":{"profile":7,"el_type":"MEL"}}]}"#)
+        let fel = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv","dv-to-81"],"reasons":{},"dolbyVision":{"profile":7,"el_type":"FEL"}}]}"#)
+        let unidentified = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv","dv-to-81"],"reasons":{},"dolbyVision":{"profile":7,"el_type":null}}]}"#)
+        let p5 = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"DV","eligible":["strip-dv"],"reasons":{"dv-to-81":"Profile 5 reason from the worker."},"dolbyVision":{"profile":5}}]}"#)
+        expect(mel.videoHdr[0].elType == "MEL" && fel.videoHdr[0].elType == "FEL" && unidentified.videoHdr[0].elType == nil, "el_type is read from the videoHdr JSON")
+        expect(dv.videoHdr[0].dolbyVision == nil && dv.videoHdr[0].elType == nil, "an older worker's facts have no Dolby Vision record")
+        expect(judge(.hdr("dv-to-81"), mel, mkv) == .applies, "7 to 8.1 applies to a profile 7 file in MKV")
+        expect(judge(.hdr("dv-to-81"), p5) == .doesNotApply("Profile 5 reason from the worker."), "the worker's own reason is shown greyed, not reworded")
+        var movie = OptionChoice(); movie.format = "MP4"
+        expect(judge(.hdr("dv-to-81"), mel, movie) == .unknown(OptionRules.dolbyVision7InMovieHint), "MP4 output of profile 7: a hint only, still enabled")
+        expect(judge(.hdr("dv-to-81"), mel, movie).isEnabled, "the hint does not grey or tick anything")
+        movie.format = "MOV"
+        expect(judge(.hdr("dv-to-81"), mel, movie) == .unknown(OptionRules.dolbyVision7InMovieHint), "MOV output of profile 7: a hint only")
+        expect(judge(.hdr("dv-to-81"), p5, movie) == .doesNotApply("Profile 5 reason from the worker."), "no hint when the choice is refused")
+        expect(HDRChoices().dolbyVision7To81 == false, "off by default")
+
+        // Exclusive with add and remove Dolby Vision, whichever is turned on last.
+        var picks = HDRChoices(); picks.set(\.removeDolbyVision, to: true); picks.set(\.dolbyVisionFromHDR10, to: true)
+        picks.set(\.removeHDR10Plus, to: true)
+        picks.set(\.dolbyVision7To81, to: true)
+        expect(picks.dolbyVision7To81 && !picks.removeDolbyVision && !picks.dolbyVisionFromHDR10 && !picks.dolbyVisionFromHDR10Plus, "turning 7 to 8.1 on turns add/remove Dolby Vision off")
+        expect(picks.removeHDR10Plus, "removing HDR10+ is not part of the clash")
+        picks.set(\.removeDolbyVision, to: true)
+        expect(picks.removeDolbyVision && !picks.dolbyVision7To81, "turning remove Dolby Vision on turns 7 to 8.1 off")
+        picks.set(\.dolbyVision7To81, to: true); picks.set(\.dolbyVision7To81, to: false)
+        expect(!picks.dolbyVision7To81, "turning it off changes nothing else")
+
+        // The plan: scope like removals, and the loss rule (FEL and unidentified are losses; MEL is not).
+        var want81 = HDRChoices(); want81.set(\.dolbyVision7To81, to: true)
+        let melPlan = OptionRules.hdrPlan(facts: mel.videoHdr[0], choices: want81)
+        expect(melPlan.convertTo81 && !melPlan.losesFullLayer && !melPlan.isEmpty, "MEL: converted, nothing lost")
+        expect(OptionRules.hdrPlan(facts: fel.videoHdr[0], choices: want81).losesFullLayer, "FEL: the full second layer is lost")
+        expect(OptionRules.hdrPlan(facts: unidentified.videoHdr[0], choices: want81).losesFullLayer, "unknown el_type is treated as FEL")
+        expect(OptionRules.hdrPlan(facts: p5.videoHdr[0], choices: want81).isEmpty, "a refused track gets no change")
+        var wantRemoveDV = HDRChoices(); wantRemoveDV.set(\.removeDolbyVision, to: true)
+        expect(OptionRules.hdrPlan(facts: fel.videoHdr[0], choices: wantRemoveDV).losesFullLayer, "removing Dolby Vision from a FEL film is the same loss")
+        expect(!OptionRules.hdrPlan(facts: mel.videoHdr[0], choices: wantRemoveDV).losesFullLayer, "removing Dolby Vision from a MEL film loses no second layer worth asking about")
+        expect(!OptionRules.hdrPlan(facts: p5.videoHdr[0], choices: wantRemoveDV).losesFullLayer, "removing profile 5 has no second layer")
+        expect(!OptionRules.hdrPlan(facts: fel.videoHdr[0], choices: HDRChoices()).losesFullLayer, "no choice, no loss row")
+        var everything = want81; everything.removeDolbyVision = true; everything.dolbyVisionFromHDR10 = true // a stale per-track mix
+        let mixed = OptionRules.hdrPlan(facts: fel.videoHdr[0], choices: everything)
+        expect(mixed.convertTo81 && mixed.generate == nil && !mixed.stripDolbyVision, "if a mix ever arrives, the change alone is done")
+        // A choice made on the track wins and a batch-wide one reaches every video track (scope like removals).
+        let trackWins = OptionRules.resolvedHDR(fileWide: want81, perTrack: HDRChoices(), isMain: false, scope: HDRAddScope.main)
+        expect(!trackWins.dolbyVision7To81, "a choice on the track itself wins")
+        expect(OptionRules.resolvedHDR(fileWide: want81, perTrack: nil, isMain: false, scope: HDRAddScope.main).dolbyVision7To81, "a later track still gets the batch-wide change under main-video scope")
+
+        // The loss row: never cosmetic, never agreed by the cosmetic setting, one id per track, plain words.
+        let row = OptionRules.fullLayerLoss(track: 2, converting: true, identified: true)
+        expect(row.severity == .playback && row.kind == OptionRules.fullLayerKind && row.track == 2 && row.canBeAgreed, "the full-layer row is a playback loss that can be agreed")
+        expect(row.itemID != OptionRules.fullLayerLoss(track: 3, converting: true, identified: true).itemID, "each track has its own row")
+        expect(!LossNotice.agreedBySetting([row], choice: LossNotice.continueAndList, movesOriginal: false), "the only-cosmetic setting never agrees to it")
+        expect(!LossNotice.mayRemember([row], movesOriginal: false), "it cannot be remembered")
+        expect(row.effect.contains("Changing Dolby Vision 7 to 8.1") && !row.effect.contains("could not tell"), "wording for a changed film that was identified")
+        expect(OptionRules.fullLayerLoss(track: 1, converting: false, identified: false).effect.contains("Removing Dolby Vision")
+               && OptionRules.fullLayerLoss(track: 1, converting: false, identified: false).effect.contains("treated as full"), "wording for removal and for an unidentified layer")
         // The resolver (the one rule the job, the row note and the per-track display share).
         let wantAdd = HDRChoices(dolbyVisionFromHDR10Plus: false, dolbyVisionFromHDR10: true, removeDolbyVision: false, removeHDR10Plus: false)
         let main1 = OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: true, scope: HDRAddScope.main)

@@ -424,7 +424,7 @@ class SourceRules(unittest.TestCase):
         # The one function that asks the rule.
         self.assertIn('OptionRules.resolvedHDR(fileWide: hdr, perTrack: hdrByStream[video.stream]', app)
         # Both the job and the skipped-note read the resolved choices, not the raw dictionary.
-        for name in ('func hdrJobs(for info: QueueInspection)', 'func skippedDolbyVisionNote(for info: QueueInspection)'):
+        for name in ('func hdrJobs(for info: QueueInspection, approvedFullLayer', 'func skippedDolbyVisionNote(for info: QueueInspection)'):
             start = app.index(name)
             body = app[start:start + 2500]
             self.assertIn('resolvedHDR(for: video, among: info.videoHdr)', body, name)
@@ -434,6 +434,45 @@ class SourceRules(unittest.TestCase):
         # The setting is saved under hdrAddScope and a file's own options copy it.
         self.assertIn('static let key = "hdrAddScope"', (ROOT / 'src' / 'CompanionPlans.swift').read_text(encoding='utf-8'))
         self.assertIn('var hdrAddScope: String? = nil', app)
+
+    # Scenario (#582, D-429): the Dolby Vision 7 to 8.1 choice is wired end to end. A failure means the job, the row, the loss
+    # row, the toggle or the saved-queue key set no longer match.
+    def test_dolby_vision_7_to_81_is_wired_through_toggle_job_row_and_loss_row(self):
+        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        # The job carries both keys the worker reads, always written (an older saved job without them reads as off).
+        job = body_of('private struct HDRStreamJob')
+        self.assertIn('let convert_dolby_vision_81: Bool', job)
+        self.assertIn('let accept_fel_loss: Bool', job)
+        # The toggle: fifth choice, greyed with the worker's reason, set through the one exclusivity rule.
+        toggles = body_of('private struct HDRToggles')
+        self.assertIn('"Change Dolby Vision 7 to 8.1"', toggles)
+        self.assertIn('reason("dv-to-81")', toggles)
+        self.assertIn('choices.set(key, to: $0)', toggles)
+        # The row text.
+        self.assertIn('"DV 7 to 8.1" + trackName', app)
+        # The job, the row and the loss row all ask the one plan rule.
+        self.assertIn('OptionRules.hdrPlan(facts: video.facts', body_of('func hdrJobs(for info: QueueInspection, approvedFullLayer'))
+        self.assertIn('OptionRules.hdrPlan(facts: video.facts', body_of('func fullLayerLosses(for info: QueueInspection)'))
+        # The loss row is joined to the worker's items, so it is asked about like any other loss and never agreed by the cosmetic setting.
+        self.assertIn('selected.fullLayerLosses(for: info)', body_of('private func lossItems(for source: URL)'))
+        # accept_fel_loss is true only for a track whose row was shown and agreed to.
+        self.assertIn('approvedFullLayer.contains(video.track)', app)
+        self.assertIn('$0.kind == OptionRules.fullLayerKind', app)
+        # A format switch is not offered for a loss that no format can remove.
+        self.assertIn('!everything.contains { $0.kind == OptionRules.fullLayerKind }', app)
+
+    # Scenario (#582, D-400): a job saved by an older build has no key for the new choice. A failure means a restored job
+    # would be misread, or the worker would refuse it.
+    def test_a_job_saved_before_the_choice_existed_reads_it_as_off(self):
+        import hdr_metadata
+        old = {'stream': 0, 'generate_dolby_vision': None, 'strip_dolby_vision': True, 'strip_hdr10plus': False}
+        ops = hdr_metadata.normalize_ops(old)
+        self.assertFalse(ops['to81'])
+        self.assertFalse(ops['accept_fel'])
+        self.assertTrue(ops['strip_dolby_vision'])
+        # The saved queue keeps the job as opaque text (src/QueueStore.swift), so nothing in the store needs to know the new keys.
+        store = (ROOT / 'src' / 'QueueStore.swift').read_text(encoding='utf-8')
+        self.assertNotIn('convert_dolby_vision_81', store)
 
     # Scenario: the file is in the build list and uses no window or settings API. A failure means a window or UserDefaults dependency crept into the pure rules.
     def test_the_file_is_in_the_build_list_and_does_not_use_windows_or_settings(self):

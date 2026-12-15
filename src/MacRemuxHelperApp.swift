@@ -1103,6 +1103,10 @@ private struct HDRStreamJob: Encodable {
     let strip_dolby_vision: Bool
     // Remove HDR10+ dynamic metadata from this stream.
     let strip_hdr10plus: Bool
+    // Change this stream's Dolby Vision 7 to 8.1 (#582, D-429).
+    let convert_dolby_vision_81: Bool
+    // The person approved, for this file, losing a full second layer (FEL). Only true when the loss row was shown and agreed.
+    let accept_fel_loss: Bool
 }
 
 // HDRChoices (the editable HDR selections) now lives in OptionApplicability.swift with the rule that resolves them (D-362).
@@ -1119,6 +1123,11 @@ private struct VideoHDRInspection: Decodable {
     let eligible: Set<String>
     // For each unavailable operation, why it cannot be done.
     let reasons: [String: String]
+    // The worker's Dolby Vision record: profile, and for profile 7 the second layer (el_type). Absent from an older worker.
+    let dolbyVision: DolbyVisionFacts?
+
+    /// The same facts in the form the pure rules read (OptionRules.hdrPlan).
+    var facts: HDRFacts { HDRFacts(eligible: eligible, reasons: reasons, track: track, dolbyVision: dolbyVision) }
 }
 
 /// Names the retained HDR format when the inspected tracks agree on the result.
@@ -1301,25 +1310,35 @@ private struct QueueOptions {
         return copy
     }
 
-    /// Intersect requested HDR changes with each track’s verified eligibility.
-    func hdrJobs(for info: QueueInspection) -> [HDRStreamJob] {
+    /// Intersect requested HDR changes with each track’s verified eligibility. `approvedFullLayer` holds the track numbers whose
+    /// full-second-layer loss the person was shown and agreed to; without it `accept_fel_loss` stays false and the worker stops.
+    func hdrJobs(for info: QueueInspection, approvedFullLayer: Set<Int> = []) -> [HDRStreamJob] {
         // Walk each inspected video stream; compactMap drops the streams that need no HDR change (nil).
         info.videoHdr.compactMap { video in
             // This stream's own choices if set, otherwise the file-wide ones, with "add" reaching the main video only unless the scope says every.
             let choices = resolvedHDR(for: video, among: info.videoHdr)
-            // Generate Dolby Vision only if requested AND the worker says this stream is eligible; HDR10+ source wins over plain HDR10.
-            let generate: String? = choices.dolbyVisionFromHDR10Plus && video.eligible.contains("dv-from-hdr10plus")
-                ? "hdr10plus"
-                : (choices.dolbyVisionFromHDR10 && video.eligible.contains("dv-from-hdr10") ? "hdr10" : nil)
-            // Strip Dolby Vision only when not generating it (the two contradict) and the stream is eligible.
-            let stripDolbyVision = generate == nil && choices.removeDolbyVision && video.eligible.contains("strip-dv")
-            // Strip HDR10+ when requested and eligible.
-            let stripHDR10Plus = choices.removeHDR10Plus && video.eligible.contains("strip-hdr10plus")
+            // The one rule that combines the choices with what the worker found possible.
+            let plan = OptionRules.hdrPlan(facts: video.facts, choices: choices)
             // Nothing to do for this stream: return nil so compactMap leaves it out.
-            guard generate != nil || stripDolbyVision || stripHDR10Plus else { return nil }
+            guard !plan.isEmpty else { return nil }
             // One operation record for the worker, with the verified choices.
-            return HDRStreamJob(stream: video.stream, generate_dolby_vision: generate,
-                                strip_dolby_vision: stripDolbyVision, strip_hdr10plus: stripHDR10Plus)
+            return HDRStreamJob(stream: video.stream, generate_dolby_vision: plan.generate,
+                                strip_dolby_vision: plan.stripDolbyVision, strip_hdr10plus: plan.stripHDR10Plus,
+                                convert_dolby_vision_81: plan.convertTo81,
+                                accept_fel_loss: plan.convertTo81 && plan.losesFullLayer && approvedFullLayer.contains(video.track))
+        }
+    }
+
+    /// The loss rows for tracks whose full Dolby Vision second layer would be lost (changing 7 to 8.1, or removing Dolby Vision
+    /// from a profile 7 film). Same gates as the job: none for audio, whole-file copies or MKV with caption extraction (#582).
+    func fullLayerLosses(for info: QueueInspection) -> [LossItem] {
+        let applied = effective(for: info)
+        let cea = applied.includeSubtitles ? (applied.cea608 || applied.cea708) : false
+        if applied.isAudio || info.copiesWhole(applied.format) || (applied.format == "MKV" && cea) { return [] }
+        return info.videoHdr.compactMap { video in
+            let plan = OptionRules.hdrPlan(facts: video.facts, choices: resolvedHDR(for: video, among: info.videoHdr))
+            guard plan.losesFullLayer else { return nil }
+            return OptionRules.fullLayerLoss(track: video.track, converting: plan.convertTo81, identified: video.facts.elType != nil)
         }
     }
 
@@ -1340,6 +1359,8 @@ private struct QueueOptions {
             if job.generate_dolby_vision == "hdr10plus" { parts.append("DV 8.1 from HDR10+" + trackName) }
             // Dolby Vision profile 8.1 built from plain HDR10.
             if job.generate_dolby_vision == "hdr10" { parts.append("DV 8.1 from HDR10" + trackName) }
+            // Dolby Vision 7 changed to 8.1 (#582).
+            if job.convert_dolby_vision_81 { parts.append("DV 7 to 8.1" + trackName) }
             // Both removed: only the HDR10 base layer remains.
             if job.strip_dolby_vision && job.strip_hdr10plus {
                 // Combined label.
@@ -1367,6 +1388,18 @@ private struct QueueOptions {
         let count = hdrJobs(for: info).filter { $0.generate_dolby_vision != nil }.count
         guard count >= 2 else { return nil }
         return "Dolby Vision will be added to \(count) video tracks. The video is read once for all of them, then each track is rewritten and checked on its own, so the job takes longer. Each extra track adds time."
+    }
+
+    /// Explain why a requested change of Dolby Vision 7 to 8.1 will be skipped for this file (the worker's own reason is quoted).
+    func skippedDolbyVision81Note(for info: QueueInspection) -> String? {
+        let skipped = info.videoHdr.compactMap { video -> String? in
+            guard resolvedHDR(for: video, among: info.videoHdr).dolbyVision7To81, !video.eligible.contains("dv-to-81") else { return nil }
+            return video.reasons["dv-to-81"] ?? "The source does not support the selected conversion."
+        }
+        guard !skipped.isEmpty else { return nil }
+        let detail = Set(skipped).count == 1 ? skipped[0] : "See the per-track options for details."
+        let tracks = info.videoHdr.count > 1 ? " on \(skipped.count) video track(s)" : ""
+        return "Change Dolby Vision 7 to 8.1 skipped\(tracks). \(detail)"
     }
 
     /// Explain why a requested Dolby Vision generation will be skipped for this file.
@@ -1908,7 +1941,7 @@ private struct HDRToggles: View {
     private func checked(_ key: WritableKeyPath<HDRChoices, Bool>, _ action: String) -> Binding<Bool> {
         // Read: show ticked only when applicable (if that mode is on). Write: store directly.
         Binding(get: { choices[keyPath: key] && (!showsApplicableChecksOnly || available(action)) },
-                set: { choices[keyPath: key] = $0 })
+                set: { choices.set(key, to: $0) }) // one rule keeps "change 7 to 8.1" and add/remove Dolby Vision apart (D-429)
     }
 
     /// The line under one toggle, when the caller gave one for it.
@@ -1921,7 +1954,8 @@ private struct HDRToggles: View {
         }
     }
 
-    /// Four independent toggles: Dolby Vision from HDR10+, from HDR10, remove Dolby Vision, remove HDR10+.
+    /// Five toggles: Dolby Vision from HDR10+, from HDR10, change 7 to 8.1, remove Dolby Vision, remove HDR10+. The change and the
+    /// three other Dolby Vision choices turn each other off.
     var body: some View {
         // Stack the toggles and their optional captions.
         VStack(alignment: .leading, spacing: 5) {
@@ -1937,6 +1971,12 @@ private struct HDRToggles: View {
                 .help(reason("dv-from-hdr10") ?? "Generate Dolby Vision Profile 8.1 metadata from static HDR10 values. The video is not re-encoded. Needs dovi_tool.")
             // Optional caption.
             line("dv-from-hdr10")
+            // Change Dolby Vision profile 7 to 8.1 (#582, D-429): off by default; needs dovi_tool. The greyed reason is the worker's own.
+            Toggle("Change Dolby Vision 7 to 8.1", isOn: checked(\.dolbyVision7To81, "dv-to-81"))
+                .disabled(!available("dv-to-81"))
+                .help(reason("dv-to-81") ?? "Rewrites a Dolby Vision 7 video's Dolby Vision data to profile 8.1, which most players and phones can play. The picture is not re-encoded and your original file is not changed. A video with a minimal second layer loses nothing you can see; a full second layer loses its extra detail, and you are asked to agree to that for each file. Cannot be combined with adding or removing Dolby Vision. Needs dovi_tool.")
+            // Optional caption.
+            line("dv-to-81")
             // Remove Dolby Vision; the title tells what stays. Profile 7 enhancement layers are discarded.
             Toggle(dolbyVisionRemovalLabel(for: videos, alsoRemovingHDR10Plus: choices.removeHDR10Plus),
                    isOn: checked(\.removeDolbyVision, "strip-dv"))
@@ -2000,6 +2040,8 @@ private struct QueueOptionControls: View {
             && !(mediaTypes.contains("tool-dovi_tool") && mediaTypes.contains("tool-hdr10plus_tool")))
             // HDR10 route: needs dovi_tool only.
             || (mediaTypes.contains("hdr-dv-from-hdr10") && !mediaTypes.contains("tool-dovi_tool"))
+            // Changing 7 to 8.1 needs dovi_tool only.
+            || (mediaTypes.contains("hdr-dv-to-81") && !mediaTypes.contains("tool-dovi_tool"))
     }
 
     /// A checkbox bound to one on/off choice, disabled and unticked (but never changed) when the rules say it cannot apply.
@@ -6341,8 +6383,8 @@ final class Workflow: ObservableObject {
         guard let info = inspections[source] else { return [] }
         // The effective options.
         let selected = overrides[source] ?? options
-        // map transforms each item.
-        return info.lossItems(for: selected.format).map { item in
+        // The worker's items, then the full-second-layer rows from the Dolby Vision choices (#582); map transforms each item.
+        return (info.lossItems(for: selected.format) + selected.fullLayerLosses(for: info)).map { item in
             // Copy (the item is a value, so the original is unchanged).
             var named = item
             // File name for the list.
@@ -6467,7 +6509,8 @@ final class Workflow: ObservableObject {
         // For each file, a format that keeps everything (or nothing).
         let others = affected.compactMap { lossless(for: $0.0) }
         // Switching is offered only when every file has such a format.
-        let canSwitch = others.count == affected.count
+        // A full-second-layer loss comes from the Dolby Vision choices, not the format, so switching format would not remove it.
+        let canSwitch = others.count == affected.count && !everything.contains { $0.kind == OptionRules.fullLayerKind }
         // The distinct formats, sorted so the text is stable.
         let formats = Array(Set(others)).sorted()
         // For the button, for example "MOV or MP4".
@@ -6851,10 +6894,12 @@ final class Workflow: ObservableObject {
             let cea = selected.includeSubtitles
                 ? [(selected.cea608, 608), (selected.cea708, 708)].compactMap { $0.0 ? $0.1 : nil } : []
             // HDR conversions to make; none for audio, whole-file copies, or MKV with caption extraction.
-            let hdr = selected.isAudio || info.copiesWhole(selected.format) || selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info)
             // Exactly the details the person was shown and agreed to (or the setting agreed to for them).
             // The lost details the person was shown, in the form the worker accepts.
             let shown = LossNotice.agreeable(lossItems(for: source))
+            // Tracks whose full Dolby Vision second layer was shown and agreed to; only these get accept_fel_loss (#582).
+            let approvedFullLayer = Set(shown.filter { $0.kind == OptionRules.fullLayerKind }.compactMap(\.track))
+            let hdr = selected.isAudio || info.copiesWhole(selected.format) || selected.format == "MKV" && !cea.isEmpty ? [] : selected.hdrJobs(for: info, approvedFullLayer: approvedFullLayer)
             // If the saved setting agreed for them, mark them so the log says so.
             let agreed = agreedBySetting.contains(source) ? LossNotice.markedAsAgreedBySetting(shown) : shown
             // The name is fixed now: a later change of the list or of Settings does not rename this job.
@@ -10741,6 +10786,10 @@ private struct QueueFileEditor: View {
                             if let many = options.dolbyVisionManyTracksNote(for: inspection) {
                                 Text(many).font(.caption).foregroundStyle(.secondary)
                             }
+                            // A note when changing 7 to 8.1 is skipped for this file, with the worker's reason.
+                            if let note = options.skippedDolbyVision81Note(for: inspection) {
+                                Text(note).font(.caption).foregroundStyle(.secondary)
+                            }
                             // A note when a Dolby Vision conversion is skipped for this file, if any.
                             if let note = options.skippedDolbyVisionNote(for: inspection) {
                                 // Small secondary text.
@@ -10748,7 +10797,7 @@ private struct QueueFileEditor: View {
                             }
                             // The clash with embedded MKV captions is now one of the rules (.hdr), not a check here (#388).
                             // Check whether any of these four HDR conversions would clash with CEA closed captions, as the rules say.
-                            if ["dv-from-hdr10plus", "dv-from-hdr10", "strip-dv", "strip-hdr10plus"]
+                            if ["dv-from-hdr10plus", "dv-from-hdr10", "dv-to-81", "strip-dv", "strip-hdr10plus"]
                                 .contains(where: { judge(.hdr($0)).caption == OptionRules.hdrWithCEA }) {
                                 // Show the rules' explanation.
                                 Text(OptionRules.hdrWithCEA).font(.caption).foregroundStyle(.secondary)
