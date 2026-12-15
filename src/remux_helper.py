@@ -1343,15 +1343,31 @@ def spatial_configuration_changed(original, written):
 # The times of the pictures a decoder really produces in the first four seconds of one video stream, or None when they cannot be read.
 # Used to prove that packets left out before the first key picture were truly undecodable: the same pictures must come out of both
 # files (D-425). Decoder complaints about missing references go to the bin; only the picture times matter.
-def opening_picture_times(path, index):
-    done = subprocess.run([tool('ffprobe'), '-v', 'quiet', '-select_streams', str(index), '-show_entries', 'frame=pts_time',
-                           '-read_intervals', '%+4', '-of', 'csv=p=0', str(path)],
+# The earliest picture time among the first 16 packets of a stream, as a Fraction, or None when it cannot be read.
+def first_picture_time(path, index):
+    done = subprocess.run([tool('ffprobe'), '-v', 'quiet', '-select_streams', str(index), '-show_entries', 'packet=pts_time',
+                           '-read_intervals', '%+#16', '-of', 'csv=p=0', str(path)],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     if done.returncode != 0:
         return None
     times = [Fraction(match.group(0)) for line in done.stdout.splitlines() if (match := re.match(r'^-?\d+\.\d+', line.strip()))]
-    # Both files are cut at the same time (3 s), well inside the four seconds read, so the end of each window cannot differ.
-    times = [time for time in times if time < 3]
+    return min(times) if times else None
+
+
+# The times of the first three seconds of pictures, counted from `start` (the source's first picture time, so a track that
+# starts at 5 s is compared on its own first three seconds, #584). Pass the SAME start for both files being compared.
+def opening_picture_times(path, index, start=Fraction(0)):
+    start = max(Fraction(0), Fraction(start))
+    # Read from the beginning of the file for start + 4 seconds, so the window always reaches past the cut.
+    window = float(start) + 4
+    done = subprocess.run([tool('ffprobe'), '-v', 'quiet', '-select_streams', str(index), '-show_entries', 'frame=pts_time',
+                           '-read_intervals', f'%+{window:.3f}', '-of', 'csv=p=0', str(path)],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if done.returncode != 0:
+        return None
+    times = [Fraction(match.group(0)) for line in done.stdout.splitlines() if (match := re.match(r'^-?\d+\.\d+', line.strip()))]
+    # Both files are cut at the same time (start + 3 s), well inside the window read, so the end of each cannot differ.
+    times = [time for time in times if time < start + 3]
     return times or None
 
 
@@ -9628,11 +9644,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 if original.get('codec_type') == 'video' and written.get('codec_type') == 'video':
                     from_source = video_digest_from_first_key(source, original['index'])
                     from_output = video_digest_from_first_key(partial, written['index'])
+                    # Both files are cut 3 s after the SOURCE's first picture, so a track that starts late compares fairly.
+                    opening_start = first_picture_time(source, original['index']) or Fraction(0)
                     if (from_source and from_output and from_output[1] == 0
                             and 0 < from_source[1] <= MOST_LEAD_IN_PACKETS_LEFT_OUT and from_source[0] == from_output[0]
                             # The packets left out must be truly undecodable: a decoder gives the same pictures from both files.
-                            and same_picture_times(opening_picture_times(source, original['index']),
-                                                   opening_picture_times(partial, written['index']))):
+                            and same_picture_times(opening_picture_times(source, original['index'], opening_start),
+                                                   opening_picture_times(partial, written['index'], opening_start))):
                         report(f'Track {original["index"] + 1}: the source holds {from_source[1]} packet(s) before its first key '
                                'picture. They cannot be decoded, so the new file starts at the key picture; every packet from '
                                'there on is the same.')

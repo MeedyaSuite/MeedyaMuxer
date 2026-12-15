@@ -1198,6 +1198,33 @@ class SamePictureTimesTests(unittest.TestCase):
         self.assertFalse(worker.same_picture_times(None, None))
 
 
+# The opening window is counted from the source's first picture, so a track starting at 5 s is comparable (#584 point 1).
+class OpeningPictureWindowTests(unittest.TestCase):
+    def run_with(self, text, function, *args):
+        done = subprocess.CompletedProcess([], 0, stdout=text)
+        with patch.object(worker.subprocess, 'run', return_value=done) as run, patch.object(worker, 'tool', return_value='ffprobe'):
+            return function(*args), run
+
+    def test_a_track_starting_at_five_seconds_keeps_its_first_three_seconds(self):
+        from fractions import Fraction as F
+        text = '\n'.join(['5.000000', '5.041000', '7.900000', '8.100000', '8.500000'])
+        times, run = self.run_with(text, worker.opening_picture_times, 'x.mkv', 0, F(5))
+        self.assertEqual(times, [F('5.0'), F('5.041'), F('7.9')])
+        # The window read reaches past the cut at 8 s.
+        self.assertIn('%+9.000', run.call_args[0][0])
+
+    def test_without_a_start_the_cut_is_three_seconds_from_zero(self):
+        from fractions import Fraction as F
+        times, run = self.run_with('0.0\n2.9\n3.1', worker.opening_picture_times, 'x.mkv', 0)
+        self.assertEqual(times, [F(0), F('2.9')])
+        self.assertIn('%+4.000', run.call_args[0][0])
+
+    def test_first_picture_time_is_the_earliest_of_the_opening_packets(self):
+        from fractions import Fraction as F
+        first, _ = self.run_with('5.083000\n5.000000\n5.041000', worker.first_picture_time, 'x.mkv', 0)
+        self.assertEqual(first, F(5))
+
+
 # A dub that opens after the logos: Matroska says it starts at 0, the MP4 states its real start (D-427).
 class LateFirstPacketTests(unittest.TestCase):
     def check(self, earliest):
