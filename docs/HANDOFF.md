@@ -14,7 +14,7 @@ The notarised test pair in `build/test/` is OLD (built before this work). Real-f
 ## Waiting on the owner
 
 - Re-store the notary login (`xcrun notarytool store-credentials MWBMPartners-Notary --apple-id <Apple ID> --team-id Y5XK559SV9`); then rebuild the test pair with `tools/make_test_build.zsh` from `b87-dv`.
-- Decisions: address and three-year wording for the FFmpeg written offer on the Credits page (D-421); GitHub setting "Allow Actions to create and approve pull requests" or a GitHub App for MeedyaSuite-tools and FFmpeg-complete; approve creating private repo `MeedyaSuite/MeedyaSuite-tools-private`; every merge, PR to `alpha` and release.
+- Decisions: GitHub setting "Allow Actions to create and approve pull requests" or a GitHub App for MeedyaSuite-tools and FFmpeg-complete; approve creating private repo `MeedyaSuite/MeedyaSuite-tools-private`; every merge, PR to `alpha` and release.
 - Sibling branches (not in this repo): MeedyaSuite-tools `tools-grouped-updates` (7bcef1a) and `tools-notices-and-new-tools` (96177d7); FFmpeg-complete `plus-ffmpeg-fdk` (505a029). The Plus FFmpeg 9.1 candidate built and passed its check on this Mac (staging folder, private, never published). Trackers: MeedyaSuite-tools #32 to #38, FFmpeg-complete #10, MeedyaMuxer #583 and #589.
 
 ## Next

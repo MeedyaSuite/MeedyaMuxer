@@ -261,7 +261,7 @@ class SourceOfferTests(unittest.TestCase):
         swift = (ROOT / 'src' / 'CatalogSettings.swift').read_text(encoding='utf-8')
         self.assertIn('static let ffmpegOfferFile = "Contents/Resources/FFmpeg Notices/SOURCE-OFFER.txt"', swift)
         self.assertIn('BundledTool.ffmpegSourceOffer()', swift)
-        self.assertIn('On request to MWBM Partners we will give you a copy of the source code', swift)
+        self.assertIn('https://ffmpeg.org/download.html#releases', swift)
         self.assertIn('appendingPathComponent(ownFFmpegFile)', swift)
 
 

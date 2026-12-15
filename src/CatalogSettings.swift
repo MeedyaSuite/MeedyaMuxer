@@ -568,8 +568,8 @@ enum BundledTool {
     /// The file with the exact FFmpeg version, the link to that release on ffmpeg.org and the build options, published with each FFmpeg build inside its notices folder (D-421, D-424).
     static let ffmpegOfferFile = "Contents/Resources/FFmpeg Notices/SOURCE-OFFER.txt"
 
-    /// The written offer that goes with it (D-421): the source is unmodified upstream source and is available on request.
-    static let ffmpegWrittenOffer = "The FFmpeg source code is the unmodified upstream release named above. On request to MWBM Partners we will give you a copy of the source code we built it from."
+    /// The written offer that goes with it (D-421): the source is unmodified upstream source and is available from the official FFmpeg website (D-430).
+    static let ffmpegWrittenOffer = "The FFmpeg source code is the unmodified upstream release named above. You can get that source code from the official FFmpeg website: https://ffmpeg.org/download.html#releases"
 
     /// The FFmpeg source-offer text (version, link to the exact upstream release, build options, then the written offer), or nil when this app has no FFmpeg of its own or its offer file is missing.
     /// - Parameter bundle: the app (a test passes a folder that does or does not hold the files).
