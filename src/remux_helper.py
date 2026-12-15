@@ -34782,6 +34782,19 @@ def analysis_block_path():
     return str(bundled) if bundled.is_file() and os.access(bundled, os.X_OK) else None
 
 
+def bundled_ffmpeg_path():
+    # Beside the other bundled tools in Contents/MacOS: the public build's own FFmpeg first, then the Plus build's.
+    folder = Path(__file__).resolve().parent.parent / 'MacOS'
+    # The first runnable regular file wins.
+    for name in ('ffmpeg-lgpl', 'ffmpeg-fdk'):
+        # Only a runnable regular file counts.
+        candidate = folder / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    # None bundled.
+    return None
+
+
 def chapter_tools():
     # The two FFmpeg tools every chapter command needs.
     tools = {'ffprobe': tool('ffprobe'), 'ffmpeg': tool('ffmpeg')}
@@ -34791,6 +34804,9 @@ def chapter_tools():
         tools[name] = mkv_tool_path(name)
     # The bundled helper that seals and opens the chapter-analysis block (D-389); None in a build that does not carry it.
     tools['analysis_block'] = analysis_block_path()
+    # The FFmpeg bundled in the app (our own LGPL build, or the private Plus one), used for exact HDR chapter pictures when the
+    # installed FFmpeg lacks zscale (D-403, D-423, #583); None when the build carries none.
+    tools['ffmpeg_bundled'] = bundled_ffmpeg_path()
     # Hand the tools mapping to the caller.
     return tools
 

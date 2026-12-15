@@ -565,6 +565,23 @@ enum BundledTool {
     /// The longer FDK line, shown with the marked line when the encoder file is in this copy (D-333).
     static let fdkLicenceLine = "FFmpeg with Fraunhofer FDK AAC. Licence: FFmpeg LGPL-2.1-or-later; FDK AAC: Fraunhofer's own licence, which does not allow it to be given to others. Licence texts: the FDK Licenses folder."
 
+    /// The file with the exact FFmpeg version, the link to that release on ffmpeg.org and the build options, published with each FFmpeg build inside its notices folder (D-421, D-424).
+    static let ffmpegOfferFile = "Contents/Resources/FFmpeg Notices/SOURCE-OFFER.txt"
+
+    /// The written offer that goes with it (D-421): the source is unmodified upstream source and is available on request.
+    static let ffmpegWrittenOffer = "The FFmpeg source code is the unmodified upstream release named above. On request to MWBM Partners we will give you a copy of the source code we built it from."
+
+    /// The FFmpeg source-offer text (version, link to the exact upstream release, build options, then the written offer), or nil when this app has no FFmpeg of its own or its offer file is missing.
+    /// - Parameter bundle: the app (a test passes a folder that does or does not hold the files).
+    static func ffmpegSourceOffer(in bundle: URL = Bundle.main.bundleURL) -> String? {
+        // Only an app that really contains our FFmpeg has an offer to show.
+        guard FileManager.default.fileExists(atPath: bundle.appendingPathComponent(ownFFmpegFile).path),
+              // The text published with that build; without it the page shows nothing rather than a guess.
+              let text = try? String(contentsOf: bundle.appendingPathComponent(ffmpegOfferFile), encoding: .utf8) else { return nil }
+        // The published text, then the written offer.
+        return text.trimmingCharacters(in: .whitespacesAndNewlines) + " " + ffmpegWrittenOffer
+    }
+
     /// The plain statement that this screen is information, not legal advice (D-403).
     static let notLegalAdvice = "This list says what is inside the app and what each licence asks for, as read from the licence files. It is not legal advice."
 
@@ -666,6 +683,14 @@ struct CatalogCredits: View {
                 .lineLimit(nil) // the whole line must be shown
                 .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
                 .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
+            // Our own FFmpeg's source offer: exact release link, build options and written offer (D-421); only when this app has that FFmpeg.
+            if let offer = BundledTool.ffmpegSourceOffer() {
+                Text(offer)
+                    .font(.footnote) // small text
+                    .lineLimit(nil) // the whole line must be shown
+                    .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
+                    .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
+            }
             // Opens the Finder at the app's Resources folder, where every licence text is.
             Button("Show Licence Files") {
                 // Select the Resources folder in a Finder window.

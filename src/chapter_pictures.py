@@ -629,6 +629,36 @@ def tonemapping_available(tools):
     return bool(re.search(rb'\bzscale\b', done.stdout))
 
 
+def zscale_ffmpeg(tools):
+    """The FFmpeg program to use for HDR chapter pictures: the installed one when it has `zscale`, else the FFmpeg bundled in
+    the app (`tools['ffmpeg_bundled']`, D-403 and D-423) when that has it, else None (the approximate chain is then used, D-368)."""
+    # The installed FFmpeg is tried first, the bundled one second; a missing key or None is skipped.
+    for candidate in (tools.get('ffmpeg'), tools.get('ffmpeg_bundled')):
+        # Ask that one program for its filter list; a program that cannot run counts as not having it.
+        try:
+            # The first one with zscale wins.
+            if candidate and tonemapping_available({'ffmpeg': candidate}):
+                # Return its path.
+                return candidate
+        # A program that cannot be run is passed over.
+        except ValueError:
+            # Try the next one.
+            continue
+    # Neither has it.
+    return None
+
+
+def ffmpeg_for(tools, tone):
+    """The FFmpeg path to run a picture command with: the one that has `zscale` when `tone` is the exact chain, else the
+    ordinary one."""
+    # Only the exact chain needs zscale; the approximate chain and normal video run on any FFmpeg.
+    if tone == TONE_CHAIN:
+        # The chain was chosen because some FFmpeg has zscale; find which.
+        return zscale_ffmpeg(tools) or tools['ffmpeg']
+    # Otherwise the installed one.
+    return tools['ffmpeg']
+
+
 def _container_start(path, tools):
     """The start time of the file in seconds (0 when it has none): the amount FFmpeg adds to a seek."""
     # Ask FFprobe for the container's start time.
@@ -733,7 +763,7 @@ def hdr_approx_chain(facts):
 
 def tone_plan(facts, tools):
     """How HDR pictures are made for this file: (filter chain, approximate, refusal). The chain is empty for normal video;
-    `approximate` is True when the app's own chain is used because this FFmpeg has no `zscale`; `refusal` is a plain sentence
+    `approximate` is True when the app's own chain is used because neither the installed nor the bundled FFmpeg has `zscale`; `refusal` is a plain sentence
     when no picture can be made (Dolby Vision profile 5 only)."""
     # Dolby Vision profile 5 cannot be shown correctly.
     if 5 in facts['profiles']:
@@ -744,7 +774,7 @@ def tone_plan(facts, tools):
         # No chain.
         return '', False, None
     # With zscale the exact chain is used and nothing is marked.
-    if tonemapping_available(tools):
+    if zscale_ffmpeg(tools):
         # Exact.
         return TONE_CHAIN, False, None
     # Otherwise the app's own chain, and the pictures are marked approximate.
@@ -868,7 +898,7 @@ def _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximat
             # A JPEG is tried at increasing quality numbers (-q:v: larger is smaller file) until it is small enough; a PNG is tried once.
             for quality in ((None,) if png else (3, 5, 8, 12, 16)):
                 # One FFmpeg run: -copyts keeps file times, -ss seeks, select passes only a picture at or after the time, showinfo prints its time, then the pixel format (yuvj420p, full-range JPEG colour, or rgb24 for PNG). See https://ffmpeg.org/ffmpeg-filters.html
-                command = [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
+                command = [ffmpeg_for(tools, tone), '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
                            '-i', str(path), '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
                            f"select='gte(t\\,{at - 0.0004:.6f})',showinfo,{filters},"
                            + ('format=rgb24' if png else 'format=yuvj420p'), *(() if png else ('-q:v', str(quality))), str(out)]
@@ -1218,7 +1248,7 @@ def _look_at(source, picks, tools, report=None):
         with open(folder / 'ffmpeg.log', 'wb') as log:
             # One FFmpeg run. -copyts keeps the file's times; software decoding (no -hwaccel); each output stops after the wanted pictures.
             process = subprocess.Popen(
-                [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}', '-i',
+                [ffmpeg_for(tools, source['tone']), '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}', '-i',
                  str(source['path']), '-an', '-sn', '-dn', '-filter_complex', graph,
                  '-map', '[g]', '-frames:v', str(len(picks)), '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1',
                  '-map', '[p]', '-frames:v', str(len(picks)), '-fps_mode', 'passthrough', '-start_number', '0',
