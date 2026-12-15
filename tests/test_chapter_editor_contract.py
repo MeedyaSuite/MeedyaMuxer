@@ -538,6 +538,16 @@ class FromTheWorker(unittest.TestCase):
         self.assertIn('chapter-sets', seen['losses'])
 
 
+# Scenario (#581 point 1): the editor's last-resort error line is never an indented trace line. Source-rule check, because the
+# Swift is not run here; a failure means an internal fault can show a stack line as the message.
+class LastResortLineSkipsTraceLines(unittest.TestCase):
+    def test_both_fallbacks_skip_indented_lines(self):
+        editor = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+        stream = (ROOT / 'src' / 'ChapterWorkerStream.swift').read_text(encoding='utf-8')
+        self.assertIn('!$0.hasPrefix(" ") && !$0.hasPrefix("\\t")', editor)
+        self.assertIn('!line.hasPrefix(" ") && !line.hasPrefix("\\t")', stream)
+
+
 # Run the tests when the file is started directly.
 if __name__ == '__main__':
     # unittest.main discovers and runs the classes above.

@@ -207,8 +207,8 @@ enum ChapterWorker {
             }
             // A stop that arrived before the helper wrote its own failure line is shown as it is.
             if let line = lines.last(where: { $0.hasPrefix("Stopped at your request") }) { throw Failure(message: line) }
-            // Last resort: show the final non-empty line the helper printed, or a generic message if there was nothing.
-            throw Failure(message: lines.last { !$0.isEmpty && !$0.hasPrefix(prefix) } ?? "The chapter helper stopped without an answer.")
+            // Last resort: show the final non-empty line the helper printed (an indented trace line is not an explanation, #581), or a generic message if there was nothing.
+            throw Failure(message: lines.last { !$0.isEmpty && !$0.hasPrefix(prefix) && !$0.hasPrefix(" ") && !$0.hasPrefix("\t") } ?? "The chapter helper stopped without an answer.")
         // `.value` waits for the detached task and rethrows what it threw; the whole closure is the blocking read of one helper run.
         }.value
     }
