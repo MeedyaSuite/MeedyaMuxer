@@ -1621,6 +1621,14 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
                         and output.get(field) == {6: '5.1', 8: '7.1'}.get(source.get('channels'))):
                     # Skip: the standard name of 5.1 or 7.1 is not a change.
                     continue
+            # A coded track (AC-3, E-AC-3, DTS) whose Matroska header names no layout: the sound itself says it, and MP4 reads it
+            # back from there ("5.1(side)"). The source stated nothing, so nothing is lost while the channel count is the same.
+            if (field == 'channel_layout' and source.get(field) in (None, 'unknown')
+                    and output.get(field) not in (None, 'unknown')
+                    and source.get('channels') is not None and source.get('channels') == output.get('channels')
+                    and str(source.get('codec_name', '')) in ('ac3', 'eac3', 'dts', 'truehd', 'mlp')):
+                # Skip: the output names a layout the source never stated.
+                continue
             # The reverse: Matroska holds only the channel count of PCM, where one channel already means
             # mono and two mean left and right. Any other name would be lost, so it still stops the job.
             if (field == 'channel_layout' and {'matroska', 'mov'} & set(after['format'].get('format_name', '').split(','))

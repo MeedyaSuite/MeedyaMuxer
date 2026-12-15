@@ -171,6 +171,28 @@ class PlainPcmLayoutTests(unittest.TestCase):
                                        self.movie(container, None, channels))
 
 
+# Protects an AC-3 track whose Matroska header names no layout (a Dutch or Hebrew track in a UHD Blu-ray remux): MP4 names it from the sound itself.
+class UnnamedCodedLayoutTests(unittest.TestCase):
+    # A fake FFprobe result with one coded audio track.
+    def movie(self, container, codec, layout, channels):
+        track = {'index': 0, 'codec_type': 'audio', 'codec_name': codec, 'channels': channels, 'disposition': {}}
+        if layout:
+            track['channel_layout'] = layout
+        return {'format': {'format_name': container}, 'streams': [track]}
+
+    # Scenario: unnamed 6-channel AC-3 in MKV, named 5.1(side) in MP4, is accepted; a different channel count or an unrelated codec is not.
+    def test_unnamed_ac3_may_gain_a_name_but_nothing_else_changes(self):
+        # The job that failed with "Track 27 changed its channel layout".
+        worker.verify_metadata(self.movie('matroska,webm', 'ac3', None, 6), self.movie('mov,mp4', 'ac3', '5.1(side)', 6))
+        worker.verify_metadata(self.movie('matroska,webm', 'eac3', 'unknown', 6), self.movie('mov,mp4', 'eac3', '5.1(side)', 6))
+        # A named layout that changed is still refused.
+        with self.assertRaisesRegex(RuntimeError, 'channel layout'):
+            worker.verify_metadata(self.movie('matroska,webm', 'ac3', '5.1(side)', 6), self.movie('mov,mp4', 'ac3', '5.1', 6))
+        # A codec outside the coded surround family is still refused.
+        with self.assertRaisesRegex(RuntimeError, 'channel layout'):
+            worker.verify_metadata(self.movie('matroska,webm', 'flac', None, 6), self.movie('mov,mp4', 'flac', '5.1', 6))
+
+
 # Protects converting PCM sound in a MOV to MKV, where mono and stereo must still work.
 class PcmRemuxTests(GeneratedFileTests):
     # Scenario: make a MOV with 24-bit PCM sound and remux it to MKV. Failure means PCM sources fail.
