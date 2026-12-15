@@ -1183,6 +1183,21 @@ class LeadingPictureStartTests(unittest.TestCase):
             self.check(['0.001000', '0.042000'], [None, '0.042000'])
 
 
+# Packets left out before the first key picture must be truly undecodable: the decoder must give the same pictures (D-425).
+class SamePictureTimesTests(unittest.TestCase):
+    def test_equal_lists_match_within_two_milliseconds(self):
+        from fractions import Fraction as F
+        self.assertTrue(worker.same_picture_times([F('1.919'), F('1.961')], [F('1.9195'), F('1.961')]))
+
+    def test_a_missing_picture_does_not_match(self):
+        from fractions import Fraction as F
+        self.assertFalse(worker.same_picture_times([F('1.919'), F('1.961')], [F('1.961')]))
+        self.assertFalse(worker.same_picture_times([F('1.919')], [F('1.935')]))
+
+    def test_unreadable_does_not_match(self):
+        self.assertFalse(worker.same_picture_times(None, None))
+
+
 # A dub that opens after the logos: Matroska says it starts at 0, the MP4 states its real start (D-427).
 class LateFirstPacketTests(unittest.TestCase):
     def check(self, earliest):

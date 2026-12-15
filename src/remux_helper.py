@@ -1340,6 +1340,27 @@ def spatial_configuration_changed(original, written):
                 and original.get('codec_name') in ('ac3', 'eac3') and written.get('codec_name') == original.get('codec_name'))
 
 
+# The times of the pictures a decoder really produces in the first four seconds of one video stream, or None when they cannot be read.
+# Used to prove that packets left out before the first key picture were truly undecodable: the same pictures must come out of both
+# files (D-425). Decoder complaints about missing references go to the bin; only the picture times matter.
+def opening_picture_times(path, index):
+    done = subprocess.run([tool('ffprobe'), '-v', 'quiet', '-select_streams', str(index), '-show_entries', 'frame=pts_time',
+                           '-read_intervals', '%+4', '-of', 'csv=p=0', str(path)],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if done.returncode != 0:
+        return None
+    times = [Fraction(match.group(0)) for line in done.stdout.splitlines() if (match := re.match(r'^-?\d+\.\d+', line.strip()))]
+    # Both files are cut at the same time (3 s), well inside the four seconds read, so the end of each window cannot differ.
+    times = [time for time in times if time < 3]
+    return times or None
+
+
+# True when two lists of picture times hold the same pictures at the same times (within 2 ms, the unit Matroska keeps).
+def same_picture_times(first, second):
+    return (first is not None and second is not None and len(first) == len(second)
+            and all(abs(a - b) <= Fraction(2, 1000) for a, b in zip(first, second)))
+
+
 # The most packets before the first key picture that are allowed to be left out of the new file.
 MOST_LEAD_IN_PACKETS_LEFT_OUT = 16
 
@@ -2042,7 +2063,7 @@ def verify_first_packet_offset(source_path, source, output_path, output):
         if None in starts:
             raise error
         verify_track_offset(dict(source, start_time=starts[0]), dict(output, start_time=starts[1]))
-        progress(f'Track {source["index"] + 1}: the source file says it starts at {source.get("start_time")} s, but its first sound is '
+        progress(f'Track {source["index"] + 1}: the source file says it starts at {source.get("start_time")} s, but its first packet is '
                  f'at {float(Fraction(starts[0])):.3f} s. The new file starts there too, the same place.')
 
 
@@ -9608,7 +9629,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     from_source = video_digest_from_first_key(source, original['index'])
                     from_output = video_digest_from_first_key(partial, written['index'])
                     if (from_source and from_output and from_output[1] == 0
-                            and 0 < from_source[1] <= MOST_LEAD_IN_PACKETS_LEFT_OUT and from_source[0] == from_output[0]):
+                            and 0 < from_source[1] <= MOST_LEAD_IN_PACKETS_LEFT_OUT and from_source[0] == from_output[0]
+                            # The packets left out must be truly undecodable: a decoder gives the same pictures from both files.
+                            and same_picture_times(opening_picture_times(source, original['index']),
+                                                   opening_picture_times(partial, written['index']))):
                         report(f'Track {original["index"] + 1}: the source holds {from_source[1]} packet(s) before its first key '
                                'picture. They cannot be decoded, so the new file starts at the key picture; every packet from '
                                'there on is the same.')
