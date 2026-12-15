@@ -2235,7 +2235,7 @@ private struct QueueOptionControls: View {
                     // Warn when a requested conversion needs a helper program that is not installed.
                     if hdrToolsMissing {
                         // Says the tools are offered for install on a single job and skipped in queued runs.
-                        Text("dovi_tool and hdr10plus_tool are offered for install when a single job runs. Queued runs skip conversions whose tools are missing.")
+                        Text("dovi_tool and hdr10plus_tool are offered for install when a job needs them; a queue asks once. A Dolby Vision 7 to 8.1 change whose tool is missing stops and saves nothing; other conversions are skipped.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

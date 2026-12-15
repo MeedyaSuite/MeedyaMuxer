@@ -19431,6 +19431,30 @@ def ensure_hdr_tools(needed, interactive):
     return find_hdr_tools()
 
 
+# Looks for the HDR tools and offers to install what is missing. A single job always offers. In a queue the question is asked only once:
+# the first job that needs the tools asks, and a "no" is remembered in a small marker file named after the app's process, so later jobs
+# of the same queue do not ask again (D-431). Input: needed (tool names), batch (True in a queue). Output: {name: path}.
+# Side effects: may show a dialog and run brew install; may write the marker file in the temporary folder.
+def ensure_hdr_tools_once(needed, batch):
+    """Offer to install missing HDR tools once per queue; a single job offers every time."""
+    found = find_hdr_tools()
+    # Nothing missing, or no one can be asked in this run.
+    if not (set(needed) - found.keys()) or (batch and not dialogs_allowed()):
+        return found
+    # The marker says someone in this queue already declined.
+    marker = Path(tempfile.gettempdir()) / f'meedya-hdr-tools-declined-{os.getppid()}'
+    if batch and marker.exists():
+        return found
+    result = ensure_hdr_tools(needed, True)
+    # Still missing after the offer: remember the answer for the rest of this queue.
+    if batch and (set(needed) - result.keys()):
+        try:
+            marker.touch()
+        except OSError:
+            pass
+    return result
+
+
 # Runs two programs connected like the shell pipe "first | second" and raises a readable error if either fails.
 # Input: first and second, command lists. Output: none. Errors: the exception from command_failure with the program name, status and its error text.
 # Side effects: starts two processes; the second's output is discarded (it writes its own files).
@@ -22862,8 +22886,8 @@ def run_native_job(job, batch=False):
             try:
                 # Block stop requests during any install.
                 with job_control.unstoppable():
-                    # Batch mode never installs; otherwise offer to.
-                    available = find_hdr_tools() if batch or not needed else ensure_hdr_tools(needed, True)
+                    # A single job offers to install what is missing; a queued job offers too, but only once per queue (D-431).
+                    available = find_hdr_tools() if not needed else ensure_hdr_tools_once(needed, batch)
             # Setup problems.
             except (OSError, RuntimeError) as error:
                 # Tell the user.
@@ -22876,6 +22900,10 @@ def run_native_job(job, batch=False):
                 missing = hdr_metadata.required_tools(hdr_ops[stream_index]) - available.keys()
                 # Any missing.
                 if missing:
+                    # Changing 7 to 8.1 never quietly saves the file unconverted: stop and save nothing (D-429, D-431).
+                    if hdr_ops[stream_index].get('to81'):
+                        raise RuntimeError(f'The Dolby Vision change for video track {stream_index + 1} needs '
+                                           f'{", ".join(sorted(missing))}, which is not installed. Nothing was saved.')
                     # Say it is skipped.
                     progress(f'Skipping HDR conversion for video track {stream_index + 1}: '
                              f'{", ".join(sorted(missing))} not installed.')
