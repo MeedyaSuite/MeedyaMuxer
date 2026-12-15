@@ -1170,7 +1170,7 @@ class LeadingPictureStartTests(unittest.TestCase):
 
     # Scenario: the first key picture is at 0.042 s in both files, though the source also has a leading picture at 0.001 s.
     def test_accepts_when_the_first_key_picture_matches(self):
-        self.check(['0.001000', '0.042000'], ['0.042000', '0.042000'])
+        self.check(['1/1000', '21/500'], ['0.042000', '0.042000'])
 
     # Scenario: the first key picture itself moved by 0.04 s; that is a real shift.
     def test_rejects_when_the_first_key_picture_moved(self):

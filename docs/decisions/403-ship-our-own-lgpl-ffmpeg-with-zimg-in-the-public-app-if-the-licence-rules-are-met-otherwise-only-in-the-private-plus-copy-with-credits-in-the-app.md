@@ -9,3 +9,4 @@
 **Where:** a build package for the LGPL FFmpeg and the credits screen in build 86 (issue to be linked); `BuildApp.command`; `docs/USER_GUIDE.md`.
 **Supersedes in part:** [D-200](200-ffmpeg-is-the-persons-installed-one-supported-from-9-0-with-its-version-named-and-a-notice-for-a-newer-one.md) ("no bundling now"): the person's installed FFmpeg stays supported and is used when ours is absent.
 **Refined by:** [D-421](421-the-ffmpeg-source-offer-is-a-link-to-the-exact-upstream-release-with-the-build-options-and-a-written-offer-applied-from-the-owners-direction.md)
+**Refined by:** [D-423](423-the-private-plus-ffmpeg-is-built-by-ffmpeg-complete-from-the-newest-ffmpeg-fdk-aac-with-xhe-aac-opus-and-zimg-and-stays-a-helper.md)

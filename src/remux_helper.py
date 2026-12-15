@@ -1980,8 +1980,8 @@ def verify_video_offset(source_path, source, output_path, output):
             if None in keys:
                 raise still
             verify_track_offset(dict(source, start_time=keys[0]), dict(output, start_time=keys[1]))
-            progress(f'Video track {source["index"] + 1}: the source has a leading picture stamped {float(starts[0]):.3f} s, before its '
-                     f'first key picture at {float(keys[0]):.3f} s. The new file starts at that key picture, the same place.')
+            progress(f'Video track {source["index"] + 1}: the source has a leading picture stamped {float(Fraction(starts[0])):.3f} s, before its '
+                     f'first key picture at {float(Fraction(keys[0])):.3f} s. The new file starts at that key picture, the same place.')
 
 
 # The two QuickTime-family output types (MP4 and MOV) that share the same box structure.
