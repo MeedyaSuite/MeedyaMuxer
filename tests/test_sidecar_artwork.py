@@ -423,6 +423,21 @@ class FlatSeasonPicture(unittest.TestCase):
         self.assertEqual((self.out / 'Show S39E12-poster.jpg').read_bytes(), JPEG)
         self.assertEqual((self.out / 'Show S39E12-poster.png').read_bytes(), PNG)
 
+    # Scenario (#581 point 4): the old picture is removed by someone else between the look and the Trash step. Expectation: nothing is
+    # sent to the Trash and the Run Log says it was left alone.
+    def test_an_old_picture_that_vanishes_is_named_in_the_log(self):
+        old = self.out / 'Show S39E12-poster.png'
+        old.write_bytes(PNG)
+        stage = Path(tempfile.mkdtemp(dir=self.base))
+        (stage / 'Show S39E12.mp4').write_bytes(b'x')
+        (stage / 'poster.jpg').write_bytes(JPEG)
+        (stage / 'manifest.json').write_text(json.dumps({'artwork': ['poster.jpg'], 'nfo_aliases': []}))
+        notes, sent = [], []
+        # The media step runs before the Trash step; it removes the old picture.
+        library.publish_flat_package(stage, self.out, 'Show S39E12.mp4', lambda media: old.unlink(), note=notes.append, replace_roles={'poster'}, trash=sent.append)
+        self.assertEqual(sent, [])
+        self.assertTrue(any('Left the old picture alone' in line and 'Show S39E12-poster.png' in line for line in notes), notes)
+
     # Scenario (D-417): the Trash refuses. Expectation: the old png stays exactly as it was and the Run Log says it was kept; the publish still works.
     def test_a_refusing_trash_keeps_the_old_picture(self):
         # The old picture.

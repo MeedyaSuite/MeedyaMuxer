@@ -6468,6 +6468,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             trashed_pictures = []
             # Kept because the Trash refused.
             kept_pictures = []
+            # Left alone because it had turned into a link or was gone by the time the Trash step came.
+            left_alone = []
             # One at a time, so one refusal does not stop the others.
             for twin in different_type:
                 # The old picture's place in the destination folder.
@@ -6476,7 +6478,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 try:
                     # Check again at the last moment.
                     if not old_picture.is_file() or old_picture.is_symlink():
-                        # Nothing to do for this one.
+                        # Nothing to do for this one, but say so (#581): it changed or went before the Trash step.
+                        left_alone.append(twin)
                         continue
                     # To the Trash.
                     trash(old_picture)
@@ -6490,6 +6493,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             if note and trashed_pictures:
                 # Sentence.
                 say('Moved the old picture to the Trash because the new one has a different file type (you can get it back from the Trash): ' + ', '.join(trashed_pictures) + '.')
+            # Ones that changed or vanished before the Trash step.
+            if note and left_alone:
+                say('Left the old picture alone because it had changed or gone before it could be moved to the Trash: ' + ', '.join(left_alone) + '.')
             # Kept ones.
             if note and kept_pictures:
                 # Sentence.
