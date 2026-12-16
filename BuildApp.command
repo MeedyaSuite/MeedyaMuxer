@@ -603,7 +603,7 @@ if [[ "$release_build" == false ]]; then
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
 # Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.
-cp "$engine_src"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_summary.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$engine_src"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_summary.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_states.c,singalong.py,singalong_step.py,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # pgs_ocr.swift is Apple-only source (it uses Vision) but the worker compiles it from beside itself, so it is copied flat into the same folder.
 cp "$apple_src/pgs_ocr.swift" "$bundle/Contents/Resources/"
@@ -720,6 +720,11 @@ PLIST
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$apple_src/apple_decode_check.swift" -o "$bundle/Contents/MacOS/AppleDecodeCheck"
+# Compile Tx3gWriter, which writes the sing-along subtitle track (3GPP timed text with a colour for every word) with Apple's AVAssetWriter (D-447).
+/usr/bin/xcrun swiftc -swift-version 5 -O \
+    -target "$(/usr/bin/uname -m)-apple-macos13.0" \
+    -module-cache-path "$scratch/cache" \
+    "$apple_src/Tx3gWriter.swift" -o "$bundle/Contents/MacOS/Tx3gWriter"
 # The picture helper: reads one picture file in its own process, shrinking it while it decodes (D-131).
 # Compile ImagePrepare (the picture helper described above).
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
@@ -769,6 +774,8 @@ fi
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"
 "${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
+# The sing-along subtitle writer (D-447), signed like the other helpers.
+"${sign[@]}" --force "$bundle/Contents/MacOS/Tx3gWriter"
 # --force replaces the signature the compiler already put on the program, as for the other helpers, so it carries the hardened runtime (D-095).
 "${sign[@]}" --force "$bundle/Contents/MacOS/TrashOriginal"
 # The app's own LGPL FFmpeg and FFprobe, signed like the other bundled tools.

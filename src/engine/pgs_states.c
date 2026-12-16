@@ -69,6 +69,7 @@ typedef struct { int x0, x1; } Box;
 typedef struct {
     double start, end;
     int ox, oy, y0, y1, nbox;
+    int ex0, ex1;                     // left and right edge of the whole line in the last new picture
     Box *box;
     int *hn; double **ht; int **hs;   // per word: number of state changes, their times and states
     double ofrom, oto;                // first and last time fully opaque (-1 when never)
@@ -402,6 +403,7 @@ static Cue new_cue(const Frame *f, const int *line) {
     c.box = malloc(c.nbox * sizeof(Box)); c.hn = calloc(c.nbox, sizeof(int));
     c.ht = calloc(c.nbox, sizeof(double *)); c.hs = calloc(c.nbox, sizeof(int *));
     for (int k = 0; k < c.nbox; k++) { c.box[k].x0 = line[3 + 2 * k]; c.box[k].x1 = line[4 + 2 * k]; }
+    c.ex0 = c.box[0].x0; c.ex1 = c.box[c.nbox - 1].x1;
     return c;
 }
 
@@ -459,12 +461,12 @@ static void epoch_process(double t_end) {
                 int gone = 0; for (int k = 0; k < inst.nbox; k++) if (sample(f, inst.y0, inst.y1, inst.box[k].x0, inst.box[k].x1) < 0) { gone = 1; break; }
                 if (gone) { inst.end = f->t; push_cue(&inst); have = 0; }
             }
-            // More words than before, spreading well beyond the old words: a different lyric line took the place, so this
-            // is a new cue and not a bold neighbour shrinking back (D-447: found on the real track, where a two-word line
-            // was followed in place by a seven-word line).
-            if (have && f->ods && bw > inst.nbox) {
-                int reach = (int)(40 * g_scale), ox0 = inst.box[0].x0, ox1 = inst.box[inst.nbox - 1].x1;
-                if (best[3] < ox0 - reach || best[4 + 2 * (bw - 1)] > ox1 + reach) { inst.end = f->t; push_cue(&inst); have = 0; }
+            // The whole line's left or right edge moved by more than a bold word can move it (a word turning bold grows the line by
+            // about 10 pixels at 1920 wide): a different lyric line took the place, so this is a new cue. Found on the real
+            // track, where short lines followed one another in the same place without a clear screen (D-447).
+            if (have && f->ods) {
+                int reach = (int)(14 * g_scale), nx0 = best[3], nx1 = best[4 + 2 * (bw - 1)];
+                if (abs(nx0 - inst.ex0) > reach || abs(nx1 - inst.ex1) > reach) { inst.end = f->t; push_cue(&inst); have = 0; }
             }
             if (!have) { inst = new_cue(f, best); have = 1; }
             else if (f->ods && bw > inst.nbox) {
@@ -472,11 +474,12 @@ static void epoch_process(double t_end) {
                 int ok = 1; for (int k = 0; k < bw; k++) if (sample(f, inst.y0, inst.y1, best[3 + 2 * k], best[4 + 2 * k]) < 0) { ok = 0; break; }
                 if (ok) { Cue n = new_cue(f, best); n.start = inst.start; n.ofrom = inst.ofrom; n.oto = inst.oto; n.y0 = inst.y0; n.y1 = inst.y1; cue_free(&inst); inst = n; }
             }
+            if (f->ods) { inst.ex0 = best[3]; inst.ex1 = best[4 + 2 * (bw - 1)]; }
             int *st = malloc(inst.nbox * sizeof(int));
             for (int k = 0; k < inst.nbox; k++) st[k] = sample(f, inst.y0, inst.y1, inst.box[k].x0, inst.box[k].x1);
-            // A sung word turned back to unsung: the lyric line was replaced in place, so a new cue starts here.
+            // A sung or being-sung word turned back to unsung: the lyric line was replaced in place, so a new cue starts here.
             int regress = 0;
-            for (int k = 0; k < inst.nbox; k++) if (inst.hn[k] && inst.hs[k][inst.hn[k] - 1] == ST_SUNG && st[k] == ST_UNSUNG) regress = 1;
+            for (int k = 0; k < inst.nbox; k++) if (inst.hn[k] && (inst.hs[k][inst.hn[k] - 1] == ST_SUNG || inst.hs[k][inst.hn[k] - 1] == ST_CURRENT) && st[k] == ST_UNSUNG) regress = 1;
             if (regress && inst.start < f->t) {
                 inst.end = f->t; inst.split = 1; push_cue(&inst);
                 inst = new_cue(f, best);

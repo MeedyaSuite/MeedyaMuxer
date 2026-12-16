@@ -347,6 +347,30 @@ enum OcrCleanupSetting {
     static var environment: [String: String] { [environmentKey: isOn ? "1" : "0"] }
 }
 
+/// "Brighten sing-along colours" (Settings, Remuxing; D-447, #598). Off unless switched on: the sing-along text keeps the exact
+/// disc colours, which are dim. When on, the brightness of the three colours is raised by one factor, keeping each colour's hue and
+/// saturation. Passed to the worker as MEEDYA_SINGALONG_BRIGHTEN ("1" on, "0" off).
+enum SingAlongBrightenSetting {
+    // The UserDefaults key.
+    static let key = "singAlongBrighten"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_SINGALONG_BRIGHTEN"
+    // Whether brightening is on; a missing setting counts as off (the exact disc colours).
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
+}
+
+/// "Make sing-along text for MKV files" (Settings, Remuxing; D-447, #598). Off unless switched on, because reading every picture
+/// subtitle track takes time. MP4 and MOV always check their picture subtitles for a sing-along track as part of the picture-subtitle
+/// step. Passed to the worker as MEEDYA_SINGALONG_TEXT ("1" on, "0" off).
+enum SingAlongTextSetting {
+    // The UserDefaults key.
+    static let key = "singAlongText"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_SINGALONG_TEXT"
+    // Whether the MKV step is on; a missing setting counts as off.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
+}
+
 // Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in
 // ChapterEditor.swift. This part holds the picture actions: set, remove, take a frame, choose a file, find bars.
 /// Picture actions of a chapter session: set, remove, take a frame, choose a file and find black bars.

@@ -465,6 +465,10 @@ private struct RemuxSettings: View {
     @AppStorage(ThreeDNameWordSetting.key) private var addThreeDNameWord = false
     // Clean-up-picture-subtitle-text default on (D-300 step 3): the draft stays a draft, every change is listed.
     @AppStorage(OcrCleanupSetting.key) private var ocrCleanup = true
+    // Brighten-sing-along-colours default off (D-447): the exact disc colours are used unless this is switched on.
+    @AppStorage(SingAlongBrightenSetting.key) private var singAlongBrighten = false
+    // Sing-along text for MKV default off (D-447): reading every picture subtitle track takes time.
+    @AppStorage(SingAlongTextSetting.key) private var singAlongText = false
     // Which FFmpeg to use (D-432): automatic is the default.
     @AppStorage(FFmpegChoiceSetting.key) private var ffmpegChoice = "automatic"
     // Trash-the-source default off so originals are never removed without opt-in.
@@ -549,6 +553,23 @@ private struct RemuxSettings: View {
                         + "careful rules puts the note or bracket back, only where one clearly belongs and never inside a word or a name. "
                         + "The draft text and its review file show every change and the reader's own text, and your original "
                         + "subtitle file is never touched. Switch this off to keep exactly what the reader produced.")
+            // Sing-along text for MKV (D-447).
+            Toggle("Make sing-along text for MKV files", isOn: $singAlongText)
+            // Plain caption: what it does and what is kept.
+            SettingNote(summary: "Turns an animated sing-along picture subtitle track into a text track that keeps its colours.",
+                        detail: "Some discs show the words of a song with a colour that sweeps along as each word is sung. This is drawn as "
+                        + "thousands of pictures. With this on, an MKV made from such a disc also gets a text track (ASS) in which each word "
+                        + "changes colour at the same moment, taken from the real colours of the pictures. The original picture subtitles are "
+                        + "always kept as they were. Lost in the text track: the bevel shading, the bold growth of the word being sung, the "
+                        + "sparkles, the strip behind the text and the fades. MP4 and MOV check for such a track whenever picture subtitles "
+                        + "are saved, whatever this switch says. It is off by default because the check reads every picture subtitle track.")
+            // Brighten the sing-along colours (D-447).
+            Toggle("Brighten sing-along colours", isOn: $singAlongBrighten)
+            // Plain caption.
+            SettingNote(summary: "Makes the sing-along text brighter without changing its colours.",
+                        detail: "The colours on the disc are dim. Off (the default) uses the exact disc colours. On raises the brightness of the "
+                        + "three colours by the same amount, so each colour keeps its hue and the three stay as different from each other as "
+                        + "on the disc.")
             // Data sidecar switch.
             Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
             // Explains the "- data" file and that the programme guide becomes tags instead.
@@ -8929,6 +8950,9 @@ final class Workflow: ObservableObject {
         environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
         // The picture-subtitle cleanup switch (D-300 step 3): "1" on, "0" off. The main job is the one that reads picture subtitles.
         environment[OcrCleanupSetting.environmentKey] = OcrCleanupSetting.isOn ? "1" : "0"
+        // The sing-along text switches (D-447): brighten the colours, and make the text for MKV files.
+        environment[SingAlongBrightenSetting.environmentKey] = SingAlongBrightenSetting.isOn ? "1" : "0"
+        environment[SingAlongTextSetting.environmentKey] = SingAlongTextSetting.isOn ? "1" : "0"
         // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
         // The two IAMF choices from Settings, Audio (D-309).

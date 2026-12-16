@@ -188,6 +188,8 @@ import matroska_keep
 import mp4_edits
 # ocr_corrections: the versioned table that tidies text read from picture subtitles (music notes, brackets; D-300 step 3).
 import ocr_corrections
+# singalong_step: turns an animated sing-along picture subtitle track into text with the disc colours (D-447, #598).
+import singalong_step
 # output_names: the rules for the name of an output file, the same as the app's OutputName.swift (D-143).
 import output_names
 # picture_shapes: finds recordings that change picture shape and keeps or declares the shapes (D-049, D-087).
@@ -7297,7 +7299,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
           pgs_ocr=False, reviewed_subtitles=None, subtitle_positions=None, subtitle_crop=None,
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
-          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, sort_tracks=False,
+          alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, sort_tracks=False, singalong_text=None,
           confirm_text_sidecars=None, confirm_standard_placement=None,
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
@@ -7559,6 +7561,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         raise RuntimeError('The subtitle sidecar folder already exists. Choose a new destination.')
     # The stream indexes of the bitmap subtitle tracks (PGS) that will be saved beside the file.
     pgs_indices = {stream['index'] for stream in pgs_tracks}
+    # Sing-along text (D-447): in MKV the ASS file is added through the same companion path as a positioned ASS file (checked packet
+    # by packet); in MP4 and MOV the timed-text file made by the Tx3gWriter is added as an input below.
+    singalong_text = singalong_text or {}
+    # MKV: hand the ASS files to the companion path.
+    if destination.suffix.lower() == '.mkv' and any(item.get('ass') for item in singalong_text.values()):
+        # A copy, so the caller's dict is not changed.
+        positioned_ass = dict(positioned_ass or {})
+        # One ASS companion per sing-along track.
+        positioned_ass.update({index: item['ass'] for index, item in singalong_text.items() if item.get('ass')})
     # Reviewed subtitles default to an empty dict.
     reviewed_subtitles = reviewed_subtitles or {}
     # Keep the reviewed subtitles as the user gave them, before they may be changed below.
@@ -8213,6 +8224,33 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             hdr_inputs[index] = next_input + position
             # Add the staged video as a FFmpeg input.
             command.extend(('-i', str(hdr_staged[index]['path'])))
+        # Sing-along timed-text tracks (D-447): each is a small MP4 or MOV made by the Tx3gWriter, added as one more input and copied
+        # in without change (-c copy). Entries are (input number, file, the source picture-subtitle track it was made from).
+        singalong_inputs = []
+        # Only MP4 and MOV take this form; MKV took the ASS file above.
+        if extension in QUICKTIME_EXTENSIONS:
+            # Each track that has a timed-text file.
+            for source_index, item in sorted(singalong_text.items()):
+                # Only entries that carry a timed-text file (the writer may not have been available).
+                if not item.get('tx3g'):
+                    # Nothing to add for this track.
+                    continue
+                # The picture-subtitle track it came from.
+                original = source_streams.get(source_index)
+                # It must exist in the source.
+                if original is None:
+                    # Refuse: the plan names a track the source does not have.
+                    raise RuntimeError(f'The sing-along text names track {source_index + 1}, which the source does not have.')
+                # Its file must hold exactly one timed-text track.
+                from_file = probe(item['tx3g'])['streams']
+                # Refuse anything else.
+                if len(from_file) != 1 or from_file[0].get('codec_name') != 'mov_text':
+                    # Say what is wrong.
+                    raise RuntimeError(f'{Path(item["tx3g"]).name} must contain one timed-text track.')
+                # The input number this file will have: the count of inputs added so far.
+                singalong_inputs.append((command.count('-i'), Path(item['tx3g']), original))
+                # Add it as an FFmpeg input.
+                command.extend(('-i', str(item['tx3g'])))
         # FFmpeg's MOV writer leaves out the Dolby Vision configuration box that its MP4 writer keeps (#74), so for MOV
         # the box is written from the source's own record afterwards. Tracks converted above carry their own.
         # Dolby Vision records by stream index.
@@ -8771,8 +8809,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             title = auto_track_title(original, original, None, title_languages.get(original['index']))
             # Whether it is an ASS file.
             ass = position >= len(cropped_inputs)
-            # The label that tells the two kinds apart in a player's track list.
-            label = 'Positioned ASS' if ass else 'Crop-Adjusted PGS'
+            # The label that tells the kinds apart in a player's track list (a sing-along file is named *.singalong.ass).
+            label = ('Sing-Along Text (ASS)' if '.singalong.' in Path(path).name else 'Positioned ASS') if ass else 'Crop-Adjusted PGS'
             # Add the label to the title.
             tags['title'] = f'{title} · {label}'
             # Store the tags with the new title in the prediction.
@@ -8809,6 +8847,42 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 command.extend((f'-metadata:s:{lyric_index}', f'handler_name={title}'))
             # Add the predicted track.
             expected['streams'].append(predicted)
+        # Sing-along timed-text tracks go after everything else: copied as they are, tagged tx3g (MOV needs the tag said), never default.
+        singalong_outputs = []
+        # Each timed-text file in order.
+        for number, path, original in singalong_inputs:
+            # The output index of this track.
+            index = len(expected['streams'])
+            # Probe the file (one stream; the comma unpacks a one-item list).
+            predicted, = probe(path)['streams']
+            # Set its position.
+            predicted['index'] = index
+            # The source track's flags with default and forced off, so a companion never takes over from the original.
+            disposition = dict(original['disposition'], default=0, forced=0)
+            # Use them in the prediction.
+            predicted['disposition'] = disposition
+            # The enabled flags, joined for FFmpeg.
+            flags = '+'.join(flag for flag, enabled in disposition.items() if enabled)
+            # Tags of the source track, with the automatic name and the label that tells it apart in a player's list.
+            tags = user_tags(original)
+            # The automatic name.
+            title = auto_track_title(original, original, None, title_languages.get(original['index']))
+            # The name carries the label.
+            tags['title'] = f'{title} · Sing-Along Text'
+            # The handler name is the same, and the language the writer put in the file is kept.
+            tags['handler_name'] = tags['title']
+            # Keep the language of the written file when the source track has none.
+            tags.setdefault('language', user_tags(predicted).get('language', 'und'))
+            # Store them in the prediction.
+            predicted['tags'] = tags
+            # Map it, copy it, say its tag, and set its name, language and flags.
+            command.extend(('-map', f'{number}:s:0', f'-c:{index}', 'copy', f'-tag:{index}', 'tx3g',
+                            f'-metadata:s:{index}', f'title={tags["title"]}', f'-metadata:s:{index}', f'handler_name={tags["title"]}',
+                            f'-metadata:s:{index}', f'language={tags["language"]}', f'-disposition:{index}', flags or '0'))
+            # Add the predicted track.
+            expected['streams'].append(predicted)
+            # Remember it for the check.
+            singalong_outputs.append((path, index))
         # Fallback links by output track.
         links = {}
         # Whether the fallbacks are rewritten.
@@ -9820,6 +9894,28 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     or original.get('extradata_hash') != written.get('extradata_hash')):
                 # Refuse: the ASS packets or the setup data were changed by the muxer, or the source had no packets.
                 raise RuntimeError(f'{path.name} changed timing, placement or style during MKV muxing.')
+        # Sing-along timed-text tracks are compared with their file packet by packet: time, length and the bytes (the colour runs).
+        if singalong_outputs:
+            # Packet info of the output.
+            muxed_text_packets = pgs_packet_info(partial)
+        # Check each timed-text track against its file.
+        for path, index in singalong_outputs:
+            # The written track.
+            written = tracks[index]
+            # The file's stream.
+            original, = probe(path)['streams']
+            # The file's packets (time, duration, hash), from FFprobe.
+            source_packets = pgs_packet_info(path).get(original['index'], [])
+            # The output's packets.
+            output_packets = muxed_text_packets.get(written['index'], [])
+            # Only time, length and data hash are compared.
+            def text_payload(packets):
+                # One tuple per packet.
+                return [tuple(packet.get(key) for key in ('pts_time', 'duration_time', 'data_hash')) for packet in packets]
+            # The track must keep every sample, its time and its bytes.
+            if not source_packets or text_payload(source_packets) != text_payload(output_packets):
+                # Refuse: the muxer changed the timed text, or the file had no samples.
+                raise RuntimeError(f'{path.name} changed timing or colours during muxing.')
         # Cropped PGS outputs are extracted again and compared byte for byte.
         if cropped_outputs:
             # A folder for the check.
@@ -10060,6 +10156,16 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                             (sidecars / name).write_bytes((ocr_folder / name).read_bytes())
                             # Record it in the manifest entry.
                             entry[key] = name
+                    # The sing-along text files (D-447) are copied the same way.
+                    for name in result.get('singalong_files', []):
+                        # Copy the file's bytes from the OCR folder into the sidecar folder.
+                        (sidecars / name).write_bytes((ocr_folder / name).read_bytes())
+                    # Record them in the manifest entry, with what the sing-along step found.
+                    for key in ('singalong_files', 'singalong'):
+                        # Only when the result has the key.
+                        if key in result:
+                            # Copy the value into the manifest entry.
+                            entry[key] = result[key]
                     # These two keys hold values, not files, so they are copied as they are.
                     for key in ('ocr_unresolved', 'positioned_cues'):
                         # Only when the result has the key.
@@ -11616,9 +11722,47 @@ def with_corrections(lines, language=None):
 # Inputs: sidecars is the folder of exported files, manifest the entries from extract_pgs_sidecars (updated with ocr_* keys),
 # scratch a work folder. Raises RuntimeError when compiling or running the helper programs fails.
 # Side effects: compiles pgs_images.c (with clang) and pgs_ocr.swift (with swiftc) into scratch and runs them.
-def draft_pgs_subtitles(sidecars, manifest, scratch):
+def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4'):
     # The folder of this file, where the helper sources live.
     sources = Path(__file__).resolve().parent
+    # Sing-along tracks first (D-447): an animated PGS track is read by its pixel colours, one text reading per lyric line, and gets
+    # its own text files; every other track goes on to the ordinary steps below unchanged. The result maps the source stream number
+    # to what was made, for the caller to add to the output.
+    singalong_results = {}
+    # Look at each exported PGS track.
+    for entry in manifest:
+        # Only Blu-ray picture subtitles can be sing-along tracks.
+        if entry.get('codec') != 'hdmv_pgs_subtitle':
+            # Not PGS, so go on to the next entry.
+            continue
+        # Any failure of the sing-along reader means the track is treated as an ordinary one (when unsure, change nothing).
+        try:
+            # None when the track is not a sing-along track.
+            found = singalong_step.analyse(sidecars / entry['file'], scratch, vision_language(entry.get('language')), entry.get('language'),
+                                           extension, progress, sources)
+        # A helper that failed to compile or run, or output that could not be read.
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            # Say so and keep the ordinary path for this track.
+            progress(f'The sing-along check of {entry["file"]} could not run ({error}); it is handled as an ordinary picture subtitle track.')
+            # Next entry.
+            continue
+        # An ordinary track.
+        if found is None:
+            # Next entry.
+            continue
+        # Remember what was made, and record it in the manifest (plain values only; the manifest is written as JSON).
+        singalong_results[entry['source_stream_index']] = found
+        # What the manifest says about this track.
+        entry['singalong'] = {'cues': found['cues'], 'colours_not_recovered': found['review'], 'brightened': found['brightened'],
+                              'colours': found['colours'], 'measured': found['numbers']}
+        # The files to publish beside the picture original.
+        entry['singalong_files'] = found['files']
+    # The tracks left for the ordinary steps.
+    manifest = [entry for entry in manifest if 'singalong' not in entry]
+    # When every track was a sing-along track there is nothing more to do.
+    if not manifest:
+        # Give the caller what was made.
+        return singalong_results
     # Where the compiled image-extraction program will go.
     decoder = scratch / 'pgs-images'
     # Ask pkg-config for the compiler flags of the FFmpeg libraries and libpng, and split them like a shell would.
@@ -11738,6 +11882,8 @@ def draft_pgs_subtitles(sidecars, manifest, scratch):
             if count:
                 # Record the file and the cue count.
                 entry.update(positioned_draft=positioned.name, positioned_cues=count)
+    # What was made for sing-along tracks (empty when there were none).
+    return singalong_results
 
 
 # Publish verified bitmap companions alongside media and roll back newly staged artifacts on failure.
@@ -23129,6 +23275,8 @@ def run_native_job(job, batch=False):
             drafts, positions = {}, {}
             # Bitmap OCR results, if any.
             bitmap_results = None
+            # Sing-along tracks made into text (D-447): source stream number -> what was made, and what the output is to carry.
+            singalong_made, singalong_text = {}, {}
             # Bitmap subtitles in MP4/MOV are saved as sidecars (with an OCR draft).
             if quicktime and include and bitmap:
                 # Folder for the bitmap files.
@@ -23141,14 +23289,28 @@ def run_native_job(job, batch=False):
                 bitmap_results = (ocr, {entry['source_stream_index']: entry for entry in manifest})
                 # try: OCR may fail.
                 try:
-                    # Draft text from the pictures by OCR.
-                    draft_pgs_subtitles(ocr, manifest, stage)
+                    # Draft text from the pictures by OCR; sing-along tracks get their own text and timed-text track (D-447).
+                    singalong_made = draft_pgs_subtitles(ocr, manifest, stage, extension)
                 # Failure.
                 except (OSError, RuntimeError) as error:
                     # Tell the user the originals are kept.
                     progress(f'Bitmap OCR could not finish. The original bitmap sidecars will be kept. {error}')
                 # Each manifest entry.
                 for entry in manifest:
+                    # A sing-along track has its own text files; its picture original is always kept beside them (D-445).
+                    if entry.get('singalong'):
+                        # The made track, when the timed-text writer could make one.
+                        made = singalong_made[entry['source_stream_index']]
+                        # MP4 and MOV carry the timed-text track in the output.
+                        if made.get('tx3g'):
+                            # The main run copies it in.
+                            singalong_text[entry['source_stream_index']] = {'tx3g': made['tx3g']}
+                        # Say what was made, in plain words.
+                        progress(f'Bitmap track {entry["source_stream_index"] + 1} is a sing-along track: its text keeps the disc colours and every '
+                                 f'colour change ({entry["singalong"]["cues"]} lines, {entry["singalong"]["colours_not_recovered"]} listed as colours not '
+                                 'recovered). Its picture original is kept as a sidecar.')
+                        # Next entry.
+                        continue
                     # Only those with an OCR draft.
                     if entry.get('ocr_draft'):
                         # SDH tracks (for hearing impaired) are kept as sidecars to retain the role.
@@ -23194,6 +23356,38 @@ def run_native_job(job, batch=False):
                     if not entry.get('ocr_draft') or entry.get('ocr_unresolved'):
                         # Tell the user.
                         progress(f'Bitmap track {entry["source_stream_index"] + 1} needs OCR review. Its original is kept.')
+            # MKV (D-447): with the setting on, an animated sing-along PGS track also gets a text track (ASS, with the disc colours and
+            # every colour change) beside its untouched picture original. Only the ASS goes into the file: an MKV job has no sidecar folder.
+            if not quicktime and include and bitmap and singalong_step.enabled(os.environ, singalong_step.MKV_ENV):
+                # Only Blu-ray picture subtitles can be sing-along tracks.
+                pgs_streams = [s for s in bitmap if s.get('codec_name') == 'hdmv_pgs_subtitle']
+                # Nothing to do without any.
+                if pgs_streams:
+                    # A scratch folder for the exported tracks.
+                    exported_folder = stage / 'singalong'
+                    # Create it.
+                    exported_folder.mkdir()
+                    # Any failure leaves the job as it was: no sing-along text, the picture original copied as always.
+                    try:
+                        # Export the tracks and prove the export, as for every picture-subtitle export.
+                        for entry in extract_pgs_sidecars(source, movie, pgs_streams, exported_folder):
+                            # None when this track is not a sing-along track.
+                            found = singalong_step.analyse(exported_folder / entry['file'], stage, vision_language(entry.get('language')),
+                                                           entry.get('language'), extension, progress, Path(__file__).resolve().parent)
+                            # A sing-along track: its ASS is added next to the original.
+                            if found:
+                                # The ASS file for the main run.
+                                singalong_text[entry['source_stream_index']] = {'ass': found['ass']}
+                                # Say what was made, in plain words.
+                                progress(f'Bitmap track {entry["source_stream_index"] + 1} is a sing-along track: a text track (ASS) with the disc '
+                                         f'colours and every colour change is added beside the picture original ({found["cues"]} lines, '
+                                         f'{found["review"]} listed as colours not recovered).')
+                    # A helper that could not run.
+                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                        # Say so; nothing is added.
+                        progress(f'The sing-along text could not be made ({error}). The picture subtitle tracks are copied unchanged.')
+                        # Forget any partial result.
+                        singalong_text = {}
             # Whether any text subtitle (or draft) exists.
             has_text = bool(drafts) or any(s.get('codec_name') in {'subrip', 'ass', 'ssa', 'mov_text'} for s in subtitles)
             # CEA formats to make, only if there is text.
@@ -23272,7 +23466,7 @@ def run_native_job(job, batch=False):
                             exclude_subtitles=not include,
                             update_progress=(lambda value: fraction(remux_share * value)) if package else fraction,
                             bitmap_ocr_results=bitmap_results,
-                            sort_tracks=True, confirm_standard_placement=(
+                            sort_tracks=True, singalong_text=singalong_text or None, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
