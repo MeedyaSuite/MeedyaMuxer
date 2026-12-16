@@ -1,11 +1,11 @@
 // Read a file the way an Apple player does and print what a viewer gets from the sing-along subtitle track (D-447, #598).
 // Copyright © 2026 MWBM Partners. All rights reserved.
-// usage: singalong_probe FILE SECONDS
+// usage: singalong_probe FILE SECONDS [FROM]   (FROM = where to start playing, in seconds; default 0)
 // Prints, one per line (tab separated):
 //   OPTION <display name> <sample type> <language>      for every subtitle option the file offers
 //   ON <time> <text with | for line breaks> <runs>      for every cue delivered while the first option is switched on
 //   OFF <number of cues delivered>                       the same run with the option switched off (must be 0)
-// where runs is "word=#RRGGBB" for each coloured run. The colours come from the player's own text attributes, so this proves
+// where runs is "piece of text=#RRGGBB" for each coloured run, separated by the double bar character. The colours come from the player's own text attributes, so this proves
 // what AVFoundation delivers, not what QuickTime Player or Apple TV show (they were not run).
 import AVFoundation
 import AppKit
@@ -35,7 +35,7 @@ final class Collector: NSObject, AVPlayerItemLegibleOutputPushDelegate {
                     }
                 }
             }
-            lines.append(String(format: "ON\t%.3f\t%@\t%@", itemTime.seconds, text.string.replacingOccurrences(of: "\n", with: "|"), runs.joined(separator: " ")))
+            lines.append(String(format: "ON\t%.3f\t%@\t%@", itemTime.seconds, text.string.replacingOccurrences(of: "\n", with: "|"), runs.joined(separator: "\u{2016}")))
         }
     }
 }
@@ -44,6 +44,7 @@ let arguments = CommandLine.arguments
 guard arguments.count >= 3 else { print("usage: singalong_probe FILE SECONDS"); exit(2) }
 let asset = AVURLAsset(url: URL(fileURLWithPath: arguments[1]))
 let seconds = Double(arguments[2]) ?? 8
+let from = arguments.count > 3 ? Double(arguments[3]) ?? 0 : 0
 let done = DispatchSemaphore(value: 0)
 Task { @MainActor in
     guard let group = try? await asset.loadMediaSelectionGroup(for: .legible) else { print("NO legible group"); exit(1) }
@@ -61,6 +62,7 @@ Task { @MainActor in
         let player = AVPlayer(playerItem: item)
         player.isMuted = true
         player.appliesMediaSelectionCriteriaAutomatically = false
+        if from > 0 { await player.seek(to: CMTime(seconds: from, preferredTimescale: 90000), toleranceBefore: .zero, toleranceAfter: .zero) }
         player.play()
         let end = Date().addingTimeInterval(seconds)
         while Date() < end { try? await Task.sleep(nanoseconds: 50_000_000) }

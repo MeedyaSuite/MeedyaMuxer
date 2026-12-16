@@ -206,3 +206,52 @@ class SingAlongModelTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# Render the ASS text with libass (a small C program, tests/ass_render_check.c) and look at the colours of the letters at three
+# moments (D-447). Skipped with a reason when libass (and pkg-config) is not installed.
+def libass_flags():
+    """Return the compiler flags for libass, or None when it is not installed."""
+    import subprocess
+    pkg = shutil.which('pkg-config')
+    if not pkg or subprocess.run([pkg, '--exists', 'libass']).returncode:
+        return None
+    return subprocess.run([pkg, '--cflags', '--libs', 'libass'], capture_output=True, text=True).stdout.split()
+
+
+@unittest.skipUnless(libass_flags() and Path(CLANG).exists(), 'libass (with pkg-config) is not installed, so the ASS text is not rendered')
+class AssRenderTests(unittest.TestCase):
+    # Colours found in a frame: how many pixels are within 3 of each given colour.
+    @staticmethod
+    def counts(frame, colours):
+        found = {name: 0 for name in colours}
+        for i in range(0, len(frame), 3):
+            pixel = tuple(frame[i:i + 3])
+            for name, rgb in colours.items():
+                if all(abs(a - b) <= 3 for a, b in zip(pixel, rgb)):
+                    found[name] += 1
+        return found
+
+    # At the start every word is unsung grey; part way the sweep has sung and unsung words; at the end all are sung.
+    def test_colours_change_at_the_swap_times(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            program = sg.compile_reader(ROOT / 'src' / 'engine' / 'pgs_states.c', folder / 'pgs_states')
+            data, _ = fx.sing_along_track([{'start': 0.2, 'widths': [120, 200, 90], 'step': 0.5, 'tail': 0.6}], offset=0.0)
+            sup = folder / 'one.sup'
+            sup.write_bytes(data)
+            states = sg.read_states(program, sup)
+            model = sg.build_model(states, fake_ocr(sg.clean_cues(states)))
+            (folder / 'sing.ass').write_text(sg.write_ass(model), encoding='utf-8')
+            renderer = folder / 'ass_render_check'
+            subprocess.run([CLANG, '-O2', str(ROOT / 'tests' / 'ass_render_check.c'), '-o', str(renderer), *libass_flags()], check=True, capture_output=True)
+            subprocess.run([str(renderer), str(folder / 'sing.ass'), str(folder / 'f'), '300', '1200', '2200'], check=True, capture_output=True)
+            colours = {'unsung': fx.UNSUNG, 'current': fx.CURRENT, 'sung': fx.SUNG}
+            seen = {ms: self.counts((folder / f'f_{ms}.ppm').read_bytes()[17:], colours) for ms in (300, 1200, 2200)}
+            self.assertGreater(seen[300]['unsung'], 300, seen)
+            self.assertEqual(seen[300]['sung'], 0, seen)
+            self.assertGreater(seen[1200]['sung'], 100, seen)
+            self.assertGreater(seen[1200]['unsung'], 100, seen)
+            self.assertGreater(seen[2200]['sung'], 300, seen)
+            self.assertEqual(seen[2200]['unsung'], 0, seen)
