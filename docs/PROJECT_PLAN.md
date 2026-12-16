@@ -317,7 +317,7 @@ Implemented locally. Landing awaits independent review.
 
 Save each queued job’s options and destination when it is added. Run queued jobs in order and accept additional jobs during the run. Calculate shared app and Dock progress from completed jobs, the running job’s fractional progress and all waiting jobs. Inspect short video samples for embedded CEA and distinguish positive, negative and unavailable scan results.
 
-Native Mac Live Activities remain tracked in [#15](https://github.com/MeedyaSuite/MacRemuxHelper/issues/15). The workstation runs macOS 27.2.1 with SDK 27.2, which marks ActivityKit unavailable for macOS. Apple documents macOS 27.3 as the minimum. [Apple WidgetKit guidance](https://developer.apple.com/documentation/widgetkit/developing-a-widgetkit-strategy/)
+Native Mac Live Activities remain tracked in [#15](https://github.com/MeedyaSuite/MacRemuxHelper/issues/15). Built in build 89 (D-440, D-441) for macOS 27.3 and later; the installed Xcode now has the 27.3 SDK, which makes ActivityKit available for macOS from 27.3 (the earlier note that the 27.2 SDK marks it unavailable is out of date). The workstation itself still runs macOS 27.2.1, so it has not been seen on a screen. [Apple WidgetKit guidance](https://developer.apple.com/documentation/widgetkit/developing-a-widgetkit-strategy/)
 
 Implemented locally. Landing awaits independent review.
 
