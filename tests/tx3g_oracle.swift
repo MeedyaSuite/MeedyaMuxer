@@ -1,8 +1,8 @@
-// Write a subtitle-only MP4 or MOV whose one track is 3GPP timed text (tx3g) with a colour for every word (D-447, #598).
+// TEST ORACLE (macOS only): write the same subtitle-only tx3g file with Apple's AVAssetWriter, to compare with src/engine/subtitle_writer (D-447, #598).
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// How it fits: remux_helper.py compiles this file with swiftc (or runs the copy built into the app) as
-// `Tx3gWriter SAMPLES.json OUT.mp4|OUT.mov [width height fontSize language]`. SAMPLES.json is the list that singalong.py's
+// How it fits: the app does NOT use this file (the worker writes the track itself, portably, with subtitle_writer). tests/test_subtitle_writer_apple.py
+// compiles it, when swiftc is there, and compares its output with ours. Usage: `tx3g_oracle SAMPLES.json OUT.mp4|OUT.mov [width height fontSize language]`. SAMPLES.json is the list that singalong.py's
 // tx3g_samples() makes: [{"start": seconds, "end": seconds, "text": "...", "styles": [[firstChar, endChar, r, g, b], ...]}].
 // Apple's AVAssetWriter is used because ffmpeg's mov_text writer throws the colours away; measured on macOS 27.2.1 that the
 // colours and the swap times come back exact when the file is read with AVFoundation (tests/singalong_probe.swift). The worker

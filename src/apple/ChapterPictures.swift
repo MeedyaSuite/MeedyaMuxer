@@ -347,16 +347,16 @@ enum OcrCleanupSetting {
     static var environment: [String: String] { [environmentKey: isOn ? "1" : "0"] }
 }
 
-/// "Brighten sing-along colours" (Settings, Remuxing; D-447, #598). Off unless switched on: the sing-along text keeps the exact
-/// disc colours, which are dim. When on, the brightness of the three colours is raised by one factor, keeping each colour's hue and
-/// saturation. Passed to the worker as MEEDYA_SINGALONG_BRIGHTEN ("1" on, "0" off).
+/// "Brighten sing-along colours" (Settings, Remuxing; D-447, D-448, #598). On unless switched off: the disc colours are dim, so the
+/// brightness of the three colours is raised, keeping each colour's hue and keeping the three states clearly apart. Off writes the exact disc colours. The exact
+/// colours are always recorded in the model file. Passed to the worker as MEEDYA_SINGALONG_BRIGHTEN ("1" on, "0" off).
 enum SingAlongBrightenSetting {
     // The UserDefaults key.
     static let key = "singAlongBrighten"
     // The environment variable the worker reads.
     static let environmentKey = "MEEDYA_SINGALONG_BRIGHTEN"
-    // Whether brightening is on; a missing setting counts as off (the exact disc colours).
-    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
+    // Whether brightening is on; a missing setting counts as on (D-448).
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 }
 
 /// "Make sing-along text for MKV files" (Settings, Remuxing; D-447, #598). Off unless switched on, because reading every picture

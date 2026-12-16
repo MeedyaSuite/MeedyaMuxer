@@ -14,14 +14,12 @@ from pathlib import Path
 
 import singalong
 
-# The setting 'Brighten sing-along colours' reaches the worker as this environment value ('1' = on); off when missing.
+# The setting 'Brighten sing-along colours' reaches the worker as this environment value ('1' = on, '0' = off); on when missing (D-448).
 BRIGHTEN_ENV = 'MEEDYA_SINGALONG_BRIGHTEN'
 # Make sing-along text for MKV outputs too (the MP4 and MOV path always does it, as part of the bitmap subtitle step).
 MKV_ENV = 'MEEDYA_SINGALONG_TEXT'
 # Write a per-state SRT as well (SRT cannot change colour inside a line); not offered in the app yet, see #598.
 SRT_ENV = 'MEEDYA_SINGALONG_SRT'
-# Where a built app keeps the timed-text writer, and the variable that can point to another (used by tests).
-WRITER_ENV = 'MEEDYA_TX3G_WRITER'
 
 
 # Whether an environment value means on. Input: the environment mapping and a name. Output: True only for '1'.
@@ -57,25 +55,6 @@ def build_recognizer(sources, scratch):
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-module-cache-path', str(Path(scratch) / 'swift-cache'), str(source), '-o', str(program)],
                        check=True, capture_output=True)
     return build
-
-
-# The program that writes the timed-text track: the one built into the app, the one named by MEEDYA_TX3G_WRITER, or one compiled
-# from src/apple/Tx3gWriter.swift into scratch. Output: the program's Path, or None when none can be had (not a Mac).
-def find_writer(sources, scratch, environment):
-    """Return the Tx3gWriter program or None."""
-    named = environment.get(WRITER_ENV)
-    candidates = [Path(named)] if named else [Path(__file__).resolve().parent.parent / 'MacOS' / 'Tx3gWriter']
-    for path in candidates:
-        if path.exists():
-            return path
-    source = Path(sources).parent / 'apple' / 'Tx3gWriter.swift'
-    if not source.exists() or not Path('/usr/bin/xcrun').exists():
-        return None
-    program = Path(scratch) / 'Tx3gWriter'
-    if not program.exists():
-        subprocess.run(['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-module-cache-path', str(Path(scratch) / 'swift-cache'),
-                        str(source), '-o', str(program)], check=True, capture_output=True)
-    return program
 
 
 # Read one text line per lyric line with Apple Vision. Input: recognizer program, folder of pictures, language code or None.
@@ -114,7 +93,7 @@ def analyse(sup, scratch, language, track_language, extension, report, sources, 
     files = singalong.render_pictures(reader, sup, cues, pictures)
     results = read_lines(recognizer, pictures, language, environment)
     lines = [singalong.line_for_cue(cue, picture, results.get(picture['file']) if picture else None) for cue, picture in zip(cues, files)]
-    model = singalong.build_model(states, lines, brighten=enabled(environment, BRIGHTEN_ENV), source=sup.name, language=track_language)
+    model = singalong.build_model(states, lines, brighten=environment.get(BRIGHTEN_ENV, '1') != '0', source=sup.name, language=track_language)
     stem = sup.with_suffix('')
     written = {}
 
@@ -132,17 +111,12 @@ def analyse(sup, scratch, language, track_language, extension, report, sources, 
     result = {'numbers': numbers, 'cues': len(model['cues']), 'review': len(model['review']), 'brightened': model['brightened'],
               'colours': model['colours'], 'files': list(written.values()), 'ass': Path(str(stem) + '.singalong.ass')}
     if extension in ('.mp4', '.mov'):
-        writer = find_writer(sources, scratch, environment)
-        samples = singalong.tx3g_samples(model)
-        if writer is None or not samples:
-            report('The sing-along timed-text track could not be made on this computer; the text files and the picture original are kept.')
+        if not singalong.tx3g_samples(model):
+            report('The sing-along timed-text track has no lines to show; the text files and the picture original are kept.')
         else:
-            samples_file = scratch / f'{sup.stem}-singalong-samples.json'
-            samples_file.write_text(json.dumps(samples), encoding='utf-8')
-            width, height = model['canvas']
             output = scratch / f'{sup.stem}-singalong-tx3g{extension}'
-            subprocess.run([str(writer), str(samples_file), str(output), str(width), str(height), str(round(height / 24)), track_language or 'und'],
-                           check=True, capture_output=True)
+            # Written by the worker itself through the self-contained subtitle_writer package (no Apple framework; D-449).
+            singalong.write_tx3g(model, output)
             result['tx3g'] = output
     formats = list(written.values()) + ([result['tx3g'].name] if 'tx3g' in result else [])
     put('.singalong-notes.txt', singalong.notes_text(model, formats + [sup.name]))

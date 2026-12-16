@@ -35,6 +35,13 @@ final class Collector: NSObject, AVPlayerItemLegibleOutputPushDelegate {
                     }
                 }
             }
+            // With ALLATTR=1 every attribute of every run is printed too (for finding out what a player delivers, such as positions).
+            if ProcessInfo.processInfo.environment["ALLATTR"] != nil {
+                text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
+                    let all = attributes.map { "\($0.key.rawValue.replacingOccurrences(of: "CMTextMarkupAttribute_", with: ""))=\($0.value)" }.sorted()
+                    lines.append("ATTR\t\((text.string as NSString).substring(with: range))\t" + all.joined(separator: "; ").replacingOccurrences(of: "\n", with: " "))
+                }
+            }
             lines.append(String(format: "ON\t%.3f\t%@\t%@", itemTime.seconds, text.string.replacingOccurrences(of: "\n", with: "|"), runs.joined(separator: "\u{2016}")))
         }
     }

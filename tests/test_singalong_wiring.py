@@ -25,10 +25,10 @@ GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 class SingAlongWiring(unittest.TestCase):
     # Both settings default to off and use the names the worker reads.
     def test_settings_default_off_and_names(self):
-        for enum, key, env in (('SingAlongBrightenSetting', 'singAlongBrighten', 'MEEDYA_SINGALONG_BRIGHTEN'),
-                               ('SingAlongTextSetting', 'singAlongText', 'MEEDYA_SINGALONG_TEXT')):
+        for enum, key, env, default in (('SingAlongBrightenSetting', 'singAlongBrighten', 'MEEDYA_SINGALONG_BRIGHTEN', 'true'),
+                                        ('SingAlongTextSetting', 'singAlongText', 'MEEDYA_SINGALONG_TEXT', 'false')):
             block = PICTURES.split('enum ' + enum)[1].split('\n}')[0]
-            self.assertIn('as? Bool ?? false', block)
+            self.assertIn('as? Bool ?? ' + default, block)
             self.assertIn(f'"{key}"', block)
             self.assertIn(f'"{env}"', block)
             self.assertIn(f'@AppStorage({enum}.key)', APP)
@@ -38,12 +38,12 @@ class SingAlongWiring(unittest.TestCase):
         self.assertIn('Toggle("Brighten sing-along colours"', APP)
         self.assertIn('Toggle("Make sing-along text for MKV files"', APP)
 
-    # The build copies the new worker files, builds the writer and signs it with the other helpers.
+    # The build copies the new worker files, needs no Apple writer.
     def test_build_copies_builds_and_signs(self):
         for name in ('pgs_states.c', 'singalong.py', 'singalong_step.py'):
             self.assertIn(name + ',', BUILD)
-        self.assertIn('"$apple_src/Tx3gWriter.swift" -o "$bundle/Contents/MacOS/Tx3gWriter"', BUILD)
-        self.assertIn('"${sign[@]}" --force "$bundle/Contents/MacOS/Tx3gWriter"', BUILD)
+        self.assertNotIn('Tx3gWriter', BUILD)
+        self.assertIn('subtitle_writer', BUILD)
 
     # The guide names both settings.
     def test_guide_names_the_settings(self):

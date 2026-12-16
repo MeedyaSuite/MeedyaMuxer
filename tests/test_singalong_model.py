@@ -84,7 +84,7 @@ class SingAlongModelTests(unittest.TestCase):
 
     # The model has every cue, every word with its first colour at the cue start, and the swap times of the fixture.
     def test_model_swaps_match_the_fixture(self):
-        model = sg.build_model(self.states, fake_ocr(self.cues))
+        model = sg.build_model(self.states, fake_ocr(self.cues), brighten=False)
         self.assertEqual(len(model['cues']), 3)
         self.assertEqual(model['review'], [])
         for cue, want in zip(model['cues'], self.expected):
@@ -96,24 +96,38 @@ class SingAlongModelTests(unittest.TestCase):
                 self.assertAlmostEqual(swaps['sung'], times['sung'], delta=1 / 12 + 1e-3)
                 self.assertEqual({s['rgb'] for s in word['swaps']} - {'#8B8A83', '#928F77', '#8C8758'}, set())
 
-    # The colours are the exact disc colours; brightening keeps each colour's hue and the order of saturation, and is off by default.
-    def test_colours_exact_and_brighten_keeps_hue(self):
-        exact = sg.build_model(self.states, fake_ocr(self.cues))
+    # Brightening is the default; it keeps each colour's hue, keeps the three states clearly apart, and the exact disc colours stay in the model.
+    def test_brighten_is_default_and_keeps_states_apart_and_disc_colours(self):
+        import colorsys
+        exact = sg.build_model(self.states, fake_ocr(self.cues), brighten=False)
         self.assertEqual(exact['colours'], {'unsung': '#8B8A83', 'current': '#928F77', 'sung': '#8C8758'})
         self.assertFalse(exact['brightened'])
-        bright = sg.build_model(self.states, fake_ocr(self.cues), brighten=True)
+        bright = sg.build_model(self.states, fake_ocr(self.cues))
+        self.assertTrue(bright['brightened'])
         self.assertEqual(bright['disc_colours'], exact['colours'])
+        def rgb(text):
+            return [int(text[i:i + 2], 16) for i in (1, 3, 5)]
         for name in sg.STATES:
-            old = [int(exact['colours'][name][i:i + 2], 16) for i in (1, 3, 5)]
-            new = [int(bright['colours'][name][i:i + 2], 16) for i in (1, 3, 5)]
+            old, new = rgb(exact['colours'][name]), rgb(bright['colours'][name])
             self.assertGreater(max(new), max(old))
-            # Same hue and saturation: the colour is scaled, so the ratios between red, green and blue stay (within rounding).
-            for a, b in zip(old, new):
-                self.assertAlmostEqual(a / max(old), b / max(new), delta=0.01)
+            self.assertAlmostEqual(colorsys.rgb_to_hsv(*[c / 255 for c in old])[0], colorsys.rgb_to_hsv(*[c / 255 for c in new])[0], delta=0.01)
+        colours = [rgb(bright['colours'][n]) for n in sg.STATES]
+        for a in range(3):
+            for b in range(a + 1, 3):
+                distance = sum((x - y) ** 2 for x, y in zip(colours[a], colours[b])) ** 0.5
+                self.assertGreater(distance, 35, (a, b, colours))
+        # Every swap records the exact disc colour beside the shown one; the review list too.
+        for cue in bright['cues']:
+            for word in cue['words']:
+                for swap in word['swaps']:
+                    self.assertEqual(swap['disc_rgb'], exact['colours'][swap['state']])
+        ocr = fake_ocr(self.cues, drop_word=0)
+        review = sg.build_model(self.states, ocr)['review']
+        self.assertEqual(review[0]['disc_colours'], exact['colours'])
 
     # A line with a different number of words in the text than in the pixels is listed, kept, and drawn in one colour.
     def test_word_count_mismatch_is_listed_not_dropped(self):
-        model = sg.build_model(self.states, fake_ocr(self.cues, drop_word=0))
+        model = sg.build_model(self.states, fake_ocr(self.cues, drop_word=0), brighten=False)
         self.assertEqual([r['id'] for r in model['review']], [0])
         self.assertEqual(model['cues'][0]['status'], 'colours not recovered')
         self.assertIn('words', model['review'][0]['reasons'][0])
@@ -122,16 +136,16 @@ class SingAlongModelTests(unittest.TestCase):
 
     # A line Vision is unsure of, and a line that could not be read at all, are listed too.
     def test_low_confidence_and_unread_lines_are_listed(self):
-        model = sg.build_model(self.states, fake_ocr(self.cues, confidence=0.3))
+        model = sg.build_model(self.states, fake_ocr(self.cues, confidence=0.3), brighten=False)
         self.assertEqual(len(model['review']), 3)
         ocr = fake_ocr(self.cues)
         ocr[1] = None
-        model = sg.build_model(self.states, ocr)
+        model = sg.build_model(self.states, ocr, brighten=False)
         self.assertEqual([r['id'] for r in model['review']], [1])
 
     # ASS: one event per line with a timed colour change for every swap, \k never used, positions and colours in BGR.
     def test_ass(self):
-        model = sg.build_model(self.states, fake_ocr(self.cues))
+        model = sg.build_model(self.states, fake_ocr(self.cues), brighten=False)
         text = sg.write_ass(model)
         self.assertNotIn('\\k', text)
         events = [l for l in text.splitlines() if l.startswith('Dialogue:')]
@@ -144,15 +158,15 @@ class SingAlongModelTests(unittest.TestCase):
 
     # WebVTT: colour classes with the exact colours, one cue per state interval.
     def test_vtt(self):
-        model = sg.build_model(self.states, fake_ocr(self.cues))
+        model = sg.build_model(self.states, fake_ocr(self.cues), brighten=False)
         text = sg.write_vtt(model)
-        self.assertIn('::cue(.sung) { color: #8C8758; }', text)
-        self.assertIn('<c.unsung>', text)
+        self.assertIn('::cue(.c8C8758) { color: #8C8758; }', text)
+        self.assertIn('<c.c8B8A83>', text)
         self.assertGreater(text.count('-->'), 3)
 
     # TTML: every swap is a timed colour set on its word.
     def test_ttml(self):
-        model = sg.build_model(self.states, fake_ocr(self.cues))
+        model = sg.build_model(self.states, fake_ocr(self.cues), brighten=False)
         text = sg.write_ttml(model)
         swaps = sum(len(w['swaps']) - 1 for c in model['cues'] for w in c['words'])
         self.assertEqual(text.count('<set '), swaps)
@@ -160,7 +174,7 @@ class SingAlongModelTests(unittest.TestCase):
 
     # SRT: one cue per state interval, a <font> colour on each word, in time order.
     def test_srt(self):
-        model = sg.build_model(self.states, fake_ocr(self.cues))
+        model = sg.build_model(self.states, fake_ocr(self.cues), brighten=False)
         text = sg.write_srt(model)
         self.assertIn('<font color="#8C8758">', text)
         starts = [m for m in re.findall(r'(\d\d:\d\d:\d\d,\d\d\d) -->', text)]
@@ -168,16 +182,17 @@ class SingAlongModelTests(unittest.TestCase):
 
     # tx3g samples: colour run on every word, the colours change between consecutive samples, ranges are inside the text.
     def test_tx3g_samples(self):
-        model = sg.build_model(self.states, fake_ocr(self.cues))
+        model = sg.build_model(self.states, fake_ocr(self.cues), brighten=False)
         samples = sg.tx3g_samples(model)
         self.assertGreater(len(samples), 10)
         for sample in samples:
             self.assertLess(sample['start'], sample['end'])
-            for first, last, r, g, b in sample['styles']:
+            for first, last, _face, _size, (r, g, b, _a) in sample['runs']:
                 self.assertLessEqual(last, len(sample['text']))
-                self.assertIn((r, g, b), (fx.UNSUNG, fx.CURRENT, fx.SUNG))
+                if sample['text'][first:last].strip():
+                    self.assertIn((r, g, b), (fx.UNSUNG, fx.CURRENT, fx.SUNG))
         first_line = [s for s in samples if s['text'].startswith('ONE TWO THREE FOUR')]
-        self.assertTrue(any(a['styles'] != b['styles'] for a, b in zip(first_line, first_line[1:])))
+        self.assertTrue(any(a['runs'] != b['runs'] for a, b in zip(first_line, first_line[1:])))
 
     # The pictures for text reading are written, one per cue, at the size of the subtitle picture.
     def test_pictures_for_reading(self):
@@ -242,7 +257,7 @@ class AssRenderTests(unittest.TestCase):
             sup = folder / 'one.sup'
             sup.write_bytes(data)
             states = sg.read_states(program, sup)
-            model = sg.build_model(states, fake_ocr(sg.clean_cues(states)))
+            model = sg.build_model(states, fake_ocr(sg.clean_cues(states)), brighten=False)
             (folder / 'sing.ass').write_text(sg.write_ass(model), encoding='utf-8')
             renderer = folder / 'ass_render_check'
             subprocess.run([CLANG, '-O2', str(ROOT / 'tests' / 'ass_render_check.c'), '-o', str(renderer), *libass_flags()], check=True, capture_output=True)

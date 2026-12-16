@@ -607,6 +607,10 @@ cp "$engine_src"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode
     "$bundle/Contents/Resources/"
 # pgs_ocr.swift is Apple-only source (it uses Vision) but the worker compiles it from beside itself, so it is copied flat into the same folder.
 cp "$apple_src/pgs_ocr.swift" "$bundle/Contents/Resources/"
+# The self-contained subtitle writer package (D-449): copied as a folder beside the worker, without its tests or caches.
+rm -rf "$bundle/Contents/Resources/subtitle_writer"
+cp -R "$engine_src/subtitle_writer" "$bundle/Contents/Resources/subtitle_writer"
+rm -rf "$bundle/Contents/Resources/subtitle_writer/tests" "$bundle/Contents/Resources/subtitle_writer/__pycache__"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 # Create the notices folder.
 mkdir -p "$bundle/Contents/Resources/Auro-3D Detection Notices"
@@ -720,11 +724,6 @@ PLIST
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$apple_src/apple_decode_check.swift" -o "$bundle/Contents/MacOS/AppleDecodeCheck"
-# Compile Tx3gWriter, which writes the sing-along subtitle track (3GPP timed text with a colour for every word) with Apple's AVAssetWriter (D-447).
-/usr/bin/xcrun swiftc -swift-version 5 -O \
-    -target "$(/usr/bin/uname -m)-apple-macos13.0" \
-    -module-cache-path "$scratch/cache" \
-    "$apple_src/Tx3gWriter.swift" -o "$bundle/Contents/MacOS/Tx3gWriter"
 # The picture helper: reads one picture file in its own process, shrinking it while it decodes (D-131).
 # Compile ImagePrepare (the picture helper described above).
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
@@ -774,8 +773,6 @@ fi
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"
 "${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
-# The sing-along subtitle writer (D-447), signed like the other helpers.
-"${sign[@]}" --force "$bundle/Contents/MacOS/Tx3gWriter"
 # --force replaces the signature the compiler already put on the program, as for the other helpers, so it carries the hardened runtime (D-095).
 "${sign[@]}" --force "$bundle/Contents/MacOS/TrashOriginal"
 # The app's own LGPL FFmpeg and FFprobe, signed like the other bundled tools.

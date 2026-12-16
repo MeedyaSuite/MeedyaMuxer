@@ -465,8 +465,8 @@ private struct RemuxSettings: View {
     @AppStorage(ThreeDNameWordSetting.key) private var addThreeDNameWord = false
     // Clean-up-picture-subtitle-text default on (D-300 step 3): the draft stays a draft, every change is listed.
     @AppStorage(OcrCleanupSetting.key) private var ocrCleanup = true
-    // Brighten-sing-along-colours default off (D-447): the exact disc colours are used unless this is switched on.
-    @AppStorage(SingAlongBrightenSetting.key) private var singAlongBrighten = false
+    // Brighten-sing-along-colours default on (D-448): the exact disc colours are written only when this is switched off.
+    @AppStorage(SingAlongBrightenSetting.key) private var singAlongBrighten = true
     // Sing-along text for MKV default off (D-447): reading every picture subtitle track takes time.
     @AppStorage(SingAlongTextSetting.key) private var singAlongText = false
     // Which FFmpeg to use (D-432): automatic is the default.
@@ -567,9 +567,10 @@ private struct RemuxSettings: View {
             Toggle("Brighten sing-along colours", isOn: $singAlongBrighten)
             // Plain caption.
             SettingNote(summary: "Makes the sing-along text brighter without changing its colours.",
-                        detail: "The colours on the disc are dim. Off (the default) uses the exact disc colours. On raises the brightness of the "
-                        + "three colours by the same amount, so each colour keeps its hue and the three stay as different from each other as "
-                        + "on the disc.")
+                        detail: "The colours on the disc are dim. On (the default) raises their brightness, keeping each colour's hue and keeping "
+                        + "the three (not yet sung, being sung, sung) clearly different from each other over bright video. Off writes the exact "
+                        + "disc colours. Either way the exact disc colours are recorded in the sing-along data file and the original picture "
+                        + "subtitles are kept.")
             // Data sidecar switch.
             Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
             // Explains the "- data" file and that the programme guide becomes tags instead.

@@ -2,7 +2,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """What these tests prove, in plain words.
 
-Tx3gWriter.swift writes the timed-text track and tests/singalong_probe.swift reads it back through AVFoundation, the way an
+src/engine/subtitle_writer (our own portable writer) writes the timed-text track and tests/singalong_probe.swift reads it back through AVFoundation, the way an
 Apple player does. The colours of every word and the time of every colour change must arrive exactly as the model says, the
 track must be offered as a subtitle option, and switching it off must deliver nothing. The same track is also copied into an
 MP4 and a MOV with ffmpeg `-c copy` and read again. NOT proved here: QuickTime Player, Apple TV and iOS (they were not run).
@@ -58,18 +58,17 @@ class Tx3gAsPlayersReadIt(unittest.TestCase):
     def setUpClass(cls):
         cls.folder = tempfile.TemporaryDirectory()
         folder = Path(cls.folder.name)
-        cls.writer = swift(ROOT / 'src' / 'apple' / 'Tx3gWriter.swift', folder / 'Tx3gWriter')
         cls.probe = swift(ROOT / 'tests' / 'singalong_probe.swift', folder / 'singalong_probe')
         reader = sg.compile_reader(ROOT / 'src' / 'engine' / 'pgs_states.c', folder / 'pgs_states')
         data, _ = fx.sing_along_track([{'start': 0.2, 'widths': [120, 200, 90], 'step': 0.4, 'tail': 0.4}], offset=0.0)
         sup = folder / 'one.sup'
         sup.write_bytes(data)
         states = sg.read_states(reader, sup)
-        cls.model = sg.build_model(states, fake_ocr(sg.clean_cues(states)))
+        cls.model = sg.build_model(states, fake_ocr(sg.clean_cues(states)), brighten=False, language='eng')
         cls.samples = sg.tx3g_samples(cls.model)
         (folder / 'samples.json').write_text(json.dumps(cls.samples))
         cls.mp4 = folder / 'text.mp4'
-        subprocess.run([str(cls.writer), str(folder / 'samples.json'), str(cls.mp4), '1920', '1080', '45', 'eng'], check=True, capture_output=True)
+        sg.write_tx3g(cls.model, cls.mp4)
 
     @classmethod
     def tearDownClass(cls):
@@ -78,7 +77,7 @@ class Tx3gAsPlayersReadIt(unittest.TestCase):
     # The colour of every letter of a sample as the model says it, spaces left out (a space takes the track's default colour).
     def expected_letters(self, sample):
         colours = {}
-        for first, last, r, g, b in sample['styles']:
+        for first, last, _face, _size, (r, g, b, _a) in sample['runs']:
             for n in range(first, last):
                 colours[n] = '#%02X%02X%02X' % (r, g, b)
         return [(sample['text'][n], colours[n]) for n in sorted(colours) if sample['text'][n].strip()]
