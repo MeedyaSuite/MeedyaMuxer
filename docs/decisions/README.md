@@ -438,3 +438,4 @@ machine-detectable:
 | [D-435](435-the-next-build-may-be-published-as-an-alpha-pre-release-once-its-checks-pass.md) | 2026-12-16 | The next build (0.36.0, build 87) may be published as an alpha pre-release once its checks pass |
 | [D-436](436-the-plus-apps-bundled-ffmpeg-is-the-private-fdk-pair-when-present.md) | 2026-12-16 | The Plus app's bundled FFmpeg is the private FDK pair (ffmpeg-fdk and ffprobe-fdk) when both are present | in force |
 | [D-437](437-a-dolby-vision-7-file-whose-second-layer-is-a-separate-video-track-is-not-changed-to-8-1.md) | 2026-12-16 | A Dolby Vision 7 file whose second layer is a separate video track is not changed to 8.1 | in force |
+| [D-438](438-the-refusal-for-a-possible-dolby-vision-second-layer-track-looks-only-at-smaller-hevc-tracks-and-does-not-state-a-guess-as-fact.md) | 2026-12-16 | The refusal for a possible Dolby Vision second-layer track looks only at smaller HEVC tracks and does not state a guess as fact | in force |

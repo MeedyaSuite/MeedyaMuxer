@@ -15,8 +15,8 @@ import remux_helper as worker
 from test_hdr_metadata import analyze, dovi, video
 
 
-def track(width, height, record=None):
-    return {'width': width, 'height': height, 'dolby_vision': record, 'eligible': {'dv-to-81'} if record else set(), 'reasons': {}}
+def track(width, height, record=None, codec='hevc'):
+    return {'codec': codec, 'width': width, 'height': height, 'dolby_vision': record, 'eligible': {'dv-to-81'} if record else set(), 'reasons': {}}
 
 
 def p7(bl=True, el=True):
@@ -27,9 +27,9 @@ class Rules(unittest.TestCase):
     def test_one_track_is_never_half_of_a_pair(self):
         self.assertEqual(hdr.split_layer_tracks([track(3840, 2160, p7())]), set())
 
-    def test_a_smaller_second_track_marks_both_as_a_pair(self):
+    def test_a_smaller_second_track_marks_the_main_one(self):
         # Orphan case: base + RPU in track 1, plain smaller second layer picture in track 2.
-        self.assertEqual(hdr.split_layer_tracks([track(3840, 2160, p7()), track(1920, 1080)]), {0, 1})
+        self.assertEqual(hdr.split_layer_tracks([track(3840, 2160, p7()), track(1920, 1080)]), {0})
 
     def test_a_second_layer_only_track_is_refused_even_at_the_same_size(self):
         self.assertEqual(hdr.split_layer_tracks([track(1920, 1080), track(1920, 1080, p7(bl=False))]), {1})
@@ -40,6 +40,16 @@ class Rules(unittest.TestCase):
     def test_unrelated_tracks_of_the_same_size_each_with_full_profile_7_stay_allowed(self):
         self.assertEqual(hdr.split_layer_tracks([track(1920, 1080, p7()), track(1920, 1080, p7())]), set())
 
+    def test_a_smaller_hevc_partner_refuses_the_main_track(self):
+        self.assertEqual(hdr.split_layer_tracks([track(3840, 2160, p7()), track(1920, 1080)]), {0})
+
+    def test_an_other_codec_track_of_a_different_size_is_ignored(self):
+        self.assertEqual(hdr.split_layer_tracks([track(1920, 1080, p7()), track(1280, 720, codec='h264')]), set())
+        self.assertEqual(hdr.split_layer_tracks([track(1920, 1080, p7()), track(320, 180, codec='mjpeg')]), set())
+
+    def test_a_larger_partner_is_ignored(self):
+        self.assertEqual(hdr.split_layer_tracks([track(1920, 1080, p7()), track(3840, 2160)]), set())
+
     def test_the_choice_and_the_plain_reason_are_set(self):
         both = {0: analyze(video([dovi(7, 6, el=1)])), 1: analyze(video(index=1, width=1920, height=1080))}
         for item in both.values():
@@ -48,12 +58,12 @@ class Rules(unittest.TestCase):
         hdr.refuse_split_layer_81(both)
         self.assertNotIn('dv-to-81', both[0]['eligible'])
         self.assertEqual(both[0]['reasons']['dv-to-81'], hdr.TO81_REASONS['split-layer'])
-        self.assertIn('separate video track', hdr.TO81_REASONS['split-layer'])
-        self.assertIn('nothing was saved', hdr.TO81_REASONS['split-layer'])
+        self.assertIn('may be the Dolby Vision second layer', hdr.TO81_REASONS['split-layer'])
+        self.assertNotIn('nothing was saved', hdr.TO81_REASONS['split-layer'])
         # The same refusal is what validate_ops (the job's own check) now says.
         with self.assertRaises(ValueError) as caught:
             hdr.validate_ops(both[0], hdr.normalize_ops({'convert_dolby_vision_81': True}), None)
-        self.assertIn('separate video track', str(caught.exception))
+        self.assertIn('may be the Dolby Vision second layer', str(caught.exception))
 
 
 SCRATCH = Path(os.environ.get('MEEDYA_P7_SCRATCH', '/nonexistent'))
@@ -68,7 +78,9 @@ class TwoTrackFiles(unittest.TestCase):
             analysis = worker.analyze_movie_hdr(path, worker.probe(path))
             for result in analysis.values():
                 self.assertNotIn('dv-to-81', result['eligible'], name)
-            output = Path(tempfile.mkdtemp()) / f'refused-{name}'
+            scratch = tempfile.TemporaryDirectory()
+            self.addCleanup(scratch.cleanup)
+            output = Path(scratch.name) / f'refused-{name}'
             for index in analysis:
                 if analysis[index]['dolby_vision']:
                     with self.assertRaises((RuntimeError, ValueError)):

@@ -380,8 +380,8 @@ TO81_REASONS = {
     'other': 'Only Dolby Vision 7 is changed to 8.1.',
     'p7-base': ('This Dolby Vision 7 video does not have the base picture that changing to 8.1 needs (an HDR10 base, '
                 'compatibility 6), so it is not changed.'),
-    'split-layer': ('This file keeps the Dolby Vision second layer as a separate video track. Changing it to 8.1 is not '
-                    'supported; nothing was saved.'),
+    'split-layer': ('This file has another video track that may be the Dolby Vision second layer. Changing it to 8.1 is not '
+                    'supported, so it is left as it is.'),
     'dual-stream': ('This Dolby Vision 7 video is held in two separate streams (a base picture and an extra-detail '
                     'picture). Changing it to 8.1 is not offered for that layout yet.'),
 }
@@ -429,6 +429,12 @@ def to81_decision(dolby_vision):
     return False, TO81_REASONS['other']
 
 
+# The picture area (width times height) of an analysed track, or 0 when it is unknown.
+def _area(analysis):
+    """Width x height of an analysis dict."""
+    return (analysis.get('width') or 0) * (analysis.get('height') or 0)
+
+
 # Finds the video tracks whose Dolby Vision 7 to 8.1 change must be refused because the file looks like a base picture and a separate second-layer track (D-437).
 # Input: analyses (list of analysis dicts of the file's video tracks, in track order; each has width, height, dolby_vision and eligible). Output: set of track positions (indexes in the list) to refuse. Pure: it changes nothing.
 def split_layer_tracks(analyses):
@@ -439,9 +445,16 @@ def split_layer_tracks(analyses):
         return refused
     for position, analysis in enumerate(analyses):
         record = analysis.get('dolby_vision') or {}
+        # A track without Dolby Vision has nothing to refuse.
+        if not record:
+            continue
         size = (analysis.get('width'), analysis.get('height'))
         # (a) another video track in the file has a different frame size: an enhancement layer is usually smaller than its base picture.
-        different = any((other.get('width'), other.get('height')) != size for k, other in enumerate(analyses) if k != position)
+        # Only an HEVC track that is not larger than this one can be its second layer (D-438): a different codec (an H.264 angle, a
+        # motion-JPEG preview) or a bigger picture is an unrelated track. Tracks of the same size are also unrelated, so several
+        # same-size tracks that each carry their own Dolby Vision stay allowed.
+        different = any(other.get('codec') == 'hevc' and (other.get('width'), other.get('height')) != size
+                        and _area(other) <= _area(analysis) for k, other in enumerate(analyses) if k != position)
         # (b) this track carries the second layer without a base layer, or it is a later track with Dolby Vision data beside a first track without any.
         second_layer_only = bool(record) and record.get('el') and record.get('bl') is False
         data_beside_plain_first = bool(record) and position > 0 and not analyses[0].get('dolby_vision')

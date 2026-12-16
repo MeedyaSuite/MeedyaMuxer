@@ -62,6 +62,7 @@ class RealToolDamagedData(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as caught:
                     worker.remux(damaged, output, lambda _: None, hdr_conversions={0: ops()})
             self.assertIn('Nothing was saved', str(caught.exception))
+            self.assertIn('may be damaged', str(caught.exception))
             self.assertFalse(output.exists())
             self.assertEqual([p.name for p in folder.iterdir() if p.name.startswith('.meedya-')], [])
 
