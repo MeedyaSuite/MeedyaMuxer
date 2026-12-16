@@ -9908,12 +9908,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             source_packets = pgs_packet_info(path).get(original['index'], [])
             # The output's packets.
             output_packets = muxed_text_packets.get(written['index'], [])
-            # Only time, length and data hash are compared.
-            def text_payload(packets):
-                # One tuple per packet.
-                return [tuple(packet.get(key) for key in ('pts_time', 'duration_time', 'data_hash')) for packet in packets]
-            # The track must keep every sample, its time and its bytes.
-            if not source_packets or text_payload(source_packets) != text_payload(output_packets):
+            # The track must keep every sample, its time and its bytes. Only FFmpeg's own zero-length end markers may be extra.
+            if not source_packets or not singalong_samples_kept(source_packets, output_packets):
                 # Refuse: the muxer changed the timed text, or the file had no samples.
                 raise RuntimeError(f'{path.name} changed timing or colours during muxing.')
         # Cropped PGS outputs are extracted again and compared byte for byte.
@@ -11060,6 +11056,42 @@ def timed_text_samples(packets):
     # One tuple per non-empty packet.
     return [tuple(packet.get(key) for key in ('pts_time', 'duration_time', 'size', 'data_hash'))
             for packet in packets if packet.get('data_hash') != empty]
+
+
+# Prove that a written sing-along (tx3g) track kept every sample of its file, allowing ONLY the extra empty samples FFmpeg adds.
+# When an MP4 or MOV holds another subtitle track too, FFmpeg writes a two-byte empty "end of text" sample just before a
+# real sample that starts the moment the earlier one ends, so the empty sample has the same time as the real one it
+# precedes. Those markers show nothing and last no time. Nothing else may differ: not a time, a length, a colour byte or a
+# missing or changed sample, and an empty sample anywhere else (or one the file itself had) still has to match.
+# Inputs: the file's packet dicts and the written track's packet dicts from pgs_packet_info. Output: True when they match.
+def singalong_samples_kept(source_packets, output_packets):
+    # SHA-256 of two zero bytes in ffprobe's 'SHA256:<hex>' form: the empty sample.
+    empty = 'SHA256:' + hashlib.sha256(bytes(2)).hexdigest()
+    # Only time, length and data hash are compared.
+    def key(packet):
+        # One tuple per packet.
+        return tuple(packet.get(name) for name in ('pts_time', 'duration_time', 'data_hash'))
+    # Walk both lists in order with one position in each.
+    wanted, position = [key(packet) for packet in source_packets], 0
+    # Each written packet in order.
+    for number, packet in enumerate(output_packets):
+        # The next sample the file has, if any is left.
+        expected = wanted[position] if position < len(wanted) else None
+        # An exact match uses up one of the file's samples.
+        if expected is not None and key(packet) == expected:
+            # Move to the next sample of the file.
+            position += 1
+        # An extra empty sample is allowed only when the very next written sample starts at the same time.
+        elif (packet.get('data_hash') == empty and number + 1 < len(output_packets)
+              and output_packets[number + 1].get('pts_time') == packet.get('pts_time')):
+            # Skip it: it is FFmpeg's end marker.
+            continue
+        # Anything else is a real change.
+        else:
+            # Not the same track.
+            return False
+    # Every sample of the file must have been found.
+    return position == len(wanted)
 
 
 # Collect PGS packet boundaries and hashes for sidecar verification.

@@ -99,3 +99,52 @@ class FirstDescriptionTests(unittest.TestCase):
                     self.assertEqual(run_job(mkv, out), [])
                     # First (4:3) is 16:15 and second (16:9) is 64:45; before the fix both were 64:45.
                     self.assertEqual(pasp_pairs(out), [(16, 15), (64, 45)])
+
+
+# Builds one packet dict like the ones pgs_packet_info returns. Input: time, length, and the bytes (hashed like ffprobe does). Output: a dict.
+def packet(time, length, data):
+    # ffprobe writes the hash as 'SHA256:<hex>'.
+    import hashlib
+    return {'pts_time': time, 'duration_time': length, 'data_hash': 'SHA256:' + hashlib.sha256(data).hexdigest()}
+
+
+# Protects the sing-along check: FFmpeg's empty end markers are allowed, and nothing else is.
+class SingAlongSamplesTests(unittest.TestCase):
+    # The file's own samples used by the tests below: two lines, the second starting the moment the first ends.
+    source = [packet('0.000000', '1.000000', b'line one'), packet('1.000000', '1.000000', b'line two')]
+
+    # The written track equals the file: kept.
+    def test_identical_samples_are_kept(self):
+        self.assertTrue(worker.singalong_samples_kept(self.source, list(self.source)))
+
+    # An empty sample FFmpeg adds just before a line that starts at the same time is allowed (this is the real case).
+    def test_an_empty_end_marker_before_a_line_at_the_same_time_is_allowed(self):
+        marker = packet('1.000000', 'N/A', bytes(2))
+        self.assertTrue(worker.singalong_samples_kept(self.source, [self.source[0], marker, self.source[1]]))
+
+    # A changed colour byte (different data) is refused.
+    def test_a_changed_sample_is_refused(self):
+        changed = [self.source[0], packet('1.000000', '1.000000', b'line twp')]
+        self.assertFalse(worker.singalong_samples_kept(self.source, changed))
+
+    # A changed time is refused.
+    def test_a_moved_sample_is_refused(self):
+        moved = [self.source[0], packet('1.040000', '1.000000', b'line two')]
+        self.assertFalse(worker.singalong_samples_kept(self.source, moved))
+
+    # A missing sample, at the end or in the middle, is refused.
+    def test_a_missing_sample_is_refused(self):
+        self.assertFalse(worker.singalong_samples_kept(self.source, self.source[:1]))
+        self.assertFalse(worker.singalong_samples_kept(self.source, self.source[1:]))
+
+    # An empty sample that is NOT at the same time as the next sample (or ends the list) is refused.
+    def test_an_empty_sample_elsewhere_is_refused(self):
+        stray = packet('0.500000', 'N/A', bytes(2))
+        self.assertFalse(worker.singalong_samples_kept(self.source, [self.source[0], stray, self.source[1]]))
+        tail = packet('2.000000', 'N/A', bytes(2))
+        self.assertFalse(worker.singalong_samples_kept(self.source, list(self.source) + [tail]))
+
+    # A file with no samples at all is not accepted as kept only when the output has extra content.
+    def test_extra_real_sample_is_refused(self):
+        extra = list(self.source) + [packet('2.000000', '1.000000', b'line three')]
+        self.assertFalse(worker.singalong_samples_kept(self.source, extra))
