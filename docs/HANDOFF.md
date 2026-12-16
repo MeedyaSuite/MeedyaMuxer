@@ -31,8 +31,8 @@
 
 ## Waiting on the owner
 - Release approval for build 89.
-- Where MeedyaSuite-core lives (to copy the subtitle-writer note across, D-449).
 - The GitHub Actions / pull request setting for MeedyaSuite-tools and FFmpeg-complete.
 - Creating the private repository MeedyaSuite-tools-private.
 - The Advanced Security trial.
-- Merging security PRs #572-#575 (they list the old `src/` paths, so expect conflicts after the split).
+- Nothing else is blocked on the owner. Decided and recorded 16 Dec 2026: build 90 (sing-along, `b90-sing`) may be published as an alpha pre-release after 89 is out and its checks pass (D-453); MeedyaSuite-core is at github.com/MWBMPartners/MeedyaSuite-core and the subtitle-writer note is MeedyaSuite-core issue #152 (D-454).
+- Security PRs (D-455): #575 release-candidate, #574 beta and #572 main are merged (one at a time, checks green). #573 (alpha) is still open: after build 89 is on `alpha`, close it and recreate it on the new layout (its Bandit baseline lists old `src/` paths), watch its checks, merge it. Watch Dependabot's new grouped PRs (one per target branch, D-406).
