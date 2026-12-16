@@ -447,3 +447,4 @@ machine-detectable:
 | [D-444](444-build-89-is-published-only-after-the-owner-has-tried-the-test-builds-and-the-owner-checks-the-live-activity-on-a-27-3-mac.md) | 2026-12-16 | Build 89 is published only after the owner has tried the test builds; the owner checks the Live Activity on a 27.3 Mac |
 | [D-445](445-the-sing-along-text-track-made-from-an-animated-pgs-track-keeps-the-original-colours-and-every-colour-swap.md) | 2026-12-16 | A sing-along text track made from an animated PGS track keeps the original colours and every colour swap |
 | [D-446](446-colour-is-kept-when-any-bitmap-subtitle-format-is-read-into-text.md) | 2026-12-16 | Colour is kept when any bitmap subtitle format is read into text |
+| [D-448](448-brighten-sing-along-colours-is-on-by-default-and-the-exact-disc-colours-stay-recorded.md) | 2026-12-16 | "Brighten sing-along colours" is on by default; the exact disc colours stay recorded |
