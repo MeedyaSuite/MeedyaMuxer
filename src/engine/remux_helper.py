@@ -9991,6 +9991,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     continue
                 # The track's position, used to name the files and look up its text.
                 index = stream['index']
+                # A text track read from an SDH picture subtitle keeps its role and makes no captions (D-457).
+                if 0 <= index - len(planned) < len(reviewed_inputs) and caption_tracks.sdh_picture_track(reviewed_inputs[index - len(planned)][1]):
+                    # Next track.
+                    continue
                 # The kinds this track still needs; the others already exist in its language (decision B).
                 wanted = []
                 # Ask about each requested kind of CEA captions in turn.
@@ -23314,13 +23318,11 @@ def run_native_job(job, batch=False):
                         continue
                     # Only those with an OCR draft.
                     if entry.get('ocr_draft'):
-                        # SDH tracks (for hearing impaired) are kept as sidecars to retain the role.
+                        # SDH tracks (for the deaf and hard of hearing) go into the text track like any other; the existing route keeps the role (D-457).
                         if entry['disposition'].get('hearing_impaired'):
-                            # Say so.
-                            progress(f'Keeping bitmap track {entry["source_stream_index"] + 1} and its OCR draft '
-                                     'as sidecars to retain the SDH role.')
-                            # Next entry.
-                            continue
+                            # Say so, in plain words.
+                            progress(f'Bitmap track {entry["source_stream_index"] + 1} is for the deaf and hard of hearing (SDH): '
+                                     'its text track keeps that role.')
                         # Source stream index.
                         index = entry['source_stream_index']
                         # Path of the draft.
