@@ -189,10 +189,10 @@ def mock_summary():
                              __import__('shutil').copy(a[a.index('-i') + 1], a[a.index('-o') + 1]) and '')
 
 
-# A one second 10-bit HEVC clip, made Dolby Vision 7: every picture gets a real profile 7 RPU and a stand-in second layer unit.
-def make_profile_7_clip(folder, rpu_file):
+# A 10-bit HEVC clip (one second unless `seconds` says more), made Dolby Vision 7: every picture gets a real profile 7 RPU and a stand-in second layer unit.
+def make_profile_7_clip(folder, rpu_file, seconds=1):
     plain = Path(folder) / 'plain.mp4'
-    media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=1',
+    media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'testsrc2=s=320x180:r=24:d={seconds}',
               '-vf', 'format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc',
               '-c:v', 'libx265', '-x265-params', 'log-level=none:keyint=12:hdr10=1:repeat-headers=1', '-tag:v', 'hvc1', plain)
     layout = hdr.read_video_track(plain)

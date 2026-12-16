@@ -534,12 +534,14 @@ def fdk_ffmpeg():
         return str(bundled)
     # Otherwise look in a local build folder, for each of the two app names this project has used.
     for app in ('MeedyaMuxer.app', 'Meedya Remux Helper.app'):
-        # Where the build script puts the program for that app name.
-        local_build = script.parent.parent / 'build' / app / 'Contents' / 'MacOS' / 'ffmpeg-fdk'
-        # Is there a file at that place?
-        if local_build.is_file():
-            # Use the local build folder's copy (used when running from a development build).
-            return str(local_build)
+        # The repository root is two folders up from src/engine (and one up from the old flat src).
+        for root in (script.parent.parent.parent, script.parent.parent):
+            # Where the build script puts the program for that app name.
+            local_build = root / 'build' / app / 'Contents' / 'MacOS' / 'ffmpeg-fdk'
+            # Is there a file at that place?
+            if local_build.is_file():
+                # Use the local build folder's copy (used when running from a development build).
+                return str(local_build)
     # No special copy found: fall back to the ordinary FFmpeg.
     return tool('ffmpeg')
 
@@ -1743,6 +1745,15 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
                     and video_own_colour(before, source, field) == found_value):
                 # Skip: the video states its own value.
                 continue
+            # A bitmap subtitle track (Blu-ray PGS) keeps no picture size in its Matroska header. FFprobe only learns one by
+            # reading the track's first packets while it opens the file, and whether it gets that far depends on how the
+            # tracks are laid out in the file, not on the track itself. A size that appears where the source stated none is
+            # therefore not a change (#595); a size that differs from one the source stated still fails. The packets
+            # themselves are compared separately, byte for byte.
+            if (field in ('width', 'height') and source.get('codec_type') == 'subtitle'
+                    and expected_value is None and found_value is not None):
+                # Skip: the size was only found by FFprobe's reading of the packets.
+                continue
             # Disposition flags need the special comparison above.
             if field == 'disposition':
                 # Replace both values with the comparable pair.
@@ -2072,6 +2083,16 @@ def verify_video_offset(source_path, source, output_path, output):
                      f'first key picture at {float(Fraction(keys[0])):.3f} s. The new file starts at that key picture, the same place.')
 
 
+# Says whether a track holds at least one packet. Inputs: path (a media file), index (the track's stream number). Output: True
+# when the track has a packet. Side effect: one short FFprobe run that stops after the first packet.
+def has_packets(path, index):
+    # Ask for the time of the first packet only (-read_intervals '%+#1'); an empty track prints nothing.
+    output = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', '%+#1',
+                 '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', str(path))
+    # Any text means a packet was found.
+    return bool(output.strip())
+
+
 # Check an audio or other track's start offset by its first packet when the two containers report it differently. Matroska can say
 # a track starts at 0 while its first packet is much later (a dub that opens after the logos); an MP4 states the real start. When
 # the first packet is at the same time in both files, the track starts in the same place (D-427).
@@ -2081,6 +2102,13 @@ def verify_first_packet_offset(source_path, source, output_path, output):
     except RuntimeError as error:
         starts = (earliest_presentation_time(source_path, source['index']),
                   earliest_presentation_time(output_path, output['index']))
+        # A track with no packets in either file (an unused forced-subtitle track on a disc) has no start of its own: the
+        # time FFprobe states for it is only the file's start, which moves with the other tracks. With nothing to compare
+        # in either file the tracks are equal, so nothing is refused (#595). Packets in only one file still fail below.
+        if starts == (None, None) and not has_packets(source_path, source['index']) \
+                and not has_packets(output_path, output['index']):
+            # Both are empty tracks: accept.
+            return
         if None in starts:
             raise error
         verify_track_offset(dict(source, start_time=starts[0]), dict(output, start_time=starts[1]))
@@ -8311,6 +8339,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             elif stream['index'] in hdr_inputs:
                 # Map the staged HDR file's video track instead of the source's.
                 command.extend(('-map', f'{hdr_inputs[stream["index"]]}:v:0'))
+                # The staged MP4 does not carry the source's frame rate, so FFmpeg would work one out from its length (24513/1021
+                # instead of 24000/1001) and write that into a Matroska file. Say the source's own steady rate (#595). Only
+                # when the source states one steady rate; a variable one is left to FFmpeg. Only Matroska stores it.
+                if (extension == '.mkv' and stream.get('r_frame_rate') not in (None, '0/0')
+                        and stream.get('r_frame_rate') == stream.get('avg_frame_rate')):
+                    # Output option for this output track only (counted from 0).
+                    command.extend((f'-r:{index}', stream['r_frame_rate']))
             # Otherwise take it from the source.
             else:
                 # Map it (the donor's index for replacements).
@@ -10990,10 +11025,23 @@ def verify_pgs_sidecar(path, packets):
 # Export each bitmap subtitle track (PGS, DVD or DVB) to its own file in a folder and prove the export is faithful.
 # Inputs: source is the media file, movie its ffprobe description, tracks the bitmap subtitle streams to export, folder
 # the destination folder. Output: a manifest, one dict per file (file name, source stream index, language, codec, title,
-# flags) that other steps add to. Raises RuntimeError when a source has no packets to compare or the written file
-# differs in configuration, packets or timestamps. Side effects: one ffmpeg run, files written in folder (ffmpeg -n
-# refuses to overwrite existing files).
+# flags) that other steps add to. A track that holds no packets at all (an unused forced-subtitle track exists on real
+# discs) has nothing to export or prove, so it is left out of the manifest with a plain message and the job goes on (#597).
+# Raises RuntimeError when the written file differs in configuration, packets or timestamps. Side effects: one ffmpeg run,
+# files written in folder (ffmpeg -n refuses to overwrite existing files).
 def extract_pgs_sidecars(source, movie, tracks, folder):
+    # Packet times and hashes of the original subtitle tracks, read once: they decide which tracks have anything to export
+    # and are what each export is compared with.
+    packets = pgs_packet_info(source)
+    # Tracks with no packets have nothing to export; say so plainly and carry on with the others (#597).
+    empty = [stream for stream in tracks if not packets.get(stream['index'])]
+    # Tell the user about each skipped track.
+    for stream in empty:
+        # Plain message naming the track by its number counted from 1.
+        progress(f'Subtitle track {stream["index"] + 1} has no subtitles in it, so there is nothing to export for it. '
+                 'It was left out and the job goes on.')
+    # Keep only the tracks that hold packets.
+    tracks = [stream for stream in tracks if packets.get(stream['index'])]
     # Start one ffmpeg command that reads the source once; -copyts keeps the original timestamps.
     command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-copyts', '-i', str(source)]
     # Language names read from the file's own titles, used before the language tag.
@@ -11023,15 +11071,18 @@ def extract_pgs_sidecars(source, movie, tracks, folder):
         manifest.append({'file': name, 'source_stream_index': index, 'language': language,
                          'codec': stream.get('codec_name'),
                          'title': tags.get('title'), 'disposition': stream.get('disposition', {})})
+    # Nothing to export (every track was empty): there is no file to write or check.
+    if not manifest:
+        # An empty manifest tells the caller that no sidecar was made.
+        return manifest
     # Run the single ffmpeg command that writes every file.
     run(*command)
-    # Packet times and hashes of the original subtitle tracks, to compare each export with.
-    packets = pgs_packet_info(source)
     # Check each exported file in turn.
     for entry in manifest:
         # The source packets for this entry.
         source_packets = packets.get(entry['source_stream_index'])
-        # No packets at all means nothing can be verified, so refuse to publish an unchecked file.
+        # Tracks without packets were left out above, so every entry has packets to compare; this is a safety net so an
+        # unchecked file is never published.
         if not source_packets:
             # Raise RuntimeError naming the file, so the export is not published without a check.
             raise RuntimeError(f'No subtitle packets were available to verify {entry["file"]}.')
@@ -19582,6 +19633,11 @@ def run_dovi_tool_for_81(dovi_tool, *arguments):
                            f'Nothing was saved. Details: {error}') from error
 
 
+# The refusal when a Dolby Vision 7 video has a full second layer and only the loss-free change was approved.
+FEL_NOT_APPROVED_MESSAGE = ('This video has a full second layer (FEL), but only the loss-free change (minimal second layer) '
+                            'was approved. Nothing was saved.')
+
+
 # Changes the per-picture Dolby Vision data of the staged copy from profile 7 to 8.1 with `dovi_tool editor` (mode 2).
 # Input: split, layout, count (pictures), ops, analysis, source_record (the source's Dolby Vision record), dovi_tool (path), folder, report.
 # Output: (converted RPU units in decode order, Dolby Vision level for the new record). Errors: RuntimeError when the data is not profile 7, the second layer is a FEL that was not approved, the tool fails, or the counts or profile of its output are wrong. Writes rpu.bin, edit.json, rpu81.bin in folder.
@@ -19599,8 +19655,7 @@ def convert_rpus_to_81(split, layout, count, ops, analysis, source_record, dovi_
         raise RuntimeError('The second layer of this Dolby Vision 7 video could not be identified. Nothing was saved.')
     # A full second layer holds extra detail that the change removes: only with the person's approval for this file.
     if before['el_type'] == 'FEL' and not ops.get('accept_fel'):
-        raise RuntimeError('This video has a full second layer (FEL), but only the loss-free change (minimal second layer) '
-                           'was approved. Nothing was saved.')
+        raise RuntimeError(FEL_NOT_APPROVED_MESSAGE)
     report(f'Changing Dolby Vision 7 ({before["el_type"]}) to 8.1…')
     # Mode 2 converts to 8.1 and leaves the picture alone (mode 5 would change more).
     (folder / 'edit.json').write_text(json.dumps({'mode': 2}), encoding='utf-8')
@@ -19799,6 +19854,13 @@ def stage_hdr_videos(source, jobs, root, tools, report, duration=0, before_each=
     """Stage several HDR-converted tracks: one copy run and one fingerprint-and-timing run over the source. `duration` (seconds of
     the source, 0 when unknown) lets the copy run move the progress bar; `before_each(position, index)` is called just before each
     track is rewritten, so the stage line names the track being worked on."""
+    # A full second layer (FEL) that was not approved is refused now, from what the analysis already found in the first
+    # pictures, before the whole video is copied out (#596). The full check on every picture still runs later.
+    for stream, analysis, ops, _ in jobs:
+        # Only the 7 to 8.1 change loses a second layer, and only a FEL needs the person's approval.
+        if ops.get('to81') and not ops.get('accept_fel') and (analysis.get('dolby_vision') or {}).get('el_type') == 'FEL':
+            # Same wording as the later check, so the person sees one message either way.
+            raise RuntimeError(FEL_NOT_APPROVED_MESSAGE)
     # Each track's folder.
     folders = {stream['index']: Path(root, f'track-{stream["index"] + 1}') for stream, _, _, _ in jobs}
     # One FFmpeg run with one output per chosen track; -copyts is an input option, so it applies to every output.
