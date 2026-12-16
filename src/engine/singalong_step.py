@@ -53,7 +53,7 @@ def build_recognizer(sources, scratch):
         if not source.exists():
             source = Path(sources).parent / 'apple' / 'pgs_ocr.swift'
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-module-cache-path', str(Path(scratch) / 'swift-cache'), str(source), '-o', str(program)],
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, timeout=900)
     return build
 
 
@@ -62,7 +62,7 @@ def build_recognizer(sources, scratch):
 def read_lines(recognizer, folder, language, environment):
     """Run the text reader on the pictures and return its results by file name."""
     done = subprocess.run([str(recognizer), str(folder), *([language] if language else [])], check=True, capture_output=True, text=True,
-                          env=dict(environment, PGS_OCR_WORDS='1'))
+                          env=dict(environment, PGS_OCR_WORDS='1'), timeout=600 + 5 * len(list(Path(folder).glob('*.bmp'))))
     results = {}
     for line in done.stdout.splitlines():
         item = json.loads(line)
@@ -88,7 +88,7 @@ def analyse(sup, scratch, language, track_language, extension, report, sources, 
            'Reading each lyric line once and keeping the disc colours…')
     cues = singalong.clean_cues(states)
     pictures = scratch / f'{sup.stem}-singalong-pictures'
-    pictures.mkdir()
+    pictures.mkdir(exist_ok=True)
     recognizer = ensure_program(scratch, 'pgs-ocr', build_recognizer(sources, scratch))
     files = singalong.render_pictures(reader, sup, cues, pictures)
     results = read_lines(recognizer, pictures, language, environment)

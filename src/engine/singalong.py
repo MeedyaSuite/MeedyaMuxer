@@ -14,6 +14,7 @@ dropped silently."""
 import colorsys
 import json
 import re
+import os
 import subprocess
 from pathlib import Path
 
@@ -40,11 +41,24 @@ LOSSES = ('bevel and outline shading', 'bold or size change of the word being su
           'the gradient strip behind the text', 'fades in and out')
 
 
+# How long a helper program may run before it is given up on (then the track is handled the ordinary way, with a plain message):
+# a base time plus a time for every megabyte of the subtitle file and every picture asked for. The whole 1.1 GB real track takes about
+# 11 seconds to read, so these are generous.
+def helper_timeout(sup=None, pictures=0, base=180.0):
+    """Return the number of seconds a reading helper may take."""
+    megabytes = 0.0
+    try:
+        megabytes = os.path.getsize(sup) / 1048576.0 if sup else 0.0
+    except OSError:
+        pass
+    return base + 0.5 * megabytes + 0.5 * pictures
+
+
 # Compile pgs_states.c into a program. Input: source (the .c file), program (where to put it). Output: the program path.
 # Raises subprocess.CalledProcessError when clang fails. Side effects: runs clang.
 def compile_reader(source, program):
     """Compile the pixel reader with clang (plain C, no libraries beyond the maths library)."""
-    subprocess.run(['/usr/bin/xcrun', 'clang', '-O2', str(source), '-o', str(program), '-lm'], check=True, capture_output=True)
+    subprocess.run(['/usr/bin/xcrun', 'clang', '-O2', str(source), '-o', str(program), '-lm'], check=True, capture_output=True, timeout=600)
     return Path(program)
 
 
@@ -52,7 +66,7 @@ def compile_reader(source, program):
 # Raises subprocess.CalledProcessError on a file problem. Side effects: runs the program.
 def read_states(program, sup):
     """Return the pixel reader's result for a PGS file."""
-    done = subprocess.run([str(program), str(sup)], check=True, capture_output=True, text=True)
+    done = subprocess.run([str(program), str(sup)], check=True, capture_output=True, text=True, timeout=helper_timeout(sup))
     return json.loads(done.stdout)
 
 
@@ -284,8 +298,11 @@ def build_model(states, ocr, brighten=True, source=None, language=None):
             by_position.append({'id': number, 'start': entry['start'], 'end': entry['end'], 'text': text, 'reason': 'text split by position'})
         if not recovered:
             review.append({'id': number, 'start': entry['start'], 'end': entry['end'], 'text': text, 'reasons': reasons, 'disc_colours': {n: hex_rgb(c) for n, c in disc.items()}})
+    left_out = [{'id': c['id'], 'start': c['start'], 'end': c['end'], 'reason': 'no readable text; left out of the text tracks; the picture is kept'} for c in model_cues if not c['text']]
     notes = [('The colours are the disc colours made brighter (same hue, the three states kept clearly apart); the exact disc colours are recorded in the model file (disc_rgb) and in the picture original.' if brighten else 'The disc colours are used exactly as they are on the disc.'),
              'Lost in every text form (the bitmap original keeps them): ' + ', '.join(LOSSES) + '.']
+    if left_out:
+        notes.append('%d lines have no readable text and are left out of the text tracks (the picture original keeps them): see left_out in the model file.' % len(left_out))
     if by_position:
         notes.append('%d lines had their text divided between the words by position (the colours and times are exact; the split of the letters is an estimate): see split_by_position in the model file.' % len(by_position))
     if review:
@@ -293,7 +310,7 @@ def build_model(states, ocr, brighten=True, source=None, language=None):
     return {'version': 1, 'source': source, 'language': language, 'canvas': states.get('canvas', [1920, 1080]),
             'colours': {name: hex_rgb(rgb) for name, rgb in colours.items()},
             'disc_colours': {name: hex_rgb(rgb) for name, rgb in disc.items()}, 'brightened': bool(brighten),
-            'cues': model_cues, 'review': review, 'split_by_position': by_position, 'notes': notes}
+            'cues': model_cues, 'review': review, 'split_by_position': by_position, 'left_out': left_out, 'notes': notes}
 
 
 # A #RRGGBB text colour as the package's (r, g, b, a) tuple.
@@ -381,6 +398,8 @@ def notes_text(model, formats):
     """Return the notes file text."""
     lines = ['Sing-along text made from a picture subtitle track (the colours are the real colours of the disc).', '']
     lines += model['notes']
+    if any(name.endswith('.srt') for name in formats):
+        lines += ['', 'SRT limits: SRT cannot change colour inside a line, so each line is written as one cue per colour state, with the colours as font tags; it cannot place the text, and it loses everything the other text forms lose.']
     lines += ['', 'Files: ' + ', '.join(formats), 'The original picture subtitles (.sup) are kept beside them: they are the exact copy.']
     if model['review']:
         lines += ['', 'Lines whose colours were not recovered:']
@@ -411,7 +430,8 @@ def render_pictures(program, sup, cues, folder):
     order = sorted(range(len(cues)), key=lambda n: picture_time(cues[n]))
     times = folder / 'times.txt'
     times.write_text(''.join('%.3f\n' % picture_time(cues[n]) for n in order))
-    done = subprocess.run([str(program), str(sup), '--pictures', str(folder), str(times)], check=True, capture_output=True, text=True)
+    done = subprocess.run([str(program), str(sup), '--pictures', str(folder), str(times)], check=True, capture_output=True, text=True,
+                          timeout=helper_timeout(sup, len(cues)))
     found = {}
     for line in done.stdout.splitlines():
         number, _, _, _, width, height = line.split('\t')

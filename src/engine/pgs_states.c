@@ -57,6 +57,7 @@ typedef struct {
     int ox, oy;          // where the picture sits on the screen
     int cls[256];        // colour group of each palette entry, -1 when not a glyph colour
     int alpha;           // highest opacity among glyph colours (fade level)
+    int ownseg;          // 1 when this frame allocated seg (the others share an earlier frame's list)
     int nlines;          // text lines found in this picture (only filled when ods)
     int *seg;            // flat list: per line y0,y1,nwords, then x0,x1 per word
     int segn;
@@ -87,6 +88,9 @@ static double g_centre[3];
 // Hash of every glyph colour seen (packed RGB) with its pixel count, for the most common colour of each group.
 #define HSIZE 65536
 static uint32_t g_hkey[HSIZE]; static long g_hcnt[HSIZE]; static uint8_t g_hused[HSIZE];
+// How many slots are used, and whether new colours were refused because the table reached three quarters full (such a track has far
+// too many different colours to be a sing-along track, and the probe loop must never be able to run forever).
+static long g_hfill = 0; static int g_hfull = 0;
 // Saturation histogram (pixel counts).
 static double g_sat[SAT_BINS];
 // Scale from the 1920-wide design to this track's picture width.
@@ -122,14 +126,18 @@ static uint8_t *rle_decode(const uint8_t *data, size_t n, int w, int h) {
     size_t i = 0; int x = 0, y = 0;
     while (i < n && y < h) {
         int b = data[i++];
-        if (b) { if (x < w) out[(size_t)y * w + x] = b; x++; continue; }
+        // A run is never allowed to take x past the end of the row: a damaged file with endless runs must not overflow it.
+        if (b) { if (x < w) { out[(size_t)y * w + x] = b; x++; } continue; }
         if (i >= n) break;
         int b2 = data[i++];
         if (b2 == 0) { x = 0; y++; continue; }
         int flag = b2 >> 6, ln = b2 & 0x3f, col = 0;
         if (flag & 1) { if (i >= n) break; ln = (ln << 8) | data[i++]; }
         if (flag & 2) { if (i >= n) break; col = data[i++]; }
-        for (int k = 0; k < ln; k++, x++) if (col && x < w) out[(size_t)y * w + x] = col;
+        int room = w - x; if (room < 0) room = 0;
+        int take = ln < room ? ln : room;
+        if (col) for (int k = 0; k < take; k++) out[(size_t)y * w + x + k] = col;
+        x += take;
     }
     return out;
 }
@@ -163,6 +171,8 @@ static int walk(const char *path, DsFn fn, void *ud) {
     Bitmap *dec[65536] = {0};
     static uint8_t *raw[65536]; static size_t rawn[65536]; static int rw[65536], rh[65536];
     memset(raw, 0, sizeof raw);
+    // Every pass starts from empty palettes.
+    memset(g_pal, 0, sizeof g_pal);
     uint32_t pts; int type; uint8_t *body; int size;
     int have = 0, palid = 0, nobj = 0, cw = 1920, ch = 1080, had_ods = 0;
     uint32_t cpts = 0; int oid_[8], ox_[8], oy_[8];
@@ -170,6 +180,8 @@ static int walk(const char *path, DsFn fn, void *ud) {
         if (type == 0x16 && size >= 11) {
             cw = (body[0] << 8) | body[1]; ch = (body[2] << 8) | body[3];
             palid = body[9]; nobj = body[10]; cpts = pts; had_ods = 0; have = 1;
+            // A new epoch (acquisition point) starts from empty palettes, so colours of an earlier epoch never leak in.
+            if (body[7] == 0x80) memset(g_pal, 0, sizeof g_pal);
             int p = 11, kept = 0;
             for (int k = 0; k < nobj && p + 8 <= size; k++) {
                 int oid = (body[p] << 8) | body[p + 1], flg = body[p + 3];
@@ -191,8 +203,14 @@ static int walk(const char *path, DsFn fn, void *ud) {
                     if (raw[oid]) memcpy(raw[oid], body + 11, rawn[oid]);
                 }
             } else if (raw[oid]) {
-                uint8_t *np = realloc(raw[oid], rawn[oid] + size - 4 + 1);
-                if (np) { raw[oid] = np; memcpy(np + rawn[oid], body + 4, size - 4); rawn[oid] += size - 4; }
+                // The picture data of one object can never be longer than about three bytes a pixel (and never more than 64 MB);
+                // more than that is a damaged file, so the object is dropped instead of growing without end.
+                size_t limit = (size_t)rw[oid] * (size_t)rh[oid] * 3 + 65536; if (limit > ((size_t)64 << 20)) limit = (size_t)64 << 20;
+                if (rawn[oid] + (size_t)(size - 4) > limit) { free(raw[oid]); raw[oid] = NULL; }
+                else {
+                    uint8_t *np = realloc(raw[oid], rawn[oid] + size - 4 + 1);
+                    if (np) { raw[oid] = np; memcpy(np + rawn[oid], body + 4, size - 4); rawn[oid] += size - 4; }
+                }
             }
             if ((seq & 0x40) && raw[oid] && rw[oid] > 0 && rh[oid] > 0 && rw[oid] <= 8192 && rh[oid] <= 4320) {
                 Bitmap *b = calloc(1, sizeof *b);
@@ -252,7 +270,11 @@ static void pass1(double t, int empty, int ods, Bitmap *bmp, int ox, int oy, con
         g_sat[bin] += cnt[v];
         uint32_t key = ((uint32_t)r << 16) | (g << 8) | b, h = (key * 2654435761u) & (HSIZE - 1);
         while (g_hused[h] && g_hkey[h] != key) h = (h + 1) & (HSIZE - 1);
-        g_hused[h] = 1; g_hkey[h] = key; g_hcnt[h] += cnt[v];
+        if (!g_hused[h]) {
+            if (g_hfill >= HSIZE / 4 * 3) { g_hfull = 1; continue; }
+            g_hused[h] = 1; g_hkey[h] = key; g_hfill++;
+        }
+        g_hcnt[h] += cnt[v];
     }
 }
 
@@ -260,7 +282,7 @@ static void pass1(double t, int empty, int ods, Bitmap *bmp, int ox, int oy, con
 // Side effects: sets g_centre, g_thr1, g_thr2, g_degenerate and g_face (the most common real colour of each group).
 static void find_groups(void) {
     double total = 0; for (int i = 0; i < SAT_BINS; i++) total += g_sat[i];
-    if (total < 1000) { g_degenerate = 1; return; }
+    if (total < 1000 || g_hfull) { g_degenerate = 1; return; }
     // Start from the 10th, 50th and 90th percentile of pixels.
     double want[3] = {0.10, 0.50, 0.90}, c[3]; double acc = 0; int k = 0;
     for (int i = 0; i < SAT_BINS && k < 3; i++) { acc += g_sat[i]; while (k < 3 && acc >= want[k] * total) c[k++] = (i + 0.5) / SAT_BINS; }
@@ -428,8 +450,8 @@ static void epoch_process(double t_end) {
     Frame *last = NULL; int nods = 0;
     for (int i = 0; i < g_nfr; i++) {
         Frame *f = &g_fr[i];
-        if (f->ods || !last) { lines_and_words(f); last = f; if (f->ods) nods++; }
-        else { f->seg = last->seg; f->segn = last->segn; f->nlines = last->nlines; }
+        if (f->ods || !last) { lines_and_words(f); f->ownseg = 1; last = f; if (f->ods) nods++; }
+        else { f->ownseg = 0; f->seg = last->seg; f->segn = last->segn; f->nlines = last->nlines; }
     }
     // Cluster lines by vertical overlap, over the pictures that carry a new image.
     typedef struct { int y0, y1, nseen; double first; double *seen; } Cl;
@@ -509,7 +531,7 @@ static void epoch_process(double t_end) {
     }
     for (int j = 0; j < ncl; j++) free(cl[j].seen);
     free(cl);
-    for (int i = 0; i < g_nfr; i++) { if (g_fr[i].ods) free(g_fr[i].seg); bmp_release(g_fr[i].bmp); }
+    for (int i = 0; i < g_nfr; i++) { if (g_fr[i].ownseg) free(g_fr[i].seg); bmp_release(g_fr[i].bmp); }
     g_nfr = 0; (void)nods;
 }
 

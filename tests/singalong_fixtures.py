@@ -156,3 +156,56 @@ def ordinary_track(count=20, speakers=False, offset=100.0):
         out += picture_set(round((offset + t) * 90000), rows, x=400, y=800, number=2 * n + 1)
         out += empty_set(round((offset + t + 2.0) * 90000), 2 * n + 2)
     return bytes(out)
+
+
+# An ordinary track whose lines are drawn in the three disc colours, one colour per whole line (not a sweep): the three colours are
+# found, so the reader's second pass runs, yet no word ever steps from one colour to the next, so it must not count as sing-along.
+def ordinary_three_colour_track(count=12, offset=100.0):
+    """Return the bytes of a plain track with whole lines in index 1, 2 or 3 in turn."""
+    out = bytearray()
+    for n in range(count):
+        t = 1 + n * 3.0
+        index = 1 + n % 3
+        rows = line_rows([(120, index), (200, index), (90, index), (160, index)])
+        out += picture_set(round((offset + t) * 90000), rows, x=400, y=800, number=2 * n + 1)
+        out += empty_set(round((offset + t + 2.0) * 90000), 2 * n + 2)
+    return bytes(out)
+
+
+# A damaged file: one picture whose run-length data is endless coloured runs with no end of line (about 520 KB), enough to push an
+# unchecked column counter past the largest whole number (D-452). Generated here; no real disc data.
+def damaged_runs_track():
+    """Return the bytes of a track with one picture of endless long runs, split over continuation segments."""
+    run = bytes([0, 0xFF, 0xFF, 1])  # long run with a colour: 16383 pixels
+    data = run * (2 ** 31 // 16383 + 2000)
+    w, h = 100, 10
+    first = data[:65535 - 11]
+    segments = [segment(0, 0x15, struct.pack('>HBB', 0, 0, 0x80) + struct.pack('>I', len(data) + 4)[1:] + struct.pack('>HH', w, h) + first)]
+    rest = data[len(first):]
+    while rest:
+        piece, rest = rest[:65535 - 4], rest[65535 - 4:]
+        segments.append(segment(0, 0x15, struct.pack('>HBB', 0, 0, 0x40 if not rest else 0x00) + piece))
+    pcs = segment(0, 0x16, struct.pack('>HHBHBBBB', 1920, 1080, 0x10, 1, 0x80, 0, 0, 1) + struct.pack('>HBBHH', 0, 0, 0, 0, 0))
+    return pcs + segment(0, 0x14, palette_body()) + b''.join(segments) + segment(0, 0x80, b'')
+
+
+# A track with far too many different bright colours (every display set has a palette of 255 new ones): the table of colours the
+# reader keeps would fill up and an unguarded probe never ends (D-452). Generated here.
+def many_colours_track(sets=250):
+    """Return the bytes of a track whose palettes hold 255 new bright colours each."""
+    triples = [(y, cr, cb) for y in range(80, 200) for cr in range(110, 146) for cb in range(110, 146)]
+    out, k = bytearray(), 0
+    rows = [bytes(range(1, 256))] * 2
+    packed = rle(rows)
+    for n in range(sets):
+        pts = (n + 1) * 90000
+        body = bytes([0, 0])
+        for i in range(1, 256):
+            y, cr, cb = triples[k]
+            k += 1
+            body += bytes([i, y, cr, cb, 255])
+        ods = struct.pack('>HBB', 0, 0, 0xC0) + struct.pack('>I', len(packed) + 4)[1:] + struct.pack('>HH', 255, 2) + packed
+        pcs = segment(pts, 0x16, struct.pack('>HHBHBBBB', 1920, 1080, 0x10, n, 0x80, 0, 0, 1) + struct.pack('>HBBHH', 0, 0, 0, 0, 0))
+        out += pcs + segment(pts, 0x14, body) + segment(pts, 0x15, ods) + segment(pts, 0x80, b'')
+        out += empty_set(pts + 45000, n)
+    return bytes(out)

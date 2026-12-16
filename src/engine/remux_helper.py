@@ -11722,13 +11722,14 @@ def with_corrections(lines, language=None):
 # Inputs: sidecars is the folder of exported files, manifest the entries from extract_pgs_sidecars (updated with ocr_* keys),
 # scratch a work folder. Raises RuntimeError when compiling or running the helper programs fails.
 # Side effects: compiles pgs_images.c (with clang) and pgs_ocr.swift (with swiftc) into scratch and runs them.
-def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4'):
+def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong_results=None):
     # The folder of this file, where the helper sources live.
     sources = Path(__file__).resolve().parent
     # Sing-along tracks first (D-447): an animated PGS track is read by its pixel colours, one text reading per lyric line, and gets
     # its own text files; every other track goes on to the ordinary steps below unchanged. The result maps the source stream number
     # to what was made, for the caller to add to the output.
-    singalong_results = {}
+    # The caller may pass its own dictionary: what is made is put in it AS IT IS MADE, so it survives when an ordinary step below raises.
+    singalong_results = {} if singalong_results is None else singalong_results
     # Look at each exported PGS track.
     for entry in manifest:
         # Only Blu-ray picture subtitles can be sing-along tracks.
@@ -11740,8 +11741,8 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4'):
             # None when the track is not a sing-along track.
             found = singalong_step.analyse(sidecars / entry['file'], scratch, vision_language(entry.get('language')), entry.get('language'),
                                            extension, progress, sources)
-        # A helper that failed to compile or run, or output that could not be read.
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # Any failure at all (a helper that failed, timed out or gave odd output, a damaged file, a bad number): the track is ordinary.
+        except Exception as error:
             # Say so and keep the ordinary path for this track.
             progress(f'The sing-along check of {entry["file"]} could not run ({error}); it is handled as an ordinary picture subtitle track.')
             # Next entry.
@@ -23290,7 +23291,7 @@ def run_native_job(job, batch=False):
                 # try: OCR may fail.
                 try:
                     # Draft text from the pictures by OCR; sing-along tracks get their own text and timed-text track (D-447).
-                    singalong_made = draft_pgs_subtitles(ocr, manifest, stage, extension)
+                    draft_pgs_subtitles(ocr, manifest, stage, extension, singalong_results=singalong_made)
                 # Failure.
                 except (OSError, RuntimeError) as error:
                     # Tell the user the originals are kept.
@@ -23300,7 +23301,7 @@ def run_native_job(job, batch=False):
                     # A sing-along track has its own text files; its picture original is always kept beside them (D-445).
                     if entry.get('singalong'):
                         # The made track, when the timed-text writer could make one.
-                        made = singalong_made[entry['source_stream_index']]
+                        made = singalong_made.get(entry['source_stream_index'], {})
                         # MP4 and MOV carry the timed-text track in the output.
                         if made.get('tx3g'):
                             # The main run copies it in.
@@ -23382,8 +23383,8 @@ def run_native_job(job, batch=False):
                                 progress(f'Bitmap track {entry["source_stream_index"] + 1} is a sing-along track: a text track (ASS) with the disc '
                                          f'colours and every colour change is added beside the picture original ({found["cues"]} lines, '
                                          f'{found["review"]} listed as colours not recovered).')
-                    # A helper that could not run.
-                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                    # Any failure (a helper that could not run or timed out, a damaged file, a bad number): nothing is added.
+                    except Exception as error:
                         # Say so; nothing is added.
                         progress(f'The sing-along text could not be made ({error}). The picture subtitle tracks are copied unchanged.')
                         # Forget any partial result.

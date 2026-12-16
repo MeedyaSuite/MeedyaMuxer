@@ -1,8 +1,9 @@
 # The sing-along settings, build and worker wiring are in place and keep their safe defaults (D-447, #598).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""What these tests prove, in plain words: both settings are off by default and reach the worker under the names it reads; the
-build copies the new worker files and builds and signs the timed-text writer; the guide names the settings; and the worker
-handles an ordinary picture-subtitle track exactly as before (the sing-along step returns nothing for it)."""
+"""What these tests prove, in plain words: the Brighten setting is ON by default and the MKV setting is OFF by default, and both reach
+the worker under the names it reads; the build copies the new worker files and the subtitle_writer package; the guide names the
+settings; and the worker handles an ordinary picture-subtitle track exactly as before (the sing-along step returns nothing for it,
+including for a track whose three colours are found, so the reader's second pass does run)."""
 import subprocess
 import shutil
 import sys
@@ -23,8 +24,8 @@ GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 
 
 class SingAlongWiring(unittest.TestCase):
-    # Both settings default to off and use the names the worker reads.
-    def test_settings_default_off_and_names(self):
+    # Brighten defaults to on, the MKV text setting to off, and both use the names the worker reads.
+    def test_settings_defaults_and_names(self):
         for enum, key, env, default in (('SingAlongBrightenSetting', 'singAlongBrighten', 'MEEDYA_SINGALONG_BRIGHTEN', 'true'),
                                         ('SingAlongTextSetting', 'singAlongText', 'MEEDYA_SINGALONG_TEXT', 'false')):
             block = PICTURES.split('enum ' + enum)[1].split('\n}')[0]
@@ -38,8 +39,8 @@ class SingAlongWiring(unittest.TestCase):
         self.assertIn('Toggle("Brighten sing-along colours"', APP)
         self.assertIn('Toggle("Make sing-along text for MKV files"', APP)
 
-    # The build copies the new worker files, needs no Apple writer.
-    def test_build_copies_builds_and_signs(self):
+    # The build copies the new worker files and the subtitle_writer package, and needs no Apple writer.
+    def test_build_copies_the_worker_files_and_the_package(self):
         for name in ('pgs_states.c', 'singalong.py', 'singalong_step.py'):
             self.assertIn(name + ',', BUILD)
         self.assertNotIn('Tx3gWriter', BUILD)
@@ -55,7 +56,7 @@ class SingAlongWiring(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             sup = folder / '01.eng.sup'
-            sup.write_bytes(fx.ordinary_track(speakers=True))
+            sup.write_bytes(fx.ordinary_three_colour_track())
             before = sorted(p.name for p in folder.iterdir())
             said = []
             result = singalong_step.analyse(sup, folder, None, 'eng', '.mp4', said.append, ROOT / 'src' / 'engine', {})

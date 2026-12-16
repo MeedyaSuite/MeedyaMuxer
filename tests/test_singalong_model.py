@@ -173,6 +173,27 @@ class SingAlongModelTests(unittest.TestCase):
         self.assertFalse(any(c['text_split_by_position'] for c in model['cues']))
         self.assertEqual(model['split_by_position'], [])
 
+    # An ordinary track whose three colours ARE found (whole lines in turn) gets through to the second pass (it has cues) and is still not a
+    # sing-along track: no word ever steps from one colour to the next.
+    def test_ordinary_three_colour_track_reaches_the_second_pass_and_is_not_sing_along(self):
+        path = Path(self.folder.name) / 'three.sup'
+        path.write_bytes(fx.ordinary_three_colour_track())
+        states = sg.read_states(self.program, path)
+        self.assertFalse(states['degenerate'])
+        self.assertGreater(len(states['cues']), 0)
+        self.assertFalse(sg.detect(states)[0])
+
+    # A line with no readable text is named as left out of the text tracks (its picture is kept), and the notes say the SRT limits when an
+    # SRT file was written.
+    def test_left_out_lines_are_named_and_srt_limits_are_in_the_notes(self):
+        ocr = fake_ocr(self.cues)
+        ocr[1] = None
+        model = sg.build_model(self.states, ocr, brighten=False)
+        self.assertEqual([c['id'] for c in model['left_out']], [1])
+        self.assertIn('left out of the text tracks', ' '.join(model['notes']))
+        self.assertIn('SRT limits', sg.notes_text(model, ['a.singalong.srt', 'a.sup']))
+        self.assertNotIn('SRT limits', sg.notes_text(model, ['a.sup']))
+
     # A line Vision is unsure of, and a line that could not be read at all, are listed too.
     def test_low_confidence_and_unread_lines_are_listed(self):
         model = sg.build_model(self.states, fake_ocr(self.cues, confidence=0.3), brighten=False)

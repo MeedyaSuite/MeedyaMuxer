@@ -161,6 +161,31 @@ class PgsStatesTests(unittest.TestCase):
         starts = [round(c['start'], 2) for c in result['cues']]
         self.assertIn(101.0, starts, starts)  # the new line starts when its picture changes (the last cue is the colour-finder picture)
 
+    # A damaged file of endless long runs must not overflow the column counter or write outside the picture (D-452): the reader ends
+    # normally. Also built with the address and undefined-behaviour checkers when the compiler has them.
+    def test_damaged_endless_runs_do_not_overflow(self):
+        data = fx.damaged_runs_track()
+        result = self.read(data, 'damaged.sup')
+        self.assertIn('cues', result)
+        checked = Path(self.folder.name) / 'pgs_checked'
+        built = subprocess.run([CLANG, '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                                str(ROOT / 'src' / 'engine' / 'pgs_states.c'), '-o', str(checked), '-lm'], capture_output=True)
+        if built.returncode == 0:
+            path = Path(self.folder.name) / 'damaged.sup'
+            path.write_bytes(data)
+            run = subprocess.run([str(checked), str(path)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stderr[:800])
+            self.assertNotIn('runtime error', run.stderr)
+
+    # A track with far too many different colours must end quickly and be reported as having no colour groups (D-452); before the
+    # table was capped the reader looped for ever.
+    def test_too_many_colours_ends_and_is_degenerate(self):
+        path = Path(self.folder.name) / 'many.sup'
+        path.write_bytes(fx.many_colours_track())
+        run = subprocess.run([str(self.program), str(path)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0)
+        self.assertTrue(json.loads(run.stdout)['degenerate'])
+
     # A plain track (one colour) is reported degenerate: no sweep to find, and the second pass is skipped.
     def test_plain_track_has_no_colour_groups(self):
         result = self.read(fx.ordinary_track())

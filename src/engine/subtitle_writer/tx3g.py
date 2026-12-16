@@ -33,6 +33,18 @@ def full_box(name, body=b'', version=0, flags=0):
 
 
 # The text and style records of a list of fixed (no timed changes) cues stacked into one sample.
+# A font size as one byte (the tx3g style record holds 0 to 255): anything larger or smaller is clamped, never an error.
+def clamp_size(value):
+    """Return the size limited to 1 to 255."""
+    return max(1, min(255, int(round(value))))
+
+
+# A position or picture size as a signed 16-bit number (the tx3g text box holds -32768 to 32767).
+def clamp16(value):
+    """Return the value limited to 0 to 32767."""
+    return max(0, min(32767, int(value)))
+
+
 # Input: cues (model.Cue list, already cut at colour changes), size (default font size). Output: (text, runs) where runs are
 # (first character, end character, face flags, size, (r, g, b, a)) tuples and positions count characters.
 def stack(cues, size):
@@ -44,7 +56,7 @@ def stack(cues, size):
         for run in cue.runs:
             face = (BOLD if run.bold else 0) | (ITALIC if run.italic else 0) | (UNDERLINE if run.underline else 0)
             if run.colour is not None or face:
-                runs.append((len(text), len(text) + len(run.text), face, cue.font_size or size, tuple(run.colour or (255, 255, 255, 255))))
+                runs.append((len(text), len(text) + len(run.text), face, clamp_size(cue.font_size or size), tuple(max(0, min(255, int(c))) for c in (run.colour or (255, 255, 255, 255)))))
             text += run.text
     return text, runs
 
@@ -53,7 +65,7 @@ def stack(cues, size):
 # anything on screen changes. box is (top, left, bottom, right) pixels of the top cue's position or None.
 def samples(doc):
     """Return the samples (times in seconds) before they are packed into bytes."""
-    size = model.size_of(doc, model.Cue(0, 0, []))
+    size = clamp_size(model.size_of(doc, model.Cue(0, 0, [])))
     pieces = [(a, b, cue) for original in doc.cues for a, b, cue in model.slices(original)]
     times = sorted({t for a, b, _ in pieces for t in (a, b)})
     out = []
@@ -66,7 +78,7 @@ def samples(doc):
         rect = None
         if place:
             top = round(place.y * doc.height)
-            rect = (top, 0, min(doc.height, top + 2 * size), doc.width)
+            rect = (clamp16(top), 0, clamp16(min(doc.height, top + 2 * size)), clamp16(doc.width))
         out.append({'start': a, 'end': b, 'text': text, 'runs': runs, 'box': rect})
     return out
 
@@ -79,7 +91,7 @@ def build_sample(text, runs=(), box_rect=None):
         raise ValueError('a timed-text sample can hold at most 65535 bytes of text')
     out = struct.pack('>H', len(data)) + data
     if runs and text:
-        out += box('styl', struct.pack('>H', len(runs)) + b''.join(struct.pack('>HHHBB4B', first, end, 1, face, size, *rgba)
+        out += box('styl', struct.pack('>H', len(runs)) + b''.join(struct.pack('>HHHBB4B', min(first, 65535), min(end, 65535), 1, face, clamp_size(size), *rgba)
                                                                    for first, end, face, size, rgba in runs))
     if box_rect and text:
         out += box('tbox', struct.pack('>hhhh', *box_rect))
@@ -91,7 +103,7 @@ def sample_entry(width, height, size, rgba, font='Serif', horizontal=1, vertical
     """Return the tx3g sample entry box."""
     name = font.encode('utf-8')
     body = b'\0' * 6 + struct.pack('>H', 1) + struct.pack('>I', 0) + struct.pack('>bb', horizontal, vertical) + bytes(4)
-    body += struct.pack('>hhhh', 0, 0, height, width) + struct.pack('>HHHBB4B', 0, 0, 1, 0, size, *rgba)
+    body += struct.pack('>hhhh', 0, 0, clamp16(height), clamp16(width)) + struct.pack('>HHHBB4B', 0, 0, 1, 0, clamp_size(size), *rgba)
     return box('tx3g', body + box('ftab', struct.pack('>H', 1) + struct.pack('>HB', 1, len(name)) + name))
 
 
@@ -106,7 +118,7 @@ def pack_language(code):
 # Output: the number of samples written including empty gap samples. Raises ValueError when there is nothing to write.
 def write_mp4(path, doc):
     """Write a subtitle-only MP4 or MOV with one tx3g track."""
-    size = model.size_of(doc, model.Cue(0, 0, []))
+    size = clamp_size(model.size_of(doc, model.Cue(0, 0, [])))
     items, cursor = [], 0
     for s in samples(doc):
         start, end = round(s['start'] * TIMESCALE), round(s['end'] * TIMESCALE)

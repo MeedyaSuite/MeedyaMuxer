@@ -88,6 +88,12 @@ class Models(unittest.TestCase):
             write_tx3g_mp4(mov, doc)
             self.assertEqual(mov.read_bytes()[8:12], b'qt  ')
 
+    # A font size over 255 (or a huge picture) is clamped, never a crash (D-452).
+    def test_huge_sizes_are_clamped_not_a_crash(self):
+        doc = Document([Cue(0, 1, [Run('Big', RED)], Position(0.5, 0.9), font_size=5000)], width=70000, height=70000, font_size=9000)
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertGreater(write_tx3g_mp4(Path(folder) / 'a.mp4', doc), 0)
+
     def test_nothing_to_write_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaises(ValueError):
