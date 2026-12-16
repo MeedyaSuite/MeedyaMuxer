@@ -167,10 +167,10 @@ git_ fetch --quiet origin 2>/dev/null || refuse "cannot reach origin to check th
 [[ -n "$(git_ branch -r --contains "$full" 2>/dev/null | /usr/bin/grep -v 'origin/HEAD')" ]] || refuse "commit $full is not on origin (push it first)"
 # Read BuildApp.command as it was at that commit.
 plist=$(git_ show "$full:BuildApp.command" 2>/dev/null) || refuse "the commit has no BuildApp.command to check the version against"
-# It must carry the same build number as the DMG (the CFBundleVersion line of the Info.plist it writes).
-print -r -- "$plist" | /usr/bin/grep -qF "<key>CFBundleVersion</key><string>$build</string>" || refuse "the commit's BuildApp.command is not build $build"
-# And the same version as the DMG (CFBundleShortVersionString).
-print -r -- "$plist" | /usr/bin/grep -qF "<key>CFBundleShortVersionString</key><string>$version</string>" || refuse "the commit's BuildApp.command is not version $version"
+# It must carry the same build number as the DMG: the app_build= line (older commits: the CFBundleVersion line it writes).
+{ print -r -- "$plist" | /usr/bin/grep -qxF "app_build=$build" || print -r -- "$plist" | /usr/bin/grep -qF "<key>CFBundleVersion</key><string>$build</string>"; } || refuse "the commit's BuildApp.command is not build $build"
+# And the same version as the DMG: the app_version= line (older commits: the CFBundleShortVersionString line).
+{ print -r -- "$plist" | /usr/bin/grep -qxF "app_version=$version" || print -r -- "$plist" | /usr/bin/grep -qF "<key>CFBundleShortVersionString</key><string>$version</string>"; } || refuse "the commit's BuildApp.command is not version $version"
 # The first 7 characters of the hash (zsh array slice [1,7]).
 short=${full[1,7]}
 # The release notes must name the commit, so a reader can tell what source built it.

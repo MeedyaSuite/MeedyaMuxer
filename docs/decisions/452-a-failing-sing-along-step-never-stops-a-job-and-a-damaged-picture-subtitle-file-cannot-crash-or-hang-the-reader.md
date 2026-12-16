@@ -1,0 +1,18 @@
+# D-452 · A failing sing-along step never stops a job, and a damaged picture-subtitle file cannot crash or hang the reader
+
+**Date:** 2026-12-16
+**Status:** in force (tested; not yet reviewed again)
+
+**Question:** The review of the sing-along work found four serious problems: a failure in the ordinary picture-reading steps after the sing-along step crashed the job with a KeyError; a damaged PGS file could overflow a counter in the pixel reader and write outside memory; a file with very many colours made the reader loop for ever; and the user guide described behaviour the code no longer had. What rules follow?
+**Answer:**
+- **No failure of the sing-along step or of the steps after it may stop a job.** The result of the sing-along step is kept as it is made, so a later failure in the ordinary steps leaves it intact. Any error at all from the sing-along step (a helper that fails or times out, a damaged file, a bad number such as a canvas width of 0) is reported in plain words and the track is handled the old way, with its picture original kept. This holds for MP4/MOV and for MKV.
+- **The pixel reader must finish on any file.** A run can never push the column counter past the end of a row, the data of one picture is capped, palettes start empty at each epoch and each pass, and the table of colours stops taking new colours at three quarters full and then reports "colours do not differ" (not a sing-along track).
+- **Every helper the sing-along step starts has a time limit** (a base time plus a time per megabyte of the file and per picture); on a timeout the track is handled the old way with a plain message.
+- **A text-track font size or picture size is clamped to what the format can hold** and can never crash the writer.
+- **A line with no readable text is named** in the notes and model file as left out of the text tracks (its picture is kept); the notes also give the SRT limits when an SRT file was written.
+- **The guide says what the code does:** detection is by words stepping forward through the colours (meant for sing-along tracks, not "never" wrong); the reasons for "colours not recovered" are the real ones; lines whose letters were divided by position are said to be an estimate; SRT is a hidden setting for now; Apple's reader ignores per-line position; not tested in QuickTime Player, Apple TV or iOS.
+**Measured:** the review's crafted files (an endless-run picture of about 520 KB, and a track with 250 palettes of 255 new colours) now end in 0.02 s each; 6,000 damaged variants of a sing-along and an ordinary track, each run both ways (plain and with `--pictures`), under the address and undefined-behaviour checkers: zero findings. A job-level test (a sing-along and an ordinary picture track, the ordinary reading forced to fail) fails with the old code (KeyError) and passes now.
+**Rules out:** a job that ends because an optional text step failed; a reader that can loop or overflow on a damaged file; a guide that says "never" or describes a rule the code no longer has.
+**Where:** `src/engine/pgs_states.c`, `src/engine/remux_helper.py` (`draft_pgs_subtitles` and the two calling places), `src/engine/singalong.py`, `src/engine/singalong_step.py`, `src/engine/subtitle_writer/tx3g.py`, `docs/USER_GUIDE.md`; tests `tests/test_singalong_fallback.py`, `tests/test_pgs_states.py` (`test_damaged_endless_runs_do_not_overflow`, `test_too_many_colours_ends_and_is_degenerate`), `tests/test_singalong_model.py`, the package test `test_huge_sizes_are_clamped_not_a_crash`.
+**Supersedes:** none.
+**Refines:** [D-447](447-sing-along-text-from-animated-pgs-is-built-in-our-own-portable-subtitle-writer-and-shown-in-mp4-mov-and-mkv.md).

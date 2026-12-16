@@ -375,10 +375,10 @@ def app_version_and_build():
         return None, None
     # Read the script as text.
     text = script.read_text(encoding='utf-8', errors='replace')
-    # The build number.
-    build = re.search(r'<key>CFBundleVersion</key><string>(\d+)</string>', text)
-    # The version.
-    version = re.search(r'<key>CFBundleShortVersionString</key><string>([0-9.]+)</string>', text)
+    # The build number: the app_build= line, or (older commits) the literal CFBundleVersion line.
+    build = re.search(r'^app_build=(\d+)\s*$', text, re.M) or re.search(r'<key>CFBundleVersion</key><string>(\d+)</string>', text)
+    # The version: the app_version= line, or (older commits) the literal CFBundleShortVersionString line.
+    version = re.search(r'^app_version=([0-9.]+)\s*$', text, re.M) or re.search(r'<key>CFBundleShortVersionString</key><string>([0-9.]+)</string>', text)
     # Version text and build number, or None.
     return (version.group(1) if version else None), (int(build.group(1)) if build else None)
 

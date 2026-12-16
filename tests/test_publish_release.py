@@ -72,10 +72,10 @@ class PublishTests(unittest.TestCase):
         for key, value in (('user.name', 'T'), ('user.email', 't@example.invalid'), ('commit.gpgsign', 'false')):
             # Set it in this repository only.
             self.git(self.repo, 'config', key, value)
-        # A file shaped like the lines of BuildApp.command that hold the build number and version the script reads.
+        # A file shaped like the lines of BuildApp.command that hold the build number and version the script reads (the real form).
         (self.repo / 'BuildApp.command').write_text(
-            '<key>CFBundleVersion</key><string>71</string>\n'
-            '<key>CFBundleShortVersionString</key><string>0.23.0</string>\n')
+            'app_build=71\n'
+            'app_version=0.23.0\n')
         # Stage everything.
         self.git(self.repo, 'add', '.')
         # Make the one commit.
@@ -307,7 +307,7 @@ class PublishTests(unittest.TestCase):
     def test_the_version_must_match_the_commit(self):
         # Change the build number in the committed file to 72.
         (self.repo / 'BuildApp.command').write_text(
-            '<key>CFBundleVersion</key><string>72</string>\n<key>CFBundleShortVersionString</key><string>0.23.0</string>\n')
+            'app_build=72\napp_version=0.23.0\n')
         # Commit it.
         self.git(self.repo, 'commit', '-q', '-am', 'bump')
         # And push, so only the version, not the push state, is at fault.
@@ -320,6 +320,52 @@ class PublishTests(unittest.TestCase):
         code, out = self.run_it()
         # Refused because the file name's build 71 is not the commit's build.
         self.assertEqual((code, 'not build 71' in out), (1, True))
+
+    # Scenario: an older commit whose BuildApp.command wrote the numbers as literal Info.plist text. A failure means the
+    # fallback for older commits was lost.
+    def test_the_old_literal_plist_form_is_still_accepted(self):
+        # Replace the committed file with the old form for build 71 / 0.23.0.
+        (self.repo / 'BuildApp.command').write_text(
+            '<key>CFBundleVersion</key><string>71</string>\n<key>CFBundleShortVersionString</key><string>0.23.0</string>\n')
+        # Commit and push it.
+        self.git(self.repo, 'commit', '-q', '-am', 'old form')
+        self.git(self.repo, 'push', '-q', 'origin', 'main')
+        # The new commit is the one to publish; the notes name it.
+        self.sha = self.git(self.repo, 'rev-parse', 'HEAD')
+        self.notes.write_text(f'Source commit {self.sha[:7]}.\n')
+        # Accepted.
+        code, out = self.run_it()
+        self.assertEqual(code, 0, out)
+
+    # Scenario: the check is run against the REAL BuildApp.command of this repository (its current build and version).
+    # A failure means the script no longer understands how BuildApp.command records the numbers, so it would refuse the
+    # next real release.
+    def test_the_real_build_script_passes_the_version_check(self):
+        # Read the real numbers from the real file.
+        real = (ROOT / 'BuildApp.command').read_text()
+        import re
+        build = re.search(r'^app_build=(\d+)\s*$', real, re.M).group(1)
+        version = re.search(r'^app_version=([0-9.]+)\s*$', real, re.M).group(1)
+        # Commit the real file in the stand-in repository and push it.
+        (self.repo / 'BuildApp.command').write_text(real)
+        self.git(self.repo, 'commit', '-q', '-am', 'real script')
+        self.git(self.repo, 'push', '-q', 'origin', 'main')
+        self.sha = self.git(self.repo, 'rev-parse', 'HEAD')
+        self.notes.write_text(f'Source commit {self.sha[:7]}.\n')
+        # Make the DMG, checksum and record carry those numbers.
+        name = f'MeedyaMuxer-{version}-build{build}-macOS-arm64.dmg'
+        new_dmg = self.out / name
+        self.dmg.rename(new_dmg)
+        (self.out / (DMG + '.sha256')).unlink()
+        (self.out / (name + '.sha256')).write_text(f'{self.digest}  {name}\n')
+        self.record.write_text(f'MeedyaMuxer {version} build {build}\nNotarisation status: {OK}\n\nDMG: {name}\n'
+                               f'DMG notarisation status: {OK}\n')
+        self.dmg = new_dmg
+        self.env['FAKE_GH_ASSET'] = str(new_dmg)
+        # Accepted, naming this build's tag.
+        code, out = self.run_it()
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'v{version}-build{build}', out)
 
     # Scenario: the tag already exists locally, then a release of that name already exists on GitHub (stand-in). A
     # failure means a published release could be overwritten.
