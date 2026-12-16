@@ -293,16 +293,28 @@ class StandInDmgTests(unittest.TestCase):
         # The message says the file already exists.
         self.assertIn('already exists', again.stderr)
 
-    # Writes a stand-in Live Activity add-on into the fake app with the given version and build number.
-    def add_live_activity(self, version, build):
-        # The add-on folder, as BuildApp.command makes it.
-        appex = self.app / 'Contents' / 'PlugIns' / 'MeedyaMuxerLiveActivity.appex' / 'Contents'
-        # Create it with its program folder.
-        (appex / 'MacOS').mkdir(parents=True)
-        # Only the two version keys matter to the check.
-        (appex / 'Info.plist').write_text(
+    # Writes a Live Activity add-on into the fake app with the given version and build number: a real program (a copy of /usr/bin/true),
+    # an Info.plist with the given bundle id, signed ad hoc with the sandbox entitlement unless sandbox is False.
+    def add_live_activity(self, version, build, identifier='com.MeedyaSuite.MeedyaMuxer.LiveActivity', sandbox=True):
+        # The add-on bundle, as BuildApp.command makes it.
+        bundle = self.app / 'Contents' / 'PlugIns' / 'MeedyaMuxerLiveActivity.appex'
+        # Its program folder.
+        (bundle / 'Contents' / 'MacOS').mkdir(parents=True)
+        # A real Mach-O program so that it can be signed.
+        shutil.copy('/usr/bin/true', bundle / 'Contents' / 'MacOS' / 'MeedyaMuxerLiveActivity')
+        # The keys the checks read, plus the ones codesign needs.
+        (bundle / 'Contents' / 'Info.plist').write_text(
             '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>' + version +
-            '</string><key>CFBundleVersion</key><string>' + build + '</string></dict></plist>')
+            '</string><key>CFBundleVersion</key><string>' + build + '</string><key>CFBundleIdentifier</key><string>' + identifier +
+            '</string><key>CFBundleExecutable</key><string>MeedyaMuxerLiveActivity</string><key>CFBundlePackageType</key><string>XPC!</string></dict></plist>')
+        # The entitlements file to sign with: the real one, or an empty one.
+        entitlements = self.folder / 'addon.entitlements'
+        # Write the chosen content.
+        entitlements.write_text('<?xml version="1.0"?><plist version="1.0"><dict>' +
+                                ('<key>com.apple.security.app-sandbox</key><true/>' if sandbox else '') + '</dict></plist>')
+        # Sign it ad hoc (no certificate, no network).
+        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--entitlements', str(entitlements), str(bundle)],
+                       check=True, capture_output=True)
 
     # Scenario: the app has a Live Activity add-on whose version matches (D-441). Expect the DMG to be made. Failure means a good add-on is refused.
     def test_a_matching_live_activity_addon_is_accepted(self):
@@ -323,6 +335,28 @@ class StandInDmgTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         # The reason is named.
         self.assertIn("Live Activity add-on's version differs", result.stderr)
+
+    # Scenario: the add-on has lost its sandbox entitlement. Expect a refusal naming the sandbox. Failure means an add-on macOS would not load could be published.
+    def test_a_live_activity_addon_without_the_sandbox_is_refused(self):
+        # A matching add-on signed without the sandbox.
+        self.add_live_activity('9.9.9', '99', sandbox=False)
+        # Run with the test switch.
+        result = self.run_script(**{SWITCH: '1'})
+        # It must fail and say why.
+        self.assertNotEqual(result.returncode, 0)
+        # The reason is named.
+        self.assertIn('not sandboxed', result.stderr)
+
+    # Scenario: the add-on has another bundle id. Expect a refusal naming the id. Failure means a wrong add-on could be published.
+    def test_a_live_activity_addon_with_the_wrong_bundle_id_is_refused(self):
+        # A sandboxed add-on with the wrong id.
+        self.add_live_activity('9.9.9', '99', identifier='com.example.other')
+        # Run with the test switch.
+        result = self.run_script(**{SWITCH: '1'})
+        # It must fail and say why.
+        self.assertNotEqual(result.returncode, 0)
+        # The reason is named.
+        self.assertIn('wrong bundle id', result.stderr)
 
     # Scenario: the script's text checks the add-on's signature in a real run. Failure means an unsigned add-on could be published.
     def test_the_script_checks_the_addon_signature_outside_test_mode(self):

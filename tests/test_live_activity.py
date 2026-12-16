@@ -76,7 +76,9 @@ class LiveActivitySource(unittest.TestCase):
         # Check one promise.
         self.assertNotIn('LiveActivityWidget', app_line)
         # Check one promise.
-        self.assertIn('-Xlinker -weak_framework -Xlinker ActivityKit', app_line)
+        self.assertIn('"${live_app_flags[@]}"', app_line)
+        # The flag and the weak link are in the gated list, not on the always-on line (D-443).
+        self.assertNotIn('-weak_framework', app_line)
         # The app minimum stays as before.
         self.assertIn('<key>LSMinimumSystemVersion</key><string>13.0</string>', BUILD)
 
@@ -99,14 +101,199 @@ class LiveActivitySource(unittest.TestCase):
         # Check one promise.
         self.assertIn('Contents/PlugIns/MeedyaMuxerLiveActivity.appex', BUILD)
 
-    # Scenario: with an SDK older than 27.3 the build goes on without the add-on and says so in the agreed words.
-    def test_an_older_sdk_skips_the_add_on_with_a_clear_line(self):
+    # Scenario: the SDK gate comes BEFORE the app compile and the app plist, and only the gate adds the -D flag, the weak link and the plist key (D-443).
+    def test_the_gate_comes_first_and_alone_adds_the_flag_the_weak_link_and_the_plist_key(self):
+        # The gate's first line, the app plist, and the app compile.
+        gate_at = BUILD.index('live_sdk=$(')
+        # Where the app's Info.plist is written.
+        plist_at = BUILD.index('cat > "$bundle/Contents/Info.plist"')
+        # Where the app compile starts.
+        compile_at = BUILD.index('-parse-as-library -swift-version 5 -O \\\n    -target "$(/usr/bin/uname -m)-apple-macos13.0" \\\n    -module-cache-path "$scratch/cache" \\\n    "$apple_src/MacRemuxHelperApp.swift"')
         # Check one promise.
-        self.assertIn('xcrun --show-sdk-version', BUILD)
+        self.assertLess(gate_at, plist_at)
         # Check one promise.
+        self.assertLess(plist_at, compile_at)
+        # The flag, the weak link and the plist key each appear once, inside the gated if block.
+        gated = BUILD[BUILD.index('if [[ "$live_activity_included" == true ]]; then\n    # The flag'):plist_at]
+        # Check one promise.
+        self.assertIn('live_app_flags=(-D MEEDYA_LIVE_ACTIVITY -Xlinker -weak_framework -Xlinker ActivityKit)', gated)
+        # Check one promise.
+        self.assertIn('live_plist_key="<key>NSSupportsLiveActivities</key><true/>"', gated)
+        # Check one promise.
+        self.assertEqual(BUILD.count('-weak_framework'), 1)
+        # Check one promise.
+        self.assertEqual(BUILD.count('NSSupportsLiveActivities'), 1)
+        # A failed lookup must not stop the script under set -eu.
+        self.assertIn('xcrun --show-sdk-version 2>/dev/null || true)', BUILD)
+        # The add-on compile gets the same flag.
+        self.assertIn('-D MEEDYA_LIVE_ACTIVITY -Xlinker -e', BUILD)
+        # The extension's text says it plainly when it is left out.
         self.assertIn('Live Activity not included', BUILD)
+
+    # Runs the build script's own gate text with a stand-in for xcrun that answers `answer` (or fails when it is None), and returns the
+    # three values the gate sets, one per line.
+    def run_gate(self, answer):
+        # Cut the gate out of the real script.
+        gate = BUILD[BUILD.index('live_sdk=$('):BUILD.index('# Write Info.plist from a here-document.')]
+        # A scratch folder for the stand-in.
+        with tempfile.TemporaryDirectory() as holder:
+            # The stand-in tool.
+            stub = Path(holder) / 'xcrun'
+            # It prints the answer, or fails.
+            stub.write_text('#!/bin/sh\n' + ('echo %s\n' % answer if answer else 'exit 1\n'))
+            # Make it runnable.
+            stub.chmod(0o755)
+            # The gate text with the stand-in in place of the real xcrun, then the values printed. set -eu as in the script.
+            script = 'set -eu\n' + gate.replace('/usr/bin/xcrun', str(stub)) + 'print -r -- "$live_activity_included"; print -r -- "${live_app_flags[*]}"; print -r -- "$live_plist_key"\n'
+            # Run it in zsh.
+            done = subprocess.run(['/bin/zsh', '-c', script], capture_output=True, text=True, timeout=60)
+            # It must not fail.
+            self.assertEqual(done.returncode, 0, done.stderr)
+            # The three lines.
+            return done.stdout.splitlines()
+
+    # Scenario: forced SDK versions. 27.3 and 28.0 include the add-on; 26.5, 27.2 and a failing xcrun do not, and add no flag or plist key.
+    def test_the_gate_chooses_correctly_for_forced_sdk_versions(self):
+        # Go through each version.
+        for version in ('27.3', '28.0'):
+            # The gate's three lines.
+            lines = self.run_gate(version)
+            # Check one promise.
+            self.assertEqual(lines[0], 'true', version)
+            # Check one promise.
+            self.assertIn('-D MEEDYA_LIVE_ACTIVITY', lines[1], version)
+            # Check one promise.
+            self.assertIn('NSSupportsLiveActivities', lines[2], version)
+        # Go through each version that must leave it out; None is a failing xcrun.
+        for version in ('26.5', '27.2', None):
+            # The gate's three lines (the last two may be empty, so they are padded).
+            lines = self.run_gate(version) + ['', '']
+            # Check one promise.
+            self.assertEqual(lines[0], 'false', version)
+            # Check one promise.
+            self.assertEqual(lines[1], '', version)
+            # Check one promise.
+            self.assertEqual(lines[2], '', version)
+
+    # Typechecks the app's whole Swift file list with swiftc against the given SDK folder. Returns the finished process.
+    def typecheck_app(self, sdk, flag):
+        # The files, read from the real build line.
+        line = [x for x in BUILD.splitlines() if 'MacRemuxHelperApp.swift"' in x and 'CatalogSettings' in x][0]
+        # Each file name between the quotes.
+        files = [str(APPLE / name) for name in re.findall(r'"\$apple_src/([^"]+\.swift)"', line)]
+        # A scratch module cache.
+        with tempfile.TemporaryDirectory() as holder:
+            # The command: typecheck only, same options as the build.
+            command = ['/usr/bin/xcrun', 'swiftc', '-typecheck', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
+                       '-sdk', str(sdk), '-target', 'arm64-apple-macos13.0', '-module-cache-path', holder]
+            # The flag only when the gate would pass it.
+            if flag:
+                command += ['-D', 'MEEDYA_LIVE_ACTIVITY']
+            # Run it.
+            return subprocess.run(command + files, capture_output=True, text=True, timeout=900)
+
+    # Scenario: with the older macOS 26.5 SDK and no flag, the app's whole file list compiles (this was the S1 fault). Skipped without that SDK.
+    def test_the_whole_app_typechecks_against_an_older_sdk_without_the_flag(self):
+        # The older SDK that Command Line Tools ships.
+        sdk = Path('/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk')
+        # Without it there is nothing to test.
+        if not (SWIFTC and sdk.exists()):
+            self.skipTest('the macOS 26.5 SDK is not installed here')
+        # Typecheck without the flag.
+        done = self.typecheck_app(sdk, False)
         # Check one promise.
-        self.assertIn('live_activity_included', BUILD)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+
+    # Scenario: with the installed SDK (27.3 or newer) and the flag, the app's whole file list compiles. Skipped on an older SDK.
+    def test_the_whole_app_typechecks_against_the_installed_sdk_with_the_flag(self):
+        # The installed SDK's version.
+        version = subprocess.run(['/usr/bin/xcrun', '--show-sdk-version'], capture_output=True, text=True).stdout.strip()
+        # Only a 27.3 or newer SDK has ActivityKit for the Mac.
+        if not (SWIFTC and version and tuple(int(x) for x in version.split('.')[:2]) >= (27, 3)):
+            self.skipTest('the installed SDK is older than 27.3')
+        # The installed SDK folder.
+        sdk = subprocess.run(['/usr/bin/xcrun', '--show-sdk-path'], capture_output=True, text=True).stdout.strip()
+        # Typecheck with the flag.
+        done = self.typecheck_app(sdk, True)
+        # Check one promise.
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+
+    # Scenario: the re-sign script used by tools/make_test_build.zsh keeps the add-on's sandbox entitlement (D-443). A scratch app holds a
+    # real program and a real add-on program, signed ad hoc as BuildApp.command does; the script re-signs it; the sandbox must survive.
+    # A control shows the old way (signing the add-on's program on its own, no entitlements) loses it.
+    def test_the_resign_script_keeps_the_add_on_sandbox(self):
+        # Scratch folder.
+        with tempfile.TemporaryDirectory() as holder:
+            # Its resolved path.
+            folder = Path(holder).resolve()
+            # The scratch app and its add-on.
+            app = folder / 'MeedyaMuxer.app'
+            # The add-on bundle.
+            appex = app / 'Contents' / 'PlugIns' / 'MeedyaMuxerLiveActivity.appex'
+            # Make the program folders.
+            (app / 'Contents' / 'MacOS').mkdir(parents=True)
+            # The add-on's program folder.
+            (appex / 'Contents' / 'MacOS').mkdir(parents=True)
+            # Real Mach-O programs (copies of /usr/bin/true).
+            shutil.copy('/usr/bin/true', app / 'Contents' / 'MacOS' / 'MeedyaMuxer')
+            # The add-on's program.
+            shutil.copy('/usr/bin/true', appex / 'Contents' / 'MacOS' / 'MeedyaMuxerLiveActivity')
+            # The plists codesign needs.
+            (app / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.example.app', 'CFBundleExecutable': 'MeedyaMuxer', 'CFBundlePackageType': 'APPL'}))
+            # The add-on's plist.
+            (appex / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.MeedyaSuite.MeedyaMuxer.LiveActivity', 'CFBundleExecutable': 'MeedyaMuxerLiveActivity', 'CFBundlePackageType': 'XPC!'}))
+            # The app's entitlements file (empty on purpose: the add-on's must come from its own file).
+            app_ent = folder / 'app.entitlements'
+            # An empty set.
+            app_ent.write_bytes(plistlib.dumps({}))
+            # The add-on's real entitlements file.
+            addon_ent = APPLE / 'MeedyaMuxerLiveActivity.entitlements'
+            # Sign the add-on as BuildApp.command does, then the app.
+            subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--entitlements', str(addon_ent), str(appex)], check=True, capture_output=True)
+            # The app.
+            subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--entitlements', str(app_ent), str(app)], check=True, capture_output=True)
+
+            # Reads the add-on's entitlements text.
+            def entitlements():
+                # codesign prints them as XML on standard output.
+                return subprocess.run(['/usr/bin/codesign', '-d', '--entitlements', ':-', str(appex)], capture_output=True, text=True).stdout
+
+            # Before: sandboxed.
+            self.assertIn('com.apple.security.app-sandbox', entitlements())
+            # Run the real script (no secure timestamp, ad hoc identity).
+            done = subprocess.run([str(ROOT / 'tools' / 'resign_scratch_app.zsh'), '--app', str(app), '--identity', '-', '--no-timestamp',
+                                   '--app-entitlements', str(app_ent), '--addon-entitlements', str(addon_ent)], capture_output=True, text=True, timeout=120)
+            # It must succeed and have signed one add-on.
+            self.assertEqual(done.returncode, 0, done.stderr)
+            # The count line.
+            self.assertIn('Signed 1 add-on(s)', done.stdout)
+            # After: still sandboxed, and the whole app verifies.
+            self.assertIn('com.apple.security.app-sandbox', entitlements())
+            # Check one promise.
+            subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(app)], check=True, capture_output=True)
+            # Control: the old loop signed the add-on's program alone with no entitlements; that strips the sandbox.
+            subprocess.run(['/usr/bin/codesign', '--force', '--options', 'runtime', '--sign', '-', str(appex / 'Contents' / 'MacOS' / 'MeedyaMuxerLiveActivity')], check=True, capture_output=True)
+            # Check one promise.
+            self.assertNotIn('com.apple.security.app-sandbox', subprocess.run(['/usr/bin/codesign', '-d', '--entitlements', ':-', str(appex / 'Contents' / 'MacOS' / 'MeedyaMuxerLiveActivity')], capture_output=True, text=True).stdout)
+
+    # Scenario: the test-build script uses that re-sign script and checks the sandbox in both apps.
+    def test_the_test_build_script_resigns_through_the_script_and_checks_the_sandbox(self):
+        # The script's text.
+        text = (ROOT / 'tools' / 'make_test_build.zsh').read_text(encoding='utf-8')
+        # Check one promise.
+        self.assertIn('tools/resign_scratch_app.zsh', text)
+        # Check one promise.
+        self.assertIn('MeedyaMuxerLiveActivity.entitlements', text)
+        # Check one promise.
+        self.assertIn('com.apple.security.app-sandbox', text)
+        # The re-sign script leaves add-on programs out of the program loop and signs bundles with the add-on entitlements.
+        resign = (ROOT / 'tools' / 'resign_scratch_app.zsh').read_text(encoding='utf-8')
+        # Check one promise.
+        self.assertIn("-not -path '*.appex/*'", resign)
+        # Check one promise.
+        self.assertIn('--entitlements "$addon_ent" "$appex"', resign)
+        # The add-on is signed before the app.
+        self.assertLess(resign.index('"$addon_ent" "$appex"'), resign.index('--entitlements "$app_ent" "$app"'))
 
     # Scenario: the add-on's Info.plist keys, written inside BuildApp.command, are the ones the system needs.
     def test_the_add_on_plist_keys(self):
@@ -138,10 +325,12 @@ class LiveActivitySource(unittest.TestCase):
         # Check one promise.
         self.assertEqual(data, {'com.apple.security.app-sandbox': True})
 
-    # Scenario: the app's own plist says it supports Live Activities.
+    # Scenario: the app's own plist says it supports Live Activities only when the add-on is included (D-443).
     def test_the_app_plist_supports_live_activities(self):
         # Check one promise.
-        self.assertIn('<key>NSSupportsLiveActivities</key><true/>', BUILD)
+        self.assertIn('live_plist_key="<key>NSSupportsLiveActivities</key><true/>"', BUILD)
+        # The app plist writes the gated value, not a fixed key.
+        self.assertIn('    $live_plist_key\n', BUILD)
 
     # Scenario: every ActivityKit call in the bridge is behind both guards, so nothing runs on an older system or SDK.
     def test_the_bridge_guards_every_activitykit_call(self):
@@ -157,9 +346,11 @@ class LiveActivitySource(unittest.TestCase):
                 # Check one promise.
                 self.assertIn('if #available(macOS 27.3, *)', before[before.rindex('func '):], line)
                 # Check one promise.
-                self.assertIn('#if canImport(ActivityKit)', before[before.rindex('func '):], line)
+                self.assertIn('#if MEEDYA_LIVE_ACTIVITY', before[before.rindex('func '):], line)
         # The attributes are guarded the same way.
-        self.assertIn('#if canImport(ActivityKit)', ATTRIBUTES)
+        self.assertIn('#if MEEDYA_LIVE_ACTIVITY', ATTRIBUTES)
+        # The old test, which is true on older SDKs where every type is unavailable, is gone (D-443).
+        self.assertNotIn('canImport(ActivityKit)', ATTRIBUTES + BRIDGE)
         # Check one promise.
         self.assertIn('@available(macOS 27.3, *)', ATTRIBUTES)
         # The bridge never shows an alert.

@@ -648,6 +648,24 @@ build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
 # The build number and version, typed by hand for each release (A18: the number only counts up). The Live Activity add-on uses the same two values.
 app_build=88
 app_version=0.36.1
+# The Live Activity gate (D-440, D-441, D-443): decided BEFORE the app is compiled, because the app's own Swift files only use ActivityKit
+# when the SDK has it for the Mac (27.3 or newer). Older SDKs list ActivityKit but mark every type unavailable on macOS.
+# The installed SDK's version, for example 27.3; empty when xcrun cannot say (then the add-on is simply left out).
+live_sdk=$(/usr/bin/xcrun --show-sdk-version 2>/dev/null || true)
+# True only when that SDK is 27.3 or newer; sort -V orders version numbers and the oldest comes first. A failed lookup counts as "not included".
+live_activity_included=false
+if [[ -n "$live_sdk" && "$(printf '%s\n27.3\n' "$live_sdk" | /usr/bin/sort -V | /usr/bin/head -n 1)" == 27.3 ]]; then
+    live_activity_included=true
+fi
+# Extra compiler words for the app, and the app plist's Live Activity key: both stay empty unless the add-on is included.
+live_app_flags=()
+live_plist_key=""
+if [[ "$live_activity_included" == true ]]; then
+    # The flag turns the ActivityKit code on; ActivityKit is linked weakly so the app still starts on macOS 13.
+    live_app_flags=(-D MEEDYA_LIVE_ACTIVITY -Xlinker -weak_framework -Xlinker ActivityKit)
+    # The app says it supports Live Activities only when the add-on is in the bundle.
+    live_plist_key="<key>NSSupportsLiveActivities</key><true/>"
+fi
 # Write Info.plist from a here-document. It is unquoted, so $build_id is expanded. (No comments can go inside it.) CFBundleVersion and CFBundleShortVersionString are typed by hand for each release.
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -675,7 +693,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
         </dict>
     </array>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
-    <key>NSSupportsLiveActivities</key><true/>
+    $live_plist_key
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppleEventsUsageDescription</key><string>MeedyaMuxer asks System Events to put the Mac to sleep, restart it or shut it down when every queued job has finished, only if you chose that in Settings.</string>
 </dict>
@@ -686,7 +704,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$apple_src/MacRemuxHelperApp.swift" "$apple_src/CatalogSettings.swift" "$apple_src/FFmpegSide.swift" "$apple_src/LanguageSuggestionField.swift" "$apple_src/CatalogChoices.swift" "$apple_src/CatalogQuestion.swift" "$apple_src/AppIdentity.swift" "$apple_src/InstanceSlots.swift" "$apple_src/FileClaims.swift" "$apple_src/TrimPlayer.swift" "$apple_src/HelpGuide.swift" "$apple_src/LossNotice.swift" "$apple_src/CompanionPlans.swift" "$apple_src/OptionApplicability.swift" "$apple_src/TrimUnitSwitch.swift" "$apple_src/StereoChoice.swift" "$apple_src/ChapterModel.swift" "$apple_src/ChapterPlayer.swift" "$apple_src/ChapterEditor.swift" "$apple_src/EditionFilterSheet.swift" "$apple_src/SuggestChaptersSheet.swift" "$apple_src/ChapterWorkerStream.swift" "$apple_src/ChapterPictures.swift" "$apple_src/ResizableSheet.swift" "$apple_src/SettingsStore.swift" "$apple_src/PaneSplit.swift" "$apple_src/InstallPlace.swift" "$apple_src/OutputName.swift" "$apple_src/OutputNameViews.swift" "$apple_src/ProgressEstimate.swift" "$apple_src/AnalysisProgress.swift" "$apple_src/QueueProgress.swift" "$apple_src/QueueJobs.swift" "$apple_src/QueueStore.swift" "$apple_src/TimeMachineDrive.swift" "$apple_src/MetadataMarks.swift" "$apple_src/ProgressViews.swift" "$apple_src/OutputPump.swift" "$apple_src/WorkerText.swift" "$apple_src/CompletionAction.swift" "$apple_src/PropertiesModel.swift" "$apple_src/PropertiesView.swift" "$apple_src/PropertiesReading.swift" "$apple_src/FormatBadge.swift" "$apple_src/PropertiesTextView.swift" "$apple_src/SettingsLayout.swift" "$apple_src/MainWindowLayout.swift" "$apple_src/AudioReencodeViews.swift" "$apple_src/LiveActivityState.swift" "$apple_src/LiveActivityAttributes.swift" "$apple_src/LiveActivityBridge.swift" -Xlinker -weak_framework -Xlinker ActivityKit -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$apple_src/MacRemuxHelperApp.swift" "$apple_src/CatalogSettings.swift" "$apple_src/FFmpegSide.swift" "$apple_src/LanguageSuggestionField.swift" "$apple_src/CatalogChoices.swift" "$apple_src/CatalogQuestion.swift" "$apple_src/AppIdentity.swift" "$apple_src/InstanceSlots.swift" "$apple_src/FileClaims.swift" "$apple_src/TrimPlayer.swift" "$apple_src/HelpGuide.swift" "$apple_src/LossNotice.swift" "$apple_src/CompanionPlans.swift" "$apple_src/OptionApplicability.swift" "$apple_src/TrimUnitSwitch.swift" "$apple_src/StereoChoice.swift" "$apple_src/ChapterModel.swift" "$apple_src/ChapterPlayer.swift" "$apple_src/ChapterEditor.swift" "$apple_src/EditionFilterSheet.swift" "$apple_src/SuggestChaptersSheet.swift" "$apple_src/ChapterWorkerStream.swift" "$apple_src/ChapterPictures.swift" "$apple_src/ResizableSheet.swift" "$apple_src/SettingsStore.swift" "$apple_src/PaneSplit.swift" "$apple_src/InstallPlace.swift" "$apple_src/OutputName.swift" "$apple_src/OutputNameViews.swift" "$apple_src/ProgressEstimate.swift" "$apple_src/AnalysisProgress.swift" "$apple_src/QueueProgress.swift" "$apple_src/QueueJobs.swift" "$apple_src/QueueStore.swift" "$apple_src/TimeMachineDrive.swift" "$apple_src/MetadataMarks.swift" "$apple_src/ProgressViews.swift" "$apple_src/OutputPump.swift" "$apple_src/WorkerText.swift" "$apple_src/CompletionAction.swift" "$apple_src/PropertiesModel.swift" "$apple_src/PropertiesView.swift" "$apple_src/PropertiesReading.swift" "$apple_src/FormatBadge.swift" "$apple_src/PropertiesTextView.swift" "$apple_src/SettingsLayout.swift" "$apple_src/MainWindowLayout.swift" "$apple_src/AudioReencodeViews.swift" "$apple_src/LiveActivityState.swift" "$apple_src/LiveActivityAttributes.swift" "$apple_src/LiveActivityBridge.swift" "${live_app_flags[@]}" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 # Compile TrashOriginal, the separate helper that moves a file to the Trash.
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
@@ -708,15 +726,6 @@ PLIST
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$apple_src/image_prepare.swift" -o "$bundle/Contents/MacOS/ImagePrepare"
-# The Live Activity add-on (D-440, D-441): a small app extension that draws the progress card in the menu bar. It needs the macOS 27.3
-# SDK; with an older SDK the build goes on without it and says so. Built with swiftc alone (no Xcode project).
-# The installed SDK's version, for example 27.3.
-live_sdk=$(/usr/bin/xcrun --show-sdk-version 2>/dev/null)
-# True only when that SDK is 27.3 or newer; sort -V orders version numbers and the oldest comes first.
-live_activity_included=false
-if [[ -n "$live_sdk" && "$(printf '%s\n27.3\n' "$live_sdk" | /usr/bin/sort -V | /usr/bin/head -n 1)" == 27.3 ]]; then
-    live_activity_included=true
-fi
 # Where the add-on goes inside the app.
 live_appex="$bundle/Contents/PlugIns/MeedyaMuxerLiveActivity.appex"
 if [[ "$live_activity_included" == true ]]; then
@@ -747,7 +756,7 @@ PLIST
     /usr/bin/xcrun swiftc -parse-as-library -application-extension -swift-version 5 -O \
         -target "$(/usr/bin/uname -m)-apple-macos27.3" \
         -module-cache-path "$scratch/cache" \
-        -Xlinker -e -Xlinker _NSExtensionMain \
+        -D MEEDYA_LIVE_ACTIVITY -Xlinker -e -Xlinker _NSExtensionMain \
         "$apple_src/LiveActivityState.swift" "$apple_src/LiveActivityAttributes.swift" "$apple_src/LiveActivityWidget.swift" \
         -o "$live_appex/Contents/MacOS/MeedyaMuxerLiveActivity"
     # Sign the add-on first, sandboxed, with the same options as the other programs; the app is signed after it.

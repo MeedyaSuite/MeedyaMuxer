@@ -352,6 +352,14 @@ if [[ -e "$app/$live_appex" ]]; then
     # Both must equal the app's.
     [[ "$live_version" == "$version" && "$live_build" == "$build" ]] \
         || fail "the Live Activity add-on's version differs from the app (add-on: $live_version build $live_build)"
+    # Its bundle id must be the add-on's own (D-443), or the system would not treat it as the Live Activity add-on.
+    live_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$inside/$live_appex/Contents/Info.plist" 2>/dev/null || true)
+    # Anything else is refused.
+    [[ "$live_id" == com.MeedyaSuite.MeedyaMuxer.LiveActivity ]] || fail "the Live Activity add-on has the wrong bundle id (${live_id:-none})"
+    # It must still be sandboxed (D-443): a re-signing without its entitlements file strips the sandbox, and macOS would very likely refuse to load it.
+    live_entitlements=$(/usr/bin/codesign -d --entitlements :- "$inside/$live_appex" 2>/dev/null || true)
+    # The entitlements must name the app sandbox and set it to true.
+    [[ "$live_entitlements" == *com.apple.security.app-sandbox*"<true/>"* ]] || fail "the Live Activity add-on is not sandboxed (its sandbox entitlement is missing)"
 fi
 # Gatekeeper verdict line for the app inside, for the record.
 inside_spctl=""

@@ -38,7 +38,14 @@ enum LiveActivityRules {
     static let needsNewerSystemText = "Needs macOS 27.3 or later"
 
     /// True when this Mac runs macOS 27.3 or later, so the switch can be used.
-    static var systemSupportsIt: Bool { ProcessInfo.processInfo.isOperatingSystemAtLeast(minimumSystem) }
+    /// Also false when the app was built without the Live Activity code (no MEEDYA_LIVE_ACTIVITY flag, D-443), so the switch stays off.
+    static var systemSupportsIt: Bool {
+        #if MEEDYA_LIVE_ACTIVITY
+        return ProcessInfo.processInfo.isOperatingSystemAtLeast(minimumSystem)
+        #else
+        return false
+        #endif
+    }
 
     /// Turns the queue's fraction (0 to 1) into a whole percent, kept between 0 and 100; a bad number counts as 0.
     static func wholePercent(_ fraction: Double) -> Int {

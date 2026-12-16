@@ -16,3 +16,4 @@
 **Where:** `src/apple/LiveActivity*.swift`, `src/apple/MeedyaMuxerLiveActivity.entitlements`, `BuildApp.command`, `tools/make_dmg.zsh`, `tests/test_live_activity.py`, `tests/live_activity_state_check.swift`, issue #15.
 **Supersedes:** none.
 **Refines:** [D-440](440-build-89-bundles-the-live-activity-and-a-platform-split-of-src-into-apple-and-engine-folders.md).
+Superseded in part by: [D-443](443-the-live-activity-code-is-compiled-only-with-a-27-3-sdk-and-its-add-on-keeps-its-sandbox-when-re-signed.md) (the older-SDK build and the `canImport` guard).

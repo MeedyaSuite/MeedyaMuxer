@@ -2,8 +2,9 @@
 // changing parts. Built into both, so they always agree.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// ActivityKit is optional: older systems and SDKs do not have it, and then nothing here is built.
-#if canImport(ActivityKit)
+// ActivityKit is optional: the build passes -D MEEDYA_LIVE_ACTIVITY only when the SDK has it for the Mac (27.3 or newer, D-443);
+// without the flag nothing here is built.
+#if MEEDYA_LIVE_ACTIVITY
 // The system framework that defines activities.
 import ActivityKit
 

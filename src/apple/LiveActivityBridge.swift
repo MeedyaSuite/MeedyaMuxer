@@ -8,8 +8,8 @@
 
 // Foundation for dates, defaults and logging.
 import Foundation
-// ActivityKit only exists in newer SDKs; without it the bridge does nothing.
-#if canImport(ActivityKit)
+// The build passes -D MEEDYA_LIVE_ACTIVITY only with an SDK that has ActivityKit for the Mac (D-443); without it the bridge does nothing.
+#if MEEDYA_LIVE_ACTIVITY
 import ActivityKit
 #endif
 
@@ -38,7 +38,7 @@ final class LiveActivityBridge {
     /// Called on every progress refresh while a queue run is under way: starts the activity on the first call, then updates it
     /// when the throttle allows.
     func update(name: String, fraction: Double, waiting: Int) {
-        #if canImport(ActivityKit)
+        #if MEEDYA_LIVE_ACTIVITY
         // Switch off, or an older system: nothing to do.
         guard wanted else { return }
         if #available(macOS 27.3, *) {
@@ -88,7 +88,7 @@ final class LiveActivityBridge {
         triedToStart = false
         // The next card counts as the first.
         throttle.reset()
-        #if canImport(ActivityKit)
+        #if MEEDYA_LIVE_ACTIVITY
         if #available(macOS 27.3, *) {
             // Take the activity out of this object first, so it is ended only once.
             let running = current as? Activity<MeedyaMuxerActivityAttributes>
@@ -106,7 +106,7 @@ final class LiveActivityBridge {
 
     /// Called at launch: ends any activity an earlier run of the app (for example one that crashed) left on screen.
     func endLeftovers() {
-        #if canImport(ActivityKit)
+        #if MEEDYA_LIVE_ACTIVITY
         // Only systems that have Live Activities; this runs even when the switch is off now, so a leftover never stays.
         guard LiveActivityRules.systemSupportsIt else { return }
         if #available(macOS 27.3, *) {
@@ -121,7 +121,7 @@ final class LiveActivityBridge {
 
     /// Called when the app quits: ends the activity and waits up to one second, because the app cannot wait longer.
     func endAllNow() {
-        #if canImport(ActivityKit)
+        #if MEEDYA_LIVE_ACTIVITY
         // Older systems have no Live Activities.
         guard LiveActivityRules.systemSupportsIt else { return }
         if #available(macOS 27.3, *) {
