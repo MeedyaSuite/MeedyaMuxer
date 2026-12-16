@@ -12986,6 +12986,8 @@ def analyze_movie_hdr(path, movie):
             LOG.info('Could not read Matroska video signals: %s', error)
     # stream index -> analysis.
     results = {}
+    # stream index -> the ffprobe stream, for the second-layer probe after all tracks are analysed.
+    streams_by_index = {}
     # Go through every stream.
     for stream in movie['streams']:
         # Skip everything that is not moving video.
@@ -13016,11 +13018,15 @@ def analyze_movie_hdr(path, movie):
         analysis['blocker'] = blocker
         # Whether the track is eligible for HDR editing and the reasons.
         analysis['eligible'], analysis['reasons'] = hdr_metadata.eligibility(analysis, blocker)
-        # A Dolby Vision 7 video that can be changed to 8.1: say whether its second layer is minimal (MEL) or full (FEL).
-        if 'dv-to-81' in analysis['eligible']:
-            analysis['dolby_vision']['el_type'] = probe_second_layer(path, stream)
         # Store the analysis.
         results[stream['index']] = analysis
+        streams_by_index[stream['index']] = stream
+    # A base picture with its second layer in a separate video track is not changed to 8.1 (D-437).
+    hdr_metadata.refuse_split_layer_81(results)
+    # A Dolby Vision 7 video that can be changed to 8.1: say whether its second layer is minimal (MEL) or full (FEL).
+    for index, analysis in results.items():
+        if 'dv-to-81' in analysis['eligible']:
+            analysis['dolby_vision']['el_type'] = probe_second_layer(path, streams_by_index[index])
     # Return all analyses.
     return results
 
