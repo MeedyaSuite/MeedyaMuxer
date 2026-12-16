@@ -9,4 +9,4 @@
 **Where:** branch `b89` (head after D-443); test pair in the main checkout's `build/test/`; issue #15.
 **Supersedes:** none.
 **Refines:** [D-440](440-build-89-bundles-the-live-activity-and-a-platform-split-of-src-into-apple-and-engine-folders.md).
-**Refined by:** [D-458](458-build-89-is-skipped-and-never-published-build-90-carries-its-work-and-the-sing-along-work-and-is-tested-as-one.md) (build 89 is skipped; the timing now applies to build 90).
+**Superseded in part by:** [D-458](458-build-89-is-skipped-and-never-published-build-90-carries-its-work-and-the-sing-along-work-and-is-tested-as-one.md) (build 89 is skipped; the timing now applies to build 90).

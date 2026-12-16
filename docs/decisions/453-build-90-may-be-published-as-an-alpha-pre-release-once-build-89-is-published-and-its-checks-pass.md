@@ -9,4 +9,4 @@
 **Where:** branch `b90-sing` (head 51ab026 when decided); `docs/HANDOFF.md`.
 **Supersedes:** none.
 **Refines:** [D-435](435-the-next-build-may-be-published-as-an-alpha-pre-release-once-its-checks-pass.md).
-**Refined by:** [D-458](458-build-89-is-skipped-and-never-published-build-90-carries-its-work-and-the-sing-along-work-and-is-tested-as-one.md) (build 89 is skipped, so this condition no longer applies).
+**Superseded in part by:** [D-458](458-build-89-is-skipped-and-never-published-build-90-carries-its-work-and-the-sing-along-work-and-is-tested-as-one.md) (build 89 is skipped, so this condition no longer applies).
