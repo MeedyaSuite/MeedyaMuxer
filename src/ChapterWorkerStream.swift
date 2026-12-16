@@ -85,8 +85,8 @@ struct ChapterReplyReader {
         else if line.hasPrefix("Chapters: ") { failure = line }
         // The person pressed Stop; remembered so it can be reported instead of a vague message.
         else if line.hasPrefix("Stopped at your request") { stop = line }
-        // Blank lines and other MEEDYA_ protocol lines (progress, steps) are not explanations, so they are ignored.
-        else if !line.isEmpty && !line.hasPrefix("MEEDYA_") { other = line }
+        // Blank lines, other MEEDYA_ protocol lines (progress, steps) and indented trace lines are not explanations, so they are ignored (#581).
+        else if !line.isEmpty && !line.hasPrefix("MEEDYA_") && !line.hasPrefix(" ") && !line.hasPrefix("\t") { other = line }
     }
 
     /// Decide how the run ended, with the same preferences as `ChapterWorker.reply`: a clean exit and an answer line is

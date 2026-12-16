@@ -269,6 +269,10 @@ def unify_formats(document, tools):
         data = to_png(load(folder, old), tools)
         # Store the PNG and get its description (same origin and label).
         new = store(folder, data, old['origin'], old.get('label', ''), 'png')
+        # The colours are as approximate as they were before the conversion, so the flag travels with the picture (#553 item 4).
+        if old.get('approximate'):
+            # Keep the flag.
+            new['approximate'] = True
         # Replace the description on the chapter.
         chapter['picture'] = new
     # How many were converted.
@@ -616,13 +620,62 @@ def _video_facts(path, tools, index):
             'range': stream.get('color_range', ''), 'primaries': stream.get('color_primaries', ''), 'peak': peak}
 
 
+# The answers already found, so FFmpeg's filter list is asked for once per program and file state, never once per picture.
+_ZSCALE_ANSWERS = {}
+
+
 def tonemapping_available(tools):
     """True when this FFmpeg has `zscale` (the filter that makes PQ and HLG frames linear and back); measured absent
-    in the FFmpeg tested (plan section 11)."""
+    in the FFmpeg tested (plan section 11). The answer is remembered for the same program file (same path, size and time),
+    so the choice cannot change in the middle of a job."""
+    # The program's identity: where it is and what state the file is in.
+    try:
+        info = os.stat(tools['ffmpeg'])
+        key = (tools['ffmpeg'], info.st_size, info.st_mtime_ns)
+    except OSError:
+        key = None
+    # Already asked.
+    if key is not None and key in _ZSCALE_ANSWERS:
+        return _ZSCALE_ANSWERS[key]
     # Ask FFmpeg for its filter list.
     done = _run([tools['ffmpeg'], '-hide_banner', '-filters'], 'FFmpeg')
     # True when 'zscale' appears as a whole word.
-    return bool(re.search(rb'\bzscale\b', done.stdout))
+    answer = bool(re.search(rb'\bzscale\b', done.stdout))
+    # Remember it.
+    if key is not None:
+        _ZSCALE_ANSWERS[key] = answer
+    # Done.
+    return answer
+
+
+def zscale_ffmpeg(tools):
+    """The FFmpeg program to use for HDR chapter pictures: the installed one when it has `zscale`, else the FFmpeg bundled in
+    the app (`tools['ffmpeg_bundled']`, D-403 and D-423) when that has it, else None (the approximate chain is then used, D-368)."""
+    # The installed FFmpeg is tried first, the bundled one second; a missing key or None is skipped.
+    for candidate in (tools.get('ffmpeg'), tools.get('ffmpeg_bundled')):
+        # Ask that one program for its filter list; a program that cannot run counts as not having it.
+        try:
+            # The first one with zscale wins.
+            if candidate and tonemapping_available({'ffmpeg': candidate}):
+                # Return its path.
+                return candidate
+        # A program that cannot be run is passed over.
+        except ValueError:
+            # Try the next one.
+            continue
+    # Neither has it.
+    return None
+
+
+def ffmpeg_for(tools, tone):
+    """The FFmpeg path to run a picture command with: the one that has `zscale` when `tone` is the exact chain, else the
+    ordinary one."""
+    # Only the exact chain needs zscale; the approximate chain and normal video run on any FFmpeg.
+    if tone == TONE_CHAIN:
+        # The chain was chosen because some FFmpeg has zscale; find which.
+        return zscale_ffmpeg(tools) or tools['ffmpeg']
+    # Otherwise the installed one.
+    return tools['ffmpeg']
 
 
 def _container_start(path, tools):
@@ -729,7 +782,7 @@ def hdr_approx_chain(facts):
 
 def tone_plan(facts, tools):
     """How HDR pictures are made for this file: (filter chain, approximate, refusal). The chain is empty for normal video;
-    `approximate` is True when the app's own chain is used because this FFmpeg has no `zscale`; `refusal` is a plain sentence
+    `approximate` is True when the app's own chain is used because neither the installed nor the bundled FFmpeg has `zscale`; `refusal` is a plain sentence
     when no picture can be made (Dolby Vision profile 5 only)."""
     # Dolby Vision profile 5 cannot be shown correctly.
     if 5 in facts['profiles']:
@@ -740,7 +793,7 @@ def tone_plan(facts, tools):
         # No chain.
         return '', False, None
     # With zscale the exact chain is used and nothing is marked.
-    if tonemapping_available(tools):
+    if zscale_ffmpeg(tools):
         # Exact.
         return TONE_CHAIN, False, None
     # Otherwise the app's own chain, and the pictures are marked approximate.
@@ -864,7 +917,7 @@ def _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximat
             # A JPEG is tried at increasing quality numbers (-q:v: larger is smaller file) until it is small enough; a PNG is tried once.
             for quality in ((None,) if png else (3, 5, 8, 12, 16)):
                 # One FFmpeg run: -copyts keeps file times, -ss seeks, select passes only a picture at or after the time, showinfo prints its time, then the pixel format (yuvj420p, full-range JPEG colour, or rgb24 for PNG). See https://ffmpeg.org/ffmpeg-filters.html
-                command = [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
+                command = [ffmpeg_for(tools, tone), '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}',
                            '-i', str(path), '-map', f'0:{info["videoIndex"]}', '-frames:v', '1', '-vf',
                            f"select='gte(t\\,{at - 0.0004:.6f})',showinfo,{filters},"
                            + ('format=rgb24' if png else 'format=yuvj420p'), *(() if png else ('-q:v', str(quality))), str(out)]
@@ -1125,13 +1178,14 @@ def _png_ready(path, wait=10.0):
     return False
 
 
-def _look_at(source, picks, tools):
+def _look_at(source, picks, tools, report=None):
     """Look at the pictures numbered `picks` (ascending) with ONE FFmpeg run and return (number, why) for the first that is
     not blank and has no text; else the non-blank one with the least text; None when there is no non-blank one. FFmpeg decodes
     in software only (never the video chip), so the same file always gives the same pictures. For each wanted picture it makes
     a small grey copy (judged here) and a 640-pixel PNG (text found with Apple's text recognition in the picture helper); HDR
     is shrunk BEFORE the colour conversion, so the approximate chain costs almost nothing. FFmpeg is stopped at the first
-    acceptable picture. Only counts of text leave the helper (D-272); nothing is logged."""
+    acceptable picture. Only counts of text leave the helper (D-272); nothing is logged. When `report` is a dict it gets
+    'allBlank': True when every one of the `picks` arrived and every one was blank (D-394), else False."""
     # The times of the wanted pictures.
     at = [source['seconds'][number] for number in picks]
     # Only the exact pictures are let through (0.4 ms each way).
@@ -1213,7 +1267,7 @@ def _look_at(source, picks, tools):
         with open(folder / 'ffmpeg.log', 'wb') as log:
             # One FFmpeg run. -copyts keeps the file's times; software decoding (no -hwaccel); each output stops after the wanted pictures.
             process = subprocess.Popen(
-                [tools['ffmpeg'], '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}', '-i',
+                [ffmpeg_for(tools, source['tone']), '-hide_banner', '-v', 'info', '-nostdin', '-y', '-copyts', '-ss', f'{seek:.6f}', '-i',
                  str(source['path']), '-an', '-sn', '-dn', '-filter_complex', graph,
                  '-map', '[g]', '-frames:v', str(len(picks)), '-fps_mode', 'passthrough', '-f', 'rawvideo', 'pipe:1',
                  '-map', '[p]', '-frames:v', str(len(picks)), '-fps_mode', 'passthrough', '-start_number', '0',
@@ -1263,6 +1317,10 @@ def _look_at(source, picks, tools):
                 process.kill()
                 # Collect it so no zombie remains.
                 process.communicate()
+    # Tell the caller whether every wanted picture arrived and was blank (D-394); no extra decoding is needed for this.
+    if report is not None:
+        # All arrived, and each is blank.
+        report['allBlank'] = bool(entries) and len(entries) == len(picks) and all(_is_blank(entry) for entry in entries)
     # The first clear picture.
     if answer is not None:
         # With its reason.
@@ -1279,13 +1337,15 @@ def _look_at(source, picks, tools):
     return None
 
 
-def choose_frame(source, start_s, limit_s=None):
+def choose_frame(source, start_s, limit_s=None, report=None):
     """The picture a chapter that starts at `start_s` seconds gets: (picture position in source['seconds'], why). One place for
     every automatic picture (Suggest Chapters, the automatic pictures of a remux, the Generate button and the fix for the others,
     D-374). Candidate moments are 0, 0.5, 1, 1.5 and 2 seconds into the chapter and then each second up to the look window; for
     each the first picture at or after it is taken, and any at or after `limit_s` (the chapter's end, the next chapter's start or
     the file's end; half a millisecond of slack) is dropped. The pick is the first that is not blank and has no text, else the
-    non-blank one with the least text, else the picture at the chapter's start. It never fails: any trouble gives the start picture."""
+    non-blank one with the least text, else the picture at the chapter's start. It never fails: any trouble gives the start picture.
+    When `report` is a dict it gets 'allBlank' (D-394): True only when every sampled picture was blank AND the samples reached
+    the chapter's END (within a second). A chapter with no known end is never called blank."""
     # The picture times.
     seconds = source['seconds']
     # Today's start picture: the last at or before the start (half a millisecond of slack), or picture 0.
@@ -1306,6 +1366,10 @@ def choose_frame(source, start_s, limit_s=None):
         if not picks or picks[-1] != number:
             # Keep it.
             picks.append(number)
+    # Nothing sampled yet counts as not blank.
+    if report is not None:
+        # Until the look says otherwise.
+        report['allBlank'] = False
     # Nothing to look at: the start picture.
     if not picks:
         # With the reason.
@@ -1313,11 +1377,23 @@ def choose_frame(source, start_s, limit_s=None):
     # Look at them; any trouble means the start picture (never a failure).
     try:
         # One FFmpeg run.
-        found = _look_at(source, picks, source['tools'])
+        found = _look_at(source, picks, source['tools'], report)
     # FFmpeg or the helper could not run.
     except (OSError, ValueError, subprocess.SubprocessError):
         # Nothing found.
         found = None
+        # Not judged, so not blank.
+        if report is not None:
+            # Keep the chapter.
+            report['allBlank'] = False
+    # Blank only counts when the samples reached the chapter's end or its first 5 seconds (D-394).
+    if report is not None and report.get('allBlank'):
+        # The time the samples must have reached: the chapter's end (never reached when it is unknown, so nothing is called blank).
+        reach = ceiling
+        # The last sampled picture's time must be within a second of it.
+        if seconds[picks[-1]] < reach - 1.0:
+            # Not far enough: do not call it blank.
+            report['allBlank'] = False
     # A picture, or the start picture.
     return found if found else (fallback, 'start picture')
 
@@ -1540,3 +1616,69 @@ def fill_missing(chapters_list, sources, folder, tools, say, kind='jpeg', progre
         say(APPROXIMATE_NOTE)
     # How many were added.
     return count
+
+
+def blank_chapter_ids(chapters_list, path, tools, limit_s, context=None):
+    """The ids (uid) of the chapters in `chapters_list` (top-level chapter dicts of one file's own set) in which EVERY sampled
+    picture is blank and which are no longer than `limit_s` seconds (D-394). The samples are the ones `choose_frame` takes
+    (D-374), so a chapter costs one short FFmpeg run. A chapter is judged only when its whole length is no more than the limit
+    AND no more than the look window the samples cover, and the samples must reach within a second of its end: a longer chapter
+    is never called blank, because pictures after the sampled seconds were not seen. A chapter with sub-chapters, with no uid,
+    or with no known end is never reported. `context` is the whole list (for the next chapter's start); `path` is the media
+    file. Returns a list of uids, in order; an empty list when pictures cannot be read."""
+    # chapters imported here for the nanosecond unit.
+    import chapters
+    # Setting 0 (or less) is off.
+    if not limit_s or limit_s <= 0:
+        # Nothing to find.
+        return []
+    # The whole list limits the look.
+    context = context if context is not None else chapters_list
+    # The look window the samples cover; no chapter longer than it (or than the limit) is judged.
+    look = look_seconds()
+    # The longest chapter that may be judged, in seconds.
+    longest = min(float(limit_s), float(look))
+    # The chapters that are short enough, found BEFORE any picture time is read: (chapter, start in seconds).
+    candidates = []
+    # Each chapter in turn.
+    for chapter in chapters_list:
+        # Not with sub-chapters, nor without an id or an exact start.
+        if chapter.get('children') or not chapter.get('uid') or not isinstance(chapter.get('start'), int):
+            # Skip.
+            continue
+        # Where it must stop: its end or the next start; unknown means it is left alone.
+        stop = _chapter_limit(chapter, context, None)
+        # The start in seconds.
+        start_s = chapter['start'] / chapters.NS
+        # Unknown, empty or too long: leave it.
+        if stop is None or stop <= start_s or stop - start_s > longest:
+            # Skip.
+            continue
+        # Keep it.
+        candidates.append((chapter, start_s))
+    # Nothing to look at.
+    if not candidates:
+        # None found.
+        return []
+    # One probe for the batch; the picture times are read only around the candidates' starts.
+    source = frame_source(path, tools, [start for _chapter, start in candidates], True, look)
+    # No pictures can be made for this file.
+    if source['reason']:
+        # Nothing is judged.
+        return []
+    # The ids found.
+    found = []
+    # Each candidate in turn.
+    for chapter, start_s in candidates:
+        # Where it must stop looking: its end, the next start, or the file's end.
+        stop = _chapter_limit(chapter, context, source['end'])
+        # Sample it, and ask whether every picture was blank.
+        report = {}
+        # The same choice every automatic picture uses.
+        choose_frame(source, start_s, stop, report)
+        # Every picture blank and the samples reached the end.
+        if report.get('allBlank'):
+            # Report it.
+            found.append(chapter['uid'])
+    # The ids.
+    return found

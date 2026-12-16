@@ -370,6 +370,11 @@ def classify_attachment(path, name, claimed_mime):
     return 'application/octet-stream', 'other', None
 
 
+# The most attached files pulled out of one MKV, and the free space kept spare on top of their sizes (#558 item 1).
+MAX_EXTRACTED_ATTACHMENTS = 200
+EXTRACT_ROOM_MARGIN = 256 * 1024 * 1024
+
+
 def read_attachments(source, tools, folder):
     """Extract the attached files of an MKV `source` into `folder`, one file each, and describe them.
 
@@ -404,6 +409,24 @@ def read_attachments(source, tools, folder):
             else:
                 # Keep.
                 wanted.append(item)
+        # No more than this many are pulled out in one go; the rest are listed as left out (#558 item 1).
+        if len(wanted) > MAX_EXTRACTED_ATTACHMENTS:
+            # The ones beyond the limit are named as not kept, and only the first ones are extracted.
+            for item in wanted[MAX_EXTRACTED_ATTACHMENTS:]:
+                # One record each.
+                skipped.append({'role': 'attachment', 'reason': 'file-limit', 'detail': _clean(f'Attached file "{bare_name(item.get("name"), "attachment")}" was not read out, because the file holds more than {MAX_EXTRACTED_ATTACHMENTS} attached files.', 4096) or 'An attached file was not read out.'})
+            # Keep the first ones only.
+            wanted = wanted[:MAX_EXTRACTED_ATTACHMENTS]
+        # Free space check before anything is pulled out: they go to the temporary folder, which may be on a nearly full disk.
+        needed = sum(item['size'] for item in wanted if isinstance(item.get('size'), int))
+        # Not enough room (the sizes plus a margin): nothing is extracted, each file is named as left out, and the original keeps them.
+        if wanted and shutil.disk_usage(folder).free < needed + EXTRACT_ROOM_MARGIN:
+            # One record each.
+            for item in wanted:
+                # Plain words.
+                skipped.append({'role': 'attachment', 'reason': 'file-limit', 'detail': _clean(f'Attached file "{bare_name(item.get("name"), "attachment")}" was not read out, because there is not enough free space on this Mac. Only the original keeps it.', 4096) or 'An attached file was not read out.'})
+            # Nothing to extract.
+            wanted = []
         # Extract them (named by number, so a stored name never decides a path).
         paths = trim_attachments.extract(mkvextract, source, folder, wanted)
     # Anything wrong: no attachments from this source.

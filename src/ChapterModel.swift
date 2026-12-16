@@ -1246,6 +1246,17 @@ struct ChapterDocument: Codable, Equatable {
         return true
     }
 
+    /// Count the generated names in one list again after a chapter was added (D-418, same rule as deleting, D-346).
+    mutating func renumberGeneratedNames(in parent: ChapterPath) {
+        guard editions.indices.contains(parent.edition) else { return }
+        let plain = !editions[parent.edition].ordered
+        if parent.isEdition {
+            editions[parent.edition].chapters = ChapterListRules.renumbered(editions[parent.edition].chapters, plain: plain)
+        } else {
+            update(parent) { $0.children = ChapterListRules.renumbered($0.children, plain: plain) }
+        }
+    }
+
     /// Move a set up or down among the sets. Returns its new place.
     ///
     /// - Parameters:
@@ -1747,6 +1758,8 @@ struct ChapterModifyJob: Encodable {
     /// For "first-frames": the file to take the frames from and the picture folder.
     var source: String?
     var pictureFolder: String? // the folder for new pictures
+    /// For "blank-chapters" and "generate-pictures": the longest blank chapter to look for, in seconds (D-394); 0 or nil is off.
+    var blankLimit: Int?
 }
 
 /// `--chapter-picture`: store a chapter picture from a picture number of the file, or from a picture file.
@@ -2795,6 +2808,17 @@ enum ChapterListRules {
         return !rest.isEmpty && rest.allSatisfy { $0 >= "0" && $0 <= "9" }
     }
 
+    /// The default name for a new chapter numbered `number`, written in the style of the list it joins. A list whose
+    /// generated names have no leading zero ("Chapter 1", "Chapter 2") gets "Chapter 2"; a list of padded names
+    /// ("Chapter 01") or a list with no generated names gets two digits ("Chapter 02"). The first generated name found decides.
+    static func defaultName(number: Int, among siblings: [Chapter]) -> String {
+        // The first generated name in the list shows the style in use.
+        let sample = siblings.lazy.map { $0.firstName }.first { isGeneratedName($0) }
+        // Padded unless that name is plainly written without a leading zero.
+        let padded = sample.map { $0.dropFirst("Chapter ".count).hasPrefix("0") } ?? true
+        return String(format: padded ? "Chapter %02d" : "Chapter %d", number)
+    }
+
     /// A generated name ("Chapter 7", "Chapter 07", "Chapter 007") counted again as `number`. The number keeps the width the
     /// old one had when it was zero-padded, so "Chapter 01" becomes "Chapter 02", not "Chapter 2". A name that is not
     /// generated is returned as it is. The words are kept as they are, not replaced by English.
@@ -2807,6 +2831,18 @@ enum ChapterListRules {
         let width = digits.hasPrefix("0") ? digits.count : 1
         // The words as they were, then the new number at the old width.
         return String(name.prefix("Chapter ".count)) + String(format: "%0\(width)d", number)
+    }
+
+    /// The list with every generated name counted again by position, after a chapter was added. Like `removing`, it
+    /// changes nothing unless the list is plain (not ordered or linked) and every chapter has only generated names, so a
+    /// list with a name the person wrote is left as it is. Each name keeps its own width ("Chapter 2" stays plain).
+    static func renumbered(_ list: [Chapter], plain: Bool) -> [Chapter] {
+        guard plain, isPlain(list), list.allSatisfy({ !$0.names.isEmpty && $0.names.allSatisfy { isGeneratedName($0.name) } }) else { return list }
+        var result = list
+        for index in result.indices {
+            for n in result[index].names.indices { result[index].names[n].name = renumberedName(result[index].names[n].name, to: index + 1) }
+        }
+        return result
     }
 
     /// The names after the main name is renamed from the chapter list (build 84, P16). The main name is the one the list
@@ -2884,6 +2920,129 @@ enum ChapterListRules {
 
     /// True when the list is not a linked one: no chapter in it points at another file's segment.
     static func isPlain(_ list: [Chapter]) -> Bool { list.allSatisfy { $0.segmentUid == nil } }
+
+    /// What `removingBlank` did: the new list and the chapters taken out (D-394).
+    struct BlankRemoval: Equatable {
+        // The list after the removal.
+        var chapters: [Chapter]
+        // The chapters that were taken out, in order, as they were.
+        var removed: [Chapter]
+        // Where each removed chapter ended (nanoseconds), in the same order.
+        var removedEnds: [Int64] = []
+    }
+
+    /// Takes the very short, entirely blank chapters out of one list (D-394), so no gap is left and nothing the person made is lost.
+    ///
+    /// A chapter is removed only when ALL of these hold: its id is in `blankIds` (the worker found every picture in it blank);
+    /// its length is known and no more than `limit` seconds; every name it has is a generated "Chapter N" name; it has no
+    /// picture, or only an automatic one (never one the person chose); it has no sub-chapters; it is not hidden or disabled;
+    /// its id is not in `keeping` (chapters the person added or edited by hand); and the list is a plain one (no link to
+    /// another file's segment). Its time is not left as a gap: the chapter before it is lengthened to the removed chapter's
+    /// end, or, for the first chapter, the next chapter starts at the removed chapter's start. If every chapter would go,
+    /// nothing is removed. When every chapter in the old list had a generated name the names are counted again 1 to n.
+    /// Chapters inside a parent are never looked at: this works on one list at a time, and sub-chapters are left alone.
+    /// - Parameters:
+    ///   - chapters: one list of sibling chapters (the top level of a set).
+    ///   - blankIds: the ids (UIDs) of the chapters the worker found entirely blank.
+    ///   - limit: the longest a removed chapter may be, in seconds; 0 or less removes nothing.
+    ///   - keeping: ids of chapters the person added or edited, which are never removed.
+    ///   - fileEnd: the file's length in nanoseconds, the end of the last chapter when it has none, or nil.
+    /// - Returns: the new list and what was removed.
+    static func removingBlank(chapters list: [Chapter], blankIds: Set<UInt64>, limit: Double, keeping: Set<UInt64> = [],
+                              fileEnd: Int64? = nil) -> BlankRemoval {
+        // Off, nothing found, or a linked list: nothing changes.
+        guard limit > 0, !blankIds.isEmpty, isPlain(list) else { return BlankRemoval(chapters: list, removed: []) }
+        // The longest allowed length in nanoseconds.
+        let longest = Int64(limit * 1_000_000_000)
+        // Where each chapter ends: its own end, else the next chapter's start, else the file's end.
+        func endOf(_ index: Int) -> Int64? {
+            // Its own end when it has one.
+            if let own = list[index].end?.knownNanoseconds { return own }
+            // The next chapter's start.
+            if index + 1 < list.count { return list[index + 1].start.knownNanoseconds }
+            // The last chapter: the file's end.
+            return fileEnd
+        }
+        // Whether the chapter at `index` may be removed.
+        func removable(_ index: Int) -> Bool {
+            // The chapter to judge.
+            let chapter = list[index]
+            // Found blank, a real id, and not made or edited by hand.
+            guard chapter.uid != 0, blankIds.contains(chapter.uid), !keeping.contains(chapter.uid) else { return false }
+            // No sub-chapters, not hidden or disabled.
+            guard chapter.children.isEmpty, !chapter.hidden, chapter.enabled else { return false }
+            // Every name is a generated one, and there is at least one.
+            guard !chapter.names.isEmpty, chapter.names.allSatisfy({ isGeneratedName($0.name) }) else { return false }
+            // No picture, or an automatic one; a picture the person chose keeps the chapter.
+            if let picture = chapter.picture, picture.origin != "automatic" { return false }
+            // The length must be known, positive and within the limit.
+            guard let start = chapter.start.knownNanoseconds, let end = endOf(index), end > start, end - start <= longest else { return false }
+            return true
+        }
+        // The positions to take out.
+        let positions = Set(list.indices.filter(removable))
+        // Nothing qualifies, or everything would go: leave the list alone.
+        guard !positions.isEmpty, positions.count < list.count else { return BlankRemoval(chapters: list, removed: []) }
+        // What is left, with the time of each removed chapter given to its neighbour.
+        var rebuilt: [Chapter] = []
+        // The start of a removed run at the front, to give to the first chapter that stays.
+        var carried: ChapterTime?
+        // Walk the old list in order.
+        for index in list.indices {
+            // A removed chapter.
+            if positions.contains(index) {
+                // At the front: remember where the run started.
+                if rebuilt.isEmpty {
+                    if carried == nil { carried = list[index].start }
+                // After a kept chapter that has an end: it is lengthened to the removed chapter's end (a chapter with no end already runs on).
+                } else if rebuilt[rebuilt.count - 1].end != nil {
+                    // The removed chapter's end; none when it was the last with no end (then the one before runs to the end of the file).
+                    rebuilt[rebuilt.count - 1].end = endOf(index).map { .nanoseconds($0) }
+                }
+            // A kept chapter.
+            } else {
+                var chapter = list[index]
+                // It starts where the removed run at the front started.
+                if let carried { chapter.start = carried }
+                carried = nil
+                rebuilt.append(chapter)
+            }
+        }
+        // The removed chapters, as they were, and where each ended (the guard above made every end known).
+        let order = positions.sorted()
+        // Count generated names again, only when every chapter in the old list had one.
+        let allGenerated = list.allSatisfy { !$0.names.isEmpty && $0.names.allSatisfy { isGeneratedName($0.name) } }
+        if allGenerated {
+            for index in rebuilt.indices {
+                for n in rebuilt[index].names.indices { rebuilt[index].names[n].name = renumberedName(rebuilt[index].names[n].name, to: index + 1) }
+            }
+        }
+        return BlankRemoval(chapters: rebuilt, removed: order.map { list[$0] }, removedEnds: order.map { endOf($0) ?? 0 })
+    }
+
+    /// A short time for a sentence: "0:00", "0:01.6", "1:02:03.25" (hours only when there are some; up to three decimals, trailing zeros dropped).
+    static func shortTime(_ nanoseconds: Int64) -> String {
+        // Whole milliseconds, rounded.
+        let totalMs = Int((Double(max(nanoseconds, 0)) / 1_000_000).rounded())
+        let hours = totalMs / 3_600_000, minutes = totalMs / 60_000 % 60, seconds = totalMs / 1000 % 60, ms = totalMs % 1000
+        // The fraction without trailing zeros.
+        var fraction = ms == 0 ? "" : String(format: ".%03d", ms)
+        while fraction.hasSuffix("0") { fraction.removeLast() }
+        // With or without hours.
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, seconds) + fraction : String(format: "%d:%02d", minutes, seconds) + fraction
+    }
+
+    /// The plain sentence said after a removal (D-394), for the editor and the Run Log.
+    static func blankSentence(_ result: BlankRemoval) -> String {
+        // One time range for each removed chapter.
+        let ranges = zip(result.removed, result.removedEnds).map { chapter, end in
+            shortTime(chapter.start.knownNanoseconds ?? 0) + " to " + shortTime(end)
+        }
+        // One chapter, or several.
+        let count = result.removed.count
+        let one = count == 1
+        return "Removed \(count) blank chapter\(one ? "" : "s"), \(ranges.joined(separator: "; ")), because every picture in \(one ? "it was" : "them were") blank. Undo puts \(one ? "it" : "them") back."
+    }
 
     /// The list with the chapters at `positions` taken out.
     ///

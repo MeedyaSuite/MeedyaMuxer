@@ -34,7 +34,8 @@ def block(text, start_pattern):
 class SettingsPins(unittest.TestCase):
     # Scenario: the picker offers exactly follow, lossless and lossy, with follow as the default, and no AAC choice.
     def test_sound_coding_choices_have_no_aac(self):
-        choices = block(APP, r'static let iamfCodingChoices')
+        # Only the array itself: the text after it holds other settings (such as the AAC quality) that are not choices here.
+        choices = block(APP, r'static let iamfCodingChoices').split('\n    // ')[0]
         self.assertEqual(re.findall(r'\("(\w+)", "', choices), ['follow', 'lossless', 'lossy'])
         self.assertNotIn('AAC', choices)
         self.assertIn('@AppStorage(Self.iamfCodingKey) private var iamfCoding = "follow"', APP)

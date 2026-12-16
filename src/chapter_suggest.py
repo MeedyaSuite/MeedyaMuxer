@@ -31,6 +31,8 @@ from fractions import Fraction
 
 # The shared chapter-document helpers (new_chapter, new_uid, sort_chapters, limits); this file only adds rows through them.
 import chapters
+# The summary kept in the .meedyameta file: only its pure `uncovered` check is used here (what a summary's floors can answer).
+import chapter_summary
 
 # Nanoseconds in one second: every time in the chapter documents and in the stored signals is an integer in nanoseconds.
 NS = 1_000_000_000
@@ -283,6 +285,8 @@ def scene_candidates(signals, s):
     low = s['sensitivity'] * WEAK_SHARE
     # Flash checking needs one signature per picture; `and times` also guards the empty case (the result is falsy then).
     have_signature = len(signals.signature) == len(times) * SIGNATURE and times
+    # The distances a summary kept (picture number as text, distance), or none for a store from a full scan.
+    kept_flash = signals.header.get('flash') if not have_signature and isinstance(signals.header.get('flash'), dict) else {}
     # Start at picture 1: the score at index 0 would compare it to nothing.
     for index in range(1, len(times)):
         # This picture's scene score.
@@ -295,8 +299,10 @@ def scene_candidates(signals, s):
         reason = f'Scene change, {"strong" if value >= HIGH_SCORE else "clear"} ({value:.2f})'
         # Flash test: compare the picture before the cut (index - 1) with the one three after it (index + 3). If they look alike
         # the cut was a flash (a camera flash or a one-picture glitch) and not a real change of scene.
-        if have_signature and index + 3 < len(times) and \
-                _distance(signals.signature, index - 1, index + 3) < s['flashDistance']:
+        # A store rebuilt from the summary in the .meedyameta file has no signatures; it kept this distance for every scene change instead.
+        near = _distance(signals.signature, index - 1, index + 3) if have_signature and index + 3 < len(times) \
+            else kept_flash.get(str(index))
+        if near is not None and near < s['flashDistance']:
             # The same picture before and soon after: a flash, not a cut.
             # Count it so the sheet can tell the person how many flashes were ignored.
             flashes += 1
@@ -579,6 +585,13 @@ def suggest(signals, settings=None, existing=()):
     pictures, sound = bool(signals.times), bool(signals.levels)
     # Notes shown under the list (limits hit, sources unavailable).
     notes = []
+    # A store rebuilt from the summary in the .meedyameta file cannot answer settings outside its floors (a slider moved afterwards).
+    outside = chapter_summary.uncovered(header.get('floors'), s)
+    # Say so, and what to do about it.
+    if outside:
+        # Plain words for the sheet.
+        notes.append(f'These suggestions come from the short summary kept in the .meedyameta file, which does not cover {outside}, '
+                     'so some suggestions may be missing. Choose Analyse Again to scan the file.')
     # Range start: the person's choice, else the stored start time, else 0.
     start = s['rangeStartNs'] if s['rangeStartNs'] is not None else (header.get('startNs') or 0)
     # Range end: the earliest of the chosen end, the stored end and the stored duration (whichever exist).

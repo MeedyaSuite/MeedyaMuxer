@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chapter_suggest_fixtures as fx
 
 # The Python files that make up Suggest Chapters (and the test fixtures); each must stay free of network code.
-PYTHON_FILES = ('src/chapter_signals.py', 'src/chapter_suggest.py', 'tests/chapter_suggest_fixtures.py')
+PYTHON_FILES = ('src/chapter_signals.py', 'src/chapter_suggest.py', 'src/chapter_summary.py', 'tests/chapter_suggest_fixtures.py')
 # The Swift helper added for streaming; checked only if it exists.
 SWIFT_FILES = ('src/ChapterWorkerStream.swift', 'src/SuggestChaptersSheet.swift')
 # Top-level Python module names that can open a network connection or load code from text/elsewhere (importlib and
@@ -86,8 +86,8 @@ class NoNetworkInTheCode(unittest.TestCase):
     # The search ignores comments (they are cut out with the tokenizer first) and matches whole words, so a comment that
     # explains why a tool is NOT used, or a word such as 'func' that merely ends in "nc", does not trip it.
     def test_the_only_programs_started_are_ffmpeg_and_ffprobe(self):
-        # The first two entries are chapter_signals.py and chapter_suggest.py.
-        for name in PYTHON_FILES[:2]:
+        # The first three entries are chapter_signals.py, chapter_suggest.py and chapter_summary.py.
+        for name in PYTHON_FILES[:3]:
             # Read the whole product source file as text.
             source = (ROOT / name).read_text(encoding='utf-8')
             # Rebuild the text from every token that is not a comment (strings and code stay).
@@ -146,6 +146,40 @@ class NoNetworkInARun(unittest.TestCase):
         # Exit 0 means no socket call was attempted and nothing crashed; the tail of stderr is shown if it failed.
         self.assertEqual(done.returncode, 0, done.stderr[-800:])
         # The last printed word is the row count; the suggestion must contain at least two rows.
+        self.assertGreaterEqual(int(done.stdout.split()[-1]), 2)
+
+    # Scenario: the same offline run, now with the summary in the .meedyameta file switched on (keep after a scan, read on the next
+    # run) and the stand-in helper. A first run scans and keeps the summary; a second run, with another cache folder, answers from the
+    # summary. Every socket function raises in the child. Failure means the summary path tried to reach the network.
+    def test_a_run_with_the_summary_switched_on_makes_no_connection(self):
+        # A scratch folder with its own copy of a picture clip, because the .meedyameta file is written beside the media.
+        import shutil, tempfile
+        folder = Path(tempfile.mkdtemp(prefix='suggest-offline-summary-'))
+        self.addCleanup(shutil.rmtree, folder, True)
+        # The copy.
+        path = folder / 'clip.mkv'
+        shutil.copy(fx.shared()['25-mkv'][0], path)
+        # The stand-in helper, run through the same tool list entry the app uses.
+        stand_in = ROOT / 'tests' / 'stand_in_analysis_block.py'
+        # The child program: sockets blocked, a scan that keeps a summary, then a run from the summary in another cache.
+        code = (
+            "import sys, socket\n"
+            f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
+            "import chapter_signals, chapter_suggest\n"
+            "def refuse(*a, **k):\n    raise AssertionError('a network call was made')\n"
+            "for name in ('socket', 'create_connection', 'getaddrinfo', 'gethostbyname', 'socketpair'):\n"
+            "    setattr(socket, name, refuse)\n"
+            f"tools = {{'ffmpeg': {fx.FFMPEG!r}, 'ffprobe': {fx.FFPROBE!r}, 'analysis_block': {str(stand_in)!r}}}\n"
+            f"one = chapter_signals.analyse({{'source': {str(path)!r}, 'cache': {str(folder / 'c1')!r}, 'keepSummary': True}}, tools, progress=False)\n"
+            f"two = chapter_signals.analyse({{'source': {str(path)!r}, 'cache': {str(folder / 'c2')!r}, 'readSummary': True}}, tools, progress=False)\n"
+            "assert one['cached'] is False and two['cached'] is True, (one['cached'], two['cached'], two['summaryLog'])\n"
+            f"result = chapter_suggest.suggest_job({{'cache': {str(folder / 'c2')!r}, 'key': two['key']}})\n"
+            "print(len(result['rows']))\n")
+        # Run it with a time limit.
+        done = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=300)
+        # No network call, no crash.
+        self.assertEqual(done.returncode, 0, done.stderr[-800:])
+        # Some suggestions came back from the summary.
         self.assertGreaterEqual(int(done.stdout.split()[-1]), 2)
 
 

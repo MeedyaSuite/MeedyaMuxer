@@ -225,7 +225,8 @@ def matroska_global_tags(xml_text, drop=(), add=()):
             kept.append(tag)
             continue
         for simple in tag.findall('Simple'):
-            if str(simple.findtext('Name') or '').casefold() in wanted:
+            # A name with the MeedyaMeta: prefix counts as the same name, as has_tag reads it (#509 item 1).
+            if str(simple.findtext('Name') or '').casefold().removeprefix('meedyameta:') in wanted:
                 tag.remove(simple)
         if tag.findall('Simple'):
             kept.append(tag)

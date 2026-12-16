@@ -442,6 +442,43 @@ class FramesThatCannotBeTaken(unittest.TestCase):
             self.assertEqual(saver.read(src)[0]['editions'][0]['chapters'][0]['names'][0]['name'], 'Renamed')
 
 
+# Skipped without FFmpeg.
+@unittest.skipUnless(media.FFMPEG, 'FFmpeg is needed')
+# Protects #553 item 4: when a JPEG picture is made PNG to match the file's own PNG pictures, the "colours approximate" flag stays on it.
+# A failure means an HDR picture loses its approximate warning when the format is unified.
+class UnifyKeepsTheApproximateFlag(unittest.TestCase):
+    # Scenario: one kept PNG picture and one approximate JPEG picture in the same list.
+    def test_the_flag_travels_with_the_converted_picture(self):
+        # A scratch folder.
+        folder = tempfile.TemporaryDirectory()
+        # Deleted at the end.
+        self.addCleanup(folder.cleanup)
+        # The picture folder.
+        pictures_folder = Path(folder.name) / 'pictures'
+        # A PNG the file already keeps and a JPEG taken from the video.
+        png = make_png(folder.name, 'a.png', 'red')
+        # The JPEG's bytes.
+        jpeg = make_jpeg(Path(folder.name), 'b.jpg', 'blue')
+        # Their descriptions.
+        kept = pictures.store(pictures_folder, png, 'kept', 'a', 'png')
+        # The JPEG one, flagged approximate as an HDR frame would be.
+        taken = pictures.store(pictures_folder, jpeg, 'frame', 'picture 2')
+        # The flag.
+        taken['approximate'] = True
+        # A plain chapter list holding both pictures.
+        document = {'origin': 'mp4', 'pictureFolder': str(pictures_folder), 'editions': [{'ordered': False, 'chapters': [
+            {'start': 0, 'names': [{'name': 'One', 'language': 'en'}], 'picture': kept},
+            {'start': 5_000_000_000, 'names': [{'name': 'Two', 'language': 'en'}], 'picture': taken}]}]}
+        # Unify the formats.
+        self.assertEqual(pictures.unify_formats(document, fx.TOOLS), 1)
+        # The second chapter's picture is now a PNG and still approximate.
+        picture = document['editions'][0]['chapters'][1]['picture']
+        # PNG now.
+        self.assertEqual(picture['format'], 'png')
+        # The flag stayed.
+        self.assertTrue(picture.get('approximate'))
+
+
 # Run the tests when the file is started directly.
 if __name__ == '__main__':
     # unittest.main discovers and runs the classes above.

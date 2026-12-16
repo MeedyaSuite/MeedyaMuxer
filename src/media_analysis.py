@@ -151,14 +151,24 @@ def find(name):
     # A folder named by MEEDYA_FFMPEG_DIR comes first (D-200), the same as in the remux worker.
     # A folder named in MEEDYA_FFMPEG_DIR is used first, but only for the programs ffmpeg_choice lists (ffmpeg,
     # ffprobe, qt-faststart). The conditional expression gives None otherwise.
-    chosen = ffmpeg_choice.override_directory() if name in ffmpeg_choice.PROGRAMS else None
-    # Search order: the override folder if any (a one-item tuple, or an empty tuple), then the fixed folders in
-    # TOOL_DIRECTORIES.
-    tool_order = ((chosen,) if chosen else ()) + TOOL_DIRECTORIES
-    # Generator expression builds each candidate path; next() returns the first candidate that is executable
-    # (os.X_OK), or None when none is.
-    path = next((candidate for candidate in (f'{folder}/{name}' for folder in tool_order)
-                 if os.access(candidate, os.X_OK)), None) or shutil.which(name)
+    chosen = ffmpeg_choice.override_for(name)
+    # Finds the installed copy of any program: the override folder if any, then the fixed folders, then the PATH search.
+    def installed(program):
+        # The override folder only applies to the programs ffmpeg_choice lists.
+        folder_override = chosen if program in ffmpeg_choice.PROGRAMS else None  # chosen is None unless the folder may supply this pair
+        # Search order: the override folder if any, then the fixed folders in TOOL_DIRECTORIES.
+        tool_order = ((folder_override,) if folder_override else ()) + (
+            ffmpeg_choice.INSTALLED_DIRECTORIES if program in ffmpeg_choice.PROGRAMS else TOOL_DIRECTORIES)
+        # The first executable candidate, else the PATH search (None when not installed).
+        return next((candidate for candidate in (f'{folder}/{program}' for folder in tool_order)
+                     if os.access(candidate, os.X_OK)), None) or shutil.which(program)
+    # With no override folder, ffmpeg and ffprobe go through the bundled-or-installed choice (D-432).
+    if not chosen and name in ('ffmpeg', 'ffprobe'):
+        # The chooser returns the path from the chosen side, or None.
+        path = ffmpeg_choice.pick(name, installed)
+    else:
+        # Everything else is the installed copy as before.
+        path = installed(name)
     # Fall back to the PATH search (shutil.which) when none of the fixed folders held the program; still empty means
     # not installed.
     if not path:
@@ -1593,7 +1603,7 @@ def picture(path, movie, report_progress, status=None):
             # ffprobe exited with an error, so decoding stopped before the end of the video; say the file may be damaged.
             lines.append(report_line('Decoding stopped early', 'the file may be damaged', 'picture.stopped_early', 1))
         # How many warning or error lines the decoder printed ('none' when zero).
-        lines.append(report_line('Decoding messages', f'{len(problems) or "none"}', 'picture.messages', len(problems)))
+        lines.append(report_line('Software decoding messages', f'{len(problems) or "none"}', 'picture.messages', len(problems)))
         # Show up to five messages, each cut to 160 characters, indented under the count.
         lines.extend(f'    {line[:160]}' for line in problems[:5])
         # SMPTE ST 2084 (smpte2084) is the PQ transfer function used by HDR10 and Dolby Vision, so only those videos get a brightness estimate.

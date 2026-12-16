@@ -1,0 +1,10 @@
+# D-408 · The analysis-block core crate refuses repeated keys, a lone carriage return and very deep nesting, and checks its length sum; bytes after the compressed data stay an open question
+
+**Date:** 2026-12-14
+**Status:** in force (the owner may change it; applied from the owner's principles of flexible, sensible behaviour)
+
+**Question:** Four small faults were found in the chapter-analysis block reader and writer in MeedyaSuite-core (the shared code the app's helper program is built from). Which of them can be fixed without changing what a correct block is, and what about the fifth, bytes left over after the compressed data?
+**Answer:** Four are fixed because they change nothing for a correct block: the helper's encode step refuses a repeated key; its decode step accepts exactly one trailing line end (LF or CR LF) and refuses a lone carriage return; the Python reference refuses very deep nesting with "bad-payload" instead of crashing; and the block length is added with a checked addition. The fifth (a block with extra bytes after its compressed data is accepted today) changes what a reader accepts, so it is NOT changed here. The recommendation is to refuse such a block with the reason "bad-compression" and a new test vector, and it waits for the owner on issue #577. Until then both readers accept the extra bytes.
+**Rules out:** changing the file format or any existing test vector in this step; silently tightening what a reader accepts without a recorded decision.
+**Where:** MeedyaSuite-core (private repository under MWBMPartners), crate `meedya-analysis-block`, commits 355e53c and 2791c9e on `feature/work-in-progress` (also branch `b86-p8`); tracker issue MeedyaSuite/MeedyaMuxer#577 for the open fifth item. The app needs no code change, only a helper rebuild for the next test build.
+**Refined by:** [D-414](414-the-analysis-block-readers-refuse-a-block-with-bytes-after-the-end-of-its-compressed-data-with-the-reason-bad-compression.md) (bytes after the compressed data are refused as bad-compression).

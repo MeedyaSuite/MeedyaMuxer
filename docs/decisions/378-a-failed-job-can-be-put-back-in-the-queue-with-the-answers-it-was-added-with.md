@@ -9,3 +9,4 @@
 **Where:** `src/QueueProgress.swift` (`FailureReason`, `FailedJobShelf`), `src/QueueJobs.swift` (`PutBack`), `src/MacRemuxHelperApp.swift` (`putBackInQueue`, the Finished Jobs list), tests `tests/queue_progress_check.swift` and `tests/queue_jobs_check.swift`; `docs/USER_GUIDE.md`.
 **Refines:** [D-350](350-a-queued-job-is-asked-its-questions-when-it-is-added-and-a-run-now-job-is-asked-just-before-it-starts.md).
 **Supersedes:** none.
+**Refined by:** [D-387](387-build-85-queue-iamf-and-loudness-details-applied-from-the-principles.md) (put-back while a queue runs).

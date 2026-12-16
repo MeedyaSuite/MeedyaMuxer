@@ -1,0 +1,11 @@
+# D-405 · All Dependabot activity runs against `main` only, and a backport workflow opens review pull requests onto the other channel branches, the same way as NetPLAYERapp and Go2My.Link
+
+**Date:** 2026-12-14
+**Status:** in force
+
+**Question:** The owner said (14 December 2026) that NetPLAYERapp and Go2My.Link, also private repositories, already use free checks, and asked for the same here. Those repositories run Dependabot against `main` only and carry each merged change to the other channel branches with a backport workflow. D-404 had planned one Dependabot entry per channel branch instead. Which model should this repository use?
+**Answer:** The owner's words: implement the same here. So: (1) `.github/dependabot.yml` has entries for `main` only, with no `target-branch` entries, because GitHub raises security updates only against the default branch and an entry with `target-branch` loses security updates. (2) A backport workflow (adapted from NetPLAYERapp's `backport-dependency-security.yml`) runs when a Dependabot pull request, or one labelled `backport`, is merged into `main`; it cherry-picks the merged change onto `alpha`, `beta` and `release-candidate` and opens an ordinary pull request on each for review. It never merges and never pushes to a channel branch. A change that touches workflow files cannot be pushed with the standard token, so it opens an issue with the commands to run by hand. (3) The free scans of D-404 stay (gitleaks, semgrep, bandit, zizmor), plus any other free check from the sibling repositories that fits a Python and Swift project. (4) The labels `dependencies` and `backport` exist in the repository.
+**Rules out:** one Dependabot entry per channel branch; any workflow that merges or pushes to a channel branch.
+**Where:** `.github/dependabot.yml`, `.github/workflows/backport-dependency-security.yml`, `docs/ci/dependency-security-multi-branch.md` on the branch `security-config`; the sibling repositories' files are the model.
+**Supersedes in part:** [D-404](404-dependency-and-security-checks-use-the-free-github-features-and-free-open-source-tools-on-every-channel-branch-with-nothing-merged-automatically-codeql-waits-for-a-public-repo-or-advanced-security.md) (point 2, the per-branch entries, and the forward-port workflow of point 5).
+**Refined by:** D-406

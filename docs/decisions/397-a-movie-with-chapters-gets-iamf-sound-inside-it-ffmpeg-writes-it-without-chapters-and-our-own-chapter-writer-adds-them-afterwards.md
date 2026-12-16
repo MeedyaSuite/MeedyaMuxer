@@ -1,0 +1,12 @@
+# D-397 · A movie with chapters gets IAMF sound inside it: FFmpeg writes it without chapters and our own chapter writer adds them afterwards
+
+**Date:** 2026-12-14
+**Status:** in force
+
+**Question:** D-396 point 2 made a movie that has chapters skip the IAMF sound inside it, because FFmpeg 9.1 cannot write IAMF together with its own chapter track. Can one MP4 hold the normal tracks, the chapters and the IAMF sound?
+**Answer:** Yes. Measured on 14 December 2026 with a small prototype (generated 6 second 5.1 source, the same copy command as the IAMF-only copy, which already uses `-map_chapters -1`): FFmpeg writes the movie with IAMF and no chapters, then our own chapter writer (`chapter_mp4.write_chapters`) adds the chapter track, and the reference decoder read-back passes. So a job with "IAMF inside" now asks FFmpeg for no chapters, keeps the source's chapters (first chapter at 0, gaps closed, timestamp titles named, exactly what FFmpeg would have written), and writes them in the chapter step that already runs for chapter pictures and edited chapters. Pictures carried from an MP4 source or made for an MKV source, and edited chapters, work as before. The chapters are read back and compared with that list (count, times, names), then the IAMF read-back runs last as before. If anything in the chapter part or the IAMF part fails, the job is re-run without the IAMF sound as in D-396 point 3: the normal MP4 with FFmpeg's own chapters is made, and the Run Log says why. Nothing is published before every check has passed.
+**Rules out:** refusing the IAMF sound just because the movie has chapters; letting FFmpeg write its own chapter track beside IAMF; claiming the chapters are right without reading them back.
+**Rejected:** doing the chapters as a final step on a finished IAMF file in a separate pass. It would be an extra full rewrite of a large file, and every step that runs after FFmpeg (the index move, the checks, the package step) would have to run twice, once before and once after the chapters.
+**Where:** build 85, `src/remux_helper.py` (`prepare_iamf_in_movie`, the chapter mapping in `_remux`, `deferred_chapters`, `verify_chapter_list`, `chapter_picture_step(chapter_list=...)`, `_carried_document(output=...)`), `tests/test_b85_iamf_with_chapters.py`, the guide.
+**Supersedes in part:** [D-396](396-a-movie-with-chapters-cannot-carry-iamf-sound-inside-it-on-ffmpeg-9-1-the-normal-mp4-is-made-without-it-and-a-failed-iamf-check-never-loses-the-job.md) point 2 (points 1 and 3 stand).
+**Refined by:** D-398

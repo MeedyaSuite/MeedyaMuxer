@@ -262,6 +262,19 @@ setvbuf(stdout, nil, _IONBF, 0)
     expect(!SuggestPicturesChoice.load(from: ticks), "saving the other settings leaves the tick box alone")
     SuggestSettingsStore.reset(in: ticks)
     expect(!SuggestPicturesChoice.load(from: ticks), "Reset to Defaults leaves the tick box alone")
+    // The summary in the .meedyameta file (#539): keeping is OFF when nothing is saved, reading follows the existing setting (ON when nothing is saved).
+    let summary = MemorySettings()
+    expect(!SuggestSummaryChoice.keeps(from: summary), "keeping a summary is OFF when nothing is saved")
+    expect(SuggestSummaryChoice.reads(from: summary), "reading a summary is ON when nothing is saved")
+    SuggestSummaryChoice.save(true, to: summary)
+    expect(SuggestSummaryChoice.keeps(from: summary), "an ON choice is remembered")
+    summary.set("not a yes or no", forKey: SuggestSummaryChoice.key)
+    expect(!SuggestSummaryChoice.keeps(from: summary), "an unreadable value gives OFF")
+    summary.set(false, forKey: SuggestSummaryChoice.readKey)
+    expect(!SuggestSummaryChoice.reads(from: summary), "reading follows the existing switch when it is off")
+    SuggestSettingsStore.reset(in: summary)
+    expect(!SuggestSummaryChoice.reads(from: summary), "Reset to Defaults leaves the reading switch alone")
+    expect(SuggestSummaryChoice.key != SuggestSettingsStore.key, "the summary switch has its own setting name")
 }
 
 /// Checks that a locked session (one being saved) ignores changes, and how it adopts a re-read file.
@@ -493,6 +506,13 @@ func running(_ word: String) -> Int {
     act(s) { s.remove(path(0)) }
     expect(shape(s) == "0|-|Chapter 01,20000000000|-|Chapter 02", "padding is kept: \(shape(s))")
     expect(ChapterListRules.renumberedName("Chapter 007", to: 8) == "Chapter 008" && ChapterListRules.renumberedName("Intro", to: 2) == "Intro", "the pure renumbering keeps width and leaves other names")
+    // The default name for a new chapter follows the style of its list: plain numbers stay plain, padded or empty lists get two digits.
+    // Adding a chapter counts generated names again, but leaves a list alone when one name was written by the person.
+    let addedAll = ChapterListRules.renumbered([marker(0, nil, "Chapter 1"), marker(5, nil, "Chapter 2"), marker(10, nil, "Chapter 2"), marker(20, nil, "Chapter 3")], plain: true)
+    expect(addedAll.map { $0.firstName } == ["Chapter 1", "Chapter 2", "Chapter 3", "Chapter 4"], "add: generated names count again")
+    expect(ChapterListRules.renumbered([marker(0, nil, "Intro"), marker(5, nil, "Chapter 1"), marker(9, nil, "Chapter 1")], plain: true).map { $0.firstName } == ["Intro", "Chapter 1", "Chapter 1"], "add: a written name leaves the list alone")
+    expect(ChapterListRules.defaultName(number: 2, among: [marker(0, nil, "Chapter 1"), marker(10, nil, "Chapter 2")]) == "Chapter 2", "plain list gets a plain name")
+    expect(ChapterListRules.defaultName(number: 2, among: [marker(0, nil, "Chapter 01")]) == "Chapter 02" && ChapterListRules.defaultName(number: 3, among: []) == "Chapter 03" && ChapterListRules.defaultName(number: 2, among: [marker(0, nil, "Intro")]) == "Chapter 02", "padded, empty and unnumbered lists get two digits")
     // Custom names are not touched.
     s = session(with: [marker(0, nil, "Intro"), marker(10, nil, "Verse"), marker(20, nil, "Outro")], name: "d5")
     act(s) { s.remove(path(0)) }
@@ -705,6 +725,184 @@ func running(_ word: String) -> Int {
     expect(text(earlier.document.editions[1].chapters) == "0|-,10000000000|-", "earlier chosen chapters were refilled")
 }
 
+/// D-394: very short chapters in which every picture is blank are removed, and nothing else is.
+@MainActor func blankRules() {
+    // A chapter with a uid (the worker's ids), a start, an end and a name.
+    func numbered(_ uid: UInt64, _ start: Double, _ end: Double?, _ name: String) -> Chapter {
+        var chapter = marker(start, end, name)
+        chapter.uid = uid
+        return chapter
+    }
+    // One text of a list: start|end|name per chapter (milliseconds).
+    func text(_ list: [Chapter]) -> String {
+        list.map { "\(($0.start.knownNanoseconds ?? -1) / 1_000_000)|\($0.end?.knownNanoseconds.map { String($0 / 1_000_000) } ?? "-")|\($0.firstName)" }.joined(separator: ",")
+    }
+    // The first chapter: the next one starts at 0.
+    var list = [numbered(1, 0, 1.6, "Chapter 1"), numbered(2, 1.6, 20, "Chapter 2"), numbered(3, 20, nil, "Chapter 3")]
+    var result = ChapterListRules.removingBlank(chapters: list, blankIds: [1], limit: 5)
+    expect(text(result.chapters) == "0|20000|Chapter 1,20000|-|Chapter 2", "first chapter removed: next starts at 0 and names count again, got \(text(result.chapters))")
+    expect(result.removed.count == 1 && result.removedEnds == [1_600_000_000], "the removed chapter and its end are reported")
+    expect(ChapterListRules.blankSentence(result) == "Removed 1 blank chapter, 0:00 to 0:01.6, because every picture in it was blank. Undo puts it back.", "the plain sentence, got \(ChapterListRules.blankSentence(result))")
+    // A middle chapter: the one before it is lengthened to the removed end.
+    list = [numbered(1, 0, 10, "Chapter 1"), numbered(2, 10, 12, "Chapter 2"), numbered(3, 12, 30, "Chapter 3")]
+    result = ChapterListRules.removingBlank(chapters: list, blankIds: [2], limit: 5)
+    expect(text(result.chapters) == "0|12000|Chapter 1,12000|30000|Chapter 2", "middle chapter removed: the previous one is lengthened, got \(text(result.chapters))")
+    // The last chapter, with no end: the one before runs to the end of the file.
+    list = [numbered(1, 0, 10, "Chapter 1"), numbered(2, 10, nil, "Chapter 2")]
+    result = ChapterListRules.removingBlank(chapters: list, blankIds: [2], limit: 5, fileEnd: 13_000_000_000)
+    expect(text(result.chapters) == "0|13000|Chapter 1", "last chapter removed: the previous one runs to the file end, got \(text(result.chapters))")
+    // Too long for the limit: kept. Exactly at the limit: removed. Limit 0: off. Not reported: kept.
+    list = [numbered(1, 0, 6, "Chapter 1"), numbered(2, 6, 30, "Chapter 2")]
+    expect(ChapterListRules.removingBlank(chapters: list, blankIds: [1], limit: 5).removed.isEmpty, "a chapter longer than the limit is kept")
+    expect(ChapterListRules.removingBlank(chapters: list, blankIds: [1], limit: 6).removed.count == 1, "a chapter exactly at the limit may go")
+    expect(ChapterListRules.removingBlank(chapters: list, blankIds: [1], limit: 0).removed.isEmpty, "limit 0 is off")
+    expect(ChapterListRules.removingBlank(chapters: list, blankIds: [9], limit: 30).removed.isEmpty, "an unreported chapter is kept")
+    // Renamed, picture chosen by the person, edited by hand, with sub-chapters, hidden, linked: all kept.
+    list = [numbered(1, 0, 2, "Opening"), numbered(2, 2, 30, "Chapter 2")]
+    expect(ChapterListRules.removingBlank(chapters: list, blankIds: [1], limit: 5).removed.isEmpty, "a renamed chapter is kept")
+    list = [numbered(1, 0, 2, "Chapter 1"), numbered(2, 2, 30, "Chapter 2")]
+    list[0].picture = ChapterPicture(sha256: "x", width: 1, height: 1, bytes: 1, origin: "file", label: "")
+    expect(ChapterListRules.removingBlank(chapters: list, blankIds: [1], limit: 5).removed.isEmpty, "a chapter with a picture the person chose is kept")
+    list[0].picture = ChapterPicture(sha256: "x", width: 1, height: 1, bytes: 1, origin: "automatic", label: "")
+    expect(ChapterListRules.removingBlank(chapters: list, blankIds: [1], limit: 5).removed.count == 1, "a chapter with only an automatic picture may go")
+    list[0].picture = nil
+    expect(ChapterListRules.removingBlank(chapters: list, blankIds: [1], limit: 5, keeping: [1]).removed.isEmpty, "a chapter made or edited by hand is kept")
+    var parent = list
+    parent[0].children = [numbered(5, 0, 1, "Chapter 1")]
+    expect(ChapterListRules.removingBlank(chapters: parent, blankIds: [1, 5], limit: 5).removed.isEmpty, "a chapter with sub-chapters, and its sub-chapters, are left")
+    var hidden = list
+    hidden[0].hidden = true
+    expect(ChapterListRules.removingBlank(chapters: hidden, blankIds: [1], limit: 5).removed.isEmpty, "a hidden chapter is kept")
+    var linked = list
+    linked[1].segmentUid = "ab"
+    expect(ChapterListRules.removingBlank(chapters: linked, blankIds: [1], limit: 5).removed.isEmpty, "a linked list is left alone")
+    // The list never ends up empty.
+    list = [numbered(1, 0, 2, "Chapter 1"), numbered(2, 2, 4, "Chapter 2")]
+    expect(ChapterListRules.removingBlank(chapters: list, blankIds: [1, 2], limit: 5).removed.isEmpty, "a list is never emptied")
+    // Two blank chapters in a row at the front: the next starts at 0, with no gap.
+    list = [numbered(1, 0, 1, "Chapter 1"), numbered(2, 1, 2, "Chapter 2"), numbered(3, 2, 20, "Chapter 3")]
+    result = ChapterListRules.removingBlank(chapters: list, blankIds: [1, 2], limit: 5)
+    expect(text(result.chapters) == "0|20000|Chapter 1", "two blank chapters at the front, got \(text(result.chapters))")
+    // The owner's real shape: chapter 1 is 0 to 1.626 and blank, then 11 more; afterwards 11 chapters starting at 0.
+    list = [numbered(1, 0, 1.626, "Chapter 01")]
+    for number in 2...12 { list.append(numbered(UInt64(number), 1.626 + Double(number - 2) * 60, nil, String(format: "Chapter %02d", number))) }
+    result = ChapterListRules.removingBlank(chapters: list, blankIds: [1], limit: 5, fileEnd: 700_000_000_000)
+    expect(result.chapters.count == 11, "owner's case: 11 chapters are left, got \(result.chapters.count)")
+    expect(result.chapters.first?.start.knownNanoseconds == 0, "owner's case: the list starts at 0")
+    expect(result.chapters.first?.firstName == "Chapter 01" && result.chapters.last?.firstName == "Chapter 11", "owner's case: names count again keeping two digits")
+    // The setting: 5 when nothing is saved, held to 0 to 30, an unreadable value gives 5.
+    let store = MemorySettings()
+    expect(ChapterPictureSettings.blankLimit(in: store) == 5, "the blank-chapter limit is 5 when nothing is saved")
+    store.set(0, forKey: ChapterPictureSettings.blankKey)
+    expect(ChapterPictureSettings.blankLimit(in: store) == 0, "0 is remembered (off)")
+    store.set(99, forKey: ChapterPictureSettings.blankKey)
+    expect(ChapterPictureSettings.blankLimit(in: store) == 30, "a value above 30 is held at 30")
+    store.set(-4, forKey: ChapterPictureSettings.blankKey)
+    expect(ChapterPictureSettings.blankLimit(in: store) == 0, "a value below 0 is held at 0")
+    store.set("many", forKey: ChapterPictureSettings.blankKey)
+    expect(ChapterPictureSettings.blankLimit(in: store) == 5, "an unreadable value gives 5")
+    // Through a session opened on a file's own chapters: ONE undo step, and a chapter the person changed is kept.
+    var document = ChapterDocument()
+    var edition = ChapterEdition()
+    edition.chapters = [numbered(1, 0, 1.6, "Chapter 1"), numbered(2, 1.6, 20, "Chapter 2"), numbered(3, 20, 40, "Chapter 3")]
+    document.editions = [edition]
+    let json = "{\"document\":" + String(decoding: try! JSONEncoder().encode(document), as: UTF8.self) + ",\"info\":{\"format\":\"mkv\"},\"problems\":[]}"
+    let reply = try! JSONDecoder().decode(ChapterReadReply.self, from: Data(json.utf8))
+    let output = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/blank-out.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"))
+    output.undoManager.groupsByEvent = false
+    output.adopt(reply)
+    var said: String?
+    act(output) { said = output.removeBlankChapters(ids: [1]) }
+    expect(said?.hasPrefix("Removed 1 blank chapter") == true, "the session says what it removed, got \(said ?? "nothing")")
+    expect(output.document.editions[0].chapters.count == 2 && output.document.editions[0].chapters[0].start.knownNanoseconds == 0, "the session removed the first chapter and the next starts at 0")
+    output.undoManager.undo()
+    expect(output.document.editions[0].chapters.count == 3, "one Undo puts the chapter back")
+    // After Undo the same chapter is not removed again: not by a second Generate, and not when the editor is reopened.
+    var again: String?
+    act(output) { again = output.removeBlankChapters(ids: [1]) }
+    expect(again == nil && output.document.editions[0].chapters.count == 3, "after Undo a second Generate leaves the chapter")
+    let reopened = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/blank-out.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"), blankMemory: output.blankMemory)
+    reopened.undoManager.groupsByEvent = false
+    reopened.adopt(reply)
+    var reopenedSaid: String?
+    act(reopened) { reopenedSaid = reopened.removeBlankChapters(ids: [1]) }
+    expect(reopenedSaid == nil && reopened.document.editions[0].chapters.count == 3, "after Undo a reopened editor leaves the chapter")
+    // Redo forgets the memory (the person wanted it removed), so it is also true that the memory is only the undone ids.
+    expect(output.blankMemory.undone == [1], "the undone id is remembered")
+    // A session that never had the removal undone (its own memory) still removes it.
+    let fresh = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/blank-fresh.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"))
+    fresh.undoManager.groupsByEvent = false
+    fresh.adopt(reply)
+    var freshSaid: String?
+    act(fresh) { freshSaid = fresh.removeBlankChapters(ids: [1]) }
+    expect(freshSaid != nil, "another file's memory is separate")
+    // In-place edits are never touched.
+    let inPlace = make("blank-in-place")
+    inPlace.adopt(reply)
+    var inPlaceSaid: String?
+    act(inPlace) { inPlaceSaid = inPlace.removeBlankChapters(ids: [1]) }
+    expect(inPlaceSaid == nil && inPlace.document.editions[0].chapters.count == 3, "an in-place edit is never changed")
+    // Undo then Redo: the removal is back and the memory forgets the id.
+    fresh.undoManager.undo()
+    expect(fresh.blankMemory.undone == [1], "Undo remembers the chapter")
+    fresh.undoManager.redo()
+    expect(fresh.document.editions[0].chapters.count == 2 && fresh.blankMemory.undone.isEmpty, "Redo removes it again and forgets the memory")
+    // A chapter the person changed since the file was read is never removed.
+    let edited = ChapterSession(source: URL(fileURLWithPath: "/nonexistent/blank-edited.mkv"), purpose: .newOutput("MKV"), script: URL(fileURLWithPath: "/nonexistent/remux_helper.py"))
+    edited.undoManager.groupsByEvent = false
+    edited.adopt(reply)
+    act(edited) { edited.change("Shorten") { $0.editions[0].chapters[0].end = .nanoseconds(1_500_000_000) } }
+    var editedSaid: String?
+    act(edited) { editedSaid = edited.removeBlankChapters(ids: [1]) }
+    expect(editedSaid == nil, "a chapter the person changed is kept")
+}
+
+/// The remux picture folder: `preserve` copies the pictures a chapter list uses and names the folder, `restore` puts them back into an
+/// editor folder without overwriting, and `release` removes only a remux-* folder under the pictures root (#553 item 3).
+@MainActor func folderRules() {
+    let manager = FileManager.default
+    // An editor session's folder with two pictures in it (one used by the chapters, one not).
+    let editor = ChapterPictureFolder.make(for: UUID())
+    try? manager.createDirectory(at: editor, withIntermediateDirectories: true)
+    try? Data("used".utf8).write(to: editor.appendingPathComponent("aaa.jpg"))
+    try? Data("spare".utf8).write(to: editor.appendingPathComponent("bbb.jpg"))
+    // A chapter that uses only the first picture.
+    var chapter = marker(0, nil, "One")
+    chapter.picture = ChapterPicture(sha256: "aaa", width: 10, height: 10, bytes: 4, origin: "file", label: "x")
+    var document = ChapterDocument()
+    var edition = ChapterEdition()
+    edition.chapters = [chapter]
+    document.editions = [edition]
+    // Preserve: a new remux-* folder holds the used picture only, and the list names it.
+    guard let kept = ChapterPictureFolder.preserve(document, from: editor), let folder = ChapterPictureFolder.folder(of: kept) else {
+        expect(false, "preserve gave no folder"); try? manager.removeItem(at: editor); return
+    }
+    expect(folder.lastPathComponent.hasPrefix(ChapterPictureFolder.remuxPrefix), "the kept folder is a remux-* folder")
+    expect(manager.fileExists(atPath: folder.appendingPathComponent("aaa.jpg").path), "the used picture was copied")
+    expect(!manager.fileExists(atPath: folder.appendingPathComponent("bbb.jpg").path), "a picture no chapter uses was not copied")
+    // A missing picture makes preserve refuse and leave no part-made folder behind.
+    try? manager.removeItem(at: editor.appendingPathComponent("aaa.jpg"))
+    expect(ChapterPictureFolder.preserve(document, from: editor) == nil, "preserve refuses when a picture is missing")
+    // Restore: the picture comes back into an empty editor folder, and a file already there is left alone.
+    let other = ChapterPictureFolder.make(for: UUID())
+    ChapterPictureFolder.restore(kept, into: other)
+    expect(manager.fileExists(atPath: other.appendingPathComponent("aaa.jpg").path), "restore puts the picture back")
+    try? Data("changed".utf8).write(to: other.appendingPathComponent("aaa.jpg"))
+    ChapterPictureFolder.restore(kept, into: other)
+    expect((try? String(contentsOf: other.appendingPathComponent("aaa.jpg"))) == "changed", "restore leaves a file that is already there")
+    // Release: the remux folder goes; an editor folder (no remux- prefix) and a folder elsewhere are never removed.
+    ChapterPictureFolder.release(other)
+    expect(manager.fileExists(atPath: other.path), "release never removes a folder without the remux- name")
+    let outside = manager.temporaryDirectory.appendingPathComponent(ChapterPictureFolder.remuxPrefix + UUID().uuidString, isDirectory: true)
+    try? manager.createDirectory(at: outside, withIntermediateDirectories: true)
+    ChapterPictureFolder.release(outside)
+    expect(manager.fileExists(atPath: outside.path), "release never removes a remux-* folder outside the pictures root")
+    ChapterPictureFolder.release(folder)
+    expect(!manager.fileExists(atPath: folder.path), "release removes the remux folder")
+    // Tidy the test's own folders.
+    for url in [editor, other, outside] { try? manager.removeItem(at: url) }
+}
+
 /// Entry point: runs the scenario named by the first command-line word (undo, generate, locked, stop or sweep), prints PASSED or
 /// FAILED, and exits with status 0 or 1.
 @MainActor func run() {
@@ -720,6 +918,8 @@ func running(_ word: String) -> Int {
     case "rename": renameRules()
     case "losses": lossRules()
     case "ends": endsRules()
+    case "blank": blankRules()
+    case "folders": folderRules()
     // An unknown word is itself a failure.
     default: expect(false, "unknown mode")
     }

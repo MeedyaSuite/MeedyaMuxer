@@ -164,6 +164,27 @@ class Mp3Tests(Base):
         # One old (type 0) and the new front cover (type 3).
         self.assertEqual(sorted(types), [0, 3])
 
+    # Scenario (#557 item 5): an MP3's own cover test. A JPEG and a PNG cover are each written as one front-cover (type 3) picture frame with the exact bytes and the matching picture type name. A failure means the MP3 cover is re-encoded, mislabelled or duplicated.
+    def test_an_mp3_cover_is_written_with_its_exact_bytes_and_type_name(self):
+        # Each picture format with the type name an MP3 reader needs.
+        for name, mime in (('c.jpg', b'image/jpeg'), ('c.png', b'image/png')):
+            # The picture bytes.
+            cover = self.picture(name)
+            # A bare tag with one title, then the cover written beside it.
+            source = self.make([text('TIT2', 'Old')], name=f'in-{name}.mp3')
+            # Write with the cover.
+            target, _ = self.written(source, library.music_names_to_write(full_record()), cover, name=f'out-{name}.mp3')
+            # The picture frames of the written tag.
+            pictures = [raw for i, raw in self.frames_of(target)[1] if i == 'APIC']
+            # Exactly one, as the front cover.
+            self.assertEqual(len(pictures), 1)
+            # It is type 3 (front cover).
+            self.assertEqual(chapter_sound._apic_type(pictures[0]), 3)
+            # It names its picture format and holds the bytes exactly as given.
+            self.assertIn(mime, pictures[0][:32])
+            # The bytes are the picture's own, not a re-encoded copy.
+            self.assertTrue(pictures[0].endswith(cover))
+
     # Scenario: a 2.3 tag stays 2.3 and the date is written as year (TYER) and day-month (TDAT), not the 2.4 TDRC frame. A failure means the writer upgrades the tag version or writes frames old players cannot read.
     def test_version_2_3_stays_and_dates_are_split(self):
         # A 2.3 tag with title, year 1999 and day-month 0101.

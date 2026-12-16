@@ -72,7 +72,7 @@ class AuroSettingIsFrozen(unittest.TestCase):
     def test_run_takes_the_frozen_value_and_the_queue_passes_it(self):
         self.assertIn('protectUnchecked: Bool? = nil', APP)
         self.assertIn('(protectUnchecked ?? AudioSettings.protectsUnchecked) ? "1" : "0"', APP)
-        self.assertIn('protectUnchecked: job.joinSetup?.protectsUnchecked ?? job.metadataSetup?.protectsUnchecked', APP)
+        self.assertIn('protectUnchecked: job.protects', APP)
         # The setting is read at no other place that starts the worker's environment.
         self.assertEqual(APP.count('environment["MEEDYA_PROTECT_UNCHECKED_AURO"]'), 1)
 
@@ -82,7 +82,7 @@ class SavedMarker(unittest.TestCase):
     # Scenario: the app trusts the line only with this run's token, and keeps the job done.
     def test_the_app_reads_the_token_line_and_does_not_put_the_job_back(self):
         self.assertIn('line.hasPrefix("MEEDYA_SAVED=\\(runToken):")', APP)
-        branch = block(APP, 'lastRunStopped, job.jobKind == .metadataSave, let savedPath = savedByWorker', '} else if lastRunStopped {')
+        branch = block(APP, 'lastRunStopped, job.jobKind == .metadataSave || job.jobKind == .lookupTag, let savedPath = savedByWorker', '} else if lastRunStopped {')
         self.assertIn('Stop came after it finished', branch)
         self.assertIn('state: .done', branch)
         # It is not inserted back into the waiting list.

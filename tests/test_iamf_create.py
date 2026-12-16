@@ -107,7 +107,7 @@ class RuleTests(unittest.TestCase):
             result = ic.classify_track(item, given)
             self.assertFalse(result['ok'], words)
             self.assertIn(words, result['refusal'])
-            self.assertTrue(result['refusal'].startswith('track 2 cannot be converted'))
+            self.assertTrue(result['refusal'].startswith('sound track 2 cannot be converted'))
 
     # Scenario: Atmos and DTS:X are accepted only as a labelled speaker mix, and only when that is switched on.
     def test_speaker_mix_only(self):
@@ -147,7 +147,7 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(result['chosen']['kind'], 'exact')
         only = ic.choose_track([lossy])
         self.assertEqual(only['chosen']['kind'], 'small loss')
-        self.assertIn('Opus compression at 128 kbit/s', only['chosen']['statement'])
+        self.assertIn('Opus compression at 104 kbit/s', only['chosen']['statement'])
         none = ic.choose_track([(stream(layout='stereo', channels=2), facts())])
         self.assertFalse(none['available'])
         self.assertEqual(len(none['refusals']), 1)
@@ -227,8 +227,95 @@ class CommandTests(unittest.TestCase):
         plan = ic.classify_track(stream(codec='ac3', bits=0), facts(lossless=False))
         loud = {'stereo': {'integrated': -23, 'sample_peak': -3, 'true_peak': -2}, 'native': {'integrated': -22, 'sample_peak': -4, 'true_peak': -3}}
         command = ic.build_command('ffmpeg', 'in.ac3', plan, 'out.mp4', loud)
-        self.assertEqual(command[command.index('-b:a:0') + 1], '128k')
-        self.assertEqual(command[command.index('-b:a:3') + 1], '64k')
+        self.assertEqual(command[command.index('-b:a:0') + 1], '104k')
+        self.assertEqual(command[command.index('-b:a:3') + 1], '52k')
+        # True variable bit rate, not constant or constrained (D-385).
+        self.assertEqual(command[command.index('-vbr') + 1], 'on')
+
+    # Scenario: the Opus level (1 to 5) sets the rates; a bad value reads as the default 3 (D-385).
+    def test_opus_level_rates(self):
+        self.assertEqual({level: ic.opus_rates(level) for level in '12345'},
+                         {'1': (52, 26), '2': (72, 36), '3': (104, 52), '4': (136, 68), '5': (208, 104)})
+        self.assertEqual(ic.opus_level({}), '3')
+        self.assertEqual(ic.opus_level({'MEEDYA_OPUS_LEVEL': '9'}), '3')
+        self.assertEqual(ic.opus_level({'MEEDYA_OPUS_LEVEL': '5'}), '5')
+        # The environment reaches the command.
+        plan = ic.classify_track(stream(codec='ac3', bits=0), facts(lossless=False))
+        loud = {'stereo': {'integrated': -23, 'sample_peak': -3, 'true_peak': -2}, 'native': {'integrated': -22, 'sample_peak': -4, 'true_peak': -3}}
+        with unittest.mock.patch.dict(os.environ, {'MEEDYA_OPUS_LEVEL': '1'}):
+            command = ic.build_command('ffmpeg', 'in.ac3', plan, 'out.mp4', loud)
+        self.assertEqual(command[command.index('-b:a:0') + 1], '52k')
+        self.assertEqual(command[command.index('-b:a:3') + 1], '26k')
+
+
+    # Scenario: a real dialogue level is passed as the dialogue-anchored loudness on every layout entry; none is passed
+    # when there is no value (#561).
+    def test_dialogue_level_only_when_present(self):
+        plan = ic.classify_track(stream(layout='5.1', channels=6), facts())
+        loud = {'stereo': {'integrated': -23, 'sample_peak': -3, 'true_peak': -2},
+                'native': {'integrated': -22, 'sample_peak': -4, 'true_peak': -3}}
+        self.assertNotIn('dialog_anchored_loudness', ' '.join(ic.build_command('ffmpeg', 'in.mka', plan, 'out.mp4', loud)))
+        loud['dialogue'] = None
+        self.assertNotIn('dialog_anchored_loudness', ' '.join(ic.build_command('ffmpeg', 'in.mka', plan, 'out.mp4', loud)))
+        loud['dialogue'] = -27.0
+        joined = ' '.join(ic.build_command('ffmpeg', 'in.mka', plan, 'out.mp4', loud))
+        self.assertEqual(joined.count('dialog_anchored_loudness=-27.00'), 2)
+        # The in-movie form carries it too.
+        pieces = ic.iamf_arguments(plan, loud, first=2)
+        self.assertEqual(' '.join(pieces['groups']).count('dialog_anchored_loudness=-27.00'), 2)
+
+    # Scenario: reading the dialogue level out of MediaInfo's JSON copies a real steady value, and never -31, a missing value,
+    # a changing value or a track that is not listed.
+    def test_parse_dialnorm_rules(self):
+        def info(**extra):
+            return {'media': {'track': [{'@type': 'General'}, {'@type': 'Audio', 'extra': extra}]}}
+        self.assertEqual(ic.parse_dialnorm(info(dialnorm='-27', dialnorm_Average='-27', dialnorm_Minimum='-27'), 0)[0], -27.0)
+        self.assertEqual(ic.parse_dialnorm(info(dialnorm='-1'), 0)[0], -1.0)
+        for case in (info(dialnorm='-31', dialnorm_Average='-31', dialnorm_Minimum='-31'), info(), info(dialnorm='0'),
+                     info(dialnorm='-27', dialnorm_Average='-25.5', dialnorm_Minimum='-27'), info(dialnorm='x')):
+            with self.subTest(case=case):
+                self.assertIsNone(ic.parse_dialnorm(case, 0)[0])
+        self.assertIsNone(ic.parse_dialnorm(info(dialnorm='-27'), 1)[0])
+
+    # Scenario (D-398): the dialogue level is taken from the track with the same track ID (or, with no ID, the same place in the
+    # file), never from the track that merely comes at the same position among the sound tracks.
+    def test_parse_dialnorm_matches_by_track_id_not_by_order(self):
+        def audio(track_id, order, level):
+            return {'@type': 'Audio', 'ID': str(track_id), 'StreamOrder': str(order),
+                    'extra': {'dialnorm': str(level), 'dialnorm_Average': str(level), 'dialnorm_Minimum': str(level)}}
+        # MediaInfo lists the track with ID 3 FIRST, although FFprobe lists ID 2 first.
+        info = {'media': {'track': [{'@type': 'General'}, audio(3, 2, -24), audio(2, 1, -27)]}}
+        # An MP4 stream: FFprobe's id is text such as '0x2'.
+        self.assertEqual(ic.parse_dialnorm(info, 0, stream(index=1, id='0x2'))[0], -27.0)
+        self.assertEqual(ic.parse_dialnorm(info, 1, stream(index=2, id='0x3'))[0], -24.0)
+        # Matroska gives no ID: the place in the whole file (MediaInfo's StreamOrder) decides.
+        self.assertEqual(ic.parse_dialnorm(info, 0, stream(index=1, id='N/A'))[0], -27.0)
+        self.assertEqual(ic.parse_dialnorm(info, 0, stream(index=2))[0], -24.0)
+        # A track MediaInfo does not list is not guessed from the order.
+        value, reason = ic.parse_dialnorm(info, 0, stream(index=9, id='0x9'))
+        self.assertIsNone(value)
+        self.assertIn('did not list', reason)
+        # A MediaInfo ID such as '2-1' still means track 2.
+        info['media']['track'][2]['ID'] = '2-1'
+        self.assertEqual(ic.parse_dialnorm(info, 0, stream(index=1, id='0x2'))[0], -27.0)
+
+    # Scenario (D-398): with no MediaInfo program the dialogue level is simply not copied, and the line says why.
+    def test_missing_mediainfo_only_means_no_dialogue_level(self):
+        movie = {'streams': [{'index': 0, 'codec_type': 'video'}, stream(index=1)]}
+        loudness = {'stereo': {'integrated': -20.0}}
+        line = ic.add_dialogue_level(loudness, None, 'x.mkv', movie, {'track': 1})
+        self.assertIsNone(loudness['dialogue'])
+        self.assertIn('no dialogue level was copied (MediaInfo is not available)', line)
+
+    # Scenario (D-398): messages count sound tracks the way people do (the picture track is not counted), for a refused track and for
+    # a track that is not a main sound track.
+    def test_messages_count_sound_tracks(self):
+        refused = ic.classify_track(stream(layout='quad', channels=4, index=2), facts(sound_number=1))
+        self.assertTrue(refused['refusal'].startswith('sound track 1 cannot be converted'))
+        commentary = stream(index=3, disposition={'comment': 1})
+        result = ic.choose_track([(stream(index=2), facts(sound_number=1)), (commentary, facts(sound_number=2))])
+        self.assertIn('sound track 2 is not a main sound track', ' '.join(result['refusals']))
+        self.assertEqual(result['chosen']['soundTrack'], 1)
 
 
 # Generated files made with real FFmpeg.
@@ -285,6 +372,22 @@ class GeneratedFileTests(unittest.TestCase):
                     result = self.check(source, target, plan)
                     self.assertEqual(result['problems'], [])
                     self.assertTrue(result['ok'])
+
+    # Scenario: a dialogue level goes through a real FFmpeg write, is read back by FFprobe (as a fraction of 1/256 dB), and the
+    # checks still pass (#561). The measured value, not FFmpeg's default of zero, is what the integrated field holds.
+    def test_dialogue_level_is_written_and_read_back(self):
+        source = self.source('5.1', 6, 'dial.wav')
+        plan = ic.classify_track(self.describe(source), facts())
+        loudness = ic.measure_loudness(FFMPEG, source, plan)
+        loudness['dialogue'] = -27.0
+        target = self.folder / 'dial.mp4'
+        done = subprocess.run(ic.build_command(FFMPEG, source, plan, target, loudness), capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.check(source, target, plan)['problems'], [])
+        text = json.dumps(ic.read_file(FFPROBE, target)['stream_groups'])
+        # -27 dB in 1/256 steps.
+        self.assertIn('-6912/256', text)
+        self.assertNotIn('"integrated_loudness": "0/1"', text)
 
     # Scenario: the written file's layer text is exactly the table's order (the order IAMF stores).
     def test_written_order_matches_the_table(self):
@@ -681,6 +784,96 @@ class WavSizeTests(unittest.TestCase):
             second = ic.channel_hashes(FFMPEG, broken, 0, ['pan=mono|c0=c0', 'pan=mono|c0=c5'], ic.wav_input_args(broken))
             self.assertEqual(first, second)
             self.assertEqual(len(first), 2)
+
+
+# The one-track choice from the main or original language, lossless before lossy (D-392), on made-up probe data.
+class ChoiceTests(unittest.TestCase):
+    # A sound track in a language, with optional disposition flags and tags.
+    def track(self, index, language, codec='truehd', layout='5.1(side)', channels=6, lossless=True, flags=None, tags=None):
+        extra = {'tags': dict({'language': language}, **(tags or {})), 'disposition': flags or {}}
+        return (stream(codec=codec, index=index, layout=layout, channels=channels, **extra), facts(lossless=lossless))
+
+    # Scenario: the track marked original wins over a higher-speaker track in another language, and the line says why.
+    def test_original_mark_wins(self):
+        english = self.track(0, 'eng', flags={'original': 1})
+        french = self.track(1, 'fra', layout='7.1', channels=8, flags={'default': 1})
+        result = ic.choose_track([french, english])
+        self.assertEqual(result['chosen']['track'], 0)
+        self.assertEqual(result['why'], 'IAMF track: ENG 5.1 TrueHD (original language, lossless)')
+        # The MeedyaMeta track mark as a tag counts the same.
+        tagged = self.track(0, 'eng', tags={'MeedyaMeta:isOriginal': 'yes'})
+        self.assertEqual(ic.choose_track([french, tagged])['chosen']['track'], 0)
+
+    # Scenario: with no mark, the default sound track's language is used; with no default, the first track's.
+    def test_default_track_language(self):
+        english = self.track(0, 'eng', layout='7.1', channels=8)
+        french = self.track(1, 'fra', flags={'default': 1})
+        result = ic.choose_track([english, french])
+        self.assertEqual(result['chosen']['track'], 1)
+        self.assertIn('main language', result['why'])
+        self.assertEqual(ic.choose_track([english, self.track(1, 'fra')])['chosen']['track'], 0)
+
+    # Scenario: lossless beats lossy inside a language even with fewer speakers; lossy is chosen only when no lossless exists.
+    def test_lossless_before_lossy(self):
+        lossy = self.track(0, 'eng', codec='ac3', layout='7.1', channels=8, lossless=False)
+        lossless = self.track(1, 'eng', layout='5.1(side)', channels=6)
+        self.assertEqual(ic.choose_track([lossy, lossless])['chosen']['track'], 1)
+        result = ic.choose_track([lossy])
+        self.assertEqual(result['chosen']['track'], 0)
+        self.assertIn('lossy)', result['why'])
+
+    # Scenario: ties go to the most speakers, then the first in file order.
+    def test_ties(self):
+        six = self.track(0, 'eng')
+        eight = self.track(1, 'eng', layout='7.1', channels=8)
+        self.assertEqual(ic.choose_track([six, eight])['chosen']['track'], 1)
+        self.assertEqual(ic.choose_track([six, self.track(1, 'eng')])['chosen']['track'], 0)
+
+    # Scenario: a main language with no usable track falls back to another language, and the line says so.
+    def test_fallback_other_language(self):
+        english = self.track(0, 'eng', layout='stereo', channels=2, flags={'original': 1})
+        french = self.track(1, 'fra')
+        result = ic.choose_track([english, french])
+        self.assertEqual(result['chosen']['track'], 1)
+        self.assertIn('another language was used', result['why'])
+        self.assertEqual(len(result['refusals']), 1)
+
+    # Scenario: only one track is ever chosen, and a file with only stereo gets none.
+    def test_one_track_and_stereo_only(self):
+        result = ic.choose_track([self.track(0, 'eng'), self.track(1, 'fra'), self.track(2, 'deu')])
+        self.assertEqual(result['chosen']['track'], 0)
+        none = ic.choose_track([self.track(0, 'eng', layout='stereo', channels=2)])
+        self.assertFalse(none['available'])
+        self.assertIsNone(none['why'])
+
+    # Scenario (D-393): spatial sound beats a higher plain count when the speaker-mix copy is allowed.
+    def test_spatial_beats_plain(self):
+        plain = self.track(0, 'eng', layout='7.1', channels=8)
+        atmos = (stream(codec='truehd', index=1, layout='5.1(side)', channels=6, profile='Dolby TrueHD + Dolby Atmos',
+                        tags={'language': 'eng'}, disposition={}), facts(approximate=True))
+        self.assertEqual(ic.choose_track([plain, atmos])['chosen']['track'], 1)
+
+    # Scenario (D-393): among lossy tracks with the same channel count the higher source bit rate wins.
+    def test_bit_rate_breaks_lossy_tie(self):
+        low = (stream(codec='ac3', index=0, bits=0, tags={'language': 'eng'}, disposition={}, bit_rate='384000'),
+               facts(lossless=False))
+        high = (stream(codec='eac3', index=1, bits=0, tags={'language': 'eng'}, disposition={}, bit_rate='640000'),
+                facts(lossless=False))
+        self.assertEqual(ic.choose_track([low, high])['chosen']['track'], 1)
+
+    # Scenario (D-393): a commentary track is never chosen, even when it is lossless 7.1 and the main track is smaller.
+    def test_commentary_never_chosen(self):
+        commentary = self.track(0, 'eng', layout='7.1', channels=8, flags={'comment': 1})
+        main = self.track(1, 'eng', codec='ac3', lossless=False)
+        result = ic.choose_track([commentary, main])
+        self.assertEqual(result['chosen']['track'], 1)
+        self.assertEqual(len(result['refusals']), 1)
+        self.assertFalse(ic.choose_track([commentary])['available'])
+
+    # Scenario: a language-name function turns the code into a name.
+    def test_language_name(self):
+        result = ic.choose_track([self.track(0, 'eng', flags={'original': 1})], lambda code: 'English')
+        self.assertEqual(result['why'], 'IAMF track: English 5.1 TrueHD (original language, lossless)')
 
 
 # One test for DTS-UHD across the app (D-310): the creation code asks the same question as the rest.

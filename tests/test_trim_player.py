@@ -79,7 +79,7 @@ class TrimPlayerProcessTests(unittest.TestCase):
         # Compile TrimPlayer.swift, its two helper sources and the check program into one executable with swiftc
         # (timeout 300 s; check=True raises if compilation fails; output is captured, not shown).
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'src/ResizableSheet.swift'), str(ROOT / 'src/SettingsStore.swift'), str(ROOT / 'tests/trim_player_check.swift'),
+                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'src/FFmpegSide.swift'), str(ROOT / 'src/ResizableSheet.swift'), str(ROOT / 'src/SettingsStore.swift'), str(ROOT / 'tests/trim_player_check.swift'),
                         '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
         # Unpack three file names in the folder: two normal clips and one for the pipe.
         one, two, endless = (cls.folder / name for name in ('one.mp4', 'two.mp4', 'endless.mp4'))
@@ -178,7 +178,7 @@ class TrimPlayerStartTests(unittest.TestCase):
         cls.program = cls.folder / 'start-method-check'
         # Compile the same player sources with start_method_check.swift (timeout 300 s; raises on failure).
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'src/ResizableSheet.swift'), str(ROOT / 'src/SettingsStore.swift'), str(ROOT / 'tests/start_method_check.swift'),
+                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'src/FFmpegSide.swift'), str(ROOT / 'src/ResizableSheet.swift'), str(ROOT / 'src/SettingsStore.swift'), str(ROOT / 'tests/start_method_check.swift'),
                         '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
 
     # Helper: gives the Swift program a JSON list of cases and returns its answers.

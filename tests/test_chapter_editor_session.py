@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # The Swift compiler, or None (then the class is skipped).
 SWIFTC = shutil.which('swiftc')
 # The app's Swift files the session code depends on; compiled together with the check program, no window is opened.
-FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift',
+FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'FFmpegSide.swift',
          'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
 # The CPU type (arm64 or x86_64) for the swiftc target triple.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
@@ -100,6 +100,12 @@ class Sessions(unittest.TestCase):
         # sweep mode: the old picture folder clean-up spares a folder in use.
         self.run_mode('sweep')
 
+    # Scenario: mode "folders" (#553 item 3). A failure means the remux picture folder copies the wrong pictures, overwrites on restore,
+    # or release removes a folder that is not a remux picture folder.
+    def test_the_remux_picture_folder_keeps_restores_and_releases_safely(self):
+        # folders mode: preserve, restore and release.
+        self.run_mode('folders')
+
     # Scenario: mode "delete" (D-346). A failure means deleting a chapter leaves a gap, renumbers custom names, touches an
     # ordered or linked set, or takes more than one Undo step.
     def test_deleting_chapters_closes_the_gap_and_keeps_generated_names_in_order(self):
@@ -123,6 +129,13 @@ class Sessions(unittest.TestCase):
     def test_remux_editor_fills_missing_chapter_ends_and_in_place_does_not(self):
         # ends mode: the rule and the two purposes.
         self.run_mode('ends')
+
+    # Scenario: mode "blank" (D-394). A failure means a very short blank chapter is kept, or a chapter the person renamed, edited,
+    # gave a picture to, or that is too long, with sub-chapters or the only one left is removed, or a gap is left, or the
+    # setting is wrong, or the removal is more than one undo step.
+    def test_very_short_blank_chapters_are_removed_and_nothing_else(self):
+        # blank mode: the rule, the setting and the session step.
+        self.run_mode('blank')
 
 
 # Run the tests when the file is started directly.

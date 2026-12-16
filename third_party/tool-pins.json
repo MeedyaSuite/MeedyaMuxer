@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "about": "Pinned versions and SHA-256 checksums of the tools the build fetches from MeedyaSuite-tools (public product) and from the private FFmpeg-complete release (Plus product only). D-422, D-423, D-426, issue 583. A pin whose sha256 is not 64 hexadecimal characters is a PLACEHOLDER: tools/fetch_tools.zsh refuses it and the build falls back to the local copy. Replace a placeholder only with the real value taken from the published release's .sha256 file.",
+  "tools": [
+    {
+      "name": "dovi_tool",
+      "product": "public",
+      "version": "PLACEHOLDER",
+      "repo": "MeedyaSuite/MeedyaSuite-tools",
+      "tag": "PLACEHOLDER",
+      "asset": "PLACEHOLDER",
+      "sha256": "PLACEHOLDER",
+      "binary": "dovi_tool",
+      "install": "Contents/MacOS/dovi_tool",
+      "notices_folder": "HDR Tool Notices"
+    },
+    {
+      "name": "hdr10plus_tool",
+      "product": "public",
+      "version": "PLACEHOLDER",
+      "repo": "MeedyaSuite/MeedyaSuite-tools",
+      "tag": "PLACEHOLDER",
+      "asset": "PLACEHOLDER",
+      "sha256": "PLACEHOLDER",
+      "binary": "hdr10plus_tool",
+      "install": "Contents/MacOS/hdr10plus_tool",
+      "notices_folder": "HDR Tool Notices"
+    },
+    {
+      "name": "mediainfo",
+      "product": "public",
+      "version": "PLACEHOLDER",
+      "repo": "MeedyaSuite/MeedyaSuite-tools",
+      "tag": "PLACEHOLDER",
+      "asset": "PLACEHOLDER",
+      "sha256": "PLACEHOLDER",
+      "binary": "mediainfo",
+      "install": "Contents/MacOS/mediainfo",
+      "notices_folder": "MediaInfo Notices"
+    },
+    {
+      "name": "mkvtoolnix",
+      "product": "public",
+      "version": "PLACEHOLDER",
+      "repo": "MeedyaSuite/MeedyaSuite-tools",
+      "tag": "PLACEHOLDER",
+      "asset": "PLACEHOLDER",
+      "sha256": "PLACEHOLDER",
+      "binary": "mkvmerge",
+      "install": "Contents/MacOS/mkvmerge",
+      "notices_folder": "MKVToolNix Notices"
+    },
+    {
+      "name": "iamfdec",
+      "product": "public",
+      "version": "PLACEHOLDER",
+      "repo": "MeedyaSuite/MeedyaSuite-tools",
+      "tag": "PLACEHOLDER",
+      "asset": "PLACEHOLDER",
+      "sha256": "PLACEHOLDER",
+      "binary": "iamfdec",
+      "install": "Contents/MacOS/iamfdec",
+      "notices_folder": "IAMF Decoder Notices"
+    },
+    {
+      "name": "ffmpeg-plus",
+      "product": "plus",
+      "version": "PLACEHOLDER",
+      "repo": "MeedyaSuite/MeedyaSuite-tools-private",
+      "tag": "PLACEHOLDER",
+      "asset": "PLACEHOLDER",
+      "sha256": "PLACEHOLDER",
+      "binary": "ffmpeg-fdk",
+      "install": "Contents/MacOS/ffmpeg-fdk",
+      "notices_folder": "FDK Licenses"
+    }
+  ]
+}

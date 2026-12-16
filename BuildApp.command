@@ -177,6 +177,58 @@ for hdr_tool in dovi_tool hdr10plus_tool; do
     # Run the signed program once as a smoke test and show its version.
     "$hdr_binary" --version
 done
+# The helper that seals and opens the chapter-analysis summary (D-389). It is built from MeedyaSuite-core's Rust code, with the
+# key that is kept outside the repository, and MEEDYA_ANALYSIS_HELPER_BUILD names the finished program. Without the variable the
+# build still works: the app then has no helper and the "Keep a summary" feature reports that and does nothing.
+analysis_helper=${MEEDYA_ANALYSIS_HELPER_BUILD:-}
+# A path was given.
+if [[ -n "$analysis_helper" ]]; then
+    # It must be a runnable file; anything else is a mistake that would silently ship an app without the feature.
+    if [[ ! -x "$analysis_helper" || -d "$analysis_helper" ]]; then
+        # Explain the refusal.
+        print -u2 "MEEDYA_ANALYSIS_HELPER_BUILD must name a built meedya-analysis-block program."
+        # Abort.
+        exit 1
+    fi
+    # Path of the copy inside the app, beside the other bundled tools.
+    helper_binary="$bundle/Contents/MacOS/meedya-analysis-block"
+    # Copy the real file (-L follows a link).
+    cp -L "$analysis_helper" "$helper_binary"
+    # Fail unless the program contains code for this Mac's CPU (uname -m).
+    /usr/bin/lipo -verify_arch "$(/usr/bin/uname -m)" "$helper_binary"
+    # Only libraries supplied by macOS may be needed (awk exits 1 for any other).
+    if ! /usr/bin/otool -L "$helper_binary" | /usr/bin/awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// { exit 1 }'; then
+        # Explain the refusal.
+        print -u2 "meedya-analysis-block depends on libraries outside macOS and cannot be bundled as-is."
+        # Abort.
+        exit 1
+    fi
+    # Sign the copy like the other bundled tools (hardened runtime for a real certificate), replacing any signature it had.
+    "${sign[@]}" --force "$helper_binary"
+    # The helper holds open-source Rust libraries, and licences such as MIT ask for their notice in every copy (D-409).
+    # tools/make_helper_notices.zsh makes the folder of notices; MEEDYA_ANALYSIS_HELPER_NOTICES names it.
+    helper_notices=${MEEDYA_ANALYSIS_HELPER_NOTICES:-}
+    # A folder that holds the list of libraries is a real notices folder.
+    if [[ -n "$helper_notices" && -f "$helper_notices/LIBRARIES.txt" ]]; then
+        # Create the notices folder inside the app.
+        mkdir -p "$bundle/Contents/Resources/Analysis Helper Notices"
+        # Copy everything in it (the list and one folder per library).
+        cp -R "$helper_notices/." "$bundle/Contents/Resources/Analysis Helper Notices/"
+    # A release must not bundle the helper without its notices.
+    elif [[ "$release_build" == true ]]; then
+        # Explain the refusal.
+        print -u2 "A release build cannot bundle meedya-analysis-block without the licence notices of its libraries (a missing notice would break their licences). Run tools/make_helper_notices.zsh <MeedyaSuite-core clone> <empty folder> and set MEEDYA_ANALYSIS_HELPER_NOTICES to that folder."
+        # Abort.
+        exit 1
+    # A local build only warns.
+    else
+        # Say plainly what is missing.
+        print -u2 "Warning: no MEEDYA_ANALYSIS_HELPER_NOTICES, so this local build has the helper without its library notices. A release build refuses this."
+    fi
+else
+    # Say plainly that this build has no helper.
+    print 'No MEEDYA_ANALYSIS_HELPER_BUILD set: this build has no analysis-summary helper, so the summary in the .meedyameta file is off.'
+fi
 # Prefer the explicit staging payload, then reuse the packaged MediaInfo binary and notice.
 # Folder given by MEEDYA_MEDIAINFO_BUILD, or empty.
 mediainfo_stage=${MEEDYA_MEDIAINFO_BUILD:-}
@@ -467,6 +519,26 @@ for iamf_file in "$iamf_notes"/*(.N); do
 done
 # The line that goes into the release notes: the version and the hash of the signed program.
 iamf_line="IAMF reference decoder: libiamf $(<"$iamf_notes/VERSION") (no AAC), sha256 $(/usr/bin/shasum -a 256 "$iamf_target" | /usr/bin/awk '{ print $1 }')"
+# The app's own LGPL FFmpeg and FFprobe, with their notices (D-432, #590). MEEDYA_FFMPEG_LGPL_BUILD names the ROOT of the
+# unpacked public FFmpeg archive: bin/ffmpeg-lgpl, bin/ffprobe-lgpl and 'FFmpeg Notices/' (with SOURCE-OFFER.txt) beside bin/.
+# Not set: the build still works, carries no FFmpeg of its own, and says so.
+ffmpeg_lgpl_build=${MEEDYA_FFMPEG_LGPL_BUILD:-}
+# Whether the two programs were bundled, so they are signed below.
+ffmpeg_lgpl_bundled=false
+if [[ -z "$ffmpeg_lgpl_build" ]]; then
+    print "NOTE: MEEDYA_FFMPEG_LGPL_BUILD is not set, so this app carries no FFmpeg of its own and uses the installed one."
+else
+    # Refuses FDK AAC code, --enable-gpl, --enable-nonfree and --enable-version3 builds, and a missing source offer.
+    /bin/zsh "$repo/tools/check_ffmpeg_lgpl.zsh" "$ffmpeg_lgpl_build" || exit 1
+    for ffmpeg_lgpl_name in ffmpeg-lgpl ffprobe-lgpl; do
+        cp -L "$ffmpeg_lgpl_build/bin/$ffmpeg_lgpl_name" "$bundle/Contents/MacOS/$ffmpeg_lgpl_name"
+        /bin/chmod 755 "$bundle/Contents/MacOS/$ffmpeg_lgpl_name"
+    done
+    /bin/mkdir -p "$bundle/Contents/Resources"
+    cp -R "$ffmpeg_lgpl_build/FFmpeg Notices" "$bundle/Contents/Resources/"
+    ffmpeg_lgpl_bundled=true
+    print "Bundled the app's own LGPL FFmpeg and FFprobe from $ffmpeg_lgpl_build."
+fi
 # Keep the FDK-enabled binary and its licences in the local build only.
 # Local builds only. fdk_build is the folder given by MEEDYA_FDK_BUILD, or empty.
 if [[ "$release_build" == false ]]; then
@@ -513,18 +585,40 @@ if [[ "$release_build" == false ]]; then
     fi
     # Copy the program into the app.
     cp "$fdk_binary" "$bundle/Contents/MacOS/ffmpeg-fdk"
+    # Its ffprobe-fdk, when one sits beside it, makes the private FFmpeg a PAIR (D-436); the app uses the pair only when both are there.
+    # fdk_probe_bundled stays false when there is none, so the build still works and the signing step below skips it.
+    fdk_probe_bundled=false
+    if [[ -x "${fdk_binary:h}/ffprobe-fdk" ]]; then
+        # Copy it into the app beside ffmpeg-fdk.
+        cp "${fdk_binary:h}/ffprobe-fdk" "$bundle/Contents/MacOS/ffprobe-fdk"
+        fdk_probe_bundled=true
+    else
+        print "NOTE: no ffprobe-fdk beside $fdk_binary, so the Plus app carries a lone ffmpeg-fdk and uses its public FFmpeg pair."
+    fi
     # Copy the licence folder.
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
 # Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.
-cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_summary.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 # Create the notices folder.
 mkdir -p "$bundle/Contents/Resources/Auro-3D Detection Notices"
 # Copy the notice.
 cp "$sources/../third_party/auro3d/NOTICE.txt" "$bundle/Contents/Resources/Auro-3D Detection Notices/"
+# Credit and licences for the open-licence fonts whose music-note glyphs became the templates in pgs_ocr.swift (D-300 step 4).
+# Create the notices folder.
+mkdir -p "$bundle/Contents/Resources/OCR Note Glyph Notices"
+# Copy the notice and the three licence texts.
+cp "$sources/../third_party/ocr-note-glyphs/"* "$bundle/Contents/Resources/OCR Note Glyph Notices/"
+# The language list is the IANA Language Subtag Registry (CC0); its notice goes with it (D-409).
+# Create the notices folder.
+mkdir -p "$bundle/Contents/Resources/Language Registry Notices"
+# Copy the notice.
+cp "$sources/../third_party/iana-language-registry/NOTICE.txt" "$bundle/Contents/Resources/Language Registry Notices/"
+# The text the standard About window shows by itself (D-409).
+cp "$sources/Credits.html" "$bundle/Contents/Resources/Credits.html"
 # The in-app guide is the repository's user guide.
 # Copy the guide.
 cp "$sources/../docs/USER_GUIDE.md" "$bundle/Contents/Resources/"
@@ -558,8 +652,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>84</string>
-    <key>CFBundleShortVersionString</key><string>0.33.0</string>
+    <key>CFBundleVersion</key><string>87</string>
+    <key>CFBundleShortVersionString</key><string>0.36.0</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>MeedyaTakesCopySlot</key><true/>
     <key>CFBundleDocumentTypes</key>
@@ -583,7 +677,7 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/CatalogQuestion.swift" "$sources/AppIdentity.swift" "$sources/InstanceSlots.swift" "$sources/FileClaims.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/TrimUnitSwitch.swift" "$sources/StereoChoice.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/SuggestChaptersSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/AnalysisProgress.swift" "$sources/QueueProgress.swift" "$sources/QueueJobs.swift" "$sources/TimeMachineDrive.swift" "$sources/MetadataMarks.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" "$sources/AudioReencodeViews.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/FFmpegSide.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/CatalogQuestion.swift" "$sources/AppIdentity.swift" "$sources/InstanceSlots.swift" "$sources/FileClaims.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/TrimUnitSwitch.swift" "$sources/StereoChoice.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/SuggestChaptersSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/AnalysisProgress.swift" "$sources/QueueProgress.swift" "$sources/QueueJobs.swift" "$sources/QueueStore.swift" "$sources/TimeMachineDrive.swift" "$sources/MetadataMarks.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" "$sources/AudioReencodeViews.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 # Compile TrashOriginal, the separate helper that moves a file to the Trash.
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
@@ -611,10 +705,19 @@ PLIST
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
 # --force replaces the signature the compiler already put on the program, as for the other helpers, so it carries the hardened runtime (D-095).
 "${sign[@]}" --force "$bundle/Contents/MacOS/TrashOriginal"
+# The app's own LGPL FFmpeg and FFprobe, signed like the other bundled tools.
+if [[ "$ffmpeg_lgpl_bundled" == true ]]; then
+    "${sign[@]}" --force "$bundle/Contents/MacOS/ffmpeg-lgpl"
+    "${sign[@]}" --force "$bundle/Contents/MacOS/ffprobe-lgpl"
+fi
 # Local builds only: sign the FDK program.
 if [[ "$release_build" == false ]]; then
     # Sign it.
     "${sign[@]}" --force "$bundle/Contents/MacOS/ffmpeg-fdk"
+    # The private ffprobe, when it was copied.
+    if [[ "$fdk_probe_bundled" == true ]]; then
+        "${sign[@]}" --force "$bundle/Contents/MacOS/ffprobe-fdk"
+    fi
 fi
 # Sign the complete bundle after adding its helper executables and resources.
 # Sign the whole app with its entitlements file (the permissions it asks for).

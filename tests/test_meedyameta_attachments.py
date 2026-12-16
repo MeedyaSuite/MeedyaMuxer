@@ -247,6 +247,46 @@ class AttachedFilesInTheSidecar(base.GeneratedFileTests):
         self.assertIn('only the original keeps it', loss_items.make_item(phrase, sidecar=True)['effect'])
         self.assertIn('Kept in the .meedyameta file', loss_items.make_item(phrase.replace('70,000,000', '60,000,000'), sidecar=True)['effect'])
 
+    # Scenario (#558 item 1): there is not enough free space to pull the attached files out. Nothing is extracted, each file is named as
+    # not read, and the original is untouched. A failure means a full disk is filled further or the files vanish from the report unseen.
+    def test_attachments_are_not_pulled_out_without_free_space(self):
+        # An MKV with two attached files.
+        source = self.mkv([(NOTE, 'text/xml', 'kodi-metadata'), (BLOB, 'application/octet-stream', 'blob.bin')])
+        # A scratch folder for the extraction.
+        folder = self.folder / 'pulled'
+        # Make it.
+        folder.mkdir()
+        # The disk reports almost nothing free.
+        with patch.object(sidecar.shutil, 'disk_usage', return_value=type('Usage', (), {'free': 1000})()):
+            # Read them.
+            items, skipped = sidecar.read_attachments(source, worker.chapter_tools(), str(folder))
+        # Nothing was extracted.
+        self.assertEqual(items, [])
+        # Nothing was written into the folder.
+        self.assertEqual(list(folder.iterdir()), [])
+        # Both are named as not read, with the reason in plain words.
+        self.assertEqual(len(skipped), 2)
+        self.assertTrue(all('not enough free space' in item['detail'] for item in skipped), skipped)
+
+    # Scenario (#558 item 1): more attached files than the limit. Only the first ones are pulled out, the rest are named. A failure means an MKV with a
+    # huge number of attachments is pulled out whole.
+    def test_only_the_first_attachments_are_pulled_out_when_there_are_too_many(self):
+        # An MKV with three attached files.
+        source = self.mkv([(NOTE, 'text/xml', 'one'), (BLOB, 'application/octet-stream', 'two.bin'), (FONT, 'font/ttf', 'three.ttf')])
+        # A scratch folder.
+        folder = self.folder / 'pulled'
+        # Make it.
+        folder.mkdir()
+        # The limit is lowered to two for this test.
+        with patch.object(sidecar, 'MAX_EXTRACTED_ATTACHMENTS', 2):
+            # Read them.
+            items, skipped = sidecar.read_attachments(source, worker.chapter_tools(), str(folder))
+        # Two were pulled out.
+        self.assertEqual(len(items), 2)
+        # One is named as not read, because of the count.
+        self.assertEqual([item['reason'] for item in skipped], ['file-limit'])
+        self.assertIn('more than 2 attached files', skipped[0]['detail'])
+
     # Scenario: awkward stored names become bare names the format accepts.
     def test_names_are_made_bare(self):
         # Table of stored name and what is written.

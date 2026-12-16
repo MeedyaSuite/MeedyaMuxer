@@ -9,3 +9,6 @@
 **Where:** `docs/specs/meedyameta.md` (a new vendor block and shared test vectors, D-252), MeedyaSuite-core, `src/meedyameta*.py`, `src/chapter_signals.py`; GitHub issue (build 85 by default; the owner may pull it forward).
 **Refines:** [D-253](253-the-meedyameta-file-is-versioned-json-that-keeps-what-it-does-not-understand-and-a-newer-major-version-is-read-only.md), [D-254](254-a-meedyameta-entry-is-matched-to-its-media-file-by-size-fingerprint-container-and-duration-and-a-stale-entry-is-shown-but-never-applied-or-deleted.md); follows D-270.
 **Supersedes:** none.
+**Refined by:** [D-389](389-the-analysis-block-code-lives-in-meedyasuite-core-ships-in-the-app-as-a-bundled-helper-and-its-key-stays-out-of-the-repository.md) (bundled helper, key, push).
+**Refined by:** [D-388](388-the-chapter-analysis-block-is-compressed-and-the-metadata-spec-is-amended-to-allow-it.md) (the block format and the spec change).
+**Refined by:** [D-386](386-the-chapter-analysis-summary-in-the-meedyameta-file-is-built-in-build-85.md) (built in build 85).

@@ -8,5 +8,6 @@
 **Rules out:** each app growing its own variation of the same logic without a recorded reason; moving code into core without a licence check (D-117) or without the owner deciding how the apps call it.
 **Where:** MeedyaSuite-core issue #142; `docs/HANDOFF.md`; the next design of any audio, caption or subtitle conversion in this repository.
 **Supersedes:** none.
+**Refined by:** [D-389](389-the-analysis-block-code-lives-in-meedyasuite-core-ships-in-the-app-as-a-bundled-helper-and-its-key-stays-out-of-the-repository.md) (how the app uses the shared code).
 
 **Issue:** [#495](https://github.com/MeedyaSuite/MeedyaMuxer/issues/495)

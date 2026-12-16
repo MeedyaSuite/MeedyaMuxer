@@ -252,6 +252,25 @@ class StandInDmgTests(unittest.TestCase):
         # No DMG was written.
         self.assertEqual(list(self.out.glob('*.dmg')), [])
 
+    # Scenario: an app holding the private FDK programs (ffmpeg-fdk or ffprobe-fdk) is never packaged (D-333, D-436).
+    def test_an_app_with_either_private_fdk_program_is_refused(self):
+        # Try each program name in turn.
+        for name in ('ffmpeg-fdk', 'ffprobe-fdk'):
+            # Report each name separately.
+            with self.subTest(program=name):
+                # A stand-in program of that name inside the app.
+                (self.app / 'Contents' / 'MacOS' / name).write_text('x')
+                # Run with the test switch, which would otherwise succeed.
+                result = self.run_script(**{SWITCH: '1'})
+                # It must refuse.
+                self.assertEqual(result.returncode, 1)
+                # The message names the FDK encoder.
+                self.assertIn('FDK AAC', result.stderr)
+                # No DMG was written.
+                self.assertEqual(list(self.out.glob('*.dmg')), [])
+                # Remove it again for the next name.
+                (self.app / 'Contents' / 'MacOS' / name).unlink()
+
     # Scenario: --release together with the test switch. Failure means a test-only skip could reach a published release.
     def test_the_test_switch_is_refused_for_a_release(self):
         # Run with both.

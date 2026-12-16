@@ -359,7 +359,8 @@ class OperationTests(unittest.TestCase):
         # Normalise a valid request.
         ops = hdr.normalize_ops({'stream': 0, 'generate_dolby_vision': 'hdr10plus'})
         # Unspecified options default to off; the unrelated 'stream' key is dropped.
-        self.assertEqual(ops, {'generate': 'hdr10plus', 'strip_dolby_vision': False, 'strip_hdr10plus': False})
+        self.assertEqual(ops, {'generate': 'hdr10plus', 'strip_dolby_vision': False, 'strip_hdr10plus': False,
+                               'to81': False, 'accept_fel': False})
         # 'hlg' is not a supported generation source.
         with self.assertRaises(ValueError):
             # Unsupported source.

@@ -8,5 +8,6 @@
 **Rules out:** any "Set Up FDK AAC" button, `--setup-fdk` or `--remove-fdk` worker commands, pinned FDK sources, and the app downloading or compiling FDK on a user's Mac. It does not rule out the existing local-build route for the owner's private builds, and it does not remove the existing fallback to Apple's encoder. Whether the Settings → Audio wording "Fraunhofer FDK AAC (Default)" should change in a release build is left to #226's follow-up and is not decided here.
 **Where:** nothing to build; `docs/plans/chapter-editor-and-release-items.md` section 4 and packages K1 and K2 are declined.
 **Supersedes:** nothing.
+**Refined by:** [D-384](384-aac-copies-use-fdk-true-vbr-at-the-setting-level-when-fdk-is-on-the-mac-and-apples-encoder-at-the-matching-level-when-not.md) (the AAC copy encoder and level).
 
 **Issue:** [#226](https://github.com/MeedyaSuite/MacRemuxHelper/issues/226)

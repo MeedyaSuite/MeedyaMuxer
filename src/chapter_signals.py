@@ -59,6 +59,8 @@ import time
 import chapter_files
 # Chapter-document helpers (time conversion).
 import chapters
+# The summary of an analysis kept in the .meedyameta file (D-348): payload, the helper, reading and writing.
+import chapter_summary
 # Progress lines for the app.
 import job_progress
 
@@ -259,6 +261,21 @@ def probe_sound(path, tools):
     return found
 
 
+# The size and the `sha256-ht4m` fingerprint of a file (spec 14.2), the facts that say which file it is whatever its name or place.
+# Raises ValueError (one plain sentence) when the file cannot be read.
+def file_facts(path):
+    """(size in bytes, fingerprint text) of a media file."""
+    # Imported here: the strict reader module is large and only this and the summary use it.
+    import meedyameta
+    try:
+        # The fingerprint reads at most 8 MiB; the size is that of the same file.
+        return os.stat(path).st_size, meedyameta.fingerprint_file(path)
+    # A file that cannot be read.
+    except OSError as error:
+        # One plain sentence, like the other failures of this module.
+        raise ValueError('The file to analyse could not be read.') from error
+
+
 # Return the first line of `ffmpeg -version`, used in the cache key so a different FFmpeg re-measures. Returns '' when the
 # program cannot be run. Side effect: starts ffmpeg.
 def tool_version(tools):
@@ -274,16 +291,51 @@ def tool_version(tools):
         return ''
 
 
-# Build the store's name: a SHA-256 of everything that changes the result (analysis version, file path, the file's size and
-# modified time, the range, the tracks and the FFmpeg version). Returns the first 40 hex digits.
-def cache_key(path, start, end, video_index, sound_index, tools):
-    """The name of a store: it changes when the file, the range, the tracks, FFmpeg or the analysis version changes."""
-    # chapter_files.revision(path) lists the file's device, inode, size, modified time and more; items 2 and 3 are the size and the
-    # modified time, so an edited file gets a new key.
-    identity = chapter_files.revision(path)
+# Number of blocks, and the size of each, that cache_key reads from the middle of a large file (D-407): 16 x 64 KiB = 1 MiB.
+MIDDLE_BLOCKS = 16
+MIDDLE_BLOCK_BYTES = 64 * 1024
+
+
+# SHA-256 (hex) of MIDDLE_BLOCKS blocks spread evenly through the part of the file that the fingerprint does not read, or ''
+# for a file of 8 MiB or less. Limit (D-407): an edit that misses every sampled block still reuses the old analysis.
+def _middle_samples(path, size):
+    """Hash of 16 blocks of 64 KiB from the middle of a file bigger than 8 MiB, else an empty string."""
+    # The fingerprint reads the first and the last 4 MiB, so only a file over 8 MiB has a middle it misses.
+    edge = 4 * 1024 * 1024
+    if size <= 2 * edge:
+        return ''
+    # The middle part runs from 4 MiB to size - 4 MiB; blocks start evenly spaced across it.
+    span = size - 2 * edge - MIDDLE_BLOCK_BYTES
+    digest = hashlib.sha256()
+    try:
+        with open(path, 'rb') as file:
+            for number in range(MIDDLE_BLOCKS):
+                file.seek(edge + span * number // (MIDDLE_BLOCKS - 1))
+                digest.update(file.read(MIDDLE_BLOCK_BYTES))
+    except OSError:
+        # An unreadable file has no samples; the caller's other reads report the real fault.
+        return ''
+    return digest.hexdigest()
+
+
+# Build the store's name: a SHA-256 of everything that changes the result (analysis version, the file's size and fingerprint,
+# the range, the tracks and the FFmpeg version). The path is NOT part of it (D-348): a copied or moved file finds its results
+# again. The modified time is not part of it either; it is only a quick check elsewhere and never decisive (D-254).
+# Returns the first 40 hex digits.
+def cache_key(path, start, end, video_index, sound_index, tools, facts=None):
+    """The name of a store: it changes when the file's size or content ends, the range, the tracks, FFmpeg or the analysis
+    version change, and stays the same when the file is copied or moved. `facts` is the (size, fingerprint) pair when the
+    caller already has it."""
+    # The fingerprint reads at most 8 MiB (the whole file when small, else its first and last 4 MiB); the size comes from the same file.
+    size, fingerprint = facts or file_facts(path)
     # JSON text of the list gives an unambiguous string to hash.
-    text = json.dumps([VERSION, str(path), identity[2], identity[3], start, end, video_index, sound_index,
-                       tool_version(tools)])
+    parts = [VERSION, fingerprint, size, start, end, video_index, sound_index, tool_version(tools)]
+    # A file over 8 MiB also adds a hash of 16 blocks from its middle (D-407). A smaller file is read whole by the fingerprint,
+    # so its key stays as it was.
+    middle = _middle_samples(path, size)
+    if middle:
+        parts.append(middle)
+    text = json.dumps(parts)
     # hexdigest() is the hash as hex text; 40 digits is plenty to avoid collisions in a 20-entry cache.
     return hashlib.sha256(text.encode()).hexdigest()[:40]
 
@@ -446,8 +498,11 @@ def read_store(path):
     levels = [value / 10 for value in _from_little(blobs['levels'], 'h')]
     # Number of pictures.
     count = len(times)
-    # All per-picture parts must agree in length, and the signature must be 144 bytes a picture.
-    if len(scene) != count or len(black) != count or len(blobs['signature']) != count * SIGNATURE:
+    # All per-picture parts must agree in length, and the signature must be 144 bytes a picture. A store rebuilt from the summary in
+    # the .meedyameta file (it says so in its header, with the flash distances it kept instead) has no signatures at all.
+    from_summary = header.get('fromSummary') is True and isinstance(header.get('flash'), dict)
+    if len(scene) != count or len(black) != count \
+            or len(blobs['signature']) != (0 if from_summary else count * SIGNATURE):
         # The parts disagree in length.
         raise ValueError('The saved analysis results are damaged or from another version.')
     # Return the checked data.
@@ -854,6 +909,21 @@ def _plan(hasp, hass, seconds):
     return steps
 
 
+# The suggestion settings that came with the job, checked and completed; the defaults when none came or they cannot be used.
+# The summary in the .meedyameta file is only used when it covers these.
+def _settings_in_use(job):
+    """The checked suggestion settings of a job (the defaults when there are none or they are not usable)."""
+    # Imported here: chapter_suggest imports this module's neighbours, not this one, but only this step needs it.
+    import chapter_suggest
+    try:
+        # The sheet's own settings, completed with the safe defaults.
+        return chapter_suggest.settings_from(job.get('settings'))
+    # Settings that cannot be used: judge the summary by the defaults.
+    except ValueError:
+        # The safe defaults.
+        return chapter_suggest.settings_from(None)
+
+
 # The worker's analysis of one file. Order: validate the job, remove old leftovers, probe the file, choose the sound track,
 # answer from a complete stored result if one exists, otherwise run the picture pass then the sound pass in a private work folder,
 # write the store atomically, trim the cache. The work folder is always removed. Raises Stopped, or ValueError with one plain
@@ -897,10 +967,31 @@ def analyse(job, tools, progress=True):
     duration = info['duration']
     # The end of the range: the person's choice or the file's end.
     range_end = end if end is not None else duration
+    # The file's size and fingerprint: they name the file whatever its path (D-348) and are read once.
+    facts = file_facts(path)
     # The store name for exactly this file, range, tracks and FFmpeg.
-    key = cache_key(path, start, end, video_index, chosen['index'] if chosen else None, tools)
+    key = cache_key(path, start, end, video_index, chosen['index'] if chosen else None, tools, facts)
     # Notes to show the person (a part could not be read).
     summary_notes = []
+    # Run Log lines about the summary in the .meedyameta file (counts and settings only, D-272).
+    summary_log = []
+    # The settings in use, to tell whether a stored summary can answer them (the defaults when none were sent).
+    in_use = _settings_in_use(job)
+    # The summary in the .meedyameta file belongs to a whole-file analysis only.
+    whole = start == 0 and end is None
+    # The two switches the app sends: keep a summary after a scan, and read one (follows 'Read .meedyameta files beside media').
+    keeping, reading = whole and job.get('keepSummary') is True, whole and job.get('readSummary') is True
+    # The helper that seals and opens the block; a build without it has the feature off.
+    helper = chapter_summary.helper_path(tools) if (keeping or reading) else None
+    # Say so once when the feature is wanted and cannot work.
+    if (keeping or reading) and helper is None:
+        # The Run Log line.
+        chapter_summary.note(summary_log, chapter_summary.LINE_NO_HELPER)
+    # What the summary needs to know about this file and this analysis.
+    summary_facts = {'analyser': VERSION, 'ffmpeg': chapter_summary.ffmpeg_major(tool_version(tools)), 'bytes': facts[0],
+                     'fingerprint': facts[1], 'duration': duration, 'mtime': os.stat(path).st_mtime_ns,
+                     'video': video_index, 'sound': chosen['index'] if chosen else None, 'sounds': [s['index'] for s in sounds],
+                     'frameNs': info['frameNs'], 'rate': chosen['rate'] if chosen else 0}
     # Where a complete result would be.
     cached = store_path(folder, key)
     # Reuse a complete result that is a plain file.
@@ -909,14 +1000,40 @@ def analyse(job, tools, progress=True):
         try:
             # Read and validate the stored result.
             found = read_store(cached)
-            # Mark it recently used.
-            os.utime(cached)
-            # Mark it recently used and answer without running FFmpeg.
-            return _answer(key, found, True, False, summary_notes)
+            # A store rebuilt from a summary answers only the settings inside its floors; others are looked at again.
+            if chapter_summary.uncovered(found.header.get('floors'), in_use) is None:
+                # Mark it recently used.
+                os.utime(cached)
+                # Mark it recently used and answer without running FFmpeg.
+                return _answer(key, found, True, False, summary_notes, summary_log)
         # read_store raises ValueError for a damaged file.
         except ValueError:
             # The stored file is damaged: measure again.
             pass
+    # Next the summary kept in the .meedyameta file, when the person allows reading it (a whole-file request only).
+    if reading and helper is not None:
+        # Never raises: any trouble means 'no summary'.
+        rebuilt = chapter_summary.read(path, chapter_summary.identity_for(path, facts[0], duration, facts[1]), summary_facts,
+                                       helper, in_use, summary_log)
+        # A usable summary: make the store from it and answer without reading the file.
+        if rebuilt is not None:
+            # The header additions (flash distances, floors) and the arrays.
+            extra, times, scene, black, signature, levels = rebuilt
+            # Everything the later steps need, as a full scan would have stored it (no path of the summary, no language).
+            header = {'source': str(path), 'startNs': 0, 'endNs': range_end, 'duration': duration, 'frameNs': info['frameNs'],
+                      'hasPictures': video_index is not None, 'pictureUntilNs': range_end if video_index is not None else None,
+                      'hasSound': chosen is not None and bool(levels), 'soundUntilNs': range_end if levels else None,
+                      'soundRate': chosen['rate'] if chosen else 0, 'soundLanguage': chosen['language'] if chosen else '',
+                      'soundTrack': chosen['index'] if chosen else None, 'soundTracks': [s['index'] for s in sounds],
+                      'partial': False, 'ffmpeg': tool_version(tools), **extra}
+            # The same name a full scan would give it.
+            target = store_path(folder, key)
+            # Write it atomically, like any store.
+            write_store(target, header, times, scene, black, signature, levels)
+            # Keep the cache within its limits.
+            trim_cache(folder, keep=target)
+            # Read it back and answer.
+            return _answer(key, read_store(target), True, False, summary_notes, summary_log)
     # mkdtemp creates a unique private folder; mode is then set to owner-only.
     work = Path(tempfile.mkdtemp(prefix=WORK_PREFIX, dir=folder))
     # Owner-only permissions for the work folder.
@@ -992,8 +1109,13 @@ def analyse(job, tools, progress=True):
         write_store(target, header, times, scene, black, signature, levels)
         # Keep the cache within its limits, never removing the new file.
         trim_cache(folder, keep=target)
+        # A complete scan of the whole file with every part read: keep a summary in the .meedyameta file when the person asked for that.
+        if keeping and helper is not None and not stopped and not summary_notes and (times or levels):
+            # Never raises; says in the Run Log what was kept or why not.
+            chapter_summary.keep(path, chapter_summary.identity_for(path, facts[0], duration, facts[1]), summary_facts,
+                                 (times, scene, black, signature, levels), helper, tools, summary_log)
         # Read it back through read_store so the answer reflects exactly what was saved.
-        return _answer(key, read_store(target), False, stopped, summary_notes)
+        return _answer(key, read_store(target), False, stopped, summary_notes, summary_log)
     finally:
         # End the progress helper first.
         if tracker is not None:
@@ -1005,14 +1127,16 @@ def analyse(job, tools, progress=True):
 
 # Build the reply of analyse(): the store key, whether it came from the cache, whether it is partial, any notes, and a summary.
 # `coveredUntilNs` is the earlier of the two covered times (picture and sound), None when neither is known.
-def _answer(key, found, cached, partial, notes):
-    """The reply of `analyse`: the key and a short summary; the numbers stay in the store."""
+def _answer(key, found, cached, partial, notes, log=None):
+    """The reply of `analyse`: the key and a short summary; the numbers stay in the store. `summaryLog` holds the Run Log lines about
+    the summary in the .meedyameta file (counts and settings only)."""
     # The stored header.
     header = found.header
     # Which cover times exist.
     until = [value for value in (header.get('pictureUntilNs'), header.get('soundUntilNs')) if value is not None]
     # The partial flag is true if either the store or this run says so.
     return {'key': key, 'cached': cached, 'partial': bool(header.get('partial')) or partial, 'notes': notes,
+            'summaryLog': list(log or []),
             'summary': {'pictures': len(found.times), 'levels': len(found.levels),
                         'hasPictures': header.get('hasPictures', False), 'hasSound': header.get('hasSound', False),
                         'frameNs': header.get('frameNs'), 'duration': header.get('duration'),

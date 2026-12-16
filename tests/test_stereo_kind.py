@@ -83,6 +83,15 @@ class ClassifyTests(unittest.TestCase):
         self.assertIn('TITLE', new)
         self.assertIn('ISHEADPHONEPROCESSED', new)
 
+    # Scenario (#509 item 1): a tag spelt with the MeedyaMeta: prefix, which has_tag accepts, must be dropped too. A failure means a prefixed
+    # tag the clips do not share stays in a joined file.
+    def test_matroska_global_tags_drops_the_prefixed_spelling(self):
+        xml = ('<Tags><Tag><Targets/><Simple><Name>MEEDYAMETA:ISBINAURAL</Name><String>Y</String></Simple>'
+               '<Simple><Name>TITLE</Name><String>x</String></Simple></Tag></Tags>')
+        new = stereo_kind.matroska_global_tags(xml, drop=('isBinaural',))
+        self.assertNotIn('ISBINAURAL', new)
+        self.assertIn('TITLE', new)
+
 
 @unittest.skipUnless(FFMPEG and MKVTOOLNIX and shutil.which('mkvmerge'), 'FFmpeg and MKVToolNix are needed')
 class MatroskaTargetedTagTests(unittest.TestCase):

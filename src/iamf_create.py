@@ -40,6 +40,13 @@ from pathlib import Path
 
 import dts_variant
 
+# Raised when the IAMF sound added INSIDE a movie cannot be made or fails its check. The movie itself is fine, so the caller
+# makes the normal MP4 without the IAMF sound and says so, instead of throwing the whole job away (b85 fix, issue found on
+# the real run of 13 December 2026).
+class IamfSoundFailed(RuntimeError):
+    pass
+
+
 # The file name ending of the finished file, before the extension: <name>_IAMF.mp4 (plan, step 1a).
 OUTPUT_SUFFIX = '_IAMF'
 # The extension of the finished file.
@@ -77,9 +84,25 @@ LOSSLESS_RATES = (44100, 48000, 96000)
 AAC_OFFERED = False
 # Opus works at 48 kHz, so a lossy track is resampled to it.
 OPUS_RATE = 48000
-# Opus bit rates in kbit/s: one speaker pair, one single channel.
-OPUS_KBPS_PAIR = 128
-OPUS_KBPS_SINGLE = 64
+# Opus quality setting, 1 to 5 (D-385): kbit/s per channel for each level, true variable bit rate. The numbers are the
+# midpoints of FDK AAC's documented VBR range per channel (26, 36, 52, 68, 104), so the default level 3 gives the same
+# bit rate per channel as the default AAC level 3. A speaker pair is two channels, a single channel is one.
+OPUS_KBPS_PER_CHANNEL = {'1': 26, '2': 36, '3': 52, '4': 68, '5': 104}
+# The environment variable the app sets from Settings, Audio, "Opus quality (IAMF sound)".
+OPUS_LEVEL_ENVIRONMENT = 'MEEDYA_OPUS_LEVEL'
+# The chosen Opus level as text '1' to '5'; anything else reads as the default 3. Input: an environment dict (default: the
+# real one). No side effects.
+def opus_level(environment=None):
+    value = (os.environ if environment is None else environment).get(OPUS_LEVEL_ENVIRONMENT, '3')
+    return value if value in OPUS_KBPS_PER_CHANNEL else '3'
+
+
+# The Opus bit rates in kbit/s for a level: (one speaker pair, one single channel). No side effects.
+def opus_rates(level=None):
+    per_channel = OPUS_KBPS_PER_CHANNEL[level if level in OPUS_KBPS_PER_CHANNEL else opus_level()]
+    return per_channel * 2, per_channel
+
+
 # Highest ambisonic order stage 1 writes (third order is 16 channels; the Simple profile allows 16 at most).
 MAX_AMBISONIC_ORDER = 3
 
@@ -316,11 +339,12 @@ def clamp_loudness(value):
 #   speaker-mix-only copy of Atmos and DTS:X is allowed).
 # Output: {'ok': True, ...plan fields...} or {'ok': False, 'refusal': reason in plain words, 'track': number}. No side effects.
 def classify_track(stream, facts):
-    # The track number as the person counts it (from 1) for messages.
-    number = int(stream.get('index', 0)) + 1
+    # The track number as the person counts SOUND tracks (from 1, picture and subtitle tracks not counted) for messages (D-398).
+    # `facts` carries it when the caller knows the whole file; without it the stream's own place in the file is the best guess.
+    number = int(facts.get('sound_number') or int(stream.get('index', 0)) + 1)
     # A refusal result for this track.
     def refuse(reason):
-        return {'ok': False, 'track': stream['index'], 'refusal': f'track {number} cannot be converted: {reason}.'}
+        return {'ok': False, 'track': stream['index'], 'refusal': f'sound track {number} cannot be converted: {reason}.'}
     # Already IAMF, or a codec with no lawful decoder.
     if facts.get('in_iamf') or stream.get('codec_name') == 'iamf':
         return refuse(REFUSED_CODECS['iamf'])
@@ -387,7 +411,7 @@ def classify_track(stream, facts):
         statement = STATEMENT_BED
         label = f'{layout} speaker mix from {immersive} (approximate)'
     elif loss:
-        statement = STATEMENT_OPUS.format(pair=OPUS_KBPS_PAIR, single=OPUS_KBPS_SINGLE)
+        statement = STATEMENT_OPUS.format(pair=opus_rates()[0], single=opus_rates()[1])
         label = f'{layout} IAMF copy'
     else:
         statement = STATEMENT_EXACT
@@ -395,23 +419,119 @@ def classify_track(stream, facts):
     return {'ok': True, 'track': stream['index'], 'kind': kind, 'approximate': approximate, 'immersive': immersive,
             'layout': layout, 'scene': scene, 'renames': renames, 'substreams': parts, 'coding': coding,
             'sourceRate': rate, 'sourceBits': bits, 'channels': int(stream.get('channels') or 0),
-            'statement': statement, 'label': label,
+            'statement': statement, 'label': label, 'soundTrack': number,
             'renamed': bool(renames), 'sourceLayout': layout_name}
 
 
+# The tag names (any letter case, with or without the MeedyaMeta: prefix) that mark a sound track as the original-language one.
+ORIGINAL_MARK_NAMES = ('original', 'isoriginal', 'flag_original', 'flagoriginal')
+# Short names for the sound codecs, for the Run Log line. Anything else is shown in capitals.
+CODEC_WORDS = {'truehd': 'TrueHD', 'mlp': 'MLP', 'flac': 'FLAC', 'alac': 'ALAC', 'ac3': 'Dolby Digital',
+               'eac3': 'Dolby Digital Plus', 'dts': 'DTS', 'aac': 'AAC', 'opus': 'Opus', 'pcm_s24le': 'PCM',
+               'pcm_s16le': 'PCM', 'pcm_s32le': 'PCM'}
+
+
+# Whether a sound track carries the "original language" mark: FFprobe's original flag, or the MeedyaMeta track mark as a tag.
+def has_original_mark(stream):
+    # The flag FFprobe reports for the original-content mark.
+    if (stream.get('disposition') or {}).get('original'):
+        return True
+    # The same mark written as a tag, read in any letter case and with or without the MeedyaMeta: prefix.
+    for key, value in (stream.get('tags') or {}).items():
+        if (str(key).casefold().removeprefix('meedyameta:') in ORIGINAL_MARK_NAMES
+                and str(value).strip().casefold() in ('y', 'yes', 'true', '1')):
+            return True
+    return False
+
+
+# The language code of a sound track, lower case, or 'und' when it has none.
+def track_language(stream):
+    return str((stream.get('tags') or {}).get('language') or 'und').strip().casefold() or 'und'
+
+
+# The main (original) language of a file and how it was found. Input: every sound track of the file. Output: (language,
+# reason word) where the reason is 'original' (a track carries the original mark), 'main' (the default track's language,
+# or the first track's when none is default) or (None, None) for a file with no sound. No side effects.
+def main_language(streams):
+    if not streams:
+        return None, None
+    # First the track marked as the original.
+    for stream in streams:
+        if has_original_mark(stream):
+            return track_language(stream), 'original'
+    # Then the default sound track, or the first sound track when none is the default.
+    for stream in streams:
+        if (stream.get('disposition') or {}).get('default'):
+            return track_language(stream), 'main'
+    return track_language(streams[0]), 'main'
+
+
+# The words naming a chosen track in the Run Log, e.g. 'IAMF track: English 5.1 TrueHD (original language, lossless)'.
+# Inputs: the plan, the stream, the reason in words and a function turning a language code into a name (default: the code in
+# capitals). Output: the line.
+def choice_text(plan, stream, reason, language_name=None):
+    code = track_language(stream)
+    name = (language_name(code) if language_name else code.upper()) if code != 'und' else 'unknown language'
+    codec = CODEC_WORDS.get(str(stream.get('codec_name') or ''), str(stream.get('codec_name') or 'sound').upper())
+    kind = 'lossless' if plan['coding']['lossless'] else 'lossy'
+    return f"IAMF track: {name} {plan['layout']} {codec} ({reason}, {kind})"
+
+
+# Dispositions that say a sound track is not the main sound (commentary, description, karaoke and similar).
+NON_MAIN_FLAGS = ('comment', 'commentary', 'descriptions', 'visual_impaired', 'hearing_impaired', 'karaoke', 'lyrics',
+                  'clean_effects', 'captions', 'forced')
+
+
+# Whether a sound track has the main role: none of the non-main flags is set on it.
+def is_main_role(stream):
+    return not any((stream.get('disposition') or {}).get(flag) for flag in NON_MAIN_FLAGS)
+
+
+# The source bit rate of a track in bits per second, 0 when unknown.
+def source_bit_rate(stream):
+    try:
+        return int(stream.get('bit_rate') or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 # The track an IAMF copy would come from, and every refusal. Inputs: the probe's audio streams as a list of
-# (stream, facts) pairs (see classify_track). Output: {'available': bool, 'chosen': plan or None, 'refusals': [text, ...]}.
-# The choice is the track with the most channels, then a lossless one, then the first. No side effects.
-def choose_track(candidates):
+# (stream, facts) pairs (see classify_track), and optionally a function turning a language code into a name. Output:
+# {'available': bool, 'chosen': plan or None, 'refusals': [text, ...], 'why': plain-words line or None}.
+# Only tracks classify_track accepts can be chosen (D-309). The choice (D-392): the main or original language first (the
+# track marked original, else the default track's language, else the first track's); inside it a lossless track before a lossy
+# one, spatial sound before plain layouts, then the most channels, then (lossy only) the highest bit rate, then the earliest track. With no usable track in that language the other languages are used
+# in the same order and `why` says so. Exactly one track is chosen. No side effects.
+def choose_track(candidates, language_name=None):
+    # Only main sound tracks are candidates (D-393): commentary, audio description and the like are never chosen.
+    # (Their sound-track numbers, as people count them, are given by the caller in the facts; see classify_track.)
+    side = [int(facts.get('sound_number') or stream['index'] + 1) for stream, facts in candidates if not is_main_role(stream)]
+    main_pairs = [(stream, facts) for stream, facts in candidates if is_main_role(stream)]
     # Classify each track.
-    results = [classify_track(stream, facts) for stream, facts in candidates]
+    results = [classify_track(stream, facts) for stream, facts in main_pairs]
     good = [item for item in results if item['ok']]
     refusals = [item['refusal'] for item in results if not item['ok']]
+    refusals += [f'sound track {number} is not a main sound track (commentary, description or similar), so it is not used.'
+                 for number in side]
     if not good:
-        return {'available': False, 'chosen': None, 'refusals': refusals}
-    # Most channels first, then lossless, then the earliest track.
-    best = max(good, key=lambda item: (item['channels'], item['coding']['lossless'], -item['track']))
-    return {'available': True, 'chosen': best, 'refusals': refusals}
+        return {'available': False, 'chosen': None, 'refusals': refusals, 'why': None}
+    streams = {stream['index']: stream for stream, _ in main_pairs}
+    # The main language comes from every sound track, including ones that cannot be converted.
+    language, how = main_language([stream for stream, _ in main_pairs])
+    # Lossless before lossy; then spatial sound (Atmos, DTS:X, ambisonic) before plain speaker layouts; then the most
+    # channels; for lossy sound the highest source bit rate; then the earliest track (D-393).
+    rank = lambda item: (item['coding']['lossless'], bool(item['immersive'] or item['scene']), item['channels'],
+                         0 if item['coding']['lossless'] else source_bit_rate(streams[item['track']]), -item['track'])
+    # The tracks IAMF can use that are in the main language.
+    inside = [item for item in good if track_language(streams[item['track']]) == language]
+    if inside:
+        best = max(inside, key=rank)
+        reason = 'original language' if how == 'original' else 'main language'
+    else:
+        best = max(good, key=rank)
+        reason = 'no usable track in the main language, so another language was used'
+    return {'available': True, 'chosen': best, 'refusals': refusals,
+            'why': choice_text(best, streams[best['track']], reason, language_name)}
 
 
 # Rough size of the finished file in bytes. Inputs: a plan, the duration in seconds. Output: integer. No side effects.
@@ -428,7 +548,8 @@ def estimated_bytes(plan, seconds):
     # Opus: kilobits per second per stream, to bytes.
     pairs = sum(1 for part in plan['substreams'] if len(part['channels']) == 2)
     singles = len(plan['substreams']) - pairs
-    return int((pairs * OPUS_KBPS_PAIR + singles * OPUS_KBPS_SINGLE) * 125 * seconds)
+    pair_rate, single_rate = opus_rates()
+    return int((pairs * pair_rate + singles * single_rate) * 125 * seconds)
 
 
 # The tracks of a probe that are audio, with the stream dictionaries, in file order. Input: FFprobe dict. Output: list.
@@ -464,9 +585,11 @@ def iamf_arguments(plan, loudness, first=0, source_input=0):
         if coding['codec'] == 'flac':
             codecs += ['-sample_fmt', 's16']
         elif coding['codec'] == 'opus':
-            # Different bit rates for pairs and single channels.
+            # True variable bit rate (not constant, not constrained) at the chosen level (D-385), with different target
+            # rates for pairs and single channels.
+            codecs += ['-vbr', 'on']
             for number, part in enumerate(parts):
-                kbps = OPUS_KBPS_PAIR if len(part['channels']) == 2 else OPUS_KBPS_SINGLE
+                kbps = opus_rates()[0] if len(part['channels']) == 2 else opus_rates()[1]
                 codecs += [f'-b:a:{number}', f'{kbps}k']
     else:
         # The movie's own tracks come first and are copied, so each IAMF stream is named by its output position.
@@ -476,8 +599,8 @@ def iamf_arguments(plan, loudness, first=0, source_input=0):
             if coding['codec'] == 'flac':
                 codecs += [f'-sample_fmt:{position}', 's16']
             elif coding['codec'] == 'opus':
-                kbps = OPUS_KBPS_PAIR if len(part['channels']) == 2 else OPUS_KBPS_SINGLE
-                codecs += [f'-b:{position}', f'{kbps}k']
+                kbps = opus_rates()[0] if len(part['channels']) == 2 else opus_rates()[1]
+                codecs += [f'-vbr:{position}', 'on', f'-b:{position}', f'{kbps}k']
             # An IAMF stream is never the default sound of the movie.
             codecs += [f'-disposition:{position}', '0']
     # The audio element lists its substreams by output position.
@@ -491,8 +614,12 @@ def iamf_arguments(plan, loudness, first=0, source_input=0):
     label = safe_label(plan['label'])
     def loud(entry):
         # The three measured numbers of one layout.
-        return (f"integrated_loudness={clamp_loudness(entry['integrated']):.2f}:"
+        text = (f"integrated_loudness={clamp_loudness(entry['integrated']):.2f}:"
                 f"digital_peak={clamp_loudness(entry['sample_peak']):.2f}:true_peak={clamp_loudness(entry['true_peak']):.2f}")
+        # The source's dialogue level (only when it has a real one) goes in the optional dialogue-anchored loudness field (#561).
+        if loudness.get('dialogue') is not None:
+            text += f":dialog_anchored_loudness={loudness['dialogue']:.2f}"
+        return text
     layouts = f"layout=sound_system=stereo:{loud(loudness['stereo'])}"
     if not plan['scene']:
         layouts += f"|layout=sound_system={LAYOUTS[plan['layout']]['system']}:{loud(loudness['native'])}"
@@ -522,8 +649,10 @@ def build_command(ffmpeg, source, plan, destination, loudness, movie_tracks=None
     if first:
         command += ['-c', 'copy']
     command += pieces['codecs'] + pieces['groups']
-    # Tags and chapters of the source go with the sound (pictures are not carried).
-    command += ['-map_metadata', '0', '-map_chapters', '0', '-movflags', '+faststart', str(destination)]
+    # Tags of the source go with the sound (pictures are not carried). Chapters are NOT carried: FFmpeg 9.1 writes them as an
+    # extra chapter track, and an MP4 holding both that track and an IAMF group cannot be read back at all (measured: "Referenced
+    # QT chapter track not found", a length of 0 samples). The film keeps its chapters; the sound-only copy has none.
+    command += ['-map_metadata', '0', '-map_chapters', '-1', '-movflags', '+faststart', str(destination)]
     return command
 
 
@@ -611,6 +740,89 @@ def measure_loudness(ffmpeg, source, plan):
             raise RuntimeError('The loudness of the sound could not be measured: ' + done.stderr.strip()[-300:])
         results[key] = parse_loudness(done.stderr)
     return results
+
+
+# --- The source's dialogue level (#561, D-387) ---------------------------------------------------------------------------
+
+# The dialogue level a Dolby Digital, Digital Plus or TrueHD track states about itself ("dialnorm"), from MediaInfo's JSON.
+# Inputs: MediaInfo's JSON as a dict, and the number of the sound track counted from 0 among the sound tracks. Output:
+# (value, reason): a whole number of dB from -30 to -1 when the track states a real, steady one; otherwise None and a plain
+# reason (no value, -31 which means "never set", or a value that changes). No side effects.
+def parse_dialnorm(info, ordinal, stream=None):
+    # The sound tracks, in file order.
+    tracks = [item for item in (info.get('media') or {}).get('track', []) if item.get('@type') == 'Audio']
+    # The track is found by its own track ID first, never by its place among the others (D-398): MediaInfo and FFprobe may list
+    # the sound tracks in a different order. Without an ID the track's place in the whole file (MediaInfo's StreamOrder, which
+    # FFprobe's own number matches) is used, and the place among the sound tracks only when the stream is not known.
+    found = None
+    if stream is not None:
+        # FFprobe writes the container's track ID as text such as '0x2' (MP4); Matroska files give none.
+        wanted = None
+        try:
+            wanted = int(str(stream.get('id')), 0) if stream.get('id') not in (None, 'N/A') else None
+        except ValueError:
+            wanted = None
+        # Match on the first number in a MediaInfo ID field ('2' or '2-1' both mean track 2).
+        def number_of(value):
+            digits = re.match(r'\d+', str(value or ''))
+            return int(digits.group()) if digits else None
+        by_id = [item for item in tracks if wanted is not None and number_of(item.get('ID')) == wanted]
+        by_order = [item for item in tracks if number_of(item.get('StreamOrder')) == stream.get('index')]
+        # An ID that names exactly one track wins; then the place in the file; a track nobody names is not guessed.
+        found = (by_id or by_order or [None])[0] if (len(by_id) <= 1 and len(by_order) <= 1) else None
+        if found is None:
+            return None, 'MediaInfo did not list this sound track'
+    elif ordinal < 0 or ordinal >= len(tracks):
+        return None, 'MediaInfo did not list this sound track'
+    else:
+        found = tracks[ordinal]
+    extra = found.get('extra') or {}
+    raw = extra.get('dialnorm')
+    # DTS has no such value in MediaInfo, and plain TrueHD showed none either.
+    if raw is None:
+        return None, 'the track states no dialogue normalisation'
+    try:
+        value = int(float(raw))
+        lowest = int(float(extra.get('dialnorm_Minimum', raw)))
+        average = float(extra.get('dialnorm_Average', raw))
+    except (TypeError, ValueError):
+        return None, 'the dialogue normalisation could not be read'
+    # -31 is the "not set" default and is never copied.
+    if value <= -31 or value >= 0:
+        return None, 'the dialogue normalisation is -31 dB, which means it was never set'
+    # A value that changes along the track is not one dialogue level.
+    if lowest != value or abs(average - value) > 0.01:
+        return None, 'the dialogue normalisation changes along the track'
+    return float(value), ''
+
+
+# Reads the chosen track's dialogue level into the loudness dict and says what was done in one plain line for the Run Log.
+# Inputs: the loudness dict (changed in place: 'dialogue' becomes a number or None), the MediaInfo program path, the source,
+# the source's probe dict and the plan. Output: the Run Log line. Runs MediaInfo once; any failure only means "no value", so
+# the copy is still made with the measured numbers.
+def add_dialogue_level(loudness, mediainfo, source, movie, plan):
+    # The track's place among the sound tracks (used only when the stream itself cannot be matched by its ID) and the stream.
+    ordinal = [stream['index'] for stream in audio_streams(movie)].index(plan['track'])
+    chosen = audio_streams(movie)[ordinal]
+    # A missing MediaInfo only means no dialogue level is copied (D-398); `mediainfo` is None then.
+    if not mediainfo:
+        # Say why in the Run Log line.
+        value, reason = None, 'MediaInfo is not available'
+    else:
+        try:
+            done = subprocess.run([mediainfo, '--Output=JSON', str(source)], capture_output=True, text=True, errors='replace',
+                                  timeout=300)
+            if done.returncode:
+                value, reason = None, 'MediaInfo could not read the file'
+            else:
+                value, reason = parse_dialnorm(json.loads(done.stdout), ordinal, chosen)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            value, reason = None, 'MediaInfo could not read the file'
+    loudness['dialogue'] = value
+    measured = f"IAMF loudness: measured {loudness['stereo']['integrated']} LKFS integrated"
+    if value is None:
+        return f'{measured}; no dialogue level was copied ({reason}).'
+    return f"{measured}; dialogue level {value:g} LKFS copied from the source's dialogue normalisation."
 
 
 # --- Checking --------------------------------------------------------------------------------------------------------

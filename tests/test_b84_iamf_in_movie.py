@@ -73,13 +73,15 @@ class RuleTests(unittest.TestCase):
     def test_with_movie_opus_rates_by_position(self):
         command = iamf_create.build_command('ffmpeg', 'in.mkv', small_plan('opus'), 'out.mp4', LOUD, movie_tracks=[0, 1])
         text = ' '.join(command)
-        self.assertIn('-b:2 128k', text)
-        self.assertIn('-b:4 64k', text)
+        self.assertIn('-b:2 104k', text)
+        self.assertIn('-b:4 52k', text)
+        # True variable bit rate on each IAMF output stream (D-385).
+        self.assertIn('-vbr:2 on', text)
 
     # Scenario: with no movie tracks the command is the plain IAMF-only form it always was (audio-relative codec options).
     def test_plain_form_is_unchanged(self):
         text = ' '.join(iamf_create.build_command('ffmpeg', 'in.mkv', small_plan('opus'), 'out.mp4', LOUD))
-        self.assertIn('-map [s0] -map [s1] -map [s2] -map [s3] -c:a libopus -b:a:0 128k', text)
+        self.assertIn('-map [s0] -map [s1] -map [s2] -map [s3] -c:a libopus -vbr on -b:a:0 104k', text)
         self.assertIn('st=0:st=1:st=2:st=3', text)
         self.assertNotIn('-c copy', text)
         self.assertNotIn('-disposition', text)
@@ -301,16 +303,41 @@ class MovieJobTests(unittest.TestCase):
                 self.assertIn('can only go inside an MP4', text)
                 self.assertFalse(target.exists())
 
-    # Scenario: a failed check keeps nothing: if the IAMF read-back fails the finished file is never put in place.
-    def test_failed_check_keeps_nothing(self):
+    # Scenario: a failed IAMF check must not throw the movie away (b85 fix): the normal MP4 is still published, WITHOUT any IAMF
+    # stream or group, the Run Log says so plainly, and no working file is left.
+    def test_failed_check_still_publishes_the_movie_without_iamf(self):
         target = self.folder / 'failed.mp4'
         with mock.patch.object(iamf_create, 'verify_file', return_value={'ok': False, 'problems': ['FL and FR read back differently'],
                                                                          'method': 'x', 'lines': []}):
             code, text = self.run_job(self.job('failed.mp4', iamfInMovie={'agreed': True}))
-        self.assertEqual(code, 1)
-        self.assertIn('IAMF sound not added', text)
-        self.assertFalse(target.exists())
+        self.assertIsNone(code, text[-1500:])
+        self.assertIn('IAMF sound not added: FL and FR read back differently. Making the normal MP4 without the IAMF sound', text)
+        self.assertTrue(target.exists())
+        movie = self.read(target)
+        self.assertEqual([s['codec_name'] for s in movie['streams']], ['h264', 'ac3', 'aac'])
+        self.assertEqual(movie.get('stream_groups', []), [])
         self.assertEqual([p.name for p in self.folder.iterdir() if p.name.startswith('.')], [])
+
+    # Scenario: a movie WITH CHAPTERS now gets the IAMF sound inside it too (D-397, which replaces the build 84 refusal of D-396
+    # point 2): FFmpeg writes the IAMF without chapters and our own chapter writer adds them. More cases are in test_b85_iamf_with_chapters.
+    def test_a_movie_with_chapters_keeps_them_beside_the_iamf_sound(self):
+        meta = self.folder / 'chapters.txt'
+        meta.write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n'
+                        '[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n')
+        chaptered = self.folder / 'chaptered.mkv'
+        subprocess.run([FFMPEG, '-v', 'error', '-y', '-i', str(self.source), '-i', str(meta), '-map', '0', '-map_chapters', '1',
+                        '-c', 'copy', str(chaptered)], check=True)
+        target = self.folder / 'chaptered_out.mp4'
+        job = self.job('chaptered_out.mp4', iamfInMovie={'agreed': True})
+        job['source'] = str(chaptered)
+        code, text = self.run_job(job)
+        self.assertIsNone(code, text[-1500:])
+        self.assertNotIn('IAMF sound not added', text)
+        self.assertIn('IAMF: checked', text)
+        movie = self.read(target)
+        self.assertEqual([c['tags']['title'] for c in worker.probe(target)['chapters']], ['One', 'Two'])
+        self.assertEqual(sorted(g['type'] for g in movie['stream_groups']), ['IAMF Audio Element', 'IAMF Mix Presentation'])
+        self.assertEqual([s['codec_name'] for s in movie['streams'] if s['codec_type'] == 'audio'], ['ac3', 'aac'] + ['opus'] * 4)
 
     # Scenario: a job without the key is exactly the ordinary remux: no IAMF stream, no group.
     def test_without_the_key_nothing_changes(self):

@@ -188,6 +188,14 @@ enum ChapterPictureSettings {
     static let lookDefault = 5, lookMin = 1, lookMax = 15
     // The look window now in force, in seconds; a missing or hand-edited value is held between the lowest and highest.
     static var look: Int { min(max(UserDefaults.standard.object(forKey: lookKey) as? Int ?? lookDefault, lookMin), lookMax) }
+    // Setting: chapters that are entirely blank and shorter than this many seconds are removed automatically (D-394); 0 turns it off.
+    static let blankKey = "ChapterRemoveBlankSeconds"
+    // The default of that setting, and the lowest and highest the person may choose.
+    static let blankDefault = 5, blankMin = 0, blankMax = 30
+    // The blank-chapter limit in force, in seconds, read from any store (tests use a memory store); a missing, unreadable or out-of-range value is held to the range, a missing one gives the default.
+    static func blankLimit(in defaults: SettingsStore) -> Int { min(max(defaults.object(forKey: blankKey) as? Int ?? blankDefault, blankMin), blankMax) }
+    // The blank-chapter limit now in force, in seconds.
+    static var blankLimit: Int { blankLimit(in: UserDefaults.standard) }
     // Setting: show the picture column in the chapter tree.
     static let showKey = "ChapterShowPictures"
     // Whether automatic pictures are on; a setting never saved counts as on, so it reads the value as an optional first.
@@ -576,6 +584,71 @@ extension ChapterSession {
         return wanted.count
     }
 
+    /// Removes the blank short chapters the worker found, as ONE undoable step (D-394), and says so in plain words.
+    /// Never removes a chapter the person added or changed since the file was read, one with a picture they chose, or one they renamed.
+    /// - Parameter ids: the ids the worker reported as entirely blank.
+    /// - Returns: the sentence to show, or nil when nothing was removed.
+    func removeBlankChapters(ids found: [UInt64]) -> String? {
+        // Only for a new output file: an in-place edit writes into the file itself (D-394).
+        guard case .newOutput = purpose else { return nil }
+        // Chapters whose removal the person undid are never removed again.
+        let ids = found.filter { !blankMemory.undone.contains($0) }
+        // Only a plain, editable first set, and only when there is something to look at.
+        guard !ids.isEmpty, let edition = document.editions.first, !edition.ordered, !edition.readOnly else { return nil }
+        // Chapters the person added or changed since the file was read: not the file's own, so never removed.
+        let kept = Set(edition.chapters.compactMap { chapter -> UInt64? in
+            // A chapter the file did not have, or no longer the same in the parts a person edits.
+            guard let original = fileDocument.editions.first?.chapters.first(where: { $0.uid == chapter.uid }), chapter.uid != 0 else { return chapter.uid }
+            return original.start == chapter.start && original.end == chapter.end && original.names == chapter.names
+                && original.hidden == chapter.hidden && original.enabled == chapter.enabled && original.children == chapter.children ? nil : chapter.uid
+        })
+        // The result of the removal, filled in by the change below.
+        var done: ChapterListRules.BlankRemoval?
+        // One undo step.
+        change("Remove Blank Chapters") { document in
+            // The rule is pure; the file's end gives the last chapter its length.
+            let result = ChapterListRules.removingBlank(chapters: document.editions[0].chapters, blankIds: Set(ids),
+                                                        limit: Double(ChapterPictureSettings.blankLimit), keeping: kept, fileEnd: info?.duration)
+            // Nothing qualified: leave the list as it is.
+            guard !result.removed.isEmpty else { return }
+            document.editions[0].chapters = result.chapters
+            done = result
+            // Undo of this step is remembered, so the same chapters are not removed again (D-394); it is part of the same undo step.
+            noteBlankRemoved(Set(result.removed.map { $0.uid }))
+        }
+        // The sentence, or nil.
+        return done.map { ChapterListRules.blankSentence($0) }
+    }
+
+    /// Registers, inside the undo step of a removal, that Undo means "keep these" (and Redo means "remove them again") (D-394).
+    private func noteBlankRemoved(_ uids: Set<UInt64>) {
+        // Undo: remember them, and let Redo forget them again.
+        undoManager.registerUndo(withTarget: self) { target in
+            target.blankMemory.undone.formUnion(uids)
+            target.undoManager.registerUndo(withTarget: target) { $0.noteBlankRemoved(uids); $0.blankMemory.undone.subtract(uids) }
+        }
+    }
+
+    /// When the editor opens a file's own chapters (D-394): asks the worker which short chapters are entirely blank and removes them.
+    /// Only for a new output file, never an in-place edit, and only with the setting above 0. A failure is silent: the list is simply kept.
+    func removeBlankOnOpen() async {
+        // Only for a video file going into a new file, with the setting on, and nothing else running.
+        guard case .newOutput = purpose, hasVideo, ChapterPictureSettings.blankLimit > 0, !locked, !picturesWorking, document.editions.first?.chapters.count ?? 0 > 1 else { return }
+        // Show that picture work is running, and clear it on every way out.
+        picturesWorking = true
+        defer { picturesWorking = false }
+        // The request: the file and the limit.
+        var job = ChapterModifyJob(document: document, action: "blank-chapters", edition: 0, path: [])
+        job.source = source.path
+        job.blankLimit = ChapterPictureSettings.blankLimit
+        // A failure of this check never matters to the person: the chapters are simply kept.
+        guard let reply = try? await ChapterWorker.call(ChapterModifyReply.self, script: script, mode: "--modify-chapters", job: job, owner: self),
+              let said = removeBlankChapters(ids: reply.blankIds ?? []) else { return }
+        // Say it where "Made 12 chapter pictures." is said.
+        message = said
+        messageIsError = false
+    }
+
     /// Whether "Generate Chapter Pictures" is allowed now, and why not (the button's tooltip), for this file (D-370).
     var generatePictures: (enabled: Bool, reason: String?) {
         GeneratePicturesRule.state(output: output, hasVideo: hasVideo, loaded: loaded, working: busy || picturesWorking, locked: locked,
@@ -598,6 +671,8 @@ extension ChapterSession {
         var job = ChapterModifyJob(document: sent, action: "generate-pictures", edition: 0, path: [])
         job.source = source.path
         job.pictureFolder = pictureFolder.path
+        // Also look for short blank chapters (D-394), only for a new output file; the app removes them afterwards.
+        if case .newOutput = purpose { job.blankLimit = ChapterPictureSettings.blankLimit }
         // Handle an error from the worker call.
         do {
             // The job as text, for the streaming call.
@@ -629,6 +704,8 @@ extension ChapterSession {
                 message = said.isEmpty ? "No pictures were made." : said
             }
             messageIsError = false
+            // Blank short chapters are removed after the pictures are added, as their own undo step, and said in the same line.
+            if let removed = removeBlankChapters(ids: reply.blankIds ?? []) { message += (message.isEmpty ? "" : " ") + removed }
         // The worker failed or was stopped.
         } catch {
             // Say why in the person's words; nothing was added.

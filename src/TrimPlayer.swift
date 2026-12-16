@@ -42,24 +42,50 @@ struct JoinClip: Identifiable, Hashable {
     let url: URL
 }
 
-/// Finds FFmpeg in the same places the worker looks.
-///
-/// The worker is src/remux_helper.py; the search order here mirrors its list so the preview and the
-/// join use the same FFmpeg build (the "full" Homebrew build first, since it has the most decoders).
+/// Finds FFmpeg the way the worker does (D-434): the installed pair in the same folders, and the app's own LGPL pair in
+/// Contents/MacOS, chosen by the "FFmpeg to use" setting and the same rule (see FFmpegSide). ffmpeg and ffprobe always come
+/// from the same side, so the preview and the join use the same FFmpeg.
 enum MediaTools {
-    /// The first executable file called `name` in the known folders, or nil when none is installed.
-    ///
-    /// - Parameter name: the program's file name, for example "ffmpeg" or "ffprobe".
-    /// - Returns: the full URL of the program, or nil if no folder holds an executable of that name.
-    static func find(_ name: String) -> URL? {
-        // The folders in priority order: Apple-silicon and Intel Homebrew "ffmpeg-full", then the
-        // plain Homebrew and system folders, then the ordinary Homebrew "ffmpeg" formula.
+    /// The installed program in the folders the worker searches ("full" Homebrew build first, since it has the most decoders).
+    private static func installed(_ name: String) -> URL? {
+        // The folders in priority order, the same list as INSTALLED_DIRECTORIES in src/ffmpeg_choice.py.
         ["/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin", "/opt/homebrew/bin",
          "/usr/local/bin", "/usr/bin", "/opt/homebrew/opt/ffmpeg/bin", "/usr/local/opt/ffmpeg/bin"]
             // Turn each folder path into the URL of the wanted program inside it.
             .map { URL(fileURLWithPath: $0).appendingPathComponent(name) }
             // Keep the first one that exists and may be run; `first` stops at the first hit.
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    /// The app's own copy in Contents/MacOS, or nil when this build carries none: the private Plus pair
+    /// (ffmpeg-fdk and ffprobe-fdk) when both are there (D-436), else the public ffmpeg-lgpl / ffprobe-lgpl.
+    private static func bundled(_ name: String) -> URL? {
+        // The app bundle's own folder for programs.
+        let folder = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS")
+        // The Plus pair counts only when both of its programs can be run.
+        let plus = FFmpegSide.plusSuffix(inFolder: folder)
+        // The public pair is the fallback.
+        let file = folder.appendingPathComponent("\(name)-\(plus ? "fdk" : "lgpl")")
+        return FileManager.default.isExecutableFile(atPath: file.path) ? file : nil
+    }
+
+    /// The program called `name` from the side the setting and the rule choose, or nil when nothing is available.
+    ///
+    /// - Parameter name: the program's file name, for example "ffmpeg" or "ffprobe".
+    /// - Returns: the full URL of the program, or nil if neither the installed nor the bundled FFmpeg has it.
+    static func find(_ name: String) -> URL? {
+        // Other programs are only looked for in the installed folders.
+        guard name == "ffmpeg" || name == "ffprobe" else { return installed(name) }
+        // A side counts only when it holds both programs.
+        let mine = installed("ffprobe") == nil ? nil : installed("ffmpeg")
+        let theirs = bundled("ffprobe") == nil ? nil : bundled("ffmpeg")
+        // Neither side is complete: the single program from wherever it is, never a mix of a pair.
+        if mine == nil && theirs == nil { return installed(name) ?? bundled(name) }
+        // The abilities of each complete side (nil for a missing side).
+        let side = FFmpegSide.decide(installed: mine.map { FFmpegSide.abilities(of: $0) },
+                                     bundled: theirs.map { FFmpegSide.abilities(of: $0) },
+                                     choice: FFmpegChoiceSetting.selected)
+        return side == "installed" ? installed(name) : bundled(name)
     }
 }
 

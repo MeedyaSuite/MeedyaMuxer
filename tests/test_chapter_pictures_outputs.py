@@ -323,9 +323,12 @@ class ThroughRemuxes(unittest.TestCase):
         self.assertIn('hasPrefix(remuxPrefix)', folders)
         # Releasing a folder first asks whether an edit or a queued or running job still uses it.
         self.assertIn('chapterFolderInUse(folder)', app)
-        self.assertIn('pendingJobs.contains { uses($0.chapters) } || uses(activeJob?.chapters)', app)
+        self.assertIn('pendingJobs.contains { usesJob($0) } || aloneNext.contains { usesJob($0) } || usesJob(activeJob)', app)
         # A restored job marks its folder in use.
         self.assertIn('ChapterPictureFolder.markOpen(named: folder.lastPathComponent)', app)
+        # A job read back from the saved queue keeps its folder, marks it in use, and counts as using it (the folder is not in its chapters).
+        self.assertIn('ChapterPictureFolder.markOpen(named: restoredPictureFolder!.lastPathComponent)', app)
+        self.assertIn('func usesJob(_ job: QueuedRemux?) -> Bool { job?.pictureFolder?.path == folder.path }', app)
 
 
 # AutomaticPictures protects the automatic first-frame setting (D-126): with it off nothing is added, with it on every

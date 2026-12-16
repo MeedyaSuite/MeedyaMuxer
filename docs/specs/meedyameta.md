@@ -3,6 +3,7 @@
 **Status:** draft, normative for MeedyaMuxer until it moves to MeedyaSuite-specs (see [README.md](README.md)).
 Written 7 December 2026. Decisions: D-248 to D-263 in [../decisions/README.md](../decisions/README.md). Tracker:
 [#406](https://github.com/MeedyaSuite/MacRemuxHelper/issues/406) (umbrella), #407 (this specification).
+Amended 13 December 2026 for the chapter-analysis block (D-348, D-388, D-389: sections 13.2, 13.5, 18.3, 20 and 23).
 Schema: [meedyameta.schema.json](meedyameta.schema.json). Shared test vectors:
 [../../tests/vectors/meedyameta/](../../tests/vectors/meedyameta/index.json).
 
@@ -326,7 +327,8 @@ Each app owns one key, reverse-domain style: `com.meedyasuite.muxer`, `com.meedy
 `com.meedyasuite.converter`, `com.meedyasuite.manager`, `com.meedyasuite.player`, `com.meedyasuite.musoviz`,
 `com.meedyasuite.netplayer`, `com.meedyasuite.subtitler`, `com.meedyasuite.db`. Others use their own domain. Each
 extension is an object with its own `version`. An app writes only its own key, at file level and in the entries it
-writes, and never edits another's.
+writes, and never edits another's. One key is shared by the whole suite instead of owned by one app:
+`com.meedyasuite.analysis` (13.5), written and read through MeedyaSuite-core's shared code by any MeedyaSuite product.
 
 ### 13.3 Carrying unknown members across a rewrite
 
@@ -351,6 +353,36 @@ An asset is removed only when no string anywhere in the document, outside `asset
 values and member **names** count (another program may use a key as a name), and the check is made on the parsed
 document, so a key written with JSON escapes still counts. So an asset used by another entry, by an unknown section
 or by an extension is always kept.
+
+### 13.5 The chapter-analysis block (D-348, D-388, D-389)
+
+The extension `com.meedyasuite.analysis` of an **entry** holds a short summary of an analysis of the media file (where scenes
+change, where the picture is black, where the sound is quiet), so a MeedyaSuite product need not read the whole file again:
+
+```json
+"extensions": { "com.meedyasuite.analysis": { "version": 1, "block": "<base64>" } }
+```
+
+- `version` is the version of this extension (a whole number); this specification defines 1. A reader that meets a larger one
+  keeps the record as it is (13.1) and does not use it.
+- `block` is one string of standard base64 (RFC 4648, no line breaks) of at most 262,144 bytes. Inside it are, in this order: a
+  magic marker, a block version, the number of the key used, random bytes, the length, the data (compressed, then scrambled with a
+  key built into MeedyaSuite products), and last a keyed check over all of it. Only MeedyaSuite-core's shared code makes and opens
+  a block; an app that does not carry it keeps the string untouched. A reader that stops unpacking at 4 MiB of data refuses the block
+  (`too-large`).
+- **What it is and is not.** The data is compressed, scrambled and sealed. That stops other programs and casual readers making
+  sense of it and shows damage or editing. It is **not encryption**: the key is inside the products, so a determined person can read
+  it. Nothing confidential may ever go in it.
+- **What it holds.** Numbers only: the analyser version, the FFmpeg major number, the file's size, fingerprint and duration, track
+  numbers, the picture times, scene-change scores, black and quiet stretches with their levels, and the loosest settings the summary
+  still answers. No path, file name, language, tag or tool version text (section 20).
+- **Which file.** It belongs to the entry that is "same file" for the media file (6.3). A reader also checks the size, fingerprint
+  and duration in the block against the file. A block for another version of the file (6.3 rule 3) is not used.
+- **Untrusted input (D-257).** A block that passes its check is still untrusted: every number is range-checked before use.
+- **Never lost.** A block that cannot be used (a newer version, an unknown key, a failed check, another file) is ignored **and kept**:
+  a writer that updates the entry writes it back as it was, and no app deletes or overwrites a block it cannot read. A writer that
+  replaces its own readable block changes only this one key of the entry.
+- **Switches.** Writing a block is a setting, off by default (18.3). Reading follows the reading setting.
 
 ## 14. Hashes
 
@@ -497,6 +529,7 @@ automatically.
 | When to write a .meedyameta file | For every saved file |
 | Read .meedyameta files beside media | on |
 | Prefer the .meedyameta file when values differ | off |
+| Keep a summary of the chapter analysis in the .meedyameta file (13.5; Suggest Chapters) | off |
 | The five size limits of 15.1 | as in 15.1 |
 | Also keep chapter pictures inside MKV files (custom tags) | off (D-251) |
 
@@ -524,7 +557,8 @@ These are fixed, not settings.
 ## 20. Privacy
 
 Never written: absolute paths, folder names, user, computer, volume or account names, Keychain items, API keys or
-tokens, URLs carrying keys. Pictures carried byte for byte keep what they hold (a carried cover may hold where a photo
+tokens, URLs carrying keys. The chapter-analysis block (13.5) holds numbers only (plus the file's fingerprint) and is written
+only when the person turns the setting on; it is compressed and scrambled, which is not secrecy. Pictures carried byte for byte keep what they hold (a carried cover may hold where a photo
 was taken); pictures the person chose are cleaned of location and camera serial numbers (D-127). Recording details kept
 under D-032 can be in the file. "Save a copy for sharing" (#418) writes a copy without extensions, recording details,
 location in pictures and `source` provenance.
@@ -582,7 +616,8 @@ reason, keeps every unknown member of `v04-future-minor` across a rewrite, and p
 - **Signatures** (#421).
 - A **portable content digest** (#425).
 - No compression inside the format, now or later without a new major version: there is no decompression bomb at
-  the file level.
+  the file level. The one exception is the chapter-analysis block (13.5, D-388), which is compressed inside a sealed block of
+  at most 256 KiB that a reader stops unpacking at 4 MiB; the format itself, its strings and its assets are never compressed.
 
 ## 24. References
 

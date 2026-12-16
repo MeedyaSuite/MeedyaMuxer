@@ -1,0 +1,4 @@
+fel_orig.bin and mel_orig.bin are copied unchanged from assets/tests/ in https://github.com/quietvoid/dovi_tool
+(one Dolby Vision profile 7 RPU with a full second layer, and one with a minimal second layer). dovi_tool is
+Copyright (c) quietvoid and is published under the MIT licence, whose text is in LICENSE next to this file.
+They are used only by tests/test_dv81_worker.py.

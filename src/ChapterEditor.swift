@@ -152,7 +152,7 @@ enum ChapterWorker {
             // a traceback if Python itself crashes. Then the script, the mode switch and its single argument.
             worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, mode, argument]
             // Start from the app's own environment so the helper finds the same PATH and home folder.
-            var environment = ProcessInfo.processInfo.environment
+            var environment = FFmpegChoiceSetting.workerBase()
             // The app's Info.plist as a dictionary (empty if it cannot be read).
             let info = Bundle.main.infoDictionary ?? [:]
             // Tell the helper which app version is running; it writes the version into its log file.
@@ -207,8 +207,8 @@ enum ChapterWorker {
             }
             // A stop that arrived before the helper wrote its own failure line is shown as it is.
             if let line = lines.last(where: { $0.hasPrefix("Stopped at your request") }) { throw Failure(message: line) }
-            // Last resort: show the final non-empty line the helper printed, or a generic message if there was nothing.
-            throw Failure(message: lines.last { !$0.isEmpty && !$0.hasPrefix(prefix) } ?? "The chapter helper stopped without an answer.")
+            // Last resort: show the final non-empty line the helper printed (an indented trace line is not an explanation, #581), or a generic message if there was nothing.
+            throw Failure(message: lines.last { !$0.isEmpty && !$0.hasPrefix(prefix) && !$0.hasPrefix(" ") && !$0.hasPrefix("\t") } ?? "The chapter helper stopped without an answer.")
         // `.value` waits for the detached task and rethrows what it threw; the whole closure is the blocking read of one helper run.
         }.value
     }
@@ -242,7 +242,7 @@ enum ChapterWorker {
             worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3") // the system Python 3, as in `reply`
             worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, mode, argument] // same flags as `reply`: no .pyc files, unbuffered output, crash tracebacks, then script, mode and argument
             // The same environment as `reply`: the app's own, the version, the web-optimised setting and the picture limits.
-            var environment = ProcessInfo.processInfo.environment
+            var environment = FFmpegChoiceSetting.workerBase()
             let info = Bundle.main.infoDictionary ?? [:] // the app's Info.plist as a dictionary, empty if unreadable
             environment["MEEDYA_APP_VERSION"] = "v" + (info["CFBundleShortVersionString"] as? String ?? "unknown") // the helper writes the app version into its log
             environment["MEEDYA_WEB_OPTIMISED"] = WebOptimisedSetting.isOn ? "1" : "0" // "1" when the web-optimised setting is on, "0" when off
@@ -378,6 +378,8 @@ struct ChapterModifyReply: Decodable {
     // For "Generate Chapter Pictures": how many pictures were made, and the worker's sentences (why none were, the approximate-colours note).
     var pictures: Int?
     var pictureMessages: [String]?
+    // For "blank-chapters" and "generate-pictures": the ids of the chapters in which every picture was blank (D-394).
+    var blankIds: [UInt64]?
 }
 // What `--import-chapters` prints: the imported list and the kind of file it came from. `private` because
 // only this file uses it.
@@ -579,6 +581,14 @@ enum ChapterPurpose: Equatable {
     case newOutput(String)
 }
 
+/// The ids of the chapters whose automatic blank-chapter removal the person undid, for one file (D-394). A class, so the editor and
+/// the app share one record; it is kept for as long as the app keeps the file's chapter choices, so a reopen or a second
+/// Generate Chapter Pictures does not remove them again.
+final class BlankRemovalMemory {
+    // The chapter ids (UIDs) not to remove again.
+    var undone: Set<UInt64> = []
+}
+
 /// What the editor was opened for: the file, the reason, the helper script and any chapters chosen earlier.
 /// `Identifiable` gives SwiftUI a stable `id` to tell targets apart.
 struct ChapterTarget: Identifiable {
@@ -602,6 +612,8 @@ struct ChapterTarget: Identifiable {
     var existing: ChapterDocument? // optional: nil when no earlier choice exists and the file's own list is used
     /// This file's earlier choice about making pictures for chapters without one (D-370); nil: the setting applies.
     var pictureChoice: Bool? = nil
+    /// The chapters whose automatic removal the person undid for this file (D-394), kept by the app between openings of the editor.
+    var blankMemory = BlankRemovalMemory()
     /// Asked at Save time for an in-place save: given the file, the sentence to show when a job in the queue needs that
     /// file (so the save would replace it under the job), or nil when the way is clear. nil closure: no queue to ask (D-315, #506).
     var queueClash: ((URL) -> String?)?
@@ -800,13 +812,17 @@ final class ChapterSession: ObservableObject, Identifiable {
     // Remembers the last typing group and when it happened, for joining quick edits into one undo step.
     private var lastGroup: (key: String, time: Date)?
 
+    /// The chapter ids whose automatic removal was undone (D-394); shared with the app so it outlives this window.
+    let blankMemory: BlankRemovalMemory
     /// Creates a session without reading anything yet; call `load()` to read the file.
     /// - Parameters:
     ///   - source: the media file.
     ///   - purpose: edit in place or choose for a remux.
     ///   - script: the helper script file.
     ///   - starting: chapters chosen earlier, if any.
-    init(source: URL, purpose: ChapterPurpose, script: URL, starting: ChapterDocument? = nil) {
+    init(source: URL, purpose: ChapterPurpose, script: URL, starting: ChapterDocument? = nil, blankMemory: BlankRemovalMemory = BlankRemovalMemory()) {
+        // Where undone blank-chapter removals are remembered (D-394).
+        self.blankMemory = blankMemory
         // Store the media file.
         self.source = source
         // Store the purpose.
@@ -980,6 +996,8 @@ final class ChapterSession: ObservableObject, Identifiable {
         askPictureReason()
         // Clear any older message: a fresh read has made it out of date.
         message = ""
+        // Short blank chapters of the file's own list are removed now (D-394); chapters chosen earlier are never touched.
+        if !keepingEdits, starting == nil { Task { await removeBlankOnOpen() } }
         // A check is needed when chapters were chosen earlier, when this is not an in-place edit, or when edits were kept.
         if starting != nil || purpose != .replaceFile || keepingEdits { scheduleCheck(after: 0) }
     }
@@ -1279,8 +1297,10 @@ final class ChapterSession: ObservableObject, Identifiable {
         let number = index + 1
         // The given time, or one worked out by `newStart`.
         let start = time ?? .nanoseconds(newStart(in: parent, at: index, player: player))
-        // `String(format:)` pads the number to two digits; the name uses the list's main language.
-        return document.makeChapter(start: start, name: String(format: "Chapter %02d", number), language: mainLanguage)
+        // The chapters already in the list the new one joins, so the name follows their style (two digits unless they have none).
+        let siblings = list(in: parent)
+        // The name uses the list's main language.
+        return document.makeChapter(start: start, name: ChapterListRules.defaultName(number: number, among: siblings), language: mainLanguage)
     }
 
     /// The set a new top-level chapter goes in: the selected one, or the one holding the selection, or the first
@@ -1313,6 +1333,8 @@ final class ChapterSession: ObservableObject, Identifiable {
             document.insert(chapter, into: parent, at: index)
             // Keep the list in start-time order.
             document.sortByTime { self.knownNs($0) }
+            // Count generated names ("Chapter 3"...) again so the list stays in order after the insert (D-418).
+            document.renumberGeneratedNames(in: parent)
         }
         // Select the new chapter wherever the sort moved it.
         if let uid = made?.uid, let path = document.path(ofChapter: uid) { selection = path }
@@ -1653,7 +1675,7 @@ final class ChapterSession: ObservableObject, Identifiable {
             // Needs a chapter, because a set has no position to number.
             guard let position = path.chapter.last else { return }
             // A default name from its position.
-            let text = String(format: "Chapter %02d", position + 1)
+            let text = ChapterListRules.defaultName(number: position + 1, among: path.parent.map { list(in: $0) } ?? [])
             // One undo step for the whole change.
             change("Name Chapter") { document in
                 // Change the chapter in place inside the copy of the list.
@@ -2261,7 +2283,7 @@ final class ChapterEditorModel: ObservableObject {
         // Register so the quit check can find this editor (held weakly).
         Self.open.append(WeakEditor(self))
         // The first tab is the file the editor was opened for.
-        let first = ChapterSession(source: target.source, purpose: target.purpose, script: target.script, starting: target.existing)
+        let first = ChapterSession(source: target.source, purpose: target.purpose, script: target.script, starting: target.existing, blankMemory: target.blankMemory)
         // The per-file picture choice made earlier for this file.
         first.pictureChoice = target.pictureChoice
         // Save asks the queue (see `queueClash`).

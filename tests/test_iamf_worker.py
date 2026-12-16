@@ -12,6 +12,8 @@ import io
 import os
 # Path for the test folders.
 from pathlib import Path
+# shutil finds MediaInfo.
+import shutil
 # subprocess makes the sources.
 import subprocess
 # sys edits the import path.
@@ -30,7 +32,7 @@ import remux_helper as worker
 import iamf_create
 # The shared FFmpeg tools.
 import media_fixtures as media
-from test_iamf_create import READY, FFMPEG
+from test_iamf_create import READY, FFMPEG, FFPROBE
 
 
 # The worker's IAMF job and plan.
@@ -181,7 +183,7 @@ class IamfWorkerTests(unittest.TestCase):
         self.assertIsNone(code, text)
         self.assertTrue(target.exists())
         self.assertEqual(self.flac.read_bytes(), before)
-        self.assertIn('IAMF: making an IAMF copy of track 1', text)
+        self.assertIn('IAMF: making an IAMF copy of sound track 1', text)
         self.assertIn('every channel was read back and matches the original exactly', text)
         self.assertIn('Checker used:', text)
         self.assertIn('Not checked: playback on a real IAMF device', text)
@@ -198,8 +200,30 @@ class IamfWorkerTests(unittest.TestCase):
         self.assertFalse(target.exists())
         code, text = self.run_job({'source': str(self.ac3), 'destination': str(target), 'iamf': {'agreed': True}})
         self.assertIsNone(code, text)
-        self.assertIn('Opus compression at 128 kbit/s', text)
+        self.assertIn('Opus compression at 104 kbit/s', text)
         self.assertTrue(target.exists())
+
+    # Scenario: a real dialogue level in the source is copied into the IAMF file and logged; the default -31 is never copied
+    # (#561). The written field is read back with FFprobe (-27 dB reads as -6912/256).
+    @unittest.skipUnless(shutil.which('mediainfo'), 'MediaInfo is needed')
+    def test_dialogue_level_copied_only_when_real(self):
+        steady = self.make('dn27.mka', 'ac3', ('-dialnorm', '-27'))
+        target = self.folder / 'dn27_IAMF.mp4'
+        code, text = self.run_job({'source': str(steady), 'destination': str(target), 'iamf': {'agreed': True}})
+        self.assertIsNone(code, text)
+        self.assertIn('measured', text)
+        self.assertIn("dialogue level -27 LKFS copied from the source's dialogue normalisation", text)
+        shown = subprocess.run([FFPROBE, '-v', 'error', '-show_stream_groups', '-of', 'json', str(target)],
+                               capture_output=True, text=True, check=True).stdout
+        self.assertIn('-6912/256', shown)
+        # The default (-31) means "never set": nothing is copied and the log says so.
+        target = self.folder / 'dn31_IAMF.mp4'
+        code, text = self.run_job({'source': str(self.ac3), 'destination': str(target), 'iamf': {'agreed': True}})
+        self.assertIsNone(code, text)
+        self.assertIn('no dialogue level was copied (the dialogue normalisation is -31 dB, which means it was never set)', text)
+        shown = subprocess.run([FFPROBE, '-v', 'error', '-show_stream_groups', '-of', 'json', str(target)],
+                               capture_output=True, text=True, check=True).stdout
+        self.assertNotIn('-6912/256', shown)
 
     # Scenario: when the check fails, nothing is kept: no output, no working folder (D-309: never a silent success).
     def test_failed_check_keeps_nothing(self):
@@ -286,6 +310,30 @@ class IamfWorkerTests(unittest.TestCase):
                 self.assertIsNone(code, text)
                 self.assertIn('reference IAMF decoder', text)
                 self.assertTrue(target.exists())
+
+    # Scenario (b85 regression, the owner's real run of 13 December 2026): a 5.1 source WITH CHAPTERS used to fail with "FL and FR
+    # came back 0 samples long", because FFmpeg 9.1 cannot read back an MP4 that holds both a chapter track and IAMF streams. The
+    # job now writes the IAMF file without chapters, says so, and the reference decoder reads it back at full length.
+    @unittest.skipUnless(iamf_create.checked_decoder(), 'MEEDYA_IAMFDEC does not name a usable reference IAMF decoder')
+    def test_a_source_with_chapters_gives_a_full_length_copy(self):
+        meta = self.folder / 'chapters.txt'
+        meta.write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=600\ntitle=One\n'
+                        '[CHAPTER]\nTIMEBASE=1/1000\nSTART=600\nEND=1200\ntitle=Two\n')
+        chaptered = self.folder / 'chaptered.mka'
+        subprocess.run([FFMPEG, '-v', 'error', '-y', '-i', str(self.ac3), '-i', str(meta), '-map', '0', '-map_chapters', '1',
+                        '-c', 'copy', str(chaptered)], check=True)
+        target = self.folder / 'chaptered_IAMF.mp4'
+        code, text = self.run_job({'source': str(chaptered), 'destination': str(target), 'iamf': {'agreed': True}})
+        self.assertIsNone(code, text)
+        # The real decoder really ran, and the chapters were left out on purpose and said so.
+        self.assertIn('reference IAMF decoder', text)
+        self.assertIn('2 chapters of the source are not copied into the IAMF file', text)
+        # Read back by FFmpeg: every substream is as long as the source's sound (1.2 s at 48 kHz).
+        for stream in range(4):
+            done = subprocess.run([FFMPEG, '-nostats', '-nostdin', '-v', 'info', '-i', str(target), '-map', f'0:{stream}',
+                                   '-af', 'astats=metadata=0:reset=0', '-f', 'null', '-'], capture_output=True, text=True)
+            # Opus works in 960-sample frames, so the length may differ by less than one frame; the fault gave 0.
+            self.assertLess(abs(iamf_create.parse_stats(done.stderr)['count'] - 57600), 960, done.stderr[-300:])
 
 
 if __name__ == '__main__':

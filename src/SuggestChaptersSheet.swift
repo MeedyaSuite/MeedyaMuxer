@@ -25,6 +25,12 @@ struct SuggestAnalyseJob: Encodable {
     var cache: String
     // The sound track to listen to (a stream number), or nil for the worker's own choice (left out of the JSON when nil).
     var soundTrack: Int?
+    // The settings now in use: the worker only answers from the summary in the .meedyameta file when it covers these (#539).
+    var settings: SuggestSettings?
+    // Keep a summary of the analysis in the .meedyameta file after a full scan (off unless the person turns it on, #539).
+    var keepSummary: Bool
+    // Look for a summary in the .meedyameta file first; follows the "Read .meedyameta files beside media" setting (#539).
+    var readSummary: Bool
 }
 
 /// What the stored analysis holds, as the worker's summary says.
@@ -151,6 +157,24 @@ enum SuggestPicturesChoice {
 
     /// Remember the choice.
     static func save(_ on: Bool, to store: SettingsStore = UserDefaults.standard) { store.set(on, forKey: key) }
+}
+
+/// "Keep a summary of the analysis in the .meedyameta file" (#539, D-348, D-386). OFF unless the person turns it on, because it writes a
+/// file beside their media. It has its OWN setting name. Reading a summary follows the existing "Read .meedyameta files beside media"
+/// setting (ON when nothing is saved, spec 18.3); turning the keep switch off never removes a summary that is already there.
+enum SuggestSummaryChoice {
+    // The settings keys: keeping, and the existing switch for reading .meedyameta files beside media.
+    static let key = "SuggestChaptersKeepSummary"
+    static let readKey = "ReadMeedyametaBesideMedia"
+
+    /// Whether a summary is kept after a full scan; OFF when nothing is saved or the saved value is not a yes/no.
+    static func keeps(from store: SettingsStore = UserDefaults.standard) -> Bool { (store.object(forKey: key) as? Bool) ?? false }
+
+    /// Remember the choice.
+    static func save(_ on: Bool, to store: SettingsStore = UserDefaults.standard) { store.set(on, forKey: key) }
+
+    /// Whether a summary beside the media may be read; ON when nothing is saved (the setting of spec 18.3).
+    static func reads(from store: SettingsStore = UserDefaults.standard) -> Bool { (store.object(forKey: readKey) as? Bool) ?? true }
 }
 
 /// `--chapter-suggest`: the list for the stored analysis and these settings.
@@ -360,10 +384,18 @@ enum SuggestRules {
     static func picturesNote(output: String, approximateNote: String?) -> String? {
         var parts: [String] = []
         // MKV and WebM have no place for chapter pictures: they are shown here and listed as left out when saving.
-        if ["mkv", "webm"].contains(output.lowercased()) { parts.append("Not kept in MKV files; they are shown in the editor and listed as left out when you save.") }
+        // A WebM file is named as WebM (#553 item 5), not as MKV.
+        if ["mkv", "webm"].contains(output.lowercased()) { parts.append("Not kept in \(output.lowercased() == "webm" ? "WebM" : "MKV") files; they are shown in the editor and listed as left out when you save.") }
         // HDR pictures made without the exact filter.
         if let approximateNote, !approximateNote.isEmpty { parts.append(approximateNote) }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// The editor message when some pictures could not be taken: the problems sentence, then the not-kept or approximate note when at least one picture was made (#553 item 7).
+    static func problemsMessage(_ sentence: String, added: Int, note: String?) -> String {
+        // With no picture made there is nothing for the note to describe.
+        guard added > 0, let note, !note.isEmpty else { return sentence }
+        return sentence + " " + note
     }
 
     /// The editor message after Add (D-367): what the pictures are like, or why none were added. Nil when there is nothing to say.
@@ -688,7 +720,8 @@ final class SuggestChaptersModel: ObservableObject {
         defer { if mine == analysisRun { awake = nil } }
         do {
             try? FileManager.default.createDirectory(at: Self.cacheFolder, withIntermediateDirectories: true)
-            let job = SuggestAnalyseJob(source: session.source.path, cache: Self.cacheFolder.path, soundTrack: soundTrack)
+            let job = SuggestAnalyseJob(source: session.source.path, cache: Self.cacheFolder.path, soundTrack: soundTrack, settings: settings,
+                                        keepSummary: SuggestSummaryChoice.keeps(), readSummary: SuggestSummaryChoice.reads())
             let text = String(decoding: try JSONEncoder().encode(job), as: UTF8.self)
             // The helper's lines reach `absorb` on the main thread, a few times a second.
             let data = try await ChapterWorker.stream(script: session.script, mode: "--chapter-analyse", argument: text, owner: self) { [weak self] batch in
@@ -921,7 +954,9 @@ final class SuggestChaptersModel: ObservableObject {
                 session.message = "The chapters were added without pictures. " + reason
             } else if let sentence = SuggestRules.pictureProblemsSentence(done.pictureProblems ?? []) {
                 session.messageIsError = false
-                session.message = sentence
+                // The not-kept or approximate-colours note still applies to the pictures that were made, so it follows the problems (#553 item 7).
+                session.message = SuggestRules.problemsMessage(sentence, added: done.pictures ?? 0,
+                                                               note: SuggestRules.picturesNote(output: session.output, approximateNote: done.pictureNote ?? pictureFileNote))
             } else if let said = SuggestRules.addMessage(added: done.pictures ?? 0, refusal: withPictures ? nil : refusalAtAdd,
                                                          note: SuggestRules.picturesNote(output: session.output, approximateNote: done.pictureNote ?? pictureFileNote)) {
                 // The editor always says what happened to the pictures (D-367).
@@ -1353,6 +1388,10 @@ struct SuggestChaptersSettingsGroup: View {
     @State private var settings = SuggestSettingsStore.load()
     // The answer to the last Clear Analysis Cache.
     @State private var cleared = ""
+    // Whether a summary is kept in the .meedyameta file after a full scan (off by default).
+    @State private var keepSummary = SuggestSummaryChoice.keeps()
+    // Whether a summary kept beside the media is read (on unless turned off).
+    @State private var readSummary = SuggestSummaryChoice.reads()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1386,6 +1425,12 @@ struct SuggestChaptersSettingsGroup: View {
                         in: 0...255, step: 1)
                     .help("Brief bright flashes are not scene changes. This is how different two pictures must be (0 to 255) before a change counts.")
             }
+            // On unless turned off (spec 18.3): whether a summary kept beside the media is used (#566).
+            Toggle("Read .meedyameta files beside media", isOn: Binding(get: { readSummary }, set: { readSummary = $0; UserDefaults.standard.set($0, forKey: SuggestSummaryChoice.readKey) }))
+                .help("When on, Suggest Chapters uses a summary kept in the .meedyameta file beside the media instead of looking through the file again. Other sidecar settings come later.")
+            // Off unless turned on: it writes a small file beside the media (#539). Turning it off removes nothing already kept.
+            Toggle("Keep a summary of the analysis in the .meedyameta file", isOn: Binding(get: { keepSummary }, set: { keepSummary = $0; SuggestSummaryChoice.save($0) }))
+                .help("After looking through a whole file, keep a short summary (numbers only, no names) in the .meedyameta file beside it, so the file need not be looked through again. Off by default. Turning it off does not remove a summary already kept.")
             HStack {
                 // Back to the safe defaults.
                 Button("Reset to Defaults") { SuggestSettingsStore.reset(); settings = .defaults; cleared = "" }

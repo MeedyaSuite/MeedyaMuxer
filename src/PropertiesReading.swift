@@ -65,7 +65,7 @@ enum PropertiesWorker {
     /// - Returns: the environment dictionary for `Process.environment`.
     static func environment(mediaInfo: URL, build: String, base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         // WorkerText.environment adjusts the base (see WorkerText.swift); the other keys are then set on top.
-        var environment = WorkerText.environment(base)
+        var environment = FFmpegChoiceSetting.workerBase(WorkerText.environment(base))
         // Tell the worker where the MediaInfo program is.
         environment["MEEDYA_MEDIAINFO"] = mediaInfo.path
         // Tell the worker where to keep its cache.

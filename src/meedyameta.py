@@ -78,6 +78,10 @@ MAX_CHAPTER_DEPTH = 16
 MAX_UID = 2 ** 64 - 1
 # How many bytes are read from the file per step.
 CHUNK = 1024 * 1024
+# The extension key that holds the chapter-analysis block (spec 13.5, D-388).
+ANALYSIS_EXTENSION = 'com.meedyasuite.analysis'
+# The longest block text a reader looks at: 256 KiB of block as base64 text is 349,528 characters.
+ANALYSIS_TEXT_LIMIT = 349_528
 # A bare word (number or literal) longer than this is refused without reading the rest of it.
 BARE_LIMIT = 65_536
 # Base64 characters read first from an item: enough decoded bytes (about 48 KB) for every signature and the PNG and WebP headers.
@@ -1461,6 +1465,50 @@ class Manifest:
     def __exit__(self, *_):
         # Always release the file.
         self.close()
+
+    # -- the chapter-analysis block (spec 13.5)
+    def analysis_block(self, identity):
+        """The chapter-analysis block kept in the entry for the media file `identity` (spec 13.5), as a dict.
+
+        {'state': one of 'none' (no entry for this file, or no block in it), 'conflict' (two entries claim the file), 'stale' (the
+        entry describes another version of the file), 'found' (a block of a shape this version knows) or 'unreadable' (an
+        extension of a shape or version this version does not know), 'block': the text or None, 'version': the extension's
+        version or None}. The block text is NOT opened here: that is the bundled helper's job (D-389), and what it holds is
+        untrusted input like everything else in the file (D-257)."""
+        # The answer when there is nothing to use.
+        nothing = {'state': 'none', 'block': None, 'version': None}
+        # Choose the entry the same way every reader does (spec 6.3).
+        match = self.match(identity)
+        # Two entries claim the file: use none.
+        if match.result == 'conflict':
+            # Say so.
+            return dict(nothing, state='conflict')
+        # An entry for another version of the file contributes nothing.
+        if match.result == 'stale':
+            # Say so.
+            return dict(nothing, state='stale')
+        # No entry for this file (or only a same-content offer, which is never applied by itself).
+        if match.result != 'use':
+            # Nothing to use.
+            return nothing
+        # The entry's extensions, when it has them.
+        extensions = match.entry.get('extensions')
+        # The record under the analysis key.
+        record = extensions.get(ANALYSIS_EXTENSION) if isinstance(extensions, dict) else None
+        # No block.
+        if record is None:
+            # Nothing to use.
+            return nothing
+        # A record of a shape this version does not know is reported, never used and never changed.
+        version = record.get('version') if isinstance(record, dict) else None
+        # The block text must be a string within the size bound (256 KiB of block is 349,528 characters of base64 text).
+        text = record.get('block') if isinstance(record, dict) else None
+        # Bad shape, a newer version or an over-long text.
+        if not isinstance(text, str) or version != 1 or isinstance(version, bool) or len(text) > ANALYSIS_TEXT_LIMIT:
+            # Unreadable, but kept.
+            return {'state': 'unreadable', 'block': None, 'version': version if isinstance(version, int) else None}
+        # A block to open.
+        return {'state': 'found', 'block': text, 'version': version}
 
     # -- plain views
     @property

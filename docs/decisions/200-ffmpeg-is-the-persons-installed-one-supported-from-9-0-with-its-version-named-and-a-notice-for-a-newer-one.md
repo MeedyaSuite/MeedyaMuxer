@@ -10,3 +10,4 @@
 **Supersedes:** nothing.
 
 **Issues:** [#361](https://github.com/MeedyaSuite/MacRemuxHelper/issues/361), [#362](https://github.com/MeedyaSuite/MacRemuxHelper/issues/362)
+**Superseded in part by:** D-403 (no bundling now).

@@ -3007,6 +3007,19 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
     if not expected <= actual:
         # Report a failed write.
         raise ValueError('Matroska tag readback failed.')
+    # Read the new cover back too (#560 item 2): mkvpropedit succeeding is not proof, so the file must hold a cover.jpg or cover.png with the very bytes given.
+    if cover:
+        # The names and the bytes of every attached file in the edited copy, side by side.
+        document = matroska_keep.mkv.read(path)
+        held_names = [str(matroska_keep.mkv.get(entry, 'FileName', '')) for _, entry in document[matroska_keep.mkv.ATTACHMENTS]]
+        # The name the new cover was given.
+        wanted = 'cover.png' if cover.startswith(b'\x89PNG\r\n\x1a\n') else 'cover.jpg'
+        # Every attached file under that name must be the new picture, and there must be one.
+        pictures = [data for name, data in zip(held_names, matroska_keep.mkv.attachment_data(path)) if name.lower() == wanted]
+        # Anything else means the swap did not really happen.
+        if pictures != [cover]:
+            # Plain sentence; the caller leaves the original untouched because the copy is not published.
+            raise ValueError('The new cover picture was not found in the saved copy. Nothing was saved.')
     # Return what was replaced and whether the title changed.
     return replaced, retitle
 
@@ -5458,10 +5471,11 @@ def package(*arguments, update_progress=None, **named):
 # and a conversion applied to the staged file); subtitle_sidecars (a folder to copy in); matroska_tools (tuple of tool paths
 # and the packet_hashes function, required for .mkv); update_progress (callable taking 0..1); track_names / track_properties
 # (edits keyed by ffprobe stream index); edited_fields (record fields the person changed by hand); verify_track_properties
-# (callable run on the result); media_only (return after the media file is placed, with no sidecars).
+# (callable run on the result); media_only (return after the media file is placed, with no sidecars); embed_mkv_cover (default True: an MKV's
+# own cover is swapped for the large poster; False for the metadata editor's saves, where a poster found beside the source is not a catalog lookup, D-381, #560 item 5).
 # Returns the video size dict from dimensions(). Raises ValueError with a plain sentence for any refusal or failed verification,
 # RuntimeError for APAC audio. Side effects: writes files in the scratch folder and finally in output; runs cp and MKVToolNix.
-def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None):
+def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None, embed_mkv_cover=True):
     # Accept str or Path for both arguments.
     source, output = Path(source), Path(output)
     # Never write into a name that is taken, including a broken symlink (exists() is False for those, is_symlink() catches them).
@@ -5546,13 +5560,21 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
     # A picture an MKV cannot take as its cover (a TIFF named .jpg, say) does not stop the job: the poster stays a sidecar file and the Run Log says why.
     try:
         # Prepare the cover; for MP4 and MOV a refusal still stops the job early, as before.
-        chosen_cover, cover_lines = embedded_cover(art.get('poster.jpg') or art.get('poster.png'))
-    # The plain sentence of the refusal.
-    except ValueError as refused:
+        chosen_cover, cover_lines = embedded_cover((art.get('poster.jpg') or art.get('poster.png')) if (embed_mkv_cover or not matroska) else None)
+    # The plain sentence of the refusal. Any other failure of the picture step (its helper erroring, a scratch folder that cannot be written) is
+    # caught too for an MKV, which used to package without this step and must not now fail because of it (#560 item 4).
+    except Exception as refused:
         # Only an MKV carries on without the embedded cover.
         if not matroska:
             # MP4 and MOV refuse the job.
             raise
+        # A refusal has a plain sentence; anything else gets a general one (the detail goes to the log).
+        if not isinstance(refused, ValueError):
+            # Keep the technical detail for diagnosis.
+            import logging
+            logging.getLogger('MacRemuxHelper').warning('The cover picture could not be prepared for the MKV.', exc_info=True)
+            # The sentence the person reads.
+            refused = 'The picture step failed unexpectedly.'
         # No cover is embedded.
         chosen_cover, cover_lines = None, []
         # Tell the person in the Run Log.
@@ -5639,7 +5661,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
                 if cover_swapped:
                     # Plain words, naming what was replaced.
                     note('This file already had a cover picture (' + ', '.join(cover_swapped) + '). The new large poster replaced it in the '
-                         'saved copy. The original file is not changed.')
+                         'saved copy. The original file itself was not edited.')
                 # No cover before: one was added.
                 else:
                     # Plain words.
@@ -5932,14 +5954,95 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
     return resolution
 
 
+# publish_sidecar(staged, destination): put a small package file in place WITHOUT ever taking it out of the package (D-399).
+# A hard link is used when the drive has them. On a drive without hard links the file is COPIED (never moved), so the staged
+# package stays whole and an undo or a kept "(not published)" folder still holds every file. Never replaces an existing name:
+# FileExistsError is raised, as publish_file does. A half-written copy is removed again.
+def publish_sidecar(staged, destination):
+    # The cheap way first: a second name for the same data.
+    try:
+        # Link it.
+        os.link(staged, destination)
+        # Done.
+        return
+    # Inspect why it failed.
+    except OSError as error:
+        # Anything but "this drive has no hard links" (a name already taken, no room) is a real problem.
+        if error.errno not in NO_HARD_LINKS:
+            # Keep the original error.
+            raise
+    # 'xb' creates the name and fails with FileExistsError if it exists, so nothing is ever replaced.
+    with Path(staged).open('rb') as source, Path(destination).open('xb') as copy:
+        # Copy the bytes; a failure leaves a partial file that is removed below.
+        try:
+            # In pieces, so a large file is not held in memory.
+            shutil.copyfileobj(source, copy)
+        # Any failure, including a request to stop.
+        except BaseException:
+            # Close first so the name can be removed.
+            copy.close()
+            # Remove the half-written copy; the staged file was never touched.
+            Path(destination).unlink()
+            # Report the original problem.
+            raise
+    # Keep the times and permissions of the original, as copy2 does. A drive that refuses this (a network share) still has the
+    # whole file, so the refusal must not fail the publish or leave a finished file looking unpublished.
+    try:
+        # Copy the times and permissions.
+        shutil.copystat(staged, destination)
+    # A refusal to set them is not a failure of the copy.
+    except OSError:
+        # Carry on with the copy as it is.
+        pass
+
+
+# keep_unpublished_package(package, parent, stem): when publishing failed, keep the checked package beside the destination (D-395)
+# in a folder "<stem> (not published)" (numbered when that name is taken) and put `.plexignore` and `.ignore` files into it, so
+# Plex, Jellyfin and Synology do not list the second copy of the media as a duplicate (D-399). Returns the folder's path.
+# Raises OSError when the folder cannot be moved; the caller then leaves everything where it is. A failure to write an ignore file
+# never undoes the move: the package is kept either way, and the list of names that could not be written is returned as well.
+def keep_unpublished_package(package, parent, stem):
+    # The first name beside the destination that is not used yet.
+    saved = Path(parent) / f'{stem} (not published)'
+    # Add a number when that is taken.
+    number = 2
+    # Find a free name (a broken link counts as taken).
+    while os.path.lexists(saved):
+        # Next number.
+        saved = Path(parent) / f'{stem} (not published) {number}'
+        # Count up.
+        number += 1
+    # One rename (same drive), so the checked work survives the working folder's removal.
+    Path(package).rename(saved)
+    # The ignore files that could not be written.
+    failed = []
+    # Plex reads .plexignore, Jellyfin and others read .ignore; "*" means everything in the folder.
+    for name in ('.plexignore', '.ignore'):
+        # A failure is reported, never raised.
+        try:
+            # Written new: never over a file that is already in the package.
+            with (saved / name).open('x', encoding='utf-8') as handle:
+                # The pattern that skips every file and sub-folder.
+                handle.write('*\n')
+        # Could not write it.
+        except OSError:
+            # Remember it for the Run Log.
+            failed.append(name)
+    # Where it is, and what could not be written.
+    return saved, failed
+
+
 # publish_flat_package(staging, output, media_name, publish_media=None): publish a finished package's files straight into a
 # shared folder (no sub-folder), without overwriting anything that belongs to another title.
 # Publish staged files without overwriting another title's media or artwork.
 # staging is the folder made by package(); output the destination folder; media_name the media file's name; publish_media an
 # optional callable that places the media file (default: publish_file). Files that would clash are renamed with the media's stem.
 # A shared .plexmatch file is merged by adding only the new lines. If anything fails, everything published so far is removed and the error re-raised.
+# This media file's OWN sidecars from an earlier run (names starting "<stem>." or "<stem>-", including the "<stem>.trickplay" folder
+# and the manifest) are replaced by the new ones (D-395): each old one is kept aside until everything has succeeded and then handed to
+# trash (a callable taking one path, for example the system Trash), and on any failure every old one is put back exactly as it was.
 # Errors: FileExistsError or OSError from publishing, ValueError if the shared Plex file changed meanwhile. Side effects: writes into output.
-def publish_flat_package(staging, output, media_name, publish_media=None, note=None, replace_roles=()):
+def publish_flat_package(staging, output, media_name, publish_media=None, note=None, replace_roles=(), trash=None):
     """Publish staged files without overwriting another title's media or artwork."""
     # Season pictures (season39-poster.jpg, season-specials-poster.png) belong to the whole season, so they keep their bare
     # name (D-375). A picture of that name already in the folder is kept, never replaced and never removed on an undo.
@@ -5959,6 +6062,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     swaps = {}
     # Final names of old pictures kept because they have more pixels.
     kept_larger = []
+    # This media file's own sidecar FOLDERS from an earlier run that the new ones replace (staged name -> final name), and the
+    # names of every own file or folder replaced by this rule, for the Run Log (D-395).
+    dir_swaps, earlier_run = {}, []
     # The media file name without extension, used as a prefix for files that would collide with other titles' files.
     stem = Path(media_name).stem
     # Paths published so far, so they can be removed if a later step fails.
@@ -6045,6 +6151,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 continue
             # Otherwise the new one replaces it.
             swaps[item.name] = name
+            # The old picture is kept aside and then goes to the Trash like the other old files, never deleted for good (D-395, D-399).
+            earlier_run.append(name)
             # Published by the swap below.
             names[item.name] = name
             # Next item.
@@ -6053,6 +6161,22 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         if (item == manifest_path and roles and (output / name).is_file() and not (output / name).is_symlink()):
             # Swapped in whole, like a picture.
             swaps[item.name] = name
+            # The old manifest is kept aside and then goes to the Trash like the other old files (D-399).
+            earlier_run.append(name)
+            # Published by the swap below.
+            names[item.name] = name
+            # Next item.
+            continue
+        # This media file's own sidecar from an earlier run (D-395): the name starts with this file's stem, and what is there is a
+        # plain file or a plain folder (never a link) of the same kind as the new one. The new one replaces it; the old one is kept
+        # aside until the whole publish has worked. Another title's files and season pictures never match.
+        if (name.startswith((stem + '.', stem + '-')) and not season_art.fullmatch(item.name) and os.path.lexists(output / name)
+                and not (output / name).is_symlink() and (output / name).is_dir() == item.is_dir()
+                and ((output / name).is_dir() or (output / name).is_file())):
+            # A folder is moved aside and a new one made; a file is swapped in whole.
+            (dir_swaps if item.is_dir() else swaps)[item.name] = name
+            # Named in the Run Log.
+            earlier_run.append(name)
             # Published by the swap below.
             names[item.name] = name
             # Next item.
@@ -6084,9 +6208,13 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             # The old twin: a plain file (never a link), not the file just written, and not already listed.
             twin = f'{base}.{other}'
             # Test it.
-            if other != extension.lower() and twin not in different_type and (output / twin).is_file() and not (output / twin).is_symlink():
+            # A name this run publishes itself is never an old twin, so a new picture can never be sent to the Trash (#581).
+            if (other != extension.lower() and twin not in different_type and twin not in names.values()
+                    and (output / twin).is_file() and not (output / twin).is_symlink()):
                 # Remember it; it is named but never touched.
                 different_type.append(twin)
+    # The staged picture names, before they are rewritten, so only pictures are listed as replaced pictures.
+    staged_art = set(manifest['artwork'])
     # Rewrite the manifest's file lists with the final names.
     manifest['artwork'] = [names.get(name) or kept_names[name] for name in manifest['artwork']]
     # Old misnamed season pictures from an earlier run of this media file (named in its earlier manifest) are not used any more.
@@ -6109,9 +6237,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     # Add the old different-type pictures (named once, never deleted).
     unused = unused + [old for old in different_type if old not in unused]
     # Say what was replaced and what was kept in the saved manifest.
-    if any(old != 'manifest.json' for old in swaps):
+    if any(old in staged_art for old in swaps):
         # The names that are swapped for new pictures.
-        manifest['replaced_artwork'] = sorted(name for old, name in swaps.items() if old != 'manifest.json')
+        manifest['replaced_artwork'] = sorted(name for old, name in swaps.items() if old in staged_art)
     # Old pictures kept because they have more pixels.
     if kept_larger:
         # The names.
@@ -6132,16 +6260,44 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         manifest['plexmatch'] = names['.plexmatch']
     # Save the updated manifest back in staging, to be published with the rest.
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    # A hidden name in `folder` that nothing uses yet (so an earlier run's kept copy is never overwritten).
+    def free_hidden_name(folder, base):
+        # The plain name first, then numbered ones.
+        candidate, number = folder / base, 2
+        # Count up until the name is free (a broken link counts as taken).
+        while os.path.lexists(candidate):
+            # Next number.
+            candidate = folder / f'{base}-{number}'
+            # Count.
+            number += 1
+        # The free name.
+        return candidate
     # Replaced pictures (path, backup of the old one) and temporary new files, for an undo.
     swapped, pending_names = [], []
+    # Old sidecar folders moved aside (path, hidden name beside it), and the hidden name used for each.
+    moved_aside = []
     # From here on, any failure undoes what was published.
     try:
         # Publish every item under its final name.
         for old, name in names.items():
             # Source in staging and its destination in output.
             item, target = staging / old, output / name
+            # An own sidecar folder from an earlier run (D-395): moved to a hidden name beside it, never deleted, then replaced.
+            if old in dir_swaps:
+                # The hidden name (kept in the same folder so the move is one rename).
+                aside = free_hidden_name(output, f'.replaced-{staging.parent.name}-d{len(moved_aside)}')
+                # Moved aside; nothing is deleted.
+                os.rename(target, aside)
+                # Remembered for an undo, and for the Trash once everything has worked.
+                moved_aside.append((target, aside))
+                # The new folder takes its place.
+                target.mkdir()
+                # Removed again if a later step fails.
+                published.append(target)
+                # Copy the contents in.
+                shutil.copytree(item, target, dirs_exist_ok=True)
             # A sub-folder (such as subtitles or trick-play).
-            if item.is_dir():
+            elif item.is_dir():
                 # mkdir without exist_ok refuses an existing folder, so another title's folder is not merged into.
                 target.mkdir()
                 # Recorded first so it is removed if the copy fails.
@@ -6166,9 +6322,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 swapped.append((target, backup))
             # A plain file.
             else:
-                # Link or move into place without replacing anything.
+                # Link into place, or COPY on a drive without hard links, so the staged package stays whole (D-399).
                 try:
-                    publish_file(item, target)
+                    publish_sidecar(item, target)
                 # A season picture that appeared a moment ago is kept too; any other clash is an error.
                 except FileExistsError:
                     # Re-raise for everything but a season picture.
@@ -6207,42 +6363,179 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         else:
             # Link or move without replacing.
             publish_file(media, output / media_name)
+        # The media is in place, so the publish has worked: a log line that cannot be written must never undo it (D-399).
+        def say(text):
+            # Try the caller's note.
+            try:
+                # The Run Log line.
+                note(text)
+            # Only a log line failed.
+            except Exception:
+                # Nothing more to do.
+                pass
         # Say what was replaced, kept or no longer used (the Run Log lines, when the caller gave one).
+        if note and earlier_run:
+            # Names only.
+            say(f'Replaced {len(earlier_run)} files from an earlier run: ' + ', '.join(sorted(earlier_run)) + '.')
+        # The same note lines for pictures and season pictures.
         if note:
             # Replaced.
             if manifest.get('replaced_artwork'):
                 # Sentence.
-                note('Replaced the earlier picture with the newly fetched one: ' + ', '.join(manifest['replaced_artwork']) + '.')
+                say(('Replaced the earlier picture with the newly fetched one: ' if roles else 'Replaced the earlier picture with the new one: ')
+                     + ', '.join(manifest['replaced_artwork']) + '.')
             # Kept because larger.
             if kept_larger:
                 # Sentence.
-                note('Kept the earlier picture because it has more pixels than the new one: ' + ', '.join(kept_larger) + '.')
+                say('Kept the earlier picture because it has more pixels than the new one: ' + ', '.join(kept_larger) + '.')
             # Old leftovers.
-            if unused:
+            # Old pictures of a different file type go to the Trash further down when a Trash is available (D-417); only the
+            # others, and all of them when there is no Trash, are named here for the person to delete.
+            named = [old for old in unused if not (trash and old in different_type)]
+            # Anything left to name.
+            if named:
                 # Sentence.
-                note('No longer used (you can delete it): ' + ', '.join(unused) + '.')
+                say('No longer used (you can delete it): ' + ', '.join(named) + '.')
         # Say which season pictures were kept (the Run Log line, when the caller gave one).
         if kept and note:
             # The sentence for the person.
-            note('Kept the existing season picture and did not replace it: ' + ', '.join(kept) + '.')
+            say('Kept the existing season picture and did not replace it: ' + ', '.join(kept) + '.')
+        # Everything else has worked and been reported. The Trash step is the very LAST step, so a failure before it never leaves an old file in the Trash with the new ones undone (D-399). The old sidecars of the earlier run are handed to the Trash (a failure here never undoes the publish).
+        leftover = []
+        # Old files kept in staging by the swap, and old folders kept aside beside the new ones.
+        old_things = [(target.name, backup) for target, backup in swapped if target.name in earlier_run] + [
+            (target.name, aside) for target, aside in moved_aside]
+        # Without a trash callable the old files stay where they are (the staging folder) and the folders beside the new ones.
+        if trash:
+            # Each old one goes under its own name inside a hidden folder, so the Trash shows what it was.
+            holder = staging / '.earlier-run'
+            # Folder for the names. If it cannot be made, each old one takes the same fallback as one that cannot reach the Trash:
+            # it is kept beside the new ones under a hidden name and listed, so the working folder's removal never loses it (#579).
+            holder_made = True
+            try:
+                # Make it.
+                holder.mkdir(exist_ok=True)
+            # A full disk or a refusal.
+            except OSError:
+                # No holder: every old one goes straight to the fallback below.
+                holder_made = False
+            # One at a time, so one failure does not stop the others.
+            for index, (name, where) in enumerate(old_things):
+                # Where it is until it is moved.
+                parked = where
+                # A failure leaves that old one where it is and says so.
+                try:
+                    # No holder folder: skip to the fallback.
+                    if not holder_made:
+                        raise OSError('no holder folder')
+                    # Its own sub-folder keeps equal names apart.
+                    (holder / str(index)).mkdir()
+                    # Under its real name.
+                    parked = holder / str(index) / name
+                    # Moved into the holder.
+                    shutil.move(str(where), str(parked))
+                    # To the Trash.
+                    trash(parked)
+                # Could not be moved to the Trash.
+                except Exception:
+                    # Kept beside the new ones under a hidden name, so the working folder's removal never loses it.
+                    try:
+                        # Wherever it is now (moved already or not), it goes to a hidden name in the destination folder.
+                        shutil.move(str(parked), str(free_hidden_name(output, f'.replaced-{staging.parent.name}-{index}-{name}')))
+                    # Even that failed: it stays where it is.
+                    except Exception:
+                        # Nothing more can be done here.
+                        pass
+                    # Named so the person can remove it.
+                    leftover.append(name)
+        # The old ones have left their places for good when a Trash was given: nothing after this may undo the publish.
+        if trash:
+            # Files.
+            swapped.clear()
+            # Folders.
+            moved_aside.clear()
+            # The new files are final too: a failure of the last note must not remove them.
+            published.clear()
+            # Nothing is left to clean up.
+            pending_names.clear()
+            # The shared Plex file is final as well.
+            plex_update = None
+        # The old picture of the same role in another file type (poster.png after a new poster.jpg) is no longer used: it goes to the
+        # Trash, where it can be got back (D-417, which supersedes D-380 in part). Only the exact names found above, in this same folder,
+        # are touched, and only while each is still a plain file. If the Trash refuses, the picture stays and the Run Log says so.
+        if trash and different_type:
+            # Moved to the Trash.
+            trashed_pictures = []
+            # Kept because the Trash refused.
+            kept_pictures = []
+            # Left alone because it had turned into a link or was gone by the time the Trash step came.
+            left_alone = []
+            # One at a time, so one refusal does not stop the others.
+            for twin in different_type:
+                # The old picture's place in the destination folder.
+                old_picture = output / twin
+                # Only a plain file is moved; a link, a folder or a missing file is left alone.
+                try:
+                    # Check again at the last moment.
+                    if not old_picture.is_file() or old_picture.is_symlink():
+                        # Nothing to do for this one, but say so (#581): it changed or went before the Trash step.
+                        left_alone.append(twin)
+                        continue
+                    # To the Trash.
+                    trash(old_picture)
+                    # Done.
+                    trashed_pictures.append(twin)
+                # The Trash refused or failed: the file is still where it was.
+                except Exception:
+                    # Kept.
+                    kept_pictures.append(twin)
+            # Say what happened (a failure to write a log line never undoes the publish).
+            if note and trashed_pictures:
+                # Sentence.
+                say('Moved the old picture to the Trash because the new one has a different file type (you can get it back from the Trash): ' + ', '.join(trashed_pictures) + '.')
+            # Ones that changed or vanished before the Trash step.
+            if note and left_alone:
+                say('Left the old picture alone because it had changed or gone before it could be moved to the Trash: ' + ', '.join(left_alone) + '.')
+            # Kept ones.
+            if note and kept_pictures:
+                # Sentence.
+                say('Could not move the old picture to the Trash, so it was kept where it was (it is no longer used, and you can delete it): ' + ', '.join(kept_pictures) + '.')
+        # Old ones that could not be moved to the Trash.
+        if note and leftover:
+            # Sentence; the work is finished, so a failure to write it down is ignored by say().
+            say('Could not move these old files to the Trash (they are kept beside the new ones under a hidden name starting with .replaced-): ' + ', '.join(leftover) + '.')
     # Anything, including a cancel, undoes the work.
     except BaseException:
-        # Put every replaced picture back as it was, and remove unfinished new files.
-        for target, backup in reversed(swapped):
-            # Atomic restore; a drive that cannot rename across falls back to a copy.
+        # Runs one undo step; a step that fails never stops the later ones.
+        def attempt(step, *arguments):
+            # Try it.
             try:
-                # Back in place whole.
+                # Do the step.
+                step(*arguments)
+            # Carry on with the next step.
+            except Exception:
+                # Nothing more can be done for this one.
+                pass
+        # Restores one replaced picture: atomic when possible, a copy on a drive that cannot rename across.
+        def put_back(backup, target):
+            # Back in place whole.
+            try:
+                # Atomic restore.
                 os.replace(backup, target)
             # Different drive.
             except OSError:
                 # Copy it back.
                 shutil.copyfile(backup, target)
+        # Put every replaced picture back as it was, and remove unfinished new files.
+        for target, backup in reversed(swapped):
+            # Each in its own try.
+            attempt(put_back, backup, target)
         # Unfinished new files.
         for pending in pending_names:
             # Remove it when it is still there.
             if pending.exists():
                 # Gone.
-                pending.unlink()
+                attempt(pending.unlink)
         # Put the old .plexmatch back only if our merged version is what is there now (nobody else changed it).
         if plex_update and (staging / '.plexmatch-backup').is_file():
             # Ignore the old bytes; only the merged bytes are needed for the comparison.
@@ -6250,11 +6543,17 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             # Plain file whose content is exactly what we wrote.
             if target.is_file() and not target.is_symlink() and target.read_bytes() == merged:
                 # Restore the backup atomically.
-                os.replace(staging / '.plexmatch-backup', target)
+                attempt(os.replace, staging / '.plexmatch-backup', target)
         # Remove what this call published, newest first, so folders are emptied before their parents.
         for path in reversed(published):
-            # A conditional expression used as a statement: remove a folder tree or a single file.
-            shutil.rmtree(path) if path.is_dir() else path.unlink()
+            # A folder tree or a single file.
+            attempt(shutil.rmtree if path.is_dir() else path.unlink, *((path,) if path.is_dir() else ()))
+        # Put every old sidecar folder back under its own name (the new one was removed just above).
+        for target, aside in reversed(moved_aside):
+            # Only when it is still where it was put.
+            if os.path.lexists(aside):
+                # Back in place.
+                attempt(os.rename, aside, target)
         # Report the original problem.
         raise
 

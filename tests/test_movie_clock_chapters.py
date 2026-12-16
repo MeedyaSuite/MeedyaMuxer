@@ -227,5 +227,26 @@ class ChapterMismatchMessage(unittest.TestCase):
         self.assertIn('name or details came out different', worker.chapter_mismatch_message(1, source, output))
 
 
+# A Matroska chapter with sub-chapters runs on past the next chapter's start; an MP4 list is flat (build 85 fix).
+class NestedChapterCheck(unittest.TestCase):
+    @staticmethod
+    def _file(name, chapters):
+        return {'streams': [], 'format': {'format_name': name, 'tags': {}},
+                'chapters': [{'start_time': str(a), 'end_time': str(b), 'tags': {'title': t}} for a, b, t in chapters]}
+
+    # Scenario: the parent ends at 1304 in the source, and at the first sub-chapter's start (886.5) in the MP4. Expects it accepted.
+    def test_parent_ends_where_the_next_chapter_starts_in_mp4(self):
+        before = self._file('matroska,webm', [(0, 628, 'A'), (628, 1304.125, 'Golf'), (886.525, 1120.125, 'W'), (1120.125, 1304.125, 'B')])
+        after = self._file('mov,mp4,m4a,3gp,3g2,mj2', [(0, 628, 'A'), (628, 886.525, 'Golf'), (886.525, 1120.125, 'W'), (1120.125, 1304.125, 'B')])
+        worker.verify_metadata(before, after)
+
+    # Scenario: a chapter that really moved still fails.
+    def test_a_real_change_still_fails(self):
+        before = self._file('matroska,webm', [(0, 628, 'A'), (628, 900, 'Golf')])
+        after = self._file('mov,mp4,m4a,3gp,3g2,mj2', [(0, 628, 'A'), (628, 800, 'Golf')])
+        with self.assertRaisesRegex(RuntimeError, 'Chapter 2'):
+            worker.verify_metadata(before, after)
+
+
 if __name__ == '__main__':
     unittest.main()
