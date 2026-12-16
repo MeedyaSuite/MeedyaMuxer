@@ -138,11 +138,16 @@ def is_reformatted(stream, extension):
     return stream.get('codec_name') in DISC_PCM and extension in DISC_PCM_OUTPUTS
 
 
-def needs_full_workflow(movie):
-    """A transport stream with PGS pictures goes through the full workflow, which handles them (E.1 step 7)."""
-    # Python's `and` returns early, so the stream scan only runs for transport streams. any() stops at the first PGS track.
-    return is_transport_stream(movie) and any(
-        stream.get('codec_name') == 'hdmv_pgs_subtitle' for stream in movie['streams'])
+# Whether a transport stream must go through the full workflow instead of the plain copy.
+# Input: movie (ffprobe dict) and single_programme (True when the file holds exactly one programme). Output: True or False.
+# PGS pictures always need it. DVB pictures need it only when there is one programme, because the full workflow saves one
+# programme and the others would be lost; a recording with several programmes keeps today's plain copy (D-456).
+def needs_full_workflow(movie, single_programme=False):
+    """A transport stream with picture subtitles (PGS, or DVB with one programme) goes through the full workflow (E.1 step 7)."""
+    # The picture codecs that send this file to the full workflow.
+    codecs = {'hdmv_pgs_subtitle', 'dvb_subtitle'} if single_programme else {'hdmv_pgs_subtitle'}
+    # Python's `and` returns early, so the stream scan only runs for transport streams. any() stops at the first match.
+    return is_transport_stream(movie) and any(stream.get('codec_name') in codecs for stream in movie['streams'])
 
 
 # Whether ffprobe's format name says MPEG transport stream. format_name is a comma list (for example "mpegts"),

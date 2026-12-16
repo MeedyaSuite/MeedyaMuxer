@@ -21388,10 +21388,10 @@ def run_iamf_job(job, source, destination, movie, statistics):
 # Builds the report of what a file can do (capabilities, blockers, losses, HDR, companions) before the user adds it to the queue.
 # Input: movie (ffprobe dict), path (optional file). Output: one dict of facts for the app. Side effects: runs ffprobe, reads the file and may scan it for HDR and captions.
 def queue_inspection(movie, path=None):
-    # A transport stream with PGS pictures has the full options: the job copies it to a staged MKV first (P29).
+    # A transport stream with picture subtitles (PGS or DVB) has the full options: the job copies it to a staged MKV first (P29).
     # Transport streams and similar get a simple plain-copy report unless they need the full workflow.
     if (path is not None and Path(path).suffix.lower() in plain_copy.OTHER_INPUTS
-            and not plain_copy.needs_full_workflow(movie)):
+            and not plain_copy.needs_full_workflow(movie, only_programme_number(path, movie) is not None)):
         # Return that simple report.
         return plain_inspection(movie, path)
     # All streams of the probed file.
@@ -23020,9 +23020,9 @@ def run_native_job(job, batch=False):
             print('MEEDYA_PROGRESS=1.000', flush=True)
             # Job complete.
             return
-        # Transport streams with PGS pictures need the full workflow.
-        if extension != '.webm' and plain_copy.needs_full_workflow(movie):
-            # The full workflow reads MKV, MP4 and MOV. A transport stream with PGS pictures is first copied, checked,
+        # Transport streams with picture subtitles (PGS, or DVB with one programme) need the full workflow.
+        if extension != '.webm' and plain_copy.needs_full_workflow(movie, only_programme_number(source, movie) is not None):
+            # The full workflow reads MKV, MP4 and MOV. A transport stream with picture subtitles is first copied, checked,
             # into a staged MKV with its own name, which then goes through the whole workflow (E.1 step 7, P29).
             # Stage.
             stage_name = 'Copying the transport stream into a staged MKV'
@@ -23038,7 +23038,7 @@ def run_native_job(job, batch=False):
                                    'the others would be lost. This cannot be saved yet. Nothing was saved and the original '
                                    'is untouched.')
             # Tell the user what happens.
-            progress('This transport stream has PGS pictures, so it goes through the full workflow. It is first '
+            progress('This transport stream has picture subtitles (PGS or DVB), so it goes through the full workflow. It is first '
                      'copied without re-encoding into a temporary MKV, and the copy is verified.')
             # A working folder for the staged MKV.
             folder = conversion.enter_context(job_control.staging('.meedya-ts-', destination.parent))
