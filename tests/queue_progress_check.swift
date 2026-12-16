@@ -1,7 +1,7 @@
-// Checks the pure queue progress rules (src/QueueProgress.swift) with no window.
+// Checks the pure queue progress rules (src/apple/QueueProgress.swift) with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/QueueProgress.swift by tests/test_queue_progress.py; prints FAIL lines and exits non-zero on any failure.
+// Built with src/apple/QueueProgress.swift by tests/test_queue_progress.py; prints FAIL lines and exits non-zero on any failure.
 
 // Protects the overall progress bar of the job queue: how finished, running and waiting jobs are weighted, how a bad
 // running fraction is cleaned, and the "3 of 7" and state wording. A failure means the queue bar or its label would be wrong.

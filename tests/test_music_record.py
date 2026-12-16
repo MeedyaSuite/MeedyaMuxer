@@ -23,7 +23,7 @@ from pathlib import Path
 # The repository root: this file is tests/<name>.py, so parents[1] is the folder above tests.
 ROOT = Path(__file__).resolve().parents[1]
 # Put src first on the import path so the real library module is imported.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put tests on the path for the shared media_fixtures helper.
 sys.path.insert(0, str(ROOT / 'tests'))
 # library_metadata holds the readers under test (from_embedded, music_from_file, music_from_filename).

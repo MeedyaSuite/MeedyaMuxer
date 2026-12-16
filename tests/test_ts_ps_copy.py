@@ -22,7 +22,7 @@ import unittest
 import unittest.mock
 
 # Make src importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the shared fixtures importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Generators for fake broadcast and disc files (transport streams, program streams, PCM discs).
@@ -975,7 +975,7 @@ class ProgrammeTests(unittest.TestCase):
     # NOTE: this reads source files as text, so a reformatting of those lines could break it.
     def test_the_swift_chooser_sends_the_key_the_worker_reads(self):
         # Read the app's Swift source as text.
-        swift = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        swift = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         # The job request declares an optional list of programme numbers.
         self.assertIn('let programmes: [Int]?', swift)
         # The inspection result declares an optional list of programme choices.

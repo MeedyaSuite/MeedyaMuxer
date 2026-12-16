@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the path for the shared fixtures.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Test fixtures: tool paths and generators of small clips.
@@ -94,7 +94,7 @@ class AppleCopyKeepsTheChapterLink(unittest.TestCase):
             helper = folder / 'AppleAudioCopy'
             # Compile the Swift helper as a library-style file (no main.swift) with a scratch module cache.
             built = subprocess.run([shutil.which('swiftc'), '-O', '-parse-as-library', '-module-cache-path',
-                                    str(folder / 'cache'), str(ROOT / 'src' / 'AppleAudioCopy.swift'), '-o', str(helper)],
+                                    str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'AppleAudioCopy.swift'), '-o', str(helper)],
                                    capture_output=True, text=True)
             # A build failure skips the test with the compiler's last 200 characters.
             if built.returncode:

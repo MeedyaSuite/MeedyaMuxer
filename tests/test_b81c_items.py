@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 import chapter_files
 import properties_model
 import properties_ours
@@ -17,12 +17,12 @@ import remux_helper
 # The Swift side sends the job's place as JSON text; the worker keeps it only when it is two whole numbers.
 class JobPosition(unittest.TestCase):
     def test_the_app_sends_the_key_the_worker_reads(self):
-        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         self.assertIn('workerSettings["jobPosition"]', app)
-        self.assertIn("settings.get('jobPosition')", (ROOT / 'src' / 'remux_helper.py').read_text())
+        self.assertIn("settings.get('jobPosition')", (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text())
 
     def test_the_worker_accepts_json_text_and_only_two_whole_numbers(self):
-        source = (ROOT / 'src' / 'remux_helper.py').read_text()
+        source = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text()
         self.assertIn('json.loads(position)', source)
         self.assertIn('isinstance(n, int)', source)
 
@@ -36,11 +36,11 @@ class SecondEyeStatus(unittest.TestCase):
 
     def test_the_check_carries_its_status_and_the_reader_says_it(self):
         self.assertIn("'status': SECOND_EYE_STATUS_REMOTE if remote else SECOND_EYE_STATUS_LOCAL",
-                      (ROOT / 'src' / 'properties_ours.py').read_text())
-        self.assertIn("say(options['status'])", (ROOT / 'src' / 'properties_read.py').read_text())
+                      (ROOT / 'src' / 'engine' / 'properties_ours.py').read_text())
+        self.assertIn("say(options['status'])", (ROOT / 'src' / 'engine' / 'properties_read.py').read_text())
 
     def test_the_queue_says_which_file_is_being_read(self):
-        self.assertIn('SecondEyeNotice.queueStatus', (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text())
+        self.assertIn('SecondEyeNotice.queueStatus', (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text())
 
 
 # The 3D word for output names.
@@ -72,8 +72,8 @@ class NameWord(unittest.TestCase):
         self.assertEqual(remux_helper.three_d_name_word({'streams': []}, {'kind': 'frame-packed', 'layout': 'left_right'}), '')
 
     def test_the_inspection_carries_the_word_and_the_setting_is_off_by_default(self):
-        self.assertIn('nameWord=three_d_name_word(movie, state)', (ROOT / 'src' / 'remux_helper.py').read_text())
-        swift = (ROOT / 'src' / 'StereoChoice.swift').read_text()
+        self.assertIn('nameWord=three_d_name_word(movie, state)', (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text())
+        swift = (ROOT / 'src' / 'apple' / 'StereoChoice.swift').read_text()
         self.assertIn('?? false', swift.split('enum ThreeDNameWordSetting')[1].split('static func word')[0])
 
 

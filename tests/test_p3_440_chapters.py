@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ first so the repository's modules import without installing them.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The modules under test and the chapter model they use.
 import chapter_files
 import chapter_save

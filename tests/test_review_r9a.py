@@ -25,7 +25,7 @@ from unittest import mock
 # The repository root (parent of tests/).
 ROOT = Path(__file__).resolve().parents[1]
 # Put the project's src folder first on the import path.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put the tests folder on the path so the shared helpers are found.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Module under test: converts caption files into tracks.
@@ -338,7 +338,7 @@ class OldJobFolderTests(unittest.TestCase):
     # staging folder. A failure means a code move put the report after the new folder is created. Pins source text.
     def test_the_job_checks_before_it_makes_its_own_folder(self):
         # The worker's source.
-        text = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+        text = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
         # Position of the report call is earlier than the staging call.
         self.assertLess(text.index('report_old_job_folders(destination.parent, progress)'),
                         text.index("job_control.staging('.meedya-job-', destination.parent)"))
@@ -608,9 +608,9 @@ class ForgedLineTests(unittest.TestCase):
     # the app stops checking the token. Pins source text.
     def test_the_app_side_wires_the_token_through(self):
         # App source.
-        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # LossNotice source.
-        notice = (ROOT / 'src' / 'LossNotice.swift').read_text(encoding='utf-8')
+        notice = (ROOT / 'src' / 'apple' / 'LossNotice.swift').read_text(encoding='utf-8')
         # Token is passed to the worker.
         self.assertIn('workerSettings["runToken"] = runToken', app)
         # The parser is given the token.

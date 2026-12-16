@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 # Make the application source and the test helpers importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder too.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The library code under test.

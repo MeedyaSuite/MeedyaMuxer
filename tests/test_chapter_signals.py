@@ -31,7 +31,7 @@ import unittest
 # Repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # src/ holds chapter_signals; tests/ holds the shared clip generator.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Also put the tests folder on the path so the fixture module imports by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The module under test.
@@ -818,7 +818,7 @@ class StopAndStall(Base):
         code = ("import sys; sys.path.insert(0, %r)\nimport chapter_signals as s\n"
                 "tools = {'ffmpeg': %r, 'ffprobe': %r}\n"
                 "s.analyse_job({'source': %r, 'cache': %r, 'tools': tools})\n"
-                % (str(ROOT / 'src'), fake, fx.FFPROBE, str(self.clips['25-mkv'][0]), str(self.cache)))
+                % (str(ROOT / 'src' / 'engine'), fake, fx.FFPROBE, str(self.clips['25-mkv'][0]), str(self.cache)))
         # Start the child with output captured.
         # Start the child with its output captured.
         process = subprocess.Popen([sys.executable, '-B', '-c', code], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -876,7 +876,7 @@ class StopAndStall(Base):
         code = ("import sys; sys.path.insert(0, %r)\nimport chapter_signals as s, job_progress\n"
                 "tools = {'ffmpeg': %r, 'ffprobe': %r}\n"
                 "s.analyse_job({'source': %r, 'cache': %r, 'tools': tools})\n"
-                % (str(ROOT / 'src'), fx.FFMPEG, fx.FFPROBE, str(path), str(self.cache)))
+                % (str(ROOT / 'src' / 'engine'), fx.FFMPEG, fx.FFPROBE, str(path), str(self.cache)))
         # Run it for at most two minutes.
         done = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=120)
         # It must exit cleanly.
@@ -919,7 +919,7 @@ class Memory(unittest.TestCase):
                 "r = s.analyse({'source': %r, 'cache': %r, 'threads': 4}, {'ffmpeg': %r, 'ffprobe': %r}, progress=False)\n"
                 "print(r['summary']['pictures'], resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,"
                 " resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)\n"
-                % (str(ROOT / 'src'), str(clip), str(folder / 'cache'), fx.FFMPEG, fx.FFPROBE))
+                % (str(ROOT / 'src' / 'engine'), str(clip), str(folder / 'cache'), fx.FFMPEG, fx.FFPROBE))
         # Run the child for at most 300 seconds.
         done = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=300)
         # It must exit cleanly.

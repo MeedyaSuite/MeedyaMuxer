@@ -33,7 +33,7 @@ import unittest
 from unittest.mock import patch
 
 # Put the worker's source folder on the import path (it is not a package)...
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # ...and the tests folder, for the shared helpers apple_check (reads tags with Apple's own code) and media_fixtures (makes clips).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Reads tags with Apple's own code (built from Swift).
@@ -162,7 +162,7 @@ class NamedCameraTagTests(unittest.TestCase):
         helper = self.folder / 'AppleAudioCopy'
         # Build the copier into the scratch folder with its own module cache; failure raises (CalledProcessError) and fails the test.
         subprocess.run((apple_check.SWIFTC, '-parse-as-library', '-O', '-module-cache-path',
-                        str(self.folder / 'cache'), str(SOURCE / 'AppleAudioCopy.swift'), '-o', str(helper)),
+                        str(self.folder / 'cache'), str(SOURCE / 'apple' / 'AppleAudioCopy.swift'), '-o', str(helper)),
                        check=True, capture_output=True)
         # Remember any existing value of the variable.
         previous = os.environ.get('MEEDYA_APPLE_COPY')

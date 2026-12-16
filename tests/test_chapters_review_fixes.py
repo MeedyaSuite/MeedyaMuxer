@@ -1,9 +1,9 @@
 # Smaller faults from the review of f06bdbe, each with a test that fails on the old code.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How this file fits: a regression test for the second round of chapter worker review findings. It covers the bulk
-# change functions in src/chapter_files.py (shift and stretch of chapter times), the document shape validator, the
-# chapter checker in src/chapters.py, staging folder cleanup in src/job_control.py, saving chapters into a remux
-# output (src/chapter_save.py) and reading Vorbis comments from FLAC files. Fixtures come from tests/chapter_fixtures.py.
+# change functions in src/engine/chapter_files.py (shift and stretch of chapter times), the document shape validator, the
+# chapter checker in src/engine/chapters.py, staging folder cleanup in src/engine/job_control.py, saving chapters into a remux
+# output (src/engine/chapter_save.py) and reading Vorbis comments from FLAC files. Fixtures come from tests/chapter_fixtures.py.
 """Generated files only: bulk changes with infinite, enormous or zero-divided numbers, UIDs the app cannot hold, line and
 paragraph separators in names, the folder an edited remux output is staged in, a staging cleanup that must not touch the
 published file's mode, and a FLAC file that starts with an ID3 tag."""
@@ -25,7 +25,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src importable without installing.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the sibling fixture modules importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Job level chapter functions: modify, validate, read tags.

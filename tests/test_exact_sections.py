@@ -35,7 +35,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src/ (the worker modules) and tests/ (media_fixtures) importable; the later insert ends up first on the path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path (it ends up first).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # exact_sections and lossless hold the exact-start logic under test; media_fixtures makes clips; remux_helper is the worker.

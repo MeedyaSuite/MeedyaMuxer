@@ -1,7 +1,7 @@
-# Matrix and extension flags of Dolby and DTS sound (src/audio_flags.py, D-155, D-156).
+# Matrix and extension flags of Dolby and DTS sound (src/engine/audio_flags.py, D-155, D-156).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# Purpose: guards src/audio_flags.py, which reads the matrix and extension
+# Purpose: guards src/engine/audio_flags.py, which reads the matrix and extension
 # flags (Dolby Surround, Surround EX, Headphone, DTS-ES, DTS 96/24, DTS-HD)
 # from an audio stream and checks they survive a remux into MKV, MP4 and MOV.
 # The Dolby cases use real FFmpeg encodes; the DTS and header-bit cases use
@@ -22,7 +22,7 @@ import tempfile
 import unittest
 
 # Repository src/ first on the import path (parents[1] of tests/x.py is the repo root).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder itself, so the shared media_fixtures helper imports.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Module under test.

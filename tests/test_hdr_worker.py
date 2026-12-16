@@ -19,7 +19,7 @@ from fractions import Fraction
 from pathlib import Path
 
 # Make the project's src/ folder importable (this file sits in tests/, src/ is its sibling).
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 
 # hdr = HDR metadata code; worker = the remux pipeline. noqa: E402 silences "import not at top of file".
 import hdr_metadata as hdr  # noqa: E402

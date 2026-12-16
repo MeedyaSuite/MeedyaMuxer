@@ -1,7 +1,7 @@
 // Checks the pure rules of the loss notice and the companion wording, with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/LossNotice.swift and src/CompanionPlans.swift by tests/test_loss_notice_p1c.py. The dialogs
+// Built with src/apple/LossNotice.swift and src/apple/CompanionPlans.swift by tests/test_loss_notice_p1c.py. The dialogs
 // (NSAlert and the SwiftUI list) are compiled but never run here.
 //
 //   rules                                  fixed checks of the rules (severity order, summary, remembered choice, ...)

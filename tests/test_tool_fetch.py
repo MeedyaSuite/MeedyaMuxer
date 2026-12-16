@@ -16,7 +16,7 @@ from pathlib import Path
 
 # The repository root and the source folders.
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tools'))
 import chapter_pictures as pictures  # noqa: E402
 import tool_pins  # noqa: E402
@@ -258,7 +258,7 @@ class BundledZscaleTests(unittest.TestCase):
 class SourceOfferTests(unittest.TestCase):
     # Scenario: the page code reads the published offer file, depends on the FFmpeg file, and adds the written offer.
     def test_offer_is_wired_on_the_page(self):
-        swift = (ROOT / 'src' / 'CatalogSettings.swift').read_text(encoding='utf-8')
+        swift = (ROOT / 'src' / 'apple' / 'CatalogSettings.swift').read_text(encoding='utf-8')
         self.assertIn('static let ffmpegOfferFile = "Contents/Resources/FFmpeg Notices/SOURCE-OFFER.txt"', swift)
         self.assertIn('BundledTool.ffmpegSourceOffer()', swift)
         self.assertIn('https://ffmpeg.org/download.html#releases', swift)

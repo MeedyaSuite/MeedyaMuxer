@@ -1,11 +1,11 @@
 # Check that Apple's copy of spatial audio keeps languages and chapters (run plan P18, #59, #62).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""Builds tests/apac_fixture.swift and src/AppleAudioCopy.swift into a temporary folder, makes a generated APAC file
+"""Builds tests/apac_fixture.swift and src/apple/AppleAudioCopy.swift into a temporary folder, makes a generated APAC file
 (AVAssetWriter) with language eng, regional language en-GB and two chapters, and copies it to M4A, MOV and MP4 with
 the app's own code. Skipped without swiftc or where this Mac cannot encode APAC. No sound is played."""
 # Why this test exists: when the app copies Apple spatial audio (the APAC codec) into M4A, MOV or MP4 with its own
-# Swift code (src/AppleAudioCopy.swift), the language tag, the regional language (en-GB) and the chapters must survive;
+# Swift code (src/apple/AppleAudioCopy.swift), the language tag, the regional language (en-GB) and the chapters must survive;
 # the worker's loss check (apple_copy_losses) must name anything that does not. The test builds a small generator and the
 # copier with swiftc, makes real APAC files and compares before and after. Standard-library imports below: os (environment), pathlib, shutil, subprocess, sys, tempfile, unittest (+ mock.patch to set an environment variable for one test).
 # copy.deepcopy makes an independent changed copy of a probe result.
@@ -28,7 +28,7 @@ import unittest
 from unittest.mock import patch
 
 # The worker's source folder is not a package, so put it on the import path before importing it.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The worker, for probing files and the copy functions.
 import remux_helper as worker
 
@@ -73,7 +73,7 @@ class AppleCopyDetailTests(unittest.TestCase):
         # Where the copier program will be built.
         cls.helper = cls.folder / 'AppleAudioCopy'
         # Built with library=True: AppleAudioCopy.swift is also used as part of the app and has no main.swift.
-        build(ROOT / 'src' / 'AppleAudioCopy.swift', cls.helper, True)
+        build(ROOT / 'src' / 'apple' / 'AppleAudioCopy.swift', cls.helper, True)
         # Source files by extension.
         cls.sources = {}
         # Make one source for each container.

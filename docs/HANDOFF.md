@@ -11,6 +11,8 @@ Branch `b87-ffmpeg` (head: see `git log`) holds everything: chapter and IAMF wor
 
 Release inputs (built outside the repository, in the assistant's scratch folder, may be gone after a restart): public LGPL FFmpeg 9.1 archive from FFmpeg-complete (`Build Infrastructure/Staging/FFmpeg-complete-public/20261215T195807Z/`, sha256 626de8be…86bb59c); private FDK pair from `Build Infrastructure/Staging/FFmpeg-complete-plus/20261215T144548Z/ffmpeg-fdk-9.1-macos-arm64` (bin/ + notices/); the analysis helper and its notices from the earlier build in `.claude/worktrees/b86int/build/release/MeedyaMuxer.app/`. Environment names: `MEEDYA_FFMPEG_LGPL_BUILD`, `MEEDYA_FDK_BUILD` (folder with ffmpeg-fdk, ffprobe-fdk, "FDK Licenses"), `MEEDYA_ANALYSIS_HELPER_BUILD`, `MEEDYA_ANALYSIS_HELPER_NOTICES`.
 
+Build 89 layout (D-440): `src/` is now split into `src/apple/` and `src/engine/`; see `docs/LAYOUT.md`. Earlier decision records name the old `src/<file>` paths.
+
 ## What was checked, and not
 
 Checked: notarised test pair 0.36.0 build 87 in `build/test/` (normal and Plus; Apple accepted, stapled, Gatekeeper "Notarized Developer ID"); Plus holds the new FFmpeg 9.1 FDK pair, normal holds none; chooser run inside both apps; 7 to 8.1 on synthetic profile 7 files (MKV and MP4, MEL and FEL, damaged data, cancel, name clash, missing tool); IAMF tests with the new FFmpeg and the real decoder.

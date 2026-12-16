@@ -300,7 +300,7 @@ else
     print -r -- "   Signed ${#sorted} program(s) and library file(s)."
 fi
 # Then the app itself, with the entitlements.
-run "${sign[@]}" --entitlements "$repo/src/MeedyaMuxer.entitlements" "$plus_copy"
+run "${sign[@]}" --entitlements "$repo/src/apple/MeedyaMuxer.entitlements" "$plus_copy"
 # The re-signed copy must pass the strict check before it goes to Apple.
 run "$codesign" --verify --deep --strict "$plus_copy"
 

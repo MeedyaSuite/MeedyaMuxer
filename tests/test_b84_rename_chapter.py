@@ -9,6 +9,7 @@ opens the app."""
 from pathlib import Path
 # unittest is the test framework.
 import unittest
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Reads one source file as text.
 def source(name):
     # UTF-8 text of src/<name>.
-    return (ROOT / 'src' / name).read_text(encoding='utf-8')
+    return (ROOT / 'src' / src_folder(name) / name).read_text(encoding='utf-8')
 
 
 # Protects P16: the list rename goes through one pure rule and the session's single change path, and every way in exists.

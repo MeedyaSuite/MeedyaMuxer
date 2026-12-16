@@ -1,6 +1,6 @@
-// Checks the Run Log job banner and the bounded log (src/OutputPump.swift) with no window.
+// Checks the Run Log job banner and the bounded log (src/apple/OutputPump.swift) with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
-// Built with src/OutputPump.swift by tests/test_job_banner.py. Prints FAIL lines, then DONE; exit status 0 only when nothing failed.
+// Built with src/apple/OutputPump.swift by tests/test_job_banner.py. Prints FAIL lines, then DONE; exit status 0 only when nothing failed.
 import Foundation
 
 @main

@@ -26,7 +26,7 @@ from unittest.mock import patch
 # The repository root: this file is tests/<name>.py, so parents[1] is the folder above tests.
 ROOT = Path(__file__).resolve().parents[1]
 # Put src on the import path so the real worker modules are found.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put tests on the path for the shared media_fixtures helper.
 sys.path.insert(0, str(ROOT / 'tests'))
 # catalog_lookup holds the matching rules and the settings parser.

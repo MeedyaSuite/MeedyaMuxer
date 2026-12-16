@@ -2,13 +2,14 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """The app is Swift and is not launched here, so nothing in a dialog was clicked. What is checked is the part that
-can be: src/LossNotice.swift and src/CompanionPlans.swift are built with tests/loss_notice_check.swift (no window is
+can be: src/apple/LossNotice.swift and src/apple/CompanionPlans.swift are built with tests/loss_notice_check.swift (no window is
 opened, no dialog is run), and the check reads what the worker really printed for generated files. The worker's
 output comes from `queue_inspection`, `run_join_check` and `run_native_job` on generated clips.
 
 HOME and TMPDIR must be scratch folders when this runs. Skipped without swiftc, FFmpeg and ffprobe."""
 # io.StringIO captures printed output so the tests can read what the worker said.
 import io
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # json writes inspection files for the Swift program and parses the worker's report lines.
 import json
 # Path: object-style file paths that work from any current folder.
@@ -31,7 +32,7 @@ from unittest.mock import patch
 # Repository root: this file is in tests/, so two levels up is the project folder.
 ROOT = Path(__file__).resolve().parents[1]
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put tests/ on the path for the shared helpers.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Module that turns loss phrases into structured items.
@@ -57,7 +58,7 @@ SWIFTC = shutil.which('swiftc')
 # Text of the build script, to read the compile list from.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 # Text of the main app source; its views are private, so tests read it as text.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # The Swift files added for this feature, which must be in the app build.
 NEW_FILES = ('LossNotice.swift', 'CompanionPlans.swift', 'SettingsStore.swift')
 
@@ -68,8 +69,8 @@ def app_sources():
     """The Swift files BuildApp.command builds into the app, in its order."""
     # The compile command line: the one naming the main file and an output.
     line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
-    # Every "$sources/Name.swift" in it; the regex captures just the file name.
-    return re.findall(r'"\$sources/([A-Za-z]+\.swift)"', line)
+    # Every "$apple_src/Name.swift" in it; the regex captures just the file name.
+    return re.findall(r'"\$apple_src/([A-Za-z]+\.swift)"', line)
 
 
 # Protects the app build: the new files are in the compile list and every listed file type-checks together.
@@ -86,7 +87,7 @@ class AppBuild(unittest.TestCase):
             # The message names the missing file.
             self.assertIn(name, listed, f'{name} is not in the BuildApp.command source list')
             # And the file must be on disk.
-            self.assertTrue((ROOT / 'src' / name).exists())
+            self.assertTrue((ROOT / 'src' / src_folder(name) / name).exists())
         # Scratch folder for the compiler's module cache.
         with tempfile.TemporaryDirectory() as folder:
             # Type-check only (no code is produced) as a library, for the app's minimum macOS (13.0) and this CPU.
@@ -94,7 +95,7 @@ class AppBuild(unittest.TestCase):
                 ['/usr/bin/xcrun', 'swiftc', '-typecheck', '-parse-as-library', '-swift-version', '5',
                  '-target', subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
                  + '-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-                 *[str(ROOT / 'src' / name) for name in listed]], capture_output=True, text=True, timeout=600)
+                 *[str(ROOT / 'src' / src_folder(name) / name) for name in listed]], capture_output=True, text=True, timeout=600)
         # Exit code 0 means every file type-checks; the tail of the compiler output explains a failure.
         self.assertEqual(built.returncode, 0, built.stderr[-3000:])
 
@@ -118,7 +119,7 @@ class FromTheWorker(unittest.TestCase):
         # Compile the three app files with the check program and a stand-in settings store (600 s cap).
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-             '-module-cache-path', str(cls.folder / 'cache'), *[str(ROOT / 'src' / name) for name in NEW_FILES],
+             '-module-cache-path', str(cls.folder / 'cache'), *[str(ROOT / 'src' / src_folder(name) / name) for name in NEW_FILES],
              str(ROOT / 'tests' / 'loss_notice_check.swift'), str(ROOT / 'tests' / 'memory_settings.swift'), '-o', str(cls.program)],
             capture_output=True, text=True, timeout=600)
         # A failed build is raised as an error so every test shows the cause.
@@ -507,9 +508,9 @@ class Wiring(unittest.TestCase):
     # removed (which would lose the owner's saved preference).
     def test_the_new_settings_use_their_own_keys_and_every_old_key_is_kept(self):
         # The new loss-choice key is defined in the loss notice file.
-        self.assertIn('static let choiceKey = "cosmeticLossChoice"', (ROOT / 'src/LossNotice.swift').read_text())
+        self.assertIn('static let choiceKey = "cosmeticLossChoice"', (ROOT / 'src/apple/LossNotice.swift').read_text())
         # The new speaker-fallback key is defined in the companion plans file.
-        self.assertIn('static let key = "alacSpeakerFallback"', (ROOT / 'src/CompanionPlans.swift').read_text())
+        self.assertIn('static let key = "alacSpeakerFallback"', (ROOT / 'src/apple/CompanionPlans.swift').read_text())
         # These older keys must remain in the app so saved preferences still apply.
         for key in ('trashSourceAfterExportByDefault', 'keepDataSidecar', 'preferredAACEncoder', 'fdkAACVBRMode',
                     'protectUncheckedAuroTracks', 'keepSubtitlesByDefault', 'createCEA608ByDefault',
@@ -523,7 +524,7 @@ class Wiring(unittest.TestCase):
         # FLAC is allowed only for MKV and MP4.
         self.assertIn('((format == "MKV" || format == "MP4") && addFLAC, "flac")', APP)
         # The reason moved into the option rules (#388); the panel still shows the row for MOV, greyed, through them.
-        self.assertIn('Not available in MOV: MOV cannot hold FLAC.', (ROOT / 'src/OptionApplicability.swift').read_text())
+        self.assertIn('Not available in MOV: MOV cannot hold FLAC.', (ROOT / 'src/apple/OptionApplicability.swift').read_text())
         # The panel's FLAC row is declared through the option rules.
         self.assertIn('option("Add FLAC Companions", \\.addFLAC, .flac,', APP)
 

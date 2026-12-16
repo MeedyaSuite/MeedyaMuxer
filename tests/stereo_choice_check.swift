@@ -1,7 +1,7 @@
-// Checks the Stereoscopic menu rules (src/StereoChoice.swift) with no window.
+// Checks the Stereoscopic menu rules (src/apple/StereoChoice.swift) with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/StereoChoice.swift by tests/test_stereo_choice.py. Prints "FAIL: ..." lines, then PASSED or FAILED;
+// Built with src/apple/StereoChoice.swift by tests/test_stereo_choice.py. Prints "FAIL: ..." lines, then PASSED or FAILED;
 // exits non-zero only when a check failed.
 import Foundation // exit(), JSONDecoder
 

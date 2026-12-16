@@ -6,7 +6,7 @@
 // pieces, may be enormous (progress lines in the hundreds of thousands) and must never lose the one answer line or hide the
 // helper's own failure sentence. A failure here would show as a garbled progress bar, a hang or memory growth in the chapter
 // editor, or a generic error message in place of the helper's reason.
-// Built with src/ChapterWorkerStream.swift and src/OutputPump.swift by test_chapter_stream.py. Prints "FAIL ..." for
+// Built with src/apple/ChapterWorkerStream.swift and src/apple/OutputPump.swift by test_chapter_stream.py. Prints "FAIL ..." for
 // each wrong answer and "DONE".
 
 import Foundation
@@ -57,7 +57,7 @@ struct ChapterStreamCheck {
 
         // A flood of progress lines is batched, and the answer survives.
         // A flood of progress lines is batched, and the answer survives.
-        // The real output batcher (src/OutputPump.swift) that groups progress lines for the window.
+        // The real output batcher (src/apple/OutputPump.swift) that groups progress lines for the window.
         let batcher = OutputBatcher()
         // The reader that picks out the answer or the failure sentence.
         var reader = ChapterReplyReader()

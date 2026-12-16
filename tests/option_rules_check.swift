@@ -1,14 +1,14 @@
-// Checks the pure option rules (src/OptionApplicability.swift) with no window.
+// Checks the pure option rules (src/apple/OptionApplicability.swift) with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/OptionApplicability.swift (plus the files it needs) by tests/test_option_rules.py. Modes:
+// Built with src/apple/OptionApplicability.swift (plus the files it needs) by tests/test_option_rules.py. Modes:
 //
 //   rules                          fixed cases for every option row, the batch rule and `effective`
 //   facts INSPECTION.json FORMAT [audioChanges=on|off]   reads a worker inspection (the JSON the app decodes) and prints, as JSON on standard
 //                                  output, the answer for every option with default choices in that output format
 
 // How it fits the project: the Edit Options sheet greys out options that cannot apply to a file (for example CEA-608
-// captions on a file with no subtitles) and says why. Those rules live in src/OptionApplicability.swift as pure
+// captions on a file with no subtitles) and says why. Those rules live in src/apple/OptionApplicability.swift as pure
 // functions, so they can be tested here without any window. Each rules() case builds a made-up worker inspection
 // ("facts", as JSON), picks a choice, and asserts the answer: applies, does not apply (with a reason), or unknown (enabled
 // with a note). Output: "FAIL: ..." lines then PASSED or FAILED; exit status 0 only when nothing failed.

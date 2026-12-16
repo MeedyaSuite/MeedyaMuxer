@@ -1,6 +1,6 @@
-// Runs FFmpegSide.decide (src/FFmpegSide.swift) on the cases it reads from standard input, one per line, and prints the side.
+// Runs FFmpegSide.decide (src/apple/FFmpegSide.swift) on the cases it reads from standard input, one per line, and prints the side.
 // Copyright © 2026 MWBM Partners. All rights reserved.
-// Built with src/FFmpegSide.swift by test_ffmpeg_automatic_choice.py. A line is: installed|bundled|choice|needs, where
+// Built with src/apple/FFmpegSide.swift by test_ffmpeg_automatic_choice.py. A line is: installed|bundled|choice|needs, where
 // installed and bundled are comma-separated abilities or "-" for a missing pair, and needs is comma-separated or "-".
 import Foundation  // readLine and Set come from here
 

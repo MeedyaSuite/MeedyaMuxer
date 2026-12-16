@@ -1,4 +1,4 @@
-// Fixed cases for the queue job rules (src/QueueJobs.swift). No window; nothing is written.
+// Fixed cases for the queue job rules (src/apple/QueueJobs.swift). No window; nothing is written.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
 import Foundation

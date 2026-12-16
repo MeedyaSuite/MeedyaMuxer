@@ -1,10 +1,10 @@
-// Runs the rules of src/PaneSplit.swift without opening a window.
+// Runs the rules of src/apple/PaneSplit.swift without opening a window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/PaneSplit.swift, src/SettingsStore.swift and tests/memory_settings.swift by test_pane_layout.py. Prints
+// Built with src/apple/PaneSplit.swift, src/apple/SettingsStore.swift and tests/memory_settings.swift by test_pane_layout.py. Prints
 // "FAIL ..." for each wrong answer and "DONE" at the end. Settings are held in memory only.
 
-// Why Swift: the pane size rules (minimum widths, remembered sizes, what gives way first) are Swift code in src/PaneSplit.swift.
+// Why Swift: the pane size rules (minimum widths, remembered sizes, what gives way first) are Swift code in src/apple/PaneSplit.swift.
 // AppKit is imported because PaneSplit.swift uses CGFloat and other AppKit types; no window is ever created.
 import AppKit  // AppKit is needed because PaneSplit.swift uses CGFloat and other AppKit types; no window is created.
 

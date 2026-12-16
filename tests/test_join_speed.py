@@ -35,7 +35,7 @@ import unittest
 from unittest.mock import patch
 
 # Make the project's src folder importable so remux_helper can be imported without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make this tests folder importable so media_fixtures (the clip-making helpers) can be imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # media_fixtures makes test clips and runs FFmpeg for the tests.

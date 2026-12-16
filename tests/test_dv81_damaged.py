@@ -12,7 +12,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hdr_metadata as hdr
 import remux_helper as worker

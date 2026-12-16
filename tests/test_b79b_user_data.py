@@ -181,7 +181,7 @@ class UserDataJobTests(JobRunner):
         # The generator (skips the class if it cannot be built).
         generator = fixtures.build_generator(cls.folder)
         # The copier, from this checkout's source.
-        cls.helper = fixtures.build_swift(ROOT / 'src' / 'AppleAudioCopy.swift', cls.folder / 'AppleAudioCopy', True)
+        cls.helper = fixtures.build_swift(ROOT / 'src' / 'apple' / 'AppleAudioCopy.swift', cls.folder / 'AppleAudioCopy', True)
         # One source per container.
         cls.source = {}
         # Each container.

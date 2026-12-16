@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 # The worker's source folder is not a package, so put it on the import path first.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 import catalog_lookup
 import chapter_files
 import remux_helper

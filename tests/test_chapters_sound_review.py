@@ -1,6 +1,6 @@
 # MP3 chapter pictures and links follow their chapter, and a file with no tag can get chapters (review of f06bdbe).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-# How this file fits: a regression test for the MP3 chapter writer in src/chapter_sound.py. An MP3 chapter is an ID3v2
+# How this file fits: a regression test for the MP3 chapter writer in src/engine/chapter_sound.py. An MP3 chapter is an ID3v2
 # CHAP frame that can hold sub-frames such as a picture (APIC) and a link (WXXX). When chapters are edited the writer must
 # hand each chapter its own picture and link, and must also cope with an MP3 that has no ID3 tag yet. It uses the Saver
 # helper in tests/chapter_saving.py and the ID3 builders in tests/test_chapters_sound_tags.py.
@@ -22,7 +22,7 @@ import tempfile
 import unittest
 
 # Make src importable without installing.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the sibling fixture modules importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Shared fixtures: tool paths, HAVE_MKV flag, run helper.

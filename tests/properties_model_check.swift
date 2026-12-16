@@ -1,7 +1,7 @@
-// Runs the rules of src/PropertiesModel.swift without opening a window.
+// Runs the rules of src/apple/PropertiesModel.swift without opening a window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/PropertiesModel.swift by tests/test_properties_view.py. Arguments: the folder of stored cases
+// Built with src/apple/PropertiesModel.swift by tests/test_properties_view.py. Arguments: the folder of stored cases
 // (tests/fixtures/properties), and "write" to rewrite the stored text reports. Prints "FAIL ..." for each wrong answer and
 // "PASSED" at the end.
 

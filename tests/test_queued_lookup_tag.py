@@ -13,16 +13,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 import remux_helper as worker  # noqa: E402
 
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-JOBS = (ROOT / 'src' / 'QueueJobs.swift').read_text(encoding='utf-8')
-WORKER = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+JOBS = (ROOT / 'src' / 'apple' / 'QueueJobs.swift').read_text(encoding='utf-8')
+WORKER = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
 
-# The pattern of QueueProgress.isFinalFailureLine in src/QueueProgress.swift.
+# The pattern of QueueProgress.isFinalFailureLine in src/apple/QueueProgress.swift.
 FINAL_FAILURE = re.compile(r' failed: [A-Za-z_][A-Za-z0-9_]*:( |$)')
 
 
@@ -317,7 +317,7 @@ class AppSide(unittest.TestCase):
         self.assertIn('case "--metadata", "--metadata-lookup":', APP)
 
     def test_an_unknown_saved_kind_is_never_made_a_remux(self):
-        store = (ROOT / 'src' / 'QueueStore.swift').read_text(encoding='utf-8')
+        store = (ROOT / 'src' / 'apple' / 'QueueStore.swift').read_text(encoding='utf-8')
         self.assertIn('unknownKindSentence', store)
         self.assertIn('QueueJobKind.lookupTag.rawValue', store)
 

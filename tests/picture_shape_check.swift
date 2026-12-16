@@ -1,11 +1,11 @@
 // Say what the picture shape setting means for stored values, so that a test can check its default and migration.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/TrimPlayer.swift by test_picture_shapes.py.
+// Built with src/apple/TrimPlayer.swift by test_picture_shapes.py.
 // "setting": one line for each of no stored value, the three choices and two unknown values.
 // "worker": the value the worker is told for a few choices and shape counts.
 
-// Why Swift: PictureShapeChoice (src/TrimPlayer.swift) is Swift code. This program only prints answers; the Python test
+// Why Swift: PictureShapeChoice (src/apple/TrimPlayer.swift) is Swift code. This program only prints answers; the Python test
 // (test_picture_shapes.py) holds the expected values, so a failure shows up there as a text difference, not here.
 // "Shape" here means a differently sized picture stream inside one clip, which the player must pick between.
 import AppKit  // AppKit is imported because TrimPlayer.swift depends on it; no window is created.

@@ -1,7 +1,7 @@
 // Checks the exact picture times of the chapter editor's and the join player's timeline, with no window (#390, D-235, D-236).
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/TrimPlayer.swift, src/ChapterPlayer.swift and src/ChapterModel.swift by tests/test_picture_times.py.
+// Built with src/apple/TrimPlayer.swift, src/apple/ChapterPlayer.swift and src/apple/ChapterModel.swift by tests/test_picture_times.py.
 // Nothing is launched and nothing is played. Each mode prints one JSON value that the Python test compares with the
 // worker's own arithmetic (chapters.seconds_to_ns on the same whole-number times).
 //
@@ -11,7 +11,7 @@
 //   read CLIP               ClipTimeline.read on a real clip: the exact start of every picture in shown order
 //   labels                  fixed checks of the nine-place labels the Join boxes take
 
-// Why Swift: ClipTimeline (src/TrimPlayer.swift) is Swift code. The Python test compares this program's JSON with the
+// Why Swift: ClipTimeline (src/apple/TrimPlayer.swift) is Swift code. The Python test compares this program's JSON with the
 // worker's own arithmetic, so the two sides must agree to the nanosecond; "exact" times are whole nanoseconds on the file's clock.
 import Foundation  // Foundation supplies JSONSerialization, URL and String(contentsOfFile:).
 

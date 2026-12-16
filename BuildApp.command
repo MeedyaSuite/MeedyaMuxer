@@ -10,6 +10,9 @@ set -eu
 repo=${0:A:h}
 # Folder holding the Python, Swift and C sources that are copied or compiled into the app.
 sources="$repo/src"
+# The Swift app, the Mac helper programs, entitlements and icons live in src/apple; the Python worker, its C files and shared data live in src/engine (D-440, docs/LAYOUT.md).
+apple_src="$sources/apple"
+engine_src="$sources/engine"
 # Where an ordinary local build is written.
 default_destination="$repo/build/MeedyaMuxer.app"
 # Where a release build is written before it is zipped and turned into a DMG.
@@ -79,7 +82,7 @@ if [[ "${1:-}" == --release ]]; then
     # The bundled language registry's date is printed; one over 180 days old is a reminder to run
     # tools/update_language_registry.py (the build never downloads anything).
     # Read the date from the first line ('File-Date: ...') of the bundled IANA language registry; sed -n with 'p' prints only that line.
-    registry_date=$(/usr/bin/sed -n '1s/^File-Date: //p' "$sources/language-subtag-registry.txt")
+    registry_date=$(/usr/bin/sed -n '1s/^File-Date: //p' "$engine_src/language-subtag-registry.txt")
     # Show the registry date in the build output.
     print "Language registry (IANA) File-Date: ${registry_date:-unknown}"
     # Convert the date to seconds since 1970 with BSD date (-j: do not set the clock, -f: input format); 0 if it cannot be read.
@@ -600,8 +603,10 @@ if [[ "$release_build" == false ]]; then
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
 # Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.
-cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_summary.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$engine_src"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_summary.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
+# pgs_ocr.swift is Apple-only source (it uses Vision) but the worker compiles it from beside itself, so it is copied flat into the same folder.
+cp "$apple_src/pgs_ocr.swift" "$bundle/Contents/Resources/"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 # Create the notices folder.
 mkdir -p "$bundle/Contents/Resources/Auro-3D Detection Notices"
@@ -618,7 +623,7 @@ mkdir -p "$bundle/Contents/Resources/Language Registry Notices"
 # Copy the notice.
 cp "$sources/../third_party/iana-language-registry/NOTICE.txt" "$bundle/Contents/Resources/Language Registry Notices/"
 # The text the standard About window shows by itself (D-409).
-cp "$sources/Credits.html" "$bundle/Contents/Resources/Credits.html"
+cp "$apple_src/Credits.html" "$bundle/Contents/Resources/Credits.html"
 # The in-app guide is the repository's user guide.
 # Copy the guide.
 cp "$sources/../docs/USER_GUIDE.md" "$bundle/Contents/Resources/"
@@ -630,13 +635,13 @@ if ! command -v rsvg-convert >/dev/null; then
     exit 1
 fi
 # The icon's source picture.
-icon_source="$sources/MeedyaMuxer.svg"
+icon_source="$apple_src/MeedyaMuxer.svg"
 # Build the .icns icon file from the SVG.
-/usr/bin/python3 "$sources/build_app_icon.py" "$icon_source" "$bundle/Contents/Resources/MeedyaMuxer.icns"
+/usr/bin/python3 "$apple_src/build_app_icon.py" "$icon_source" "$bundle/Contents/Resources/MeedyaMuxer.icns"
 # Also ship the SVG itself.
 cp "$icon_source" "$bundle/Contents/Resources/"
 # Render the TMDB logo to a 192 pixel wide PNG for the About/credits screen.
-rsvg-convert -w 192 "$sources/TMDB-Approved.svg" -o "$bundle/Contents/Resources/TMDB-Approved.png"
+rsvg-convert -w 192 "$apple_src/TMDB-Approved.svg" -o "$bundle/Contents/Resources/TMDB-Approved.png"
 # Use a UTC timestamp so the app title and logs identify the exact build.
 # UTC date and time, written into Info.plist as MacRemuxBuildID. NOTE: this is a timestamp, separate from CFBundleVersion (the build number); A18 says the shown number must be the build number, not a timestamp.
 build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
@@ -677,28 +682,28 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/FFmpegSide.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/CatalogQuestion.swift" "$sources/AppIdentity.swift" "$sources/InstanceSlots.swift" "$sources/FileClaims.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/TrimUnitSwitch.swift" "$sources/StereoChoice.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/SuggestChaptersSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/AnalysisProgress.swift" "$sources/QueueProgress.swift" "$sources/QueueJobs.swift" "$sources/QueueStore.swift" "$sources/TimeMachineDrive.swift" "$sources/MetadataMarks.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" "$sources/AudioReencodeViews.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$apple_src/MacRemuxHelperApp.swift" "$apple_src/CatalogSettings.swift" "$apple_src/FFmpegSide.swift" "$apple_src/LanguageSuggestionField.swift" "$apple_src/CatalogChoices.swift" "$apple_src/CatalogQuestion.swift" "$apple_src/AppIdentity.swift" "$apple_src/InstanceSlots.swift" "$apple_src/FileClaims.swift" "$apple_src/TrimPlayer.swift" "$apple_src/HelpGuide.swift" "$apple_src/LossNotice.swift" "$apple_src/CompanionPlans.swift" "$apple_src/OptionApplicability.swift" "$apple_src/TrimUnitSwitch.swift" "$apple_src/StereoChoice.swift" "$apple_src/ChapterModel.swift" "$apple_src/ChapterPlayer.swift" "$apple_src/ChapterEditor.swift" "$apple_src/EditionFilterSheet.swift" "$apple_src/SuggestChaptersSheet.swift" "$apple_src/ChapterWorkerStream.swift" "$apple_src/ChapterPictures.swift" "$apple_src/ResizableSheet.swift" "$apple_src/SettingsStore.swift" "$apple_src/PaneSplit.swift" "$apple_src/InstallPlace.swift" "$apple_src/OutputName.swift" "$apple_src/OutputNameViews.swift" "$apple_src/ProgressEstimate.swift" "$apple_src/AnalysisProgress.swift" "$apple_src/QueueProgress.swift" "$apple_src/QueueJobs.swift" "$apple_src/QueueStore.swift" "$apple_src/TimeMachineDrive.swift" "$apple_src/MetadataMarks.swift" "$apple_src/ProgressViews.swift" "$apple_src/OutputPump.swift" "$apple_src/WorkerText.swift" "$apple_src/CompletionAction.swift" "$apple_src/PropertiesModel.swift" "$apple_src/PropertiesView.swift" "$apple_src/PropertiesReading.swift" "$apple_src/FormatBadge.swift" "$apple_src/PropertiesTextView.swift" "$apple_src/SettingsLayout.swift" "$apple_src/MainWindowLayout.swift" "$apple_src/AudioReencodeViews.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 # Compile TrashOriginal, the separate helper that moves a file to the Trash.
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/TrashOriginal.swift" -o "$bundle/Contents/MacOS/TrashOriginal"
+    "$apple_src/TrashOriginal.swift" -o "$bundle/Contents/MacOS/TrashOriginal"
 # Compile AppleAudioCopy, a helper that uses Apple's audio frameworks.
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/AppleAudioCopy.swift" -o "$bundle/Contents/MacOS/AppleAudioCopy"
+    "$apple_src/AppleAudioCopy.swift" -o "$bundle/Contents/MacOS/AppleAudioCopy"
 # Compile AppleDecodeCheck, a helper that checks whether Apple can decode a file.
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/apple_decode_check.swift" -o "$bundle/Contents/MacOS/AppleDecodeCheck"
+    "$apple_src/apple_decode_check.swift" -o "$bundle/Contents/MacOS/AppleDecodeCheck"
 # The picture helper: reads one picture file in its own process, shrinking it while it decodes (D-131).
 # Compile ImagePrepare (the picture helper described above).
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/image_prepare.swift" -o "$bundle/Contents/MacOS/ImagePrepare"
+    "$apple_src/image_prepare.swift" -o "$bundle/Contents/MacOS/ImagePrepare"
 # Sign each helper. The main program is signed with the whole bundle below.
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"
 "${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"
@@ -721,7 +726,7 @@ if [[ "$release_build" == false ]]; then
 fi
 # Sign the complete bundle after adding its helper executables and resources.
 # Sign the whole app with its entitlements file (the permissions it asks for).
-"${sign[@]}" --entitlements "$sources/MeedyaMuxer.entitlements" "$bundle"
+"${sign[@]}" --entitlements "$apple_src/MeedyaMuxer.entitlements" "$bundle"
 # Verify the finished bundle, including everything inside it.
 /usr/bin/codesign --verify --deep --strict "$bundle"
 if [[ "$sign_identity" != - ]]; then
@@ -778,10 +783,10 @@ if [[ "$release_build" == true ]]; then
 fi
 # Use the signed-bundle publication helper after verification succeeds.
 # Copy the installer source to main.swift (a Swift program's entry file must have that name).
-cp "$sources/InstallApp.swift" "$scratch/main.swift"
+cp "$apple_src/InstallApp.swift" "$scratch/main.swift"
 # Compile the installer together with AppIdentity.swift.
 /usr/bin/xcrun swiftc -swift-version 5 -module-cache-path "$scratch/cache" \
-    "$scratch/main.swift" "$sources/AppIdentity.swift" -o "$scratch/install-app"
+    "$scratch/main.swift" "$apple_src/AppIdentity.swift" -o "$scratch/install-app"
 # Run it: it puts the finished app at the destination safely (replace or new).
 "$scratch/install-app" "$bundle" "$destination" "$install_mode"
 # Release only: make the archive and DMG.

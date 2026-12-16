@@ -11,7 +11,7 @@ import unittest
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # Make src/ importable.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # properties_model holds ff_depth and ff_chroma, the code under test.
 import properties_model as model
 

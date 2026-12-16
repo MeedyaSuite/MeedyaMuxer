@@ -5,6 +5,7 @@
 `--chapter-suggest` runs). HOME and TMPDIR must be scratch folders when this runs. Skipped without FFmpeg."""
 # contextlib.redirect_stdout catches the progress lines the worker prints.
 import contextlib
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # copy.deepcopy makes a second document to compare against.
 import copy
 # io.StringIO holds the caught lines.
@@ -24,7 +25,7 @@ import unittest
 from unittest import mock
 
 # The worker source folder is not a package, so add it to the import path first.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder holds the shared fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Tool paths (ffmpeg, ffprobe).
@@ -469,7 +470,7 @@ class AvailabilityRules(unittest.TestCase):
             # Compile the app files, the in-memory settings and main.swift into one program.
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{arch}-apple-macos13.0',
-                 '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / name) for name in SWIFT_FILES],
+                 '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / src_folder(name) / name) for name in SWIFT_FILES],
                  str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)
             # A failed build shows the end of the compiler's message.

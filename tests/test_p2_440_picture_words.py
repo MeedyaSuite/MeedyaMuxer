@@ -10,7 +10,7 @@ from pathlib import Path
 # Repository root, used to find src/.
 ROOT = Path(__file__).resolve().parents[1]
 # Make src/ importable: the worker modules are not an installed package.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # image_rules.details builds the lines shown under a prepared picture.
 import image_rules
 

@@ -8,7 +8,7 @@ import sys
 import unittest
 
 # Put the project's src folder first on the import path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Module under test: holds the open-GOP advice text.
 import picture_shapes
 # Module under test: holds the join advice constants.

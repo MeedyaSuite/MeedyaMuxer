@@ -29,7 +29,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src on the import path so the real modules under test are found.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put this tests folder on the path for the shared media_fixtures helper.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # library_metadata supplies the MP4 box reader and writer helpers (box, find_boxes, mp4_movie_index).

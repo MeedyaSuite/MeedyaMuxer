@@ -1,6 +1,6 @@
 # Joins and metadata jobs in the Queue tab (D-313, D-315, issue #503).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""Source rules for the queued join and metadata jobs, and a compiled check of the pure rules in src/QueueJobs.swift.
+"""Source rules for the queued join and metadata jobs, and a compiled check of the pure rules in src/apple/QueueJobs.swift.
 The app is not launched here and no window is opened."""
 import json
 import re
@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 
 
 def function(signature):
@@ -53,7 +53,7 @@ class QueueJobsProgram(unittest.TestCase):
             program = folder / 'queue-jobs-check'
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'QueueJobs.swift'),
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'QueueJobs.swift'),
                  str(ROOT / 'tests' / 'queue_jobs_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=600)
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])
@@ -66,7 +66,7 @@ class OneQueue(unittest.TestCase):
     # Scenario: the rules file is built into the app, and remux jobs are checked with the shared clash rule.
     def test_the_rules_are_built_in_and_used(self):
         build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
-        self.assertIn('"$sources/QueueJobs.swift"', build)
+        self.assertIn('"$apple_src/QueueJobs.swift"', build)
         self.assertIn('QueueJobRules.clash(', function('private func prepareJobs('))
 
 
@@ -91,7 +91,7 @@ class JoinInTheQueue(unittest.TestCase):
         review = function('func review(_ stopped: UUID)')
         self.assertIn('LossNotice.jobAdding(', review)
         self.assertIn('QueueJobRules.orderProblem(', review)
-        notice = (ROOT / 'src' / 'LossNotice.swift').read_text(encoding='utf-8')
+        notice = (ROOT / 'src' / 'apple' / 'LossNotice.swift').read_text(encoding='utf-8')
         self.assertIn('"acceptedLosses"', notice)
         self.assertIn('"acceptedLossItems"', notice)
 
@@ -164,7 +164,7 @@ class QueuedMetadataSave(unittest.TestCase):
 
     # Scenario: a queued package export shows no completion dialog, which would hold the queue up; one run by hand does.
     def test_a_queued_package_shows_no_dialog(self):
-        worker = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+        worker = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
         self.assertIn('run_metadata_job(sys.argv[2], sys.argv[1], edits, batch=batch)', worker)
         self.assertIn('    if batch:\n        return\n    # Show the completion dialog', worker)
 
@@ -172,7 +172,7 @@ class QueuedMetadataSave(unittest.TestCase):
 class StaleRevision(unittest.TestCase):
     # Scenario: the file changed after the save was queued. Expects a refusal and nothing written or changed.
     def test_a_changed_file_fails_safely_and_changes_nothing(self):
-        sys.path.insert(0, str(ROOT / 'src'))
+        sys.path.insert(0, str(ROOT / 'src' / 'engine'))
         import remux_helper as worker
         with tempfile.TemporaryDirectory() as holder:
             folder = Path(holder).resolve()
@@ -205,7 +205,7 @@ class BatchJoin(unittest.TestCase):
             found = []
             for name, extra in (('alone.mkv', []), ('queued.mkv', ['--batch'])):
                 job = json.dumps({'sources': clips, 'destination': str(folder / name)})
-                done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), *extra, '--join', job],
+                done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), *extra, '--join', job],
                                       capture_output=True, text=True, timeout=600)
                 self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
                 hashes = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(folder / name), '-map', '0', '-c', 'copy',
@@ -235,7 +235,7 @@ class ChangesDuringARun(unittest.TestCase):
         self.assertIn('running: !first.isEmpty', can)
         self.assertIn('activeJob.map', can)
         self.assertIn('static func canMove(_ jobs: [QueueFiles], from index: Int, by offset: Int, running: Bool = false)',
-                      (ROOT / 'src' / 'QueueJobs.swift').read_text(encoding='utf-8'))
+                      (ROOT / 'src' / 'apple' / 'QueueJobs.swift').read_text(encoding='utf-8'))
         self.assertIn('updateQueueProgress()', function('func removePendingJob('))
         # Removing frees the name.
         self.assertIn('reservedDestinations.remove(', function('func removePendingJob('))

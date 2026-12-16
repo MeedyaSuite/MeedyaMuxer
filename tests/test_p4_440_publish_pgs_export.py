@@ -14,7 +14,7 @@ import tempfile  # Makes a scratch folder.
 import unittest  # The test framework.
 
 # The worker's source folder is not a package, so it goes on the import path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 import remux_helper as worker  # The worker.
 
 

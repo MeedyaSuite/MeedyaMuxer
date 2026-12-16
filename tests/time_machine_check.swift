@@ -1,4 +1,4 @@
-// Fixed cases for the Time Machine drive rules (src/TimeMachineDrive.swift). No window; the real tmutil and diskutil are never
+// Fixed cases for the Time Machine drive rules (src/apple/TimeMachineDrive.swift). No window; the real tmutil and diskutil are never
 // called: a fake runner answers from the fixtures in tests/fixtures/time_machine. Settings use MemorySettings, never real preferences.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 

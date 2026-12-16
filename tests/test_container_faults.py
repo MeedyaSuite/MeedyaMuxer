@@ -24,7 +24,7 @@ import unittest
 from unittest.mock import patch
 
 # Make the application source importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the tests folder importable for the fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Checks files the way Apple's own tools read them.

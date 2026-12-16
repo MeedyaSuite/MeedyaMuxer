@@ -16,10 +16,10 @@ import sys
 from unittest.mock import patch
 
 # Put src/ first on the import path so the real worker modules are imported, not copies.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put the tests folder on the path too, so chapter_fixtures can be imported by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# chapter_files: reads a media file into a chapter document (src/chapter_files.py).
+# chapter_files: reads a media file into a chapter document (src/engine/chapter_files.py).
 import chapter_files
 # chapter_fixtures: builds sample media and holds the tool paths (TOOLS).
 import chapter_fixtures as fx

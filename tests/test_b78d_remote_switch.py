@@ -15,7 +15,7 @@ KEY = 'MEEDYA_CHECK_REMOTE_SECOND_VIEWS'
 
 # Read a source file as text.
 def read(name):
-    with open(os.path.join(SRC, name), encoding='utf-8') as handle:
+    with open(os.path.join(SRC, 'apple' if name.endswith('.swift') else 'engine', name), encoding='utf-8') as handle:
         return handle.read()
 
 
@@ -23,7 +23,7 @@ def read(name):
 class RemoteSwitchWiring(unittest.TestCase):
     # The worker reads the same key the app sends.
     def test_worker_key_matches(self):
-        sys.path.insert(0, SRC)
+        sys.path.insert(0, os.path.join(SRC, 'engine'))
         import video_preservation
         self.assertEqual(video_preservation.REMOTE_CHECK_KEY, KEY)
         self.assertIn('"%s"' % KEY, read('ChapterPictures.swift'))

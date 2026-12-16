@@ -19,7 +19,7 @@ LENGTHS = (800, 960, 1000, 1024)
 
 
 # Checksum used by the block format: 16-bit CRC over the block's 24-bit samples. Written here independently of
-# src/auro_detect.py on purpose, so that a mistake in one is caught by the other.
+# src/engine/auro_detect.py on purpose, so that a mistake in one is caught by the other.
 # Input: bytes. Output: an int from 0 to 65535. No side effects.
 def checksum(data):
     """CRC-16, polynomial 0x1021, start 0, inverted, one bit at a time."""

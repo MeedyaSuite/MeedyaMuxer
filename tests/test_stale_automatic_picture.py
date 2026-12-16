@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 # The editor source as text.
-EDITOR = (Path(__file__).resolve().parents[1] / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+EDITOR = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
 
 
 # Scenario: read setTimes. A failure means a moved chapter keeps a picture from where it used to start, or a chosen picture is dropped.

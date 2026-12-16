@@ -1,6 +1,6 @@
 # The Remuxing tab is three parts that never overlap or clip, and every tab keeps its controls reachable (D-185).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""tests/main_window_layout_check.swift is built with src/MainWindowLayout.swift, PaneSplit.swift and the settings store.
+"""tests/main_window_layout_check.swift is built with src/apple/MainWindowLayout.swift, PaneSplit.swift and the settings store.
 It hosts the real three-part column (Input Files, Batch Defaults, the bottom block with the Run Log) in windows that are
 never ordered front, with stand-in rows as tall as a real row, and with 1, 5 and 50 files at 520 and 450 points high.
 It checks that a whole row is visible, that the parts do not overlap or run out of the column, that Batch Defaults gets
@@ -36,7 +36,7 @@ SWIFTC = shutil.which('swiftc')
 # CPU architecture name (arm64 or x86_64) used as the compile target.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 # Text of the main app source; its views are private, so tests read it as text.
-APP = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # Text of the build script, to confirm the layout file is in the compile list.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 
@@ -59,7 +59,7 @@ class SourceRules(unittest.TestCase):
     # again, or the measured-column file is not built into the app.
     def test_the_remuxing_tab_uses_the_measured_column_not_a_guessed_height(self):
         # The layout file must be in the compile list.
-        self.assertIn('"$sources/MainWindowLayout.swift"', BUILD)
+        self.assertIn('"$apple_src/MainWindowLayout.swift"', BUILD)
         # The three-part column must be used.
         self.assertIn('ThreePartColumn(', APP)
         # The old guessed file-list height must be gone.
@@ -78,11 +78,11 @@ class SourceRules(unittest.TestCase):
         for label in ('"Files to add"', 'Text("Input Files · ', 'Text("Batch Defaults").font(.headline)',
                       '"New Job Destination"', 'primaryWorkflowButton(Button("Remux Now"', '"Run Log"'):
             # Search the two files together; the label is the failure message.
-            self.assertIn(label, APP + (SRC / 'MainWindowLayout.swift').read_text(encoding='utf-8'), label)
+            self.assertIn(label, APP + (SRC / 'apple' / 'MainWindowLayout.swift').read_text(encoding='utf-8'), label)
         # The log's resize handle keeps its spoken label.
-        self.assertIn('label: "Run Log height"', (SRC / 'MainWindowLayout.swift').read_text(encoding='utf-8'))
+        self.assertIn('label: "Run Log height"', (SRC / 'apple' / 'MainWindowLayout.swift').read_text(encoding='utf-8'))
         # The file list's resize handle keeps its spoken label.
-        self.assertIn('label: "Input Files height"', (SRC / 'MainWindowLayout.swift').read_text(encoding='utf-8'))
+        self.assertIn('label: "Input Files height"', (SRC / 'apple' / 'MainWindowLayout.swift').read_text(encoding='utf-8'))
 
     # Scenario: check how the other tabs are wrapped. A failure means a tab can clip its controls in a short window
     # instead of scrolling.
@@ -134,8 +134,8 @@ class RealColumn(unittest.TestCase):
             # Compile the layout file, the split-pane file, the settings store and a stand-in settings file (900 s cap).
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{ARCH}-apple-macos13.0',
-                 '-module-cache-path', str(root / 'cache'), str(SRC / 'MainWindowLayout.swift'), str(SRC / 'PaneSplit.swift'),
-                 str(SRC / 'SettingsStore.swift'), str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'),
+                 '-module-cache-path', str(root / 'cache'), str(SRC / 'apple' / 'MainWindowLayout.swift'), str(SRC / 'apple' / 'PaneSplit.swift'),
+                 str(SRC / 'apple' / 'SettingsStore.swift'), str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=900)
             # The compile must succeed; the tail of the compiler output explains a failure.
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])

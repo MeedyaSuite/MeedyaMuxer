@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src/ and tests/ importable without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path for the fixture helpers.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # exact_starts holds the decision rules (imported as "rules"); media_fixtures makes clips; remux_helper is the worker.

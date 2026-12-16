@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 # Put the project's src folder first on the import path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put the tests folder on the path so the shared helpers are found.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Helper that finds FFmpeg and builds generated clips.

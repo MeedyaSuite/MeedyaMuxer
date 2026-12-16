@@ -1,4 +1,4 @@
-# Checks the music matching rules in src/catalog_lookup.py: the tolerance boundaries, close recordings, editions, chapters.
+# Checks the music matching rules in src/engine/catalog_lookup.py: the tolerance boundaries, close recordings, editions, chapters.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """No network, no files. Candidates are built from the hand-written answers in tests/catalog_responses through the same
@@ -17,7 +17,7 @@ from unittest.mock import patch
 # The repository root: this file is tests/<name>.py, so parents[1] is the folder above tests.
 ROOT = Path(__file__).resolve().parents[1]
 # Put src on the import path so the real modules under test are found.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # catalog_lookup holds the matching rules under test (rank, decide, select_edition, resolve).
 import catalog_lookup as rules
 # music_catalog holds the MusicBrainz parsers used to build candidates from recorded answers.

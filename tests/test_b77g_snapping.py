@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 # Put src/ on the import path.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 import chapter_files  # noqa: E402
 import chapters  # noqa: E402
 
@@ -165,7 +165,7 @@ class AppWiringTests(unittest.TestCase):
     # Scenario: the Swift source. Failure means the app never sends the file or drops the notice.
     def test_swift_sends_source_and_reads_notice(self):
         # The editor source.
-        text = (Path(__file__).resolve().parent.parent / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+        text = (Path(__file__).resolve().parent.parent / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
         # The reply carries the notice.
         self.assertIn('var notice: String?', text)
         # The notice reaches the status line.

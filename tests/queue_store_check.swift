@@ -1,4 +1,4 @@
-// Fixed cases for the saved queue (src/QueueStore.swift). Everything happens in a scratch folder named by the first argument;
+// Fixed cases for the saved queue (src/apple/QueueStore.swift). Everything happens in a scratch folder named by the first argument;
 // the real Application Support folder is never touched and no job is run.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 

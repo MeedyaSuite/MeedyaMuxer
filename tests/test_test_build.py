@@ -93,13 +93,13 @@ class TestBuildScriptTests(unittest.TestCase):
         self.repo = self.folder.resolve() / 'Test & Repo'
         # Its tools and source folders.
         (self.repo / 'tools').mkdir(parents=True)
-        (self.repo / 'src').mkdir()
+        (self.repo / 'src' / 'apple').mkdir(parents=True)
         # The real script and the notarisation script are copied in, and run as the real code would.
         for name in ('make_test_build.zsh', 'notarize_release.zsh'):
             shutil.copy(ROOT / 'tools' / name, self.repo / 'tools' / name)
             (self.repo / 'tools' / name).chmod(0o755)
         # The entitlements file the script passes to codesign.
-        (self.repo / 'src' / 'MeedyaMuxer.entitlements').write_text('<plist/>')
+        (self.repo / 'src' / 'apple' / 'MeedyaMuxer.entitlements').write_text('<plist/>')
         # The stand-in build.
         (self.repo / 'BuildApp.command').write_text(BUILD_APP)
         (self.repo / 'BuildApp.command').chmod(0o755)

@@ -21,7 +21,7 @@ import test_completion_action as harness
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # The app source, read as text by the pins.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text()
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
 
 
 # Protects the question's messages: a line is a question only with this run's token, answers are exactly the JSON the
@@ -85,7 +85,7 @@ class Wiring(unittest.TestCase):
         self.assertIn('CatalogQuestion.parse(line: line, token: runToken)', text)
         self.assertIn('CatalogQuestion.parseEnd(line: line, token: runToken)', text)
         # The parser itself goes through the shared token check.
-        source = (ROOT / 'src' / 'CatalogQuestion.swift').read_text()
+        source = (ROOT / 'src' / 'apple' / 'CatalogQuestion.swift').read_text()
         self.assertEqual(source.count('CatalogChoices.body(of:'), 3)
         # A line with a wrong token is logged as ignored.
         self.assertIn('A line that looked like a catalog message was ignored', text)
@@ -106,7 +106,7 @@ class Wiring(unittest.TestCase):
         end = end[:end.index('\n    }\n')]
         self.assertIn('dropCatalogQuestion()', end)
         # And the state type produces the skip line.
-        source = (ROOT / 'src' / 'CatalogQuestion.swift').read_text()
+        source = (ROOT / 'src' / 'apple' / 'CatalogQuestion.swift').read_text()
         self.assertIn('CatalogAnswer.skip.line(questionID: open.id)', source)
 
     # Scenario: the sheet never raises the window by itself, and the Dock bounce is critical.
@@ -139,7 +139,7 @@ class WiredIn(unittest.TestCase):
         # The build script sits one folder above tests/.
         build = (ROOT / 'BuildApp.command').read_text()
         # The Swift source must be on the compile list.
-        self.assertIn('"$sources/CatalogQuestion.swift"', build)
+        self.assertIn('"$apple_src/CatalogQuestion.swift"', build)
 
 
 # Run the tests when the file is started directly.

@@ -22,7 +22,7 @@ import unittest
 from unittest.mock import patch
 
 # Put the project src folder first so the code under test is imported.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put the tests folder on the path so media_fixtures can be imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # media_fixtures holds shared helpers: where ffmpeg is and whether an encoder exists.

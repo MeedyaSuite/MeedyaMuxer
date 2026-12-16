@@ -13,7 +13,7 @@ import unittest
 from fractions import Fraction
 
 # src/ holds the product modules under test.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder too, for the shared media helpers.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The chapter document model.

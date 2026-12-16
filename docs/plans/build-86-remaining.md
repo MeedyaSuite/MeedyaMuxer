@@ -25,12 +25,12 @@ line and move it to `docs/plans/history/`.
 
 | Package | What | Files it changes | Decision | Builder | Review |
 |---|---|---|---|---|---|
-| P5 | Queued Look Up & Tag for several files at once (#503) | `src/QueueJobs.swift`, `src/QueueStore.swift`, `src/MacRemuxHelperApp.swift`, `src/remux_helper.py`, `tests/queue_jobs_check.swift`, `tests/queue_store_check.swift`, new `tests/test_queued_lookup_tag.py`, `docs/USER_GUIDE.md` (Metadata, Queue) | D-401 | Sonnet, medium | Opus (it writes packages and changes the saved queue) |
+| P5 | Queued Look Up & Tag for several files at once (#503) | `src/apple/QueueJobs.swift`, `src/apple/QueueStore.swift`, `src/apple/MacRemuxHelperApp.swift`, `src/engine/remux_helper.py`, `tests/queue_jobs_check.swift`, `tests/queue_store_check.swift`, new `tests/test_queued_lookup_tag.py`, `docs/USER_GUIDE.md` (Metadata, Queue) | D-401 | Sonnet, medium | Opus (it writes packages and changes the saved queue) |
 | P6 | Per-language IAMF tracks (#561): measurement only | new `docs/plans/iamf-graft-measurement.md`; scratch scripts outside the repo | D-402 | Sonnet, medium | Opus reads the numbers |
-| P7 | Small items from #566 | `src/chapter_signals.py`, `tools/make_test_build.zsh`, `src/SuggestChaptersSheet.swift`, tests for each, `docs/USER_GUIDE.md` (Settings, Chapters) | D-407 | Sonnet, medium | Opus |
+| P7 | Small items from #566 | `src/engine/chapter_signals.py`, `tools/make_test_build.zsh`, `src/apple/SuggestChaptersSheet.swift`, tests for each, `docs/USER_GUIDE.md` (Settings, Chapters) | D-407 | Sonnet, medium | Opus |
 | P8 | Core crate minor fixes (MeedyaSuite-core) | MeedyaSuite-core only (separate clone); here only the decision file | D-408 | Sonnet, medium | Opus |
-| P9 | Credits and Licences screen (#571, D-403 point 5) | `src/CatalogSettings.swift`, `src/SettingsLayout.swift` (title), new `src/Credits.html`, `BuildApp.command`, new `tools/make_helper_notices.zsh`, new `tests/test_credits_screen.py`, `docs/USER_GUIDE.md` (Settings) | D-409 | Sonnet, medium | Opus (licence wording) |
-| P10 (stretch) | Our own LGPL FFmpeg with zimg in the private Plus copy, for HDR chapter pictures only | new `tools/build_lgpl_ffmpeg.zsh`, `BuildApp.command`, `src/chapter_pictures.py`, `src/remux_helper.py` (tool lookup), `src/CatalogSettings.swift` | D-410 | Sonnet, medium, after P9 in the same worktree | Opus (licence and signing) |
+| P9 | Credits and Licences screen (#571, D-403 point 5) | `src/apple/CatalogSettings.swift`, `src/apple/SettingsLayout.swift` (title), new `src/apple/Credits.html`, `BuildApp.command`, new `tools/make_helper_notices.zsh`, new `tests/test_credits_screen.py`, `docs/USER_GUIDE.md` (Settings) | D-409 | Sonnet, medium | Opus (licence wording) |
+| P10 (stretch) | Our own LGPL FFmpeg with zimg in the private Plus copy, for HDR chapter pictures only | new `tools/build_lgpl_ffmpeg.zsh`, `BuildApp.command`, `src/engine/chapter_pictures.py`, `src/engine/remux_helper.py` (tool lookup), `src/apple/CatalogSettings.swift` | D-410 | Sonnet, medium, after P9 in the same worktree | Opus (licence and signing) |
 | P11 | Up to five small open issues | see section P11 | none expected | Sonnet, medium (Haiku for the wording-only item) | Opus |
 
 All reviews run on Opus (owner's rule of 15 November 2026). Reviews are read-only, on a frozen copy of the commit.
@@ -43,10 +43,10 @@ All reviews run on Opus (owner's rule of 15 November 2026). Reviews are read-onl
 - `docs/USER_GUIDE.md`: P5 (Metadata and Queue topics), P7 (Settings and the Suggest Chapters passage), P9 (Settings:
   the Credits bullet and a new passage), P11 (Properties wording for #526). Different sections, so git usually merges them;
   run `tests.test_user_guide` and `tests.test_guide_coverage` after every merge. Remember: no `####` headings in the guide.
-- `src/MacRemuxHelperApp.swift`: P5 (Metadata tab buttons, queue add, run loop) and P11 item #438 (join time parser). Do
+- `src/apple/MacRemuxHelperApp.swift`: P5 (Metadata tab buttons, queue add, run loop) and P11 item #438 (join time parser). Do
   #438 after P5 is merged, or accept a small hand merge.
-- `src/remux_helper.py`: P5 (a new worker mode and its dispatch line) and P10 (tool lookup). Different places.
-- `BuildApp.command` and `src/CatalogSettings.swift`: P9 and P10. P10 runs after P9 in P9's worktree, so no clash.
+- `src/engine/remux_helper.py`: P5 (a new worker mode and its dispatch line) and P10 (tool lookup). Different places.
+- `BuildApp.command` and `src/apple/CatalogSettings.swift`: P9 and P10. P10 runs after P9 in P9's worktree, so no clash.
 - `tests/test_suggest_chapters_sheet.py`: P7 adds a test for the new switch; it also holds one Credits assertion (the FDK
   line). P9 puts its new tests in a new file and changes this file only if an assertion it holds breaks.
 - `docs/HANDOFF.md`: only the integrator writes it.
@@ -73,7 +73,7 @@ already runs one job at a time (D-315). "Several files at once" means choosing s
 
 ### What the job does, step by step (worker)
 
-New worker mode `--metadata-lookup <request JSON>` in `src/remux_helper.py`, dispatched next to the `--metadata` modes
+New worker mode `--metadata-lookup <request JSON>` in `src/engine/remux_helper.py`, dispatched next to the `--metadata` modes
 (around the `elif len(sys.argv) == 3 and sys.argv[1] in {'--metadata', …}` branch), inside `claimed_for_job` with the
 source and the package folder claimed, the same way `--join` and `--metadata-edit` claim theirs. The request is one JSON
 object `{"source": "<path>", "destination": "<folder>"}`; any other key, a missing key or a wrong type is refused. The
@@ -111,13 +111,13 @@ Python 3.9 only (no `match`, no `X | Y` types). No SQL is involved.
 
 ### What changes in the app
 
-- `src/QueueJobs.swift`: `QueueJobKind` gains `case lookupTag` (raw value `"lookupTag"`), with title "Look up & tag",
+- `src/apple/QueueJobs.swift`: `QueueJobKind` gains `case lookupTag` (raw value `"lookupTag"`), with title "Look up & tag",
   row title "Look up & tag · <source> → <output>", running words "Looking up and tagging". Add a pure rules type
   `LookupQueueRules` with one function that, for one chosen file, returns nil (can be added) or one plain sentence
   (why not): type not accepted; television recording; the same file chosen twice; the package folder already exists; a job
   in the queue already saves that name; the file clashes with a waiting job (`QueueJobRules.clash`). Window-free, so
   `tests/queue_jobs_check.swift` can test it.
-- `src/QueueStore.swift`:
+- `src/apple/QueueStore.swift`:
   - In `save`, a file is written as version 2 when any job (waiting, running, review or put back) has kind `lookupTag`,
     added to the existing `usesNew` test. Build 85 knows only version 1, so it sets such a file aside as
     `queue.unusable-…` instead of reading it.
@@ -127,7 +127,7 @@ Python 3.9 only (no `match`, no `X | Y` types). No SQL is involved.
   - `recheck` already checks that the output name is still free for every kind except `metadataSave`; a package folder
     that now exists fails the job. Keep that.
   - No new field: the request JSON travels in `arguments` (`["--metadata-lookup", "<json>"]`), which is already saved.
-- `src/MacRemuxHelperApp.swift`:
+- `src/apple/MacRemuxHelperApp.swift`:
   - The button **Look Up & Tag Several Files…** in the Metadata tab's viewing-mode button row (beside **Look Up & Tag…**,
     around the `Button("Look Up & Tag…", action: workflow.searchAndTag)` line) and wherever the tab offers **Choose File…**
     with no file open. Enabled when `canChangeWaitingJobs` is true (jobs may be added while a queue runs, D-355).
@@ -193,7 +193,7 @@ any reader handles two IAMF tracks.
 
 ### The small safe step that can be done now
 
-Since D-397, our own MP4 code (`src/chapter_mp4.py`, with `src/mp4_edits.py`) already adds whole new tracks to a movie
+Since D-397, our own MP4 code (`src/engine/chapter_mp4.py`, with `src/engine/mp4_edits.py`) already adds whole new tracks to a movie
 FFmpeg made: it appends the new samples in an `mdat` at the end, rebuilds the movie index and handles an index at the front
 or the back. The same method could add ("graft") an extra IAMF track taken from a second, IAMF-only file that FFmpeg makes
 for the second language. P6 measures whether that works, without changing the product:
@@ -231,7 +231,7 @@ Refines D-393. Issue #561.
 
 Points 1, 2, 3, 4, 5, 6 and 8 of #566 were done in P1 and P4. These three are left, and are safe:
 
-### (a) The chapter-analysis cache key (`src/chapter_signals.py`, `cache_key`)
+### (a) The chapter-analysis cache key (`src/engine/chapter_signals.py`, `cache_key`)
 
 The finding said the key ignores the path and the modified time. Both are left out ON PURPOSE: D-348 says a copied or
 moved file finds its results again (so no path), and D-254 says the modified time is never decisive. So adding them would
@@ -262,7 +262,7 @@ unchanged.
 
 The setting exists (`SuggestSummaryChoice.readKey`, `ReadMeedyametaBesideMedia`, on when nothing is saved, as spec 18.3
 says) but there is no switch for it. Add a Toggle "Read .meedyameta files beside media", default on, in
-`SuggestChaptersSettingsGroup` (`src/SuggestChaptersSheet.swift`) just above "Keep a summary of the analysis in the
+`SuggestChaptersSettingsGroup` (`src/apple/SuggestChaptersSheet.swift`) just above "Keep a summary of the analysis in the
 .meedyameta file". Its help text must be honest about what it does today: "When on, Suggest Chapters uses a summary kept
 in the .meedyameta file beside the media instead of looking through the file again. Other sidecar settings come later."
 Guide: one sentence in the Suggest Chapters settings passage. Test: a source-rule test in
@@ -330,7 +330,7 @@ repository. The owner should have the public release checked before it ships (D-
 
 ### What is there today
 
-Settings already has a **Credits** page (`CatalogCredits` in `src/CatalogSettings.swift`) with the catalog credits and a
+Settings already has a **Credits** page (`CatalogCredits` in `src/apple/CatalogSettings.swift`) with the catalog credits and a
 **Bundled tools** list (`BundledTool.all`): MKVToolNix, MediaInfo, the IAMF reference decoder, the HDR tools and the
 Auro-3D detection, plus the FDK line only when `ffmpeg-fdk` is really in the app. The app uses the standard macOS About
 window, which shows nothing about licences.
@@ -379,7 +379,7 @@ this order, all in plain words:
 
 ### The About window
 
-Add `src/Credits.html`, copied by `BuildApp.command` into `Contents/Resources/Credits.html`; the standard About window shows
+Add `src/apple/Credits.html`, copied by `BuildApp.command` into `Contents/Resources/Credits.html`; the standard About window shows
 it by itself. Short text: "MeedyaMuxer includes open-source programs, each under its own licence. The list, and where each
 licence text is kept, is in Settings, Credits and Licences." then the TMDB sentence ("This product uses the TMDB API but is
 not endorsed or certified by TMDB.") and "Catalog data from TheTVDB, TMDB, MusicBrainz and IMDb." Plain HTML, no scripts,
@@ -387,7 +387,7 @@ no outside links loaded.
 
 ### Build changes (`BuildApp.command`)
 
-- Copy `src/Credits.html` and `third_party/iana-language-registry/NOTICE.txt` (into "Language Registry Notices").
+- Copy `src/apple/Credits.html` and `third_party/iana-language-registry/NOTICE.txt` (into "Language Registry Notices").
 - New `tools/make_helper_notices.zsh <core clone folder> <output folder>`: runs `cargo metadata --format-version 1` for the
   helper, and for every library the helper is built with, copies its `LICENSE*`, `COPYING*` and `NOTICE*` files into
   `<output>/<name>-<version>/`, and writes `LIBRARIES.txt` (name, version, licence expression). Read-only on the clone.
@@ -422,7 +422,7 @@ Do this only after P5 to P9 are built and reviewed, in P9's worktree. Why Plus f
 - D-403 point 4 allows the Plus copy as the place when the public conditions are not met yet, and they are not: the source
   offer, the notice in About and Settings, and the owner's (or a lawyer's) check do not exist yet. The Plus copy is never
   given to anyone (D-333), so no condition is broken.
-- The app also uses the person's FFmpeg for `libx265` (the lossless picture check in `src/lossless.py`), which is GPL and
+- The app also uses the person's FFmpeg for `libx265` (the lossless picture check in `src/engine/lossless.py`), which is GPL and
   cannot be in an LGPL build. So our FFmpeg cannot simply replace the installed one; it is used only where `zscale` is
   needed: turning HDR frames into normal colours for chapter pictures.
 
@@ -432,7 +432,7 @@ Work: `tools/build_lgpl_ffmpeg.zsh` (FFmpeg 9.1 source, `--disable-gpl --disable
 `-buildconf` shows neither `--enable-gpl` nor `--enable-nonfree`; licence texts and the exact configure line into
 "FFmpeg Notices"); `BuildApp.command` copies it as `Contents/MacOS/ffmpeg-lgpl` into the Plus copy only when
 `MEEDYA_LGPL_FFMPEG_BUILD` is set, signs it like the other tools, and a test fails if the normal app ever contains it;
-`src/chapter_pictures.py` uses `ffmpeg-lgpl` for the picture grab only when the video is HDR and the installed FFmpeg has
+`src/engine/chapter_pictures.py` uses `ffmpeg-lgpl` for the picture grab only when the video is HDR and the installed FFmpeg has
 no `zscale`; P9's conditional Credits entry then shows. Tests with a generated HDR (PQ) clip: exact colours with
 `ffmpeg-lgpl`, the approximate mark without it, and nothing else in the app changing tools.
 
@@ -449,18 +449,18 @@ and are only waiting for the owner to close them, so they are not listed. **Each
 in the code**; if it is already fixed, comment on the issue with the commit that fixed it and skip it.
 
 1. **#526** · The picture check's "Decoding messages" line says "none" for a damaged file that only hardware decoding
-   notices. Rename the line to "Software decoding messages" in `src/media_analysis.py` and add one guide sentence saying
+   notices. Rename the line to "Software decoding messages" in `src/engine/media_analysis.py` and add one guide sentence saying
    what it does and does not catch. Value: the check stops overstating itself. Size: small, wording plus a test (Haiku can
    do it).
 2. **#379, points 3 and 5** · Properties: the chapter reader's error output is not capped during its 120-second read, and
-   the "N more characters" count is wrong when a text is more than twice the cap. `src/PropertiesReading.swift`,
-   `src/PropertiesTextView.swift`. Value: no runaway memory, a correct count. Size: small.
+   the "N more characters" count is wrong when a text is more than twice the cap. `src/apple/PropertiesReading.swift`,
+   `src/apple/PropertiesTextView.swift`. Value: no runaway memory, a correct count. Size: small.
 3. **#438** · The Joining tab's frame-mode time parser and the join cut summary still go through `Double`, so a nine-place
-   time is not exact there (the worker is exact). Make both whole nanoseconds. `src/MacRemuxHelperApp.swift` (join part):
+   time is not exact there (the worker is exact). Make both whole nanoseconds. `src/apple/MacRemuxHelperApp.swift` (join part):
    do it after P5 is merged. Value: join times typed to the nanosecond are kept. Size: small.
 4. **#491** · A "searched again" Run Log line showed a TheTVDB address joined to itself, and an Apple TV lookup raised
-   `ValueError`. Reproduce with a stubbed catalog answer (no live lookup), fix, add a test. `src/catalog_lookup.py` and the
-   lookup code in `src/remux_helper.py`. Value: a real bug seen on the owner's file. Size: small to medium (needs a look
+   `ValueError`. Reproduce with a stubbed catalog answer (no live lookup), fix, add a test. `src/engine/catalog_lookup.py` and the
+   lookup code in `src/engine/remux_helper.py`. Value: a real bug seen on the owner's file. Size: small to medium (needs a look
    first).
 5. **#557, points 3 and 5** · The "cover converted" size shown before a job is worked out from the side setting, not the
    byte limit, so the real file can be smaller than shown; and there is no MP3 cover test. Fix the wording to "up to …"

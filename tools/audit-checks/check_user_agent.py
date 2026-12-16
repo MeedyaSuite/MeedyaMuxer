@@ -11,11 +11,11 @@ nothing personal, built from ONE constant. Before MeedyaDL had one constant, a h
 "MeedyaDL/0.6" while the app moved on; a type checker cannot see that, so this scan does.
 
 RULES, applied to every .py and .swift file under src/ (comments and docstrings are not code and are skipped):
-  1. Only src/music_catalog.py may name the header. A string "User-Agent" (or Swift's forHTTPHeaderField with it)
+  1. Only src/engine/music_catalog.py may name the header. A string "User-Agent" (or Swift's forHTTPHeaderField with it)
      anywhere else is a finding: another file must call `music_catalog.user_agent()` instead of typing text.
-  2. Outside src/music_catalog.py no string may look like our agent (`MeedyaMuxer/` followed by a digit) or contain the
+  2. Outside src/engine/music_catalog.py no string may look like our agent (`MeedyaMuxer/` followed by a digit) or contain the
      contact address.
-  3. In src/music_catalog.py the header value must be a name, never a string literal, and CONTACT_URL must be exactly
+  3. In src/engine/music_catalog.py the header value must be a name, never a string literal, and CONTACT_URL must be exactly
      `https://github.com/MeedyaSuite`, which contains no `@` (so no e-mail address) and no user name of a person.
 
 Usage: python3 tools/audit-checks/check_user_agent.py [--root PATH]   (exit 0 when clean, 1 when there is a finding)
@@ -34,7 +34,7 @@ from pathlib import Path
 
 # The one file allowed to build the header, and the one contact address allowed in it.
 # Repository-relative name of the only file that may build the header.
-HOME_FILE = 'src/music_catalog.py'
+HOME_FILE = 'src/engine/music_catalog.py'
 # The one contact address the header may carry: the public organisation page, with no e-mail address and no person's name.
 EXPECTED_CONTACT = 'https://github.com/MeedyaSuite'
 # A string literal that names the header.

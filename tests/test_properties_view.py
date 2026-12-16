@@ -1,11 +1,12 @@
 # The Swift side of the grouped Properties view: its model rules and, later, the real view in windows never shown (#349).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""tests/properties_model_check.swift is built with src/PropertiesModel.swift and run on the stored golden models in
+"""tests/properties_model_check.swift is built with src/apple/PropertiesModel.swift and run on the stored golden models in
 tests/fixtures/properties. No window is opened. HOME and TMPDIR must be scratch folders when this runs; tests/preference_guard.py
 checks that nothing appeared in the real ~/Library/Preferences. Skipped without swiftc."""
 # os reads the MEEDYA_LAYOUT_PICTURES environment variable.
 import os
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # Path builds file paths.
 from pathlib import Path
 # shutil.which finds swiftc.
@@ -46,7 +47,7 @@ def build(testcase, folder, name, sources, extra=(), library=True):
     built = subprocess.run(
         ['/usr/bin/xcrun', 'swiftc', *(['-parse-as-library'] if library else []), '-swift-version', '5', '-suppress-warnings',
          '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-         *[str(SRC / s) for s in sources], *map(str, extra), '-o', str(program)],
+         *[str(SRC / src_folder(s) / s) for s in sources], *map(str, extra), '-o', str(program)],
         # Builds can be slow; 15 minutes is the limit.
         capture_output=True, text=True, timeout=900)
     # Fail with the last 3000 characters of the compiler's errors if it did not exit 0.
@@ -55,7 +56,7 @@ def build(testcase, folder, name, sources, extra=(), library=True):
     return program
 
 
-# Protects the pure rules of the grouped Properties model (src/PropertiesModel.swift) as the Swift code itself applies
+# Protects the pure rules of the grouped Properties model (src/apple/PropertiesModel.swift) as the Swift code itself applies
 # them to the stored golden models.
 @unittest.skipUnless(SWIFTC, 'swiftc is needed')
 class ModelRules(unittest.TestCase):
@@ -145,11 +146,11 @@ class WrappedText(unittest.TestCase):
     # toolbar choice and the view no longer share one stored setting, or wrapping is no longer the default.
     def test_the_setting_is_wired_in_settings_the_toolbar_and_the_view(self):
         # The app's main source.
-        app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # The Properties view source.
-        controls = (SRC / 'PropertiesView.swift').read_text(encoding='utf-8')
+        controls = (SRC / 'apple' / 'PropertiesView.swift').read_text(encoding='utf-8')
         # The text view source.
-        text = (SRC / 'PropertiesTextView.swift').read_text(encoding='utf-8')
+        text = (SRC / 'apple' / 'PropertiesTextView.swift').read_text(encoding='utf-8')
         # The text view file must be in the app's build list.
         self.assertIn('PropertiesTextView.swift', BUILD)
         # The Settings label.
@@ -170,8 +171,8 @@ class WrappedText(unittest.TestCase):
     # Scenario: the badges switch (D-335). A failure means Settings and the Properties tab no longer share it, badges are no
     # longer on by default, or one of the two badge rows ignores it.
     def test_the_badges_switch_is_wired_and_on_by_default(self):
-        app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-        view = (SRC / 'PropertiesView.swift').read_text(encoding='utf-8')
+        app = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        view = (SRC / 'apple' / 'PropertiesView.swift').read_text(encoding='utf-8')
         self.assertIn('Toggle("Show format badges on the Properties tab", isOn: $showBadges)', app)
         self.assertEqual(app.count('@AppStorage(PropertiesSettings.badgesKey) private var showBadges = true'), 2)
         self.assertIn('showBadges: showBadges)', app)
@@ -183,7 +184,7 @@ class WrappedText(unittest.TestCase):
     # a "Show all" button or a two-line limit (D-197).
     def test_values_in_the_grouped_view_are_never_clipped(self):
         # The Properties view source.
-        view = (SRC / 'PropertiesView.swift').read_text(encoding='utf-8')
+        view = (SRC / 'apple' / 'PropertiesView.swift').read_text(encoding='utf-8')
         # No Show all button.
         self.assertNotIn('Button("Show all")', view)       # D-197: no button hides the end of a value; the cap's own note stays
         # The old limit variable is gone.
@@ -216,9 +217,9 @@ class NeverShown(unittest.TestCase):
 class Source(unittest.TestCase):
     """What cannot be measured without a person: the way the code is written (D-190, #344)."""
     # Class-level text of the view source, read once when the class is defined.
-    view = (SRC / 'PropertiesView.swift').read_text(encoding='utf-8')
+    view = (SRC / 'apple' / 'PropertiesView.swift').read_text(encoding='utf-8')
     # Class-level text of the app source.
-    app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+    app = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 
     # Scenario: the build command that compiles the app must name the Properties files. A failure means a new file is
     # missing from the app build, so the app would not compile.
@@ -228,8 +229,8 @@ class Source(unittest.TestCase):
         # The files the Properties feature added.
         for name in ('PropertiesModel.swift', 'PropertiesView.swift', 'PropertiesReading.swift', 'FormatBadge.swift',
                      'PaneSplit.swift', 'SettingsStore.swift'):
-            # Each must appear in the quoted $sources/ form used in that line.
-            self.assertIn(f'"$sources/{name}"', line)
+            # Each must appear in the quoted $apple_src/ form used in that line.
+            self.assertIn(f'"$apple_src/{name}"', line)
 
     # Scenario: the worker's Properties Python modules must be copied into the app and exist. A failure means the built
     # app would lack the worker code that reads properties.
@@ -239,7 +240,7 @@ class Source(unittest.TestCase):
             # BuildApp.command mentions it (so it is copied).
             self.assertIn(name, BUILD)
             # And the file exists in src/.
-            self.assertTrue((SRC / name).is_file())
+            self.assertTrue((SRC / src_folder(name) / name).is_file())
 
     # Scenario: fact labels and values are drawn with Text(verbatim:). A failure means a value such as "*x*" could be
     # shown as formatted Markdown, changing what the user reads.
@@ -280,13 +281,13 @@ class Source(unittest.TestCase):
         # The view prints the notice's word.
         self.assertIn('notice.word', self.view)
         # The model defines the gentlest level's word.
-        self.assertIn('"Worth knowing"', (SRC / 'PropertiesModel.swift').read_text(encoding='utf-8'))
+        self.assertIn('"Worth knowing"', (SRC / 'apple' / 'PropertiesModel.swift').read_text(encoding='utf-8'))
 
     # Scenario: the format badge source. A failure means a logo or image asset (a trademark or licensing concern) was
     # added to badges.
     def test_badges_are_the_apps_own_plain_text_and_use_no_logo_or_image_asset(self):
         # The badge source.
-        badge = (SRC / 'FormatBadge.swift').read_text(encoding='utf-8')
+        badge = (SRC / 'apple' / 'FormatBadge.swift').read_text(encoding='utf-8')
         # No SwiftUI Image.
         self.assertNotIn('Image(', badge)
         # No AppKit NSImage.
@@ -300,7 +301,7 @@ class Source(unittest.TestCase):
         # The old setting type must be gone from the app.
         self.assertNotIn('MediaInfoDetail', self.app)
         # The model source.
-        model = (SRC / 'PropertiesModel.swift').read_text(encoding='utf-8')
+        model = (SRC / 'apple' / 'PropertiesModel.swift').read_text(encoding='utf-8')
         # The three level names.
         for word in ('Key facts', 'Standard', 'Everything'):
             # Each appears as a quoted string.
@@ -310,7 +311,7 @@ class Source(unittest.TestCase):
     # right or shrink with the window (D-232, #389).
     def test_search_and_show_sit_at_the_right_with_a_responsive_search_box(self):
         # D-232 (#389): a flexible space before the search box, a wider gap, a width range and room for the focus outline.
-        view = (SRC / 'PropertiesView.swift').read_text(encoding='utf-8')
+        view = (SRC / 'apple' / 'PropertiesView.swift').read_text(encoding='utf-8')
         # Only the text of the PropertiesControls struct (between its declaration and the next MARK).
         controls = view.split('struct PropertiesControls')[1].split('// MARK: The body')[0]
         # 16-point gaps between controls.
@@ -347,9 +348,9 @@ class Source(unittest.TestCase):
     # for display, or the worker no longer runs in a fixed English UTF-8 locale (so its output could vary by region).
     def test_the_ffprobe_view_shows_the_exact_text_and_the_worker_has_a_stated_locale(self):
         # Reading code source.
-        reading = (SRC / 'PropertiesReading.swift').read_text(encoding='utf-8')
+        reading = (SRC / 'apple' / 'PropertiesReading.swift').read_text(encoding='utf-8')
         # Model source.
-        modelled = (SRC / 'PropertiesModel.swift').read_text(encoding='utf-8')
+        modelled = (SRC / 'apple' / 'PropertiesModel.swift').read_text(encoding='utf-8')
         # The model keeps FFprobe's unmodified text.
         self.assertIn('raw["ffprobeText"]', modelled)
         # LC_ALL fixes all locale categories.
@@ -360,7 +361,7 @@ class Source(unittest.TestCase):
     # Scenario: the Save Report panel. A failure means the report could no longer be saved as both text and JSON.
     def test_save_report_offers_text_and_json(self):
         # Reading code source.
-        reading = (SRC / 'PropertiesReading.swift').read_text(encoding='utf-8')
+        reading = (SRC / 'apple' / 'PropertiesReading.swift').read_text(encoding='utf-8')
         # The grouped text choice.
         self.assertIn('Text (grouped)', reading)
         # The JSON choice, with its schema version.

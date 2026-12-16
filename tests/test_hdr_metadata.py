@@ -1,7 +1,7 @@
 # Exercise HDR classification, sample rewriting and native index verification with synthetic fixtures.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# What this file is for: src/hdr_metadata.py decides what kind of HDR a video track holds (SDR, HDR10,
+# What this file is for: src/engine/hdr_metadata.py decides what kind of HDR a video track holds (SDR, HDR10,
 # HDR10+, HLG, Dolby Vision profiles), which conversions are safe, and performs them by rewriting HEVC
 # samples inside an MP4 (adding or removing Dolby Vision RPU units, HDR10+ SEI messages and the dvvC/dvcC
 # configuration box). These tests use tiny hand-made streams and a minimal hand-written MP4 writer, so they
@@ -25,7 +25,7 @@ from fractions import Fraction
 from pathlib import Path
 
 # Make the project's src/ folder importable (this file sits in tests/, src/ is its sibling).
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 
 # hdr = module under test; atoms/box/encode_boxes are the project's MP4 box reader and writers.
 import hdr_metadata as hdr  # noqa: E402

@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 # Put the repository src folder first so media_analysis is importable without installing.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The module under test: whole-file figures (bit rates, timing breaks, Dolby metadata, loudness) for the Properties tab.
 import media_analysis as analysis
 

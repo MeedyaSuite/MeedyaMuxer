@@ -1,11 +1,11 @@
 # Issue #404: the pure rules for the overall queue progress and the job states.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# This test module protects the queue progress rules in src/QueueProgress.swift. It has two halves: one compiles
+# This test module protects the queue progress rules in src/apple/QueueProgress.swift. It has two halves: one compiles
 # and runs a small Swift program against the real rules file, and the other reads the app source as plain text to
 # pin structural promises (the rules file stays free of UI code, is in the build list, and both tabs share one view).
 
-"""The app is Swift and is not launched here. src/QueueProgress.swift is built with tests/queue_progress_check.swift (no
+"""The app is Swift and is not launched here. src/apple/QueueProgress.swift is built with tests/queue_progress_check.swift (no
 window is opened) and run; the source rules check the file stays pure, is in the build list and that both tabs use the
 one shared view. HOME and TMPDIR must be scratch folders. Skipped without swiftc."""
 # Path gives object-style file paths instead of string juggling.
@@ -26,9 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Location of the Swift compiler, or None; used to skip the compile test when Swift is not installed.
 SWIFTC = shutil.which('swiftc')
 # Text of the pure queue-progress rules file, read once so the source tests can search it.
-RULES = (ROOT / 'src' / 'QueueProgress.swift').read_text(encoding='utf-8')
+RULES = (ROOT / 'src' / 'apple' / 'QueueProgress.swift').read_text(encoding='utf-8')
 # Text of the main app file, searched to prove the tabs use the shared progress view.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # Text of the build script, searched to prove the rules file is compiled into the app.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 
@@ -53,7 +53,7 @@ class QueueProgressProgram(unittest.TestCase):
                 # -parse-as-library lets the check file hold top-level types; warnings are hidden to keep output short.
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  # A private module cache keeps the compile away from the user's real cache.
-                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'QueueProgress.swift'),
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'QueueProgress.swift'),
                  # The check program and the output path complete the swiftc command line.
                  str(ROOT / 'tests' / 'queue_progress_check.swift'), '-o', str(program)],
                 # Ten minutes is generous because the first Swift compile on a cold machine can be slow.
@@ -76,7 +76,7 @@ class QueueProgressSource(unittest.TestCase):
     # tested without a window).
     def test_the_file_is_in_the_build_list_and_stays_pure(self):
         # The quoted path must appear in BuildApp.command's compile list.
-        self.assertIn('"$sources/QueueProgress.swift"', BUILD)
+        self.assertIn('"$apple_src/QueueProgress.swift"', BUILD)
         # These imports and types would tie the rules to the UI or to saved settings.
         for word in ('import SwiftUI', 'import AppKit', 'UserDefaults', 'NSAlert'):
             # The word is passed as the message so a failure names which forbidden item was found.

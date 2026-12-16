@@ -22,7 +22,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 # Put src/ and tests/ first so the repository's modules import without installing.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flac_streaminfo
 import media_fixtures as media

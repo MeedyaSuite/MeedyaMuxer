@@ -24,7 +24,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the path for the shared fixtures.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Fixtures that make television-style transport stream recordings.
@@ -285,7 +285,7 @@ class TelevisionMetadataTests(unittest.TestCase):
     # the two lists drift apart, so the app offers or hides recordings the worker handles differently.
     def test_the_family_of_names_agrees_with_the_app(self):
         # Read the app's Swift source as text.
-        swift = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        swift = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         # Cut out the text between "static let television = [" and the next "]".
         listed = swift.split('static let television = [')[1].split(']')[0]
         # Split on commas, strip spaces and quotes, and compare with the worker's names without their leading dot.

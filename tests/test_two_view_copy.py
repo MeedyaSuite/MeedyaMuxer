@@ -109,7 +109,7 @@ class WholeCopyJobTests(JobRunner):
         # Build the generator (skips the class if the build fails).
         generator = fixtures.build_generator(cls.folder)
         # Build the copier from the source in this checkout, so the test sees the code being changed.
-        cls.helper = fixtures.build_swift(ROOT / 'src' / 'AppleAudioCopy.swift', cls.folder / 'AppleAudioCopy', True)
+        cls.helper = fixtures.build_swift(ROOT / 'src' / 'apple' / 'AppleAudioCopy.swift', cls.folder / 'AppleAudioCopy', True)
         # Build the AVFoundation checker.
         cls.stereocheck = fixtures.build_stereocheck(cls.folder)
         # Two files that look like the owner's (Dolby Vision, two descriptions, eye flags 0), in each container, with track names.
@@ -418,7 +418,7 @@ class RealSliceTests(JobRunner):
         # Keep the path.
         cls.folder = Path(folder.name)
         # Build the copier and the checker.
-        cls.helper = fixtures.build_swift(ROOT / 'src' / 'AppleAudioCopy.swift', cls.folder / 'AppleAudioCopy', True)
+        cls.helper = fixtures.build_swift(ROOT / 'src' / 'apple' / 'AppleAudioCopy.swift', cls.folder / 'AppleAudioCopy', True)
         # The checker.
         cls.stereocheck = fixtures.build_stereocheck(cls.folder)
         # The slice, in the real file's own container.

@@ -1,6 +1,6 @@
 # The window-free parts of streaming the chapter helper's output, built and run as a small Swift program (#294, S4).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""Builds src/ChapterWorkerStream.swift and src/OutputPump.swift with tests/chapter_stream_check.swift, runs it, and checks
+"""Builds src/apple/ChapterWorkerStream.swift and src/apple/OutputPump.swift with tests/chapter_stream_check.swift, runs it, and checks
 that BuildApp.command compiles the new file into the app and that ChapterWorker.stream uses the batcher and the reader.
 Skipped without swiftc."""
 # Standard-library imports: Path for file paths, re for counting text matches, shutil.which to find swiftc,
@@ -41,7 +41,7 @@ class StreamCheck(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-                 str(ROOT / 'src' / 'ChapterWorkerStream.swift'), str(ROOT / 'src' / 'OutputPump.swift'),
+                 str(ROOT / 'src' / 'apple' / 'ChapterWorkerStream.swift'), str(ROOT / 'src' / 'apple' / 'OutputPump.swift'),
                  str(ROOT / 'tests' / 'chapter_stream_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)
             # A non-zero compiler exit fails the test and shows the last 3000 characters of the compiler's complaint.
@@ -65,14 +65,14 @@ class Wiring(unittest.TestCase):
         # The first line that both names the app's main source file and has -o (the swiftc compile command).
         line = next(line for line in build.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
         # The compile line must list the new Swift file, in quotes, as written in the script.
-        self.assertIn('"$sources/ChapterWorkerStream.swift"', line)
+        self.assertIn('"$apple_src/ChapterWorkerStream.swift"', line)
 
     # Scenario: take the text of ChapterWorker.stream and check it names the batcher, the reply reader, the line splitter,
     # the process registry calls and the stop flag, and waits for exit exactly once. Failure means the streaming path
     # was changed so output is no longer batched, a launched helper is not registered for cancel, or it can wait twice.
     def test_the_stream_function_uses_the_batcher_and_the_reader(self):
         # The editor source as text.
-        text = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+        text = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
         # Cut from the start of the stream function to the end of the file, then stop at the next documented function.
         body = text[text.index('static func stream('):]
         # Cut the text again at the next documented function so only the stream function's own body is searched.

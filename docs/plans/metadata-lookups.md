@@ -33,7 +33,7 @@ record exists.** Evidence:
 
 - `git log --all -S` / `-G` over every branch for any stored provider preference (`AppStorage` keys containing
   catalog, lookup, provider or TVDB; `catalogProviders`, `lookupProviders`, `defaultProviders`, `preferredCatalog`,
-  "Default Catalog" and similar) finds nothing. `src/CatalogSettings.swift` has only always held keys (TheTVDB key and
+  "Default Catalog" and similar) finds nothing. `src/apple/CatalogSettings.swift` has only always held keys (TheTVDB key and
   PIN, TMDB token) and the IMDb folder.
 - What has existed since 22 November 2026 (commit `5aa9a26`, v0.4.4) and still exists is an **automatic mode tied to
   the Run Queue button**, not to a setting. README (Library packaging paragraph) says: *"**Run Queue** checks each
@@ -190,7 +190,7 @@ behaviour and must be rewritten.
 6. **No network in tests**, and lookups use the existing HTTPS-only, no-cross-host-redirect `catalog_json` (P40,
    #197) unchanged.
 
-**Code.** New module `src/catalog_lookup.py` (pure Python, no dialogs) holding `rank_candidates`, the variants from
+**Code.** New module `src/engine/catalog_lookup.py` (pure Python, no dialogs) holding `rank_candidates`, the variants from
 #371, and `resolve(record, kind, providers, ask)` where `ask` is a callback (the worker passes the dialog functions;
 the queue passes one that never asks). `lookup_batch_metadata`, `lookup_episode_metadata`, `batch_episode_fallback`,
 `batch_movie_fallback` and the film half of `lookup_library_metadata` are rewritten to call it, so there is one set of

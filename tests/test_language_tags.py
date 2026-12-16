@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the path too.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The chapters module, which checks language values on chapter names.

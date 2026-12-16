@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 import library_metadata as lm  # noqa: E402
 import remux_helper as rh  # noqa: E402
 

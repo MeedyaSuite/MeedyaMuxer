@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 # The worker's source folder is not a package, so put it on the import path first.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # library_metadata holds the search and parsing helpers for movie, episode and provider data.
 import library_metadata as library
 # remux_helper is the worker; it wires the helpers to dialogs and progress output.

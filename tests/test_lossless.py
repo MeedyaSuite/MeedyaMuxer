@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Rules that choose how a cut starts (copy, keyframe or recompress).
 import exact_starts as rules
 # The module under test: lossless re-compression of the pictures before a keyframe.

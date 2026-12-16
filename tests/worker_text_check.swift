@@ -1,7 +1,7 @@
-// Checks src/WorkerText.swift: the decoding rules, and a real MediaInfo run started with no language setting (#351).
+// Checks src/apple/WorkerText.swift: the decoding rules, and a real MediaInfo run started with no language setting (#351).
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/WorkerText.swift by test_worker_text.py. Arguments: the mediainfo program, a media file, the title
+// Built with src/apple/WorkerText.swift by test_worker_text.py. Arguments: the mediainfo program, a media file, the title
 // that file's audio track carries. Prints "FAIL ..." for each wrong answer and "DONE".
 
 // Foundation supplies Process, Pipe, URL, Data and CommandLine used below.
@@ -9,7 +9,7 @@ import Foundation  // Process, Pipe and Data come from here
 
 // @main marks this struct as the program entry point; the compiler calls its static main().
 // The struct is a single test harness: it holds a failure flag and the helpers that the checks in main() use.
-// A failure here means WorkerText (src/WorkerText.swift) decodes tool output wrongly, so the app would show
+// A failure here means WorkerText (src/apple/WorkerText.swift) decodes tool output wrongly, so the app would show
 // garbled or silently altered track titles. It is run by test_worker_text.py, not by hand.
 /// The check program: runs the worker text decoder on real tool output and reports wrong answers.
 @main

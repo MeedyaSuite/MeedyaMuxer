@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The library-lookup module (catalog searches).
 import library_metadata as library
 # The main worker module (titles, language checks, dialogs).
@@ -145,7 +145,7 @@ class TvdbCreditTests(unittest.TestCase):
     # shows it without checking the flag.
     def test_metadata_tab_credit_flag(self):
         # Full text of the main app source file.
-        swift = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        swift = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         # The link with the exact credit wording must exist.
         self.assertIn('Link("Metadata provided by TheTVDB"', swift)
         # It must be shown only when the document's tvdbCredit flag is true.

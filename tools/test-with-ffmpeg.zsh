@@ -4,7 +4,7 @@
 #   tools/test-with-ffmpeg.zsh /path/to/ffmpeg/bin test_joining test_mp4_edits
 # With no modules the whole suite runs. The folder must hold ffmpeg and ffprobe. It is named to the app through
 # MEEDYA_FFMPEG_DIR and put first on PATH, so the test files are made by the same FFmpeg that the app then runs.
-# How this file fits: D-200 says the app is tested against the FFmpeg versions named in src/ffmpeg_choice.py. This script runs
+# How this file fits: D-200 says the app is tested against the FFmpeg versions named in src/engine/ffmpeg_choice.py. This script runs
 # the unittest modules in tests/ with a chosen FFmpeg build first on PATH and named in MEEDYA_FFMPEG_DIR, with a scratch HOME and
 # TMPDIR so the run cannot touch the real home folder or leave files in the real temporary folder.
 # Arguments: 1 = folder holding ffmpeg and ffprobe; the rest = test module names (without tests. or .py). Exit status 2 when the
@@ -27,8 +27,8 @@ mkdir "$scratch/home" "$scratch/tmp"
 echo "FFmpeg: $("$dir/ffmpeg" -version | head -1)"
 # Run from the repository root so tests.<module> names resolve.
 cd "$root"
-# Environment for the tests: scratch HOME and TMPDIR; PYTHONPATH with src and tests (python -I would ignore it, so it is not used); MEEDYA_FFMPEG_DIR so the app finds the same FFmpeg; and that folder first on PATH so test files are made by the same FFmpeg.
-export HOME="$scratch/home" TMPDIR="$scratch/tmp" PYTHONPATH="$root/src:$root/tests" MEEDYA_FFMPEG_DIR="$dir" PATH="$dir:$PATH"
+# Environment for the tests: scratch HOME and TMPDIR; PYTHONPATH with src/engine and tests (python -I would ignore it, so it is not used); MEEDYA_FFMPEG_DIR so the app finds the same FFmpeg; and that folder first on PATH so test files are made by the same FFmpeg.
+export HOME="$scratch/home" TMPDIR="$scratch/tmp" PYTHONPATH="$root/src/engine:$root/tests" MEEDYA_FFMPEG_DIR="$dir" PATH="$dir:$PATH"
 # With arguments: run only those modules.
 if (( $# )); then
   # exec replaces this shell with Python (-B: write no bytecode files); the pattern ${@/#/tests.} puts tests. in front of every argument.

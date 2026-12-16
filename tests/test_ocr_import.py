@@ -207,7 +207,7 @@ class ImportTests(unittest.TestCase):
                                                                     {'text': '& la la la', 'y': 5, 'h': 1}]},
                                                        'b.png': {'lines': [{'text': 'Hello there my friend', 'y': 0, 'h': 1}]}})
             # The shipped table as data.
-            shipped = json.loads((TOOL.parents[2] / 'src' / 'ocr_corrections.json').read_text(encoding='utf-8'))
+            shipped = json.loads((TOOL.parents[2] / 'src' / 'engine' / 'ocr_corrections.json').read_text(encoding='utf-8'))
             # A candidate identical to it.
             same = write(folder, 'same.json', shipped)
             # A candidate with no rules.

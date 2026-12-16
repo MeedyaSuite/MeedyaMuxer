@@ -1,4 +1,4 @@
-# Tests for D-300 step 2: picture preparation, language passing and alternative readings in src/pgs_ocr.swift.
+# Tests for D-300 step 2: picture preparation, language passing and alternative readings in src/apple/pgs_ocr.swift.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How it fits: the Swift reader is compiled with swiftc and run on a picture drawn with the text at a known place. The
 # language-choice function in remux_helper.py needs nothing. The tests that need Apple Vision are skipped without swiftc.
@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
 # The worker's source folder is not a package, so put it on the import path first.
-sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(SRC / 'engine'))
 import remux_helper as worker  # noqa: E402  (the worker, for vision_language)
 
 # swiftc, or None when this machine lacks it (the Vision tests are then skipped).
@@ -56,7 +56,7 @@ class ReaderTests(unittest.TestCase):
         # Removed when the class is done.
         cls.addClassCleanup(shutil.rmtree, cls.work, True)
         # Compile each Swift file into a program of the same name.
-        for source in (SRC / 'pgs_ocr.swift', ROOT / 'tests' / 'ocr_step2_make_picture.swift'):
+        for source in (SRC / 'apple' / 'pgs_ocr.swift', ROOT / 'tests' / 'ocr_step2_make_picture.swift'):
             # The compile command, with its module cache kept in the scratch folder.
             built = subprocess.run(['/usr/bin/xcrun', 'swiftc', '-suppress-warnings', '-module-cache-path',
                                     str(cls.work / 'cache'), str(source), '-o', str(cls.work / source.stem)],

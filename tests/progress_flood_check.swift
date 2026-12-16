@@ -2,7 +2,7 @@
 // window, and checks that memory and update rates stay bounded and the numbers sensible (#310, D-146).
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/OutputPump.swift, src/ProgressEstimate.swift, src/SettingsStore.swift and tests/memory_settings.swift
+// Built with src/apple/OutputPump.swift, src/apple/ProgressEstimate.swift, src/apple/SettingsStore.swift and tests/memory_settings.swift
 // by test_job_progress.py. Prints "FAIL ..." for each wrong answer, the numbers it measured, and "DONE".
 
 // Why: a long join prints a very large amount of worker output. This check proves the app's batching, bounded log and

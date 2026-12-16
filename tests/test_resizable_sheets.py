@@ -1,7 +1,7 @@
 # Every sheet of the app can be resized, or is on a list that says why not (D-136).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """The app is Swift and is not launched here, so no window was dragged. What is checked: the sizing rules run
-(tests/sheet_size_check.swift, built with src/ResizableSheet.swift, no window), and a source-level inventory. Every
+(tests/sheet_size_check.swift, built with src/apple/ResizableSheet.swift, no window), and a source-level inventory. Every
 `.sheet(` in src/*.swift must show a view that uses `.resizableSheet(`, and every other kind of secondary window
 (`.popover(`, `NSAlert`, `Settings`, `Window(`) must be on the exceptions list below with its reason, so a new sheet
 cannot silently stay a fixed size. The human click-through is the checklist in docs/plans/run-plan.md and its tracker issue.
@@ -17,6 +17,7 @@ import shutil
 import subprocess
 # sys is used to extend the import path.
 import sys
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # tempfile gives a throw-away folder for the compiled check program.
 import tempfile
 # unittest is the standard test framework.
@@ -71,13 +72,13 @@ RESIZABLE_WINDOWS = {'Window(InstanceSlots.windowTitle(appTitle, number: ThisCop
 # Reads one Swift source file from src/ as text. Input: the file name. Raises FileNotFoundError if it is missing.
 def source(name):
     # read_text with UTF-8 so non-ASCII characters in Swift strings read correctly.
-    return (SRC / name).read_text(encoding='utf-8')
+    return (SRC / src_folder(name) / name).read_text(encoding='utf-8')
 
 
 # Reads every .swift file in src/. Output: {file name: text}.
 def all_sources():
     # Dictionary comprehension over the glob of Swift files.
-    return {path.name: path.read_text(encoding='utf-8') for path in SRC.glob('*.swift')}
+    return {path.name: path.read_text(encoding='utf-8') for path in (SRC / 'apple').glob('*.swift')}
 
 
 # Finds the matching closing brace for the opening brace at index start by counting nesting depth. Raises AssertionError
@@ -310,7 +311,7 @@ class Inventory(unittest.TestCase):
         # The compile command line of the build script: the one naming the main file and an output (-o).
         line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
         # The modifier's file is on that line.
-        self.assertIn('"$sources/ResizableSheet.swift"', line)
+        self.assertIn('"$apple_src/ResizableSheet.swift"', line)
         # The modifier's source text.
         text = source('ResizableSheet.swift')
         # Markers of each promised behaviour: resizable window style, live-resize save, flexible frame, visible screen area, minimum size, shared state.
@@ -385,7 +386,7 @@ class SizingRules(unittest.TestCase):
                  # Target this machine's CPU at macOS 13.0, as the app does; a private module cache keeps the user's untouched.
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
                  # The four source files: modifier, settings store, memory-backed settings and the check main file.
-                 str(SRC / 'ResizableSheet.swift'), str(SRC / 'SettingsStore.swift'), str(ROOT / 'tests' / 'memory_settings.swift'),
+                 str(SRC / 'apple' / 'ResizableSheet.swift'), str(SRC / 'apple' / 'SettingsStore.swift'), str(ROOT / 'tests' / 'memory_settings.swift'),
                  # The check program and the output path; the timeout allows a slow first compile.
                  str(ROOT / 'tests' / 'sheet_size_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)

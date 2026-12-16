@@ -9,7 +9,7 @@ import sys
 import unittest
 
 # The worker's own source folder, as the other chapter tests do.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # chapters is the chapter model (NS nanoseconds per second, new_chapter, new_edition, blocking).
 import chapters
 # ordered_editions is the engine under test: playback ranges, the virtual timeline, and the checks for ordered editions.

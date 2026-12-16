@@ -21,7 +21,7 @@ from pathlib import Path
 # Repository root (this file is in tests/).
 ROOT = Path(__file__).resolve().parents[1]
 # Put src/ on the import path for the worker modules.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put tests/ on the import path for the shared test helpers.
 sys.path.insert(0, str(ROOT / 'tests'))
 # chapter_sound holds the MP3 and FLAC tag writers under test.

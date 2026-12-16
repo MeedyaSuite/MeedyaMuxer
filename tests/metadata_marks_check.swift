@@ -1,4 +1,4 @@
-// Fixed cases for the Metadata editor's mark rules (src/MetadataMarks.swift). No window; nothing is written.
+// Fixed cases for the Metadata editor's mark rules (src/apple/MetadataMarks.swift). No window; nothing is written.
 import Foundation
 
 @main

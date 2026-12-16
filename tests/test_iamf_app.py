@@ -13,10 +13,10 @@ from pathlib import Path
 # The repository folder.
 ROOT = Path(__file__).resolve().parents[1]
 # The app source, the rules file, the dialog file, the worker and the guide.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-RULES = (ROOT / 'src' / 'OptionApplicability.swift').read_text(encoding='utf-8')
-DIALOG = (ROOT / 'src' / 'LossNotice.swift').read_text(encoding='utf-8')
-WORKER = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+RULES = (ROOT / 'src' / 'apple' / 'OptionApplicability.swift').read_text(encoding='utf-8')
+DIALOG = (ROOT / 'src' / 'apple' / 'LossNotice.swift').read_text(encoding='utf-8')
+WORKER = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 
@@ -77,7 +77,7 @@ class OptionPins(unittest.TestCase):
         self.assertIn('gate(.iamf, \\.iamf)', RULES)
         self.assertIn('case .iamf:', RULES)
         # The capability word is the worker's.
-        self.assertIn("'iamf-create'", (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8'))
+        self.assertIn("'iamf-create'", (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8'))
         self.assertIn('static let capability = "iamf-create"', RULES)
 
     # Scenario: the tick box is in the video panel and the audio-export panel, with the owner's wording.

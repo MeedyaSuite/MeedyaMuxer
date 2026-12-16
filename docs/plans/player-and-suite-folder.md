@@ -16,7 +16,7 @@ another agent is active).
 
 ### A.1 Why the player is tiny today (measured)
 
-`ChapterEditorBody.content` (src/ChapterEditor.swift) is a `VSplitView` holding two `HSplitView` rows: chapter list |
+`ChapterEditorBody.content` (src/apple/ChapterEditor.swift) is a `VSplitView` holding two `HSplitView` rows: chapter list |
 details above, player | checks below. Every pane has `minWidth/idealWidth` and `minHeight/idealHeight` set
 (list 480/700, details 360/420, top row 220/330 high, bottom row 280/340 high).
 
@@ -26,10 +26,10 @@ never ordered front, at the opening size `SheetSizing` gives each screen):
 1. **SwiftUI's `HSplitView`/`VSplitView` ignore the ideal sizes.** They are plain `NSSplitView`s (autosave name nil),
    and they split **evenly, 50/50 in both directions**. So the player pane always gets one quarter of the area.
 2. **The player's own controls eat about 115 points of that quarter's height**: the 28-point marked slider, the
-   transport row, the action row (five buttons), the keys caption and 6-point gaps (src/ChapterPlayer.swift
+   transport row, the action row (five buttons), the keys caption and 6-point gaps (src/apple/ChapterPlayer.swift
    `ChapterPlayerView`, `VideoPart`). The picture is `scaledToFit` into what is left.
 3. **Nothing can be remembered**: SwiftUI split views have no API to set or save divider positions.
-4. **The picture is decoded at most 960 pixels wide** (src/TrimPlayer.swift `PictureDecoder.arguments`:
+4. **The picture is decoded at most 960 pixels wide** (src/apple/TrimPlayer.swift `PictureDecoder.arguments`:
    `scale='min(960,iw)'`), for both players. On a Retina screen that is 480 points; any bigger pane shows an enlarged,
    softer picture.
 
@@ -42,7 +42,7 @@ Today, at the opening size (16:9 picture shown, in points):
 | 2560 x 1440 | 2000 x 1152 | 983 x 395 | **702 x 395** | 12% |
 | 3840 x 2160 | 2000 x 1300 | 983 x 469 | **834 x 469** | 15% |
 
-The trim player (src/TrimPlayer.swift `TrimPlayerView`, `.resizableSheet(minWidth: 720, minHeight: 600, idealWidth:
+The trim player (src/apple/TrimPlayer.swift `TrimPlayerView`, `.resizableSheet(minWidth: 720, minHeight: 600, idealWidth:
 900, idealHeight: 720)`, no screen share) opens at 900 x 720 on every screen: picture pane 868 x 451, 16:9 picture
 **802 x 451**, the same on a 4K display as on a laptop.
 
@@ -179,11 +179,11 @@ below). Tracker issue needed.
 Each build: **Sonnet, Medium effort**. Each review: **Opus, High effort**. Nothing reaches `main`, `alpha`, `beta` or
 `release-candidate`.
 
-**WP-A1 Pane sizing rules and the split view** (new `src/PaneSplit.swift`)
+**WP-A1 Pane sizing rules and the split view** (new `src/apple/PaneSplit.swift`)
 - `PaneLayout` (pure): `side(total:wanted:sideMin:mainMin:)`, the defaults, `remembered`/`remember` with bad values
   ignored, through a `PaneSizeStore` protocol (UserDefaults in the app, a dictionary in tests).
 - `PaneSplit` view: horizontal or vertical, side first or last, divider as in A.2 rule 4, `hidden` side pane option.
-- Tests: `tests/pane_layout_check.swift` built with `src/PaneSplit.swift` and `src/ResizableSheet.swift` by a new
+- Tests: `tests/pane_layout_check.swift` built with `src/apple/PaneSplit.swift` and `src/apple/ResizableSheet.swift` by a new
   `tests/test_pane_layout.py` (no window): defaults at 1120/1504/1968 wide, clamps, remembered value kept across window
   sizes, 0 / negative / NaN / text / 30000 ignored, window shrink gives way side first, minimums never broken while the
   room allows, double-click reset clears the key. Add `PaneSplit.swift` to every test's swiftc file list that builds
@@ -192,8 +192,8 @@ Each build: **Sonnet, Medium effort**. Each review: **Opus, High effort**. Nothi
 - Acceptance: tests pass; no file written to `~/Library/Preferences` (the test lists that folder before and after and
   fails on a new file whose name contains its own pid).
 
-**WP-A2 Chapter editor layout** (`src/ChapterEditor.swift` `content`, `ChapterChecksView`, `ChapterCommands`,
-`ChapterMenuContent`; `src/ChapterPlayer.swift` `ChapterPlayerView`, `VideoPart`, `SoundPart`; `src/ResizableSheet.swift`
+**WP-A2 Chapter editor layout** (`src/apple/ChapterEditor.swift` `content`, `ChapterChecksView`, `ChapterCommands`,
+`ChapterMenuContent`; `src/apple/ChapterPlayer.swift` `ChapterPlayerView`, `VideoPart`, `SoundPart`; `src/apple/ResizableSheet.swift`
 call site only)
 - Two columns per A.2; Hide Checks with auto-show on new errors; Hide Chapter List (Control-Command-S) and Reset Layout
   in the Chapter menu, with `ChapterActions` flags; one-row controls; the picture pane reports its pixel size.
@@ -206,7 +206,7 @@ call site only)
 - Acceptance: A.4 chapter-editor table (via WP-A4); shortcuts unchanged (existing tests pass); every existing
   accessibility label kept; dividers have labels and adjustable actions (source check).
 
-**WP-A3 Trim player and the decode width** (`src/TrimPlayer.swift`)
+**WP-A3 Trim player and the decode width** (`src/apple/TrimPlayer.swift`)
 - `screenShare: 0.7, largestDefault: 2400 x 1500`; merged control row; decode width steps 960/1920/2560 from the
   reported pixel width, re-decode only after live resize ends; byte budget for the cache. The chapter player shares it.
 - Tests: extend the decoder argument test (whichever test covers `PictureDecoder.arguments`; add one if none) for each
@@ -340,7 +340,7 @@ offered, ignoring "Don't ask again"), so the person can change their mind later.
    can add suite apps). An existing folder's owner and mode are never changed.
 3. Target `MeedyaSuite/MeedyaMuxer.app` (always this name, also for an old-name copy).
    - Nothing there: `renamex_np(app, target, RENAME_EXCL)`. Atomic, on the same disk; fails rather than overwrites if
-     something appears there meanwhile. This is the call `src/InstallApp.swift` already uses for builds.
+     something appears there meanwhile. This is the call `src/apple/InstallApp.swift` already uses for builds.
    - Something there that is not MeedyaMuxer (other bundle identifier, not a folder, or a link): stop, say what is
      there, change nothing.
    - An older or equal MeedyaMuxer there: ask "A copy of MeedyaMuxer <v> (build <n>) is already in the MeedyaSuite
@@ -362,7 +362,7 @@ separate, later question: "An older copy, "Meedya Remux Helper", is also in Appl
 Default "Keep It". Never automatic, never delete outright.
 
 **What does not change:** the DMG (`tools/make_dmg.zsh`: app plus Applications link; D-135 untouched; its tests
-untouched); `BuildApp.command` and `src/InstallApp.swift` (they only write to `build/` and `build/release/`); bundle
+untouched); `BuildApp.command` and `src/apple/InstallApp.swift` (they only write to `build/` and `build/release/`); bundle
 identifier, settings and Application Support paths (a move does not touch them); the Keychain items. The release notes
 get one sentence: "After you drag MeedyaMuxer to Applications and open it, it offers to move into the MeedyaSuite folder
 in Applications."
@@ -390,14 +390,14 @@ offer from a translocated path, a disk image or `~/Applications`; follow a link 
 
 Builds: **Sonnet, Medium effort**. Review: **Opus, High effort**.
 
-**WP-B1 Rules and mover** (new `src/InstallPlace.swift`; add it to `BuildApp.command`'s source list)
+**WP-B1 Rules and mover** (new `src/apple/InstallPlace.swift`; add it to `BuildApp.command`'s source list)
 - `InstallPlace.applications` is the ONLY place the text `/Applications` appears in this file; every function takes
   the Applications folder as a parameter.
 - `offer(bundle:applications:declined:)`, `plan(...)` returning move / conflict-older / conflict-newer / refuse(reason),
   `move(...)` with injected `trash`, `isRunning` and `rename` (so tests can make `EXDEV`, `EACCES` and races happen),
   `oldCopies(in:)`.
 
-**WP-B2 The questions and Settings** (`src/MacRemuxHelperApp.swift`: `AppDelegate` launch, after
+**WP-B2 The questions and Settings** (`src/apple/MacRemuxHelperApp.swift`: `AppDelegate` launch, after
 `AppIdentity.migratePreferences()`; the Settings scene)
 - The alerts in B.3; the setting `install.dontOfferMove`; the Settings button; reopen and quit.
 
@@ -471,7 +471,7 @@ below 900 x 720). Preview pictures are decoded at 960, 1920 or 2560 pixels wide 
 bytes. A test asserts the smallest picture sizes for 1440 x 900, 1920 x 1080, 2560 x 1440 and 3840 x 2160 screens.
 **Rules out:** SwiftUI split views in the chapter editor; a player smaller than the A.4 table at the opening size;
 divider positions that are not remembered; hiding errors; changing a remembered window size.
-**Where:** `src/PaneSplit.swift`, `src/ChapterEditor.swift`, `src/ChapterPlayer.swift`, `src/TrimPlayer.swift`;
+**Where:** `src/apple/PaneSplit.swift`, `src/apple/ChapterEditor.swift`, `src/apple/ChapterPlayer.swift`, `src/apple/TrimPlayer.swift`;
 `tests/test_pane_layout.py`, `tests/test_player_layout.py`, `tests/sheet_size_check.swift`; `docs/USER_GUIDE.md`.
 **Supersedes:** D-136 in part (the 2000 x 1300 cap on the chapter editor's opening size, and "its tree, details, player
 and checks sit in split views"). The rest of D-136 stands.
@@ -495,7 +495,7 @@ installer or release of this app keeps `/Applications/MeedyaSuite` as its home.
 **Rules out:** a MeedyaSuite folder or a MeedyaSuite link inside the DMG; an installer package; overwriting or deleting
 any app without the person's choice; deleting instead of the Trash; moving while work is running; an
 administrator-password move (until a tested design exists); tests that touch the real `/Applications`.
-**Where:** `src/InstallPlace.swift`, `src/MacRemuxHelperApp.swift`; `tests/test_install_place.py`,
+**Where:** `src/apple/InstallPlace.swift`, `src/apple/MacRemuxHelperApp.swift`; `tests/test_install_place.py`,
 `tests/install_place_check.swift`; `README.md`, `docs/USER_GUIDE.md`, `docs/PROJECT_OUTLINE.md`,
 `docs/plans/run-plan.md` section 1.
 **Supersedes:** nothing (D-135 unchanged).

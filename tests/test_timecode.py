@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 # Put the project's src folder first on the import path so 'import remux_helper' finds the code under test.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put the tests folder on the path so the shared media_fixtures helper can be imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Shared helpers: the FFmpeg path, encoder checks and a command runner.

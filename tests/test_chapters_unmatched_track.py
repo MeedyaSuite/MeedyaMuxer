@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 # Make the application source folder importable (parents[1] is the project root).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the tests folder importable so the shared fixture modules can be found.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Reads chapter files and reports tracks that do not line up.

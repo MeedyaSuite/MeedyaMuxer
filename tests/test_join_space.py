@@ -32,7 +32,7 @@ import unittest
 from unittest.mock import patch
 
 # Put the project src folder first so the code under test is imported.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put the tests folder on the path as well.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # exact_sections cuts and re-compresses the start of a section; its verify_section is wrapped to watch staging.

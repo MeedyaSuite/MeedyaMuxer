@@ -62,7 +62,7 @@ The worker builds one list of loss items. That same list drives:
 - the run log,
 - the join check.
 
-New module `src/loss_items.py`. Each item carries:
+New module `src/engine/loss_items.py`. Each item carries:
 
 | Field | Meaning |
 |---|---|
@@ -345,7 +345,7 @@ Source: HEVC HDR10, TrueHD Atmos 7.1, E-AC-3 Atmos 7.1 (default), AC-3 5.1(side)
   - Label ALAC-wide companions plainly in the track name, and label companions of Atmos tracks "Atmos bed, no Atmos".
   - A setting "When ALAC cannot hold the speakers" offers: the above (default), FLAC only, ALAC 7.1 wide only, ALAC 5.1 downmix, Skip.
 - **Rules out:** silent downmixes; Apple encoders for more than 6 channels; a companion becoming the default track.
-- **Where:** `companion_parameters`, `queued_lossless_companions`, `remux`, `run_native_job`, `queue_inspection` in `src/remux_helper.py`; `QueueOptions` and the Settings Audio tab in `src/MacRemuxHelperApp.swift`.
+- **Where:** `companion_parameters`, `queued_lossless_companions`, `remux`, `run_native_job`, `queue_inspection` in `src/engine/remux_helper.py`; `QueueOptions` and the Settings Audio tab in `src/apple/MacRemuxHelperApp.swift`.
 - **Supersedes:** nothing (it applies D-016 to companions).
 - **Issue:** #219.
 
@@ -478,13 +478,13 @@ Builders are Sonnet at Medium effort unless noted.
 
 | Package | Files | Depends on | Risk | Opus review |
 |---|---|---|---|---|
-| P1-A loss items in the worker (model, severity, exact predictions, remove `INVENTORY_CLASS` from remuxes, log block, `MEEDYA_UNAGREED_LOSSES`, join `losses`, approval by ids, join advice, `name_losses` accepts `name`) | new `src/loss_items.py`, `src/remux_helper.py`, `src/inventory.py`, tests | none | high | yes, together with P1-C |
-| P2-A companions in the worker | `src/remux_helper.py`, tests | after P1-A (same file) | high | yes, together with P2-B |
-| P3-B inspection facts (`data-tracks`, `alac-cannot-hold`, picture subtitles and others) | `src/remux_helper.py` | after P2-A | low | with P3-A |
-| P3-A main-window groups, disabled reasons, Exact starts on Joining, ALAC pickers into Edit Options, rename to Advanced Remux | `src/MacRemuxHelperApp.swift` | P3-B | medium | yes |
+| P1-A loss items in the worker (model, severity, exact predictions, remove `INVENTORY_CLASS` from remuxes, log block, `MEEDYA_UNAGREED_LOSSES`, join `losses`, approval by ids, join advice, `name_losses` accepts `name`) | new `src/engine/loss_items.py`, `src/engine/remux_helper.py`, `src/engine/inventory.py`, tests | none | high | yes, together with P1-C |
+| P2-A companions in the worker | `src/engine/remux_helper.py`, tests | after P1-A (same file) | high | yes, together with P2-B |
+| P3-B inspection facts (`data-tracks`, `alac-cannot-hold`, picture subtitles and others) | `src/engine/remux_helper.py` | after P2-A | low | with P3-A |
+| P3-A main-window groups, disabled reasons, Exact starts on Joining, ALAC pickers into Edit Options, rename to Advanced Remux | `src/apple/MacRemuxHelperApp.swift` | P3-B | medium | yes |
 | P2-B Swift companions (setting, override, row outcome, FLAC for MP4, job field) | Swift | P3-A, P2-A | medium | with P2-A |
 | P1-C loss dialog, row warning, queue review, remembered choice | Swift | P1-A, P3-A | medium | with P1-A |
-| P1-B chroma location write-back, with a DV 8.1 test | `src/remux_helper.py`, tests | P1-A | high | yes, on its own |
+| P1-B chroma location write-back, with a DV 8.1 test | `src/engine/remux_helper.py`, tests | P1-A | high | yes, on its own |
 | P3-C second wave (Pro Logic II, AAC downmix, MKV SRT copies in the queue) | both | P3-A | medium | yes |
 | P-DOC guide, README, decision records D-109 and D-113 to D-115 and the index | docs | each piece | low (Haiku) | no |
 

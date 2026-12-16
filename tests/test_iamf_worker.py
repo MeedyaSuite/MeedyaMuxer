@@ -25,7 +25,7 @@ import unittest
 from unittest import mock
 
 # src/ and tests/ on the import path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The worker and the IAMF module.
 import remux_helper as worker

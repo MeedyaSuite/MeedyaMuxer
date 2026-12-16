@@ -1,7 +1,7 @@
 # The DTS kind table, the DTS-UHD refusal, the udts after-check and the Properties rows (D-310, issue #337).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""Tests for src/dts_variant.py and the places that use it.
+"""Tests for src/engine/dts_variant.py and the places that use it.
 
 HONEST LIMITS: no real DTS-UHD or IMAX Enhanced file exists on this machine (issue #342). The files here are SYNTHETIC: an AAC clip
 whose sound entry is rewritten to dtsx or dtsy with a hand-built udts box (tests/media_fixtures.dts_uhd_mp4). They prove that the
@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import audio_flags
 import dts_variant
@@ -160,7 +160,7 @@ class ProtectionTests(unittest.TestCase):
 
     # Every place that calls refuse_apac also calls refuse_dts_uhd. A failure means a rewrite path was left open.
     def test_every_apac_call_site_has_the_dts_uhd_call(self):
-        source = (ROOT / 'src' / 'remux_helper.py').read_text()
+        source = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text()
         lines = source.splitlines()
         for number, line in enumerate(lines):
             if line.strip().startswith('library.refuse_apac('):

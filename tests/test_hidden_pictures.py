@@ -4,7 +4,7 @@
 # What this file is for: an MP4 or MOV file can store pictures that its edit list (the edts/elst boxes)
 # tells players not to show, for example the lead-in left by QuickTime Player's Trim. These are "hidden
 # pictures". MKV has no such list, so copying such a file to MKV would suddenly show them. MeedyaMuxer
-# (src/mp4_edits.py and the worker in src/remux_helper.py) therefore keeps the edit list when writing MP4/MOV
+# (src/engine/mp4_edits.py and the worker in src/engine/remux_helper.py) therefore keeps the edit list when writing MP4/MOV
 # and refuses MKV or joins that would change what plays. Sound that plays several stretches ("uneven"
 # sound) and open-GOP cuts (pictures that nothing can decode) get the same careful treatment. Every file here
 # is generated at test time; the tests are slow because they run real FFmpeg, MKVToolNix and Apple's
@@ -43,7 +43,7 @@ from unittest.mock import patch
 # Make this tests/ folder and the project's src/ folder importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Make the project's src/ folder importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # apple_check = AVFoundation-based decoder check; library = MP4 box reader/writer; media = FFmpeg test
 # media generator; mp4_edits = module under test (edit-list reader); worker = the remux/join pipeline.
 import apple_check
@@ -179,7 +179,7 @@ class HiddenPictureTests(unittest.TestCase):
         cls.apple_copy = folder / 'AppleAudioCopy'
         # Compile with swiftc, using a private module cache.
         subprocess.run((apple_check.SWIFTC, '-parse-as-library', '-suppress-warnings', '-module-cache-path',
-                        str(folder / 'cache'), str(Path(worker.__file__).with_name('AppleAudioCopy.swift')),
+                        str(folder / 'cache'), str(Path(worker.__file__).resolve().parent.parent / 'apple' / 'AppleAudioCopy.swift'),
                         '-o', str(cls.apple_copy)), check=True, capture_output=True)
 
     # Helper: runs FFmpeg with the given arguments and writes `name` in the class folder; '-fflags +bitexact'
@@ -990,7 +990,7 @@ class UnevenSoundTests(unittest.TestCase):
         binary = self.folder / 'AppleAudioCopy'
         # Compile the helper from the app's own Swift source.
         subprocess.run((apple_check.SWIFTC, '-parse-as-library', '-suppress-warnings', '-module-cache-path',
-                        str(self.folder / 'cache'), str(Path(worker.__file__).with_name('AppleAudioCopy.swift')),
+                        str(self.folder / 'cache'), str(Path(worker.__file__).resolve().parent.parent / 'apple' / 'AppleAudioCopy.swift'),
                         '-o', str(binary)), check=True, capture_output=True)
         # Output path.
         output = self.folder / 'apple.mp4'

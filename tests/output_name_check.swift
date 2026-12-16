@@ -1,10 +1,10 @@
-// Runs the rules of src/OutputName.swift against the shared table, without opening a window.
+// Runs the rules of src/apple/OutputName.swift against the shared table, without opening a window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/OutputName.swift, src/SettingsStore.swift and tests/memory_settings.swift by test_output_names.py,
+// Built with src/apple/OutputName.swift, src/apple/SettingsStore.swift and tests/memory_settings.swift by test_output_names.py,
 // which passes tests/output_name_cases.json and a scratch folder. Prints "FAIL ..." for each wrong answer and "DONE".
 
-// Why this is a Swift program and not a Python test: the naming rules live in Swift (src/OutputName.swift) and the
+// Why this is a Swift program and not a Python test: the naming rules live in Swift (src/apple/OutputName.swift) and the
 // app has no other way to run them outside its window. test_output_names.py compiles this file, runs it and fails
 // if "FAIL" appears in the output or the exit status is not 0. The rules and the expected answers are kept in one
 // JSON table (tests/output_name_cases.json) so the cases are data, not code.

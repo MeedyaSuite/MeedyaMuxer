@@ -16,7 +16,7 @@ import tempfile
 import unittest
 
 # Put src/ on the import path for the worker modules.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path for picture_fixtures.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # chapter_files holds the worker jobs (bars_job) the app calls.
@@ -191,11 +191,11 @@ class Pictures(unittest.TestCase):
 # Contract tests on the Swift source, since the app is never launched: only the Remove Bars button may change a picture because of bars (IL7), the steppers have the owner's limits, and the picture panel lists the right formats.
 class AppContract(unittest.TestCase):
     # Source text of the pictures sheet (read when the class is defined).
-    pictures = (SRC / 'ChapterPictures.swift').read_text()
+    pictures = (SRC / 'apple' / 'ChapterPictures.swift').read_text()
     # Source text of the chapter editor.
-    editor = (SRC / 'ChapterEditor.swift').read_text()
+    editor = (SRC / 'apple' / 'ChapterEditor.swift').read_text()
     # Source text of the app's main file.
-    app = (SRC / 'MacRemuxHelperApp.swift').read_text()
+    app = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text()
 
     # Scenario: findBlackBars never changes a picture, removeBars is called from one place only, and Keep as It Is is the default button but Remove Bars is not. A failure means a picture could be changed without the person pressing Remove Bars.
     def test_only_the_sheets_remove_bars_button_changes_a_picture_because_of_bars(self):
@@ -235,7 +235,7 @@ class AppContract(unittest.TestCase):
             self.assertIn(f'"{name}"', self.pictures)
         # The section title and icon moved to SettingsLayout.swift with the Settings sidebar (D-180).
         # Where the section title and icon live now (D-180).
-        layout = (Path(__file__).resolve().parents[1] / 'src' / 'SettingsLayout.swift').read_text(encoding='utf-8')
+        layout = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'SettingsLayout.swift').read_text(encoding='utf-8')
         # Title text.
         self.assertIn('case .pictures: return "Pictures"', layout)
         # Icon name.

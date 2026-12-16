@@ -1,6 +1,6 @@
 // A command-line stand-in for one copy of the app, for tests/test_instance_copies.py (D-324, D-325, D-326).
 // Copyright © 2026 MWBM Partners. All rights reserved.
-// Built with src/InstanceSlots.swift, src/FileClaims.swift and src/OutputName.swift (and SettingsStore.swift). It opens no window and starts
+// Built with src/apple/InstanceSlots.swift, src/apple/FileClaims.swift and src/apple/OutputName.swift (and SettingsStore.swift). It opens no window and starts
 // no app; every folder it uses is given on the command line.
 
 import Foundation

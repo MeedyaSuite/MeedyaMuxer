@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 import ffmpeg_choice
 import media_analysis
 import remux_helper as worker
@@ -311,7 +311,7 @@ class ArchiveCheckTests(unittest.TestCase):
             self.assertEqual(self.run_check(folder).returncode, 1)
 
 
-# The Swift players (src/FFmpegSide.swift) follow the same rule as the worker (ffmpeg_choice.decide): both are run on the
+# The Swift players (src/apple/FFmpegSide.swift) follow the same rule as the worker (ffmpeg_choice.decide): both are run on the
 # same inputs and must pick the same side. Skipped when swiftc is missing.
 @unittest.skipUnless(shutil.which('swiftc'), 'swiftc is not installed')
 class SwiftMirrorTests(unittest.TestCase):
@@ -333,7 +333,7 @@ class SwiftMirrorTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             binary = str(Path(folder, 'check'))
-            built = subprocess.run(['xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', str(ROOT / 'src' / 'FFmpegSide.swift'),
+            built = subprocess.run(['xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', str(ROOT / 'src' / 'apple' / 'FFmpegSide.swift'),
                                     str(ROOT / 'tests' / 'ffmpeg_side_check.swift'), '-o', binary], capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
             lines = '\n'.join(f'{text(m)}|{text(t)}|{c}|{text(n) if n else "-"}' for m, t, c, n in cases) + '\n'
@@ -357,7 +357,7 @@ class SwiftMirrorTests(unittest.TestCase):
 class EveryLaunchTests(unittest.TestCase):
     def test_every_worker_launch_carries_the_choice(self):
         launches = 0
-        for path in sorted((ROOT / 'src').glob('*.swift')):
+        for path in sorted((ROOT / 'src' / 'apple').glob('*.swift')):
             text = path.read_text(encoding='utf-8')
             # A launch is a place that sets the Python worker as the program to run.
             for found in __import__('re').finditer(r'executableURL = URL\(fileURLWithPath: "/usr/bin/python3"\)', text):
@@ -374,15 +374,15 @@ class EveryLaunchTests(unittest.TestCase):
 class SettingTests(unittest.TestCase):
     # The Swift setting exists with the three values, is shown in Settings and reaches every worker launch.
     def test_swift_setting_is_wired(self):
-        pictures = (ROOT / 'src' / 'FFmpegSide.swift').read_text(encoding='utf-8')
+        pictures = (ROOT / 'src' / 'apple' / 'FFmpegSide.swift').read_text(encoding='utf-8')
         block = pictures.split('enum FFmpegChoiceSetting')[1].split('\n}')[0]
         self.assertIn('"MEEDYA_FFMPEG_CHOICE"', block)
         self.assertIn('["automatic", "bundled", "installed"]', block)
-        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         self.assertIn('@AppStorage(FFmpegChoiceSetting.key)', app)
         self.assertIn('Picker("FFmpeg to use"', app)
         self.assertIn('FFmpegChoiceSetting.workerBase()', app)
-        editor = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+        editor = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
         self.assertEqual(editor.count('FFmpegChoiceSetting.workerBase()'), 2)
         self.assertEqual(ffmpeg_choice.CHOICE_VARIABLE, 'MEEDYA_FFMPEG_CHOICE')
         self.assertEqual(ffmpeg_choice.CHOICES, ('automatic', 'bundled', 'installed'))

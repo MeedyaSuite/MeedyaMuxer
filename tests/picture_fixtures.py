@@ -1,7 +1,7 @@
 # Generated pictures and the ImagePrepare helper, for the picture tests (docs/plans/image-limits-and-conversion.md).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Nothing here touches anyone's media: every picture is made by ImageMagick, cwebp or FFmpeg into a scratch folder. The
-helper is compiled once per test run from src/image_prepare.swift into a scratch folder with its own module cache."""
+helper is compiled once per test run from src/apple/image_prepare.swift into a scratch folder with its own module cache."""
 # Shared test helper (not a test itself): the picture tests (test_picture_*.py and friends) import it to get generated
 # pictures and the compiled ImagePrepare helper. It never touches anyone's media; everything is made in a scratch folder
 # that is deleted when the test run ends. Entry points: scratch(), helper(), magick(), make(), jxl_sample().
@@ -23,7 +23,7 @@ import tempfile
 # The project's src folder, found from this file's own location (two levels up, then src).
 SRC = Path(__file__).resolve().parents[1] / 'src'
 # Put src first on the import path so tests import the project's modules, not an installed copy. Runs on import of this helper.
-sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(SRC / 'engine'))
 # Full path of the ImageMagick program, or None if it is not installed (tests then skip).
 MAGICK = shutil.which('magick')
 # Truthy only on macOS with xcrun available, because the helper is a Swift program that can only be built there.
@@ -64,10 +64,10 @@ def helper():
         out = scratch() / 'ImagePrepare'
         # A private module cache so the build does not use or disturb the user's shared one.
         cache = scratch() / 'module-cache'
-        # Compile src/image_prepare.swift (-parse-as-library: it has no main.swift, -O: optimised like the app) for the machine's own architecture; 600 s cap because a first build is slow.
+        # Compile src/apple/image_prepare.swift (-parse-as-library: it has no main.swift, -O: optimised like the app) for the machine's own architecture; 600 s cap because a first build is slow.
         done = subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-O', '-target',
                                f'{os.uname().machine}-apple-macos13.0', '-module-cache-path', str(cache),
-                               str(SRC / 'image_prepare.swift'), '-o', str(out)], capture_output=True, timeout=600)
+                               str(SRC / 'apple' / 'image_prepare.swift'), '-o', str(out)], capture_output=True, timeout=600)
         # Raise with the last 2000 characters of the compiler's messages, so the cause is visible.
         if done.returncode:
             # Raise the end of the compiler's messages as an error, which fails the test that needed the helper.

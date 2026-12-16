@@ -22,7 +22,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ first so the repository's worker imports.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The worker module under test.
 import remux_helper as worker
 

@@ -31,7 +31,7 @@ from unittest.mock import patch
 # Folder of the app's Python sources.
 SRC = Path(__file__).resolve().parents[1] / 'src'
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(SRC / 'engine'))
 # Marks and sweeps working folders, and records folders in progress.
 import job_control
 # Finds, describes and trashes leftover working folders (the module under test).
@@ -78,7 +78,7 @@ class Base(unittest.TestCase):
     # default). Returns (process, path of its working folder). The process is killed at the end of the test.
     def worker(self, prefix='.meedya-join-', holds='copies'):
         # Run python with -B (no bytecode files) on the HOLDER source, capturing its output.
-        process = subprocess.Popen([sys.executable, '-B', '-c', HOLDER, str(SRC), prefix, str(self.folder), holds],
+        process = subprocess.Popen([sys.executable, '-B', '-c', HOLDER, str(SRC / 'engine'), prefix, str(self.folder), holds],
                                    stdout=subprocess.PIPE, text=True)
         # Always kill, reap and close the process afterwards so no test process is left running.
         self.addCleanup(lambda: (process.kill(), process.wait(), process.stdout.close()))
@@ -326,7 +326,7 @@ class OneList(unittest.TestCase):
         # Kinds used by the sources.
         used = set()
         # Look at every Python source file.
-        for path in SRC.glob('*.py'):
+        for path in (SRC / 'engine').glob('*.py'):
             # File text.
             text = path.read_text(encoding='utf-8')
             # Collect the prefixes passed to job_control.staging(...).
@@ -349,7 +349,7 @@ class OneList(unittest.TestCase):
     # job on quit, or lists "Move to Trash" before the safer "Keep".
     def test_the_app_offers_and_quitting_stops_the_job(self):
         # Full text of the main app file.
-        app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # Command names, the report prefix, button labels and the delayed-quit calls the app must contain.
         for needed in ('"--leftovers"', '"--leftover-trash"', 'MEEDYA_LEFTOVERS=', '"Keep"', '"Move to Trash"',
                        '"Stop and Quit"', '.terminateLater', 'reply(toApplicationShouldTerminate: true)'):

@@ -14,11 +14,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # The in-app user guide (Markdown), read as text.
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 # Every Swift source file, joined, so a label can be found wherever it is defined.
-SWIFT = '\n'.join(p.read_text(encoding='utf-8') for p in sorted((ROOT / 'src').glob('*.swift')))
+SWIFT = '\n'.join(p.read_text(encoding='utf-8') for p in sorted((ROOT / 'src' / 'apple').glob('*.swift')))
 # The app's main window source, which holds the workflow tab enum.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # The Settings sections (SettingsSection) and their titles.
-LAYOUT = (ROOT / 'src' / 'SettingsLayout.swift').read_text(encoding='utf-8')
+LAYOUT = (ROOT / 'src' / 'apple' / 'SettingsLayout.swift').read_text(encoding='utf-8')
 # The guide's "## " topics, and the body of the Chapter editor topic (up to the next "## " topic).
 TOPICS = re.findall(r'^## (.+)$', GUIDE, re.M)
 CHAPTER_EDITOR = GUIDE.split('\n## Chapter editor\n', 1)[1].split('\n## ', 1)[0]

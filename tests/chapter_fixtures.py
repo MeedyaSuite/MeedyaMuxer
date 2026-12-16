@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 # Put src/ on the import path so tests can import the app's own modules; parents[1] is the project root.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Also the tests folder itself, so media_fixtures can be imported by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # media_fixtures: the shared FFmpeg clip generator (make_clip, add_text, run).

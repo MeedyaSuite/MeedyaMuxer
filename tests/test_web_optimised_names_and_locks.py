@@ -21,7 +21,7 @@ from unittest import mock
 # The repository root.
 ROOT = Path(__file__).resolve().parent.parent
 # Make src importable.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Make the fixtures importable.
 sys.path.insert(0, str(ROOT / 'tests'))
 # Clip generator and FFmpeg path (noqa E402: import after the path change).

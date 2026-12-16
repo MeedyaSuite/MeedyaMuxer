@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 # Make the repository's src folder importable (parents[1] is the repository root).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # library_metadata holds publish_file, the function under test.
 import library_metadata as library
 # remux_helper holds fill_missing_durations, tested at the bottom of this file.
@@ -139,7 +139,7 @@ class MissingDurationTests(unittest.TestCase):
     # Scenario: video track 0 has zero durations and unsorted times; track 1 is not video. A failure means the
     # worker and the trim player would disagree about picture lengths, or other tracks would be altered.
     def test_pictures_without_a_duration_get_the_usual_spacing_as_the_trim_player_does(self):
-        # The trim player takes the middle step of the sorted times (src/TrimPlayer.swift, ClipTimeline.read).
+        # The trim player takes the middle step of the sorted times (src/apple/TrimPlayer.swift, ClipTimeline.read).
         # Track 0: five pictures at 25 a second in shuffled order, every duration zero (the conditional is a no-op that
         # yields the same value either way). Track 1: three one-second-apart packets, durations zero.
         packets = {0: [{'pts': Fraction(n, 25) if n != 3 else Fraction(3, 25), 'duration': Fraction(0)}

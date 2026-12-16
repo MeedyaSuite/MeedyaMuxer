@@ -1,8 +1,8 @@
 # Source-level checks of the "Suggest Chapters" sheet and the Credits page's bundled-tools section (#294, #531; D-264 to D-272, D-338, D-339).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """The sheet is Swift and the app was not launched, so no window was opened or clicked. What is checked here is the text of
-src/SuggestChaptersSheet.swift, the hooks in src/ChapterEditor.swift and src/MacRemuxHelperApp.swift, and the Credits text in
-src/CatalogSettings.swift: the safe defaults, the one-Undo add, Cancel stopping the worker, the four ways in, the overlap
+src/apple/SuggestChaptersSheet.swift, the hooks in src/apple/ChapterEditor.swift and src/apple/MacRemuxHelperApp.swift, and the Credits text in
+src/apple/CatalogSettings.swift: the safe defaults, the one-Undo add, Cancel stopping the worker, the four ways in, the overlap
 sentence, the FDK line that only shows when the encoder file is in the app, and the absence of any network code. The
 rules themselves are run in Swift by tests/test_chapter_editor_session.py (mode "suggest"), and the worker's answers by
 tests/test_chapter_suggest_commands.py."""
@@ -15,17 +15,17 @@ from pathlib import Path
 # The Swift and Python sources live in src/, one folder up from this tests/ folder.
 SRC = Path(__file__).resolve().parents[1] / 'src'
 # So the worker's DEFAULTS can be imported for the comparison below.
-sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(SRC / 'engine'))
 # The worker's defaults, which the sheet's defaults must equal (D-268).
 from chapter_suggest import DEFAULTS
 # Text of the sheet's Swift file.
-SHEET = (SRC / 'SuggestChaptersSheet.swift').read_text(encoding='utf-8')
+SHEET = (SRC / 'apple' / 'SuggestChaptersSheet.swift').read_text(encoding='utf-8')
 # Text of the chapter editor, which holds the four ways in.
-EDITOR = (SRC / 'ChapterEditor.swift').read_text(encoding='utf-8')
+EDITOR = (SRC / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
 # Text of the app file, which holds the Settings page.
-APP = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # Text of the catalog settings file, which holds the Credits page.
-CREDITS = (SRC / 'CatalogSettings.swift').read_text(encoding='utf-8')
+CREDITS = (SRC / 'apple' / 'CatalogSettings.swift').read_text(encoding='utf-8')
 
 
 # Reads the Swift `static let defaults = SuggestSettings(...)` call into a dictionary of Python values.

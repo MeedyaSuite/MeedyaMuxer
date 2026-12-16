@@ -40,7 +40,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ first so the repository's modules import without installing them.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the path so the sibling helper modules import by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Builders for small test clips and a runner for external tools.
@@ -1429,9 +1429,9 @@ class RetimeChapterTests(unittest.TestCase):
 
 
 # Text of the Swift app source, read once so the contract tests can search it. No Swift is compiled or run.
-APP = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # Text of the Swift file that builds output names (for the "_trimmed" suffix rule).
-NAMES = (Path(__file__).resolve().parents[1] / 'src' / 'OutputName.swift').read_text(encoding='utf-8')
+NAMES = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'OutputName.swift').read_text(encoding='utf-8')
 
 
 # Class: package T7. It protects the agreement between the Swift app and the Python worker about what a trim job looks
@@ -1508,7 +1508,7 @@ class AppContractTests(unittest.TestCase):
         # The trim naming rule appends _trimmed.
         self.assertIn('case .trim: return "{name}_trimmed"', NAMES)
         # The settings section titles moved to SettingsLayout.swift with the Settings sidebar (D-180).
-        self.assertIn('Trimming and Joining', (Path(__file__).resolve().parents[1] / 'src' / 'SettingsLayout.swift').read_text(encoding='utf-8'))
+        self.assertIn('Trimming and Joining', (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'SettingsLayout.swift').read_text(encoding='utf-8'))
         # The button that opens the trim sheet.
         self.assertIn('Button("Trim…")', APP)
         # The button that clears it.

@@ -2,7 +2,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Generated SVGs only. Every test here failed on the cleaner and launcher as they were before the fixes (measured against
 a scratch copy of the old source) and passes now. Nothing is drawn except by the ImagePrepare helper built from
-src/image_prepare.swift into a scratch folder; no app is launched."""
+src/apple/image_prepare.swift into a scratch folder; no app is launched."""
 # base64 encodes the generated PNG into a data: address.
 import base64
 # os is used to patch the environment variable that names the helper program.
@@ -27,7 +27,7 @@ from unittest import mock
 import zlib
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the path for the shared picture fixtures.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The picture rules module: PictureRefused, DAMAGED, limits and the helper launcher (_call).

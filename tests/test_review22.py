@@ -3,7 +3,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """The app is Swift and is not launched. What runs: the worker on generated clips, and tests/loss_notice_check.swift
-(built with src/LossNotice.swift and src/CompanionPlans.swift, no window opened). HOME and TMPDIR must be scratch
+(built with src/apple/LossNotice.swift and src/apple/CompanionPlans.swift, no window opened). HOME and TMPDIR must be scratch
 folders. Skipped without swiftc, FFmpeg with x264, or MKVToolNix."""
 # io.StringIO captures printed output.
 import io
@@ -27,7 +27,7 @@ from unittest.mock import patch
 # The repository root (parent of tests/), used to find source files.
 ROOT = Path(__file__).resolve().parents[1]
 # Put the project's src folder first on the import path.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put the tests folder on the path so the shared helpers are found.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Module under test: builds and cleans the 'details not kept' items shown to the user.
@@ -40,7 +40,7 @@ import preference_guard
 import remux_helper as worker
 
 # The text of the Swift app source; some tests pin wording in it. The app is never launched.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # Path of swiftc, or None; the Swift-building tests are skipped when absent.
 SWIFTC = shutil.which('swiftc')
 # True when FFmpeg with x264 is present.
@@ -252,8 +252,8 @@ class TextFromAFilesOwnTags(unittest.TestCase):
             # Compile with swiftc through xcrun: library mode, Swift 5, no warnings, private module cache and the sources listed.
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'LossNotice.swift'),
-                 str(ROOT / 'src' / 'CompanionPlans.swift'), str(ROOT / 'src' / 'SettingsStore.swift'),
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'LossNotice.swift'),
+                 str(ROOT / 'src' / 'apple' / 'CompanionPlans.swift'), str(ROOT / 'src' / 'apple' / 'SettingsStore.swift'),
                  str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'loss_notice_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=600)
             # Compilation must succeed; the last 3000 characters of the error are the message.
@@ -292,8 +292,8 @@ class TextFromAFilesOwnTags(unittest.TestCase):
             # Compile as above.
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'LossNotice.swift'),
-                 str(ROOT / 'src' / 'CompanionPlans.swift'), str(ROOT / 'src' / 'SettingsStore.swift'),
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'LossNotice.swift'),
+                 str(ROOT / 'src' / 'apple' / 'CompanionPlans.swift'), str(ROOT / 'src' / 'apple' / 'SettingsStore.swift'),
                  str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'loss_notice_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=600)
             # Must succeed.

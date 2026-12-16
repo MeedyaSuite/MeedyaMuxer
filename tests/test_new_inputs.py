@@ -20,7 +20,7 @@ import tempfile
 import unittest
 
 # Put src/ first on the import path so plain_copy and remux_helper load.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path so the broadcast_fixtures helper loads.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Helper that writes small MPEG transport-stream and program-stream sample files.
@@ -218,7 +218,7 @@ class NewInputTests(unittest.TestCase):
         # The worker's accepted-input set must contain all of them (subset check).
         self.assertLessEqual(added, plain_copy.OTHER_INPUTS)
         # Text of the app's main Swift file, searched for the quoted extension names.
-        swift = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        swift = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         # Text of BuildApp.command, which contains the Info.plist document types.
         plist = (Path(__file__).resolve().parents[1] / 'BuildApp.command').read_text()
         # Check each extension in both places.

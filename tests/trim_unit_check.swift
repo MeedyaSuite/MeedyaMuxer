@@ -1,7 +1,7 @@
-// Checks the Time/Frame switch rule (src/TrimUnitSwitch.swift) with no window.
+// Checks the Time/Frame switch rule (src/apple/TrimUnitSwitch.swift) with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/TrimUnitSwitch.swift by tests/test_trim_unit_switch.py. Prints "FAIL: ..." lines, then PASSED or FAILED;
+// Built with src/apple/TrimUnitSwitch.swift by tests/test_trim_unit_switch.py. Prints "FAIL: ..." lines, then PASSED or FAILED;
 // exits non-zero only when a check failed.
 import Foundation // exit()
 

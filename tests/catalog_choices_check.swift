@@ -1,12 +1,12 @@
-// Runs the settings and message rules of src/CatalogChoices.swift with a settings store held in memory.
+// Runs the settings and message rules of src/apple/CatalogChoices.swift with a settings store held in memory.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// What it protects: the rules in src/CatalogChoices.swift that decide which online catalogs (Apple TV, TheTVDB, TMDB,
+// What it protects: the rules in src/apple/CatalogChoices.swift that decide which online catalogs (Apple TV, TheTVDB, TMDB,
 // MusicBrainz) the worker may search, what to do when a lookup is unsure, and which worker output lines the app trusts.
 // A wrong default here would silently change which sites a user's file names are sent to, so the defaults, the fall-back
 // from damaged settings and the per-run token check are all pinned. The settings store is the in-memory test one,
 // so the user's real preferences are never read or changed.
-// Built with src/CatalogChoices.swift, src/SettingsStore.swift and tests/memory_settings.swift by
+// Built with src/apple/CatalogChoices.swift, src/apple/SettingsStore.swift and tests/memory_settings.swift by
 // test_catalog_choices.py. Prints "FAIL ..." for each wrong answer and "DONE".
 
 import Foundation

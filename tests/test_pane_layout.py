@@ -1,6 +1,6 @@
 # The chapter editor's own split view: the sizing rules, run with no window (D-139).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""tests/pane_layout_check.swift is built with src/PaneSplit.swift and run; its settings are a dictionary in memory, and
+"""tests/pane_layout_check.swift is built with src/apple/PaneSplit.swift and run; its settings are a dictionary in memory, and
 tests/preference_guard.py checks that nothing appeared in the real ~/Library/Preferences. The views themselves are
 measured by tests/test_player_layout.py. HOME and TMPDIR must be scratch folders when this runs."""
 # Path builds file locations; used below to find the repo, src folder and temp files.
@@ -44,14 +44,14 @@ class Source(unittest.TestCase):
         line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
         # Both files must be on that line: the split view and the settings store that remembers divider positions.
         for name in ('PaneSplit.swift', 'SettingsStore.swift'):
-            # The file is listed as a quoted "$sources/..." path in the build script; absence means it is not built into the app.
-            self.assertIn(f'"$sources/{name}"', line)
+            # The file is listed as a quoted "$apple_src/..." path in the build script; absence means it is not built into the app.
+            self.assertIn(f'"$apple_src/{name}"', line)
 
     # Scenario: read PaneSplit.swift and require each interaction feature by name. A failure means a divider lost dragging,
     # double-click reset, resize cursors or its VoiceOver label/value/adjust action.
     def test_a_divider_can_be_dragged_reset_and_used_with_voiceover(self):
         # Whole text of the Swift source, searched as plain strings (not parsed).
-        text = (SRC / 'PaneSplit.swift').read_text(encoding='utf-8')
+        text = (SRC / 'apple' / 'PaneSplit.swift').read_text(encoding='utf-8')
         # Features required: dragging, global coordinates, double-click reset, the two resize cursors, and the VoiceOver label,
         # value and adjustable action.
         for needed in ('DragGesture', 'coordinateSpace: .global', 'onTapGesture(count: 2', 'resizeLeftRight', 'resizeUpDown',
@@ -76,7 +76,7 @@ class Rules(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-                 str(SRC / 'PaneSplit.swift'), str(SRC / 'SettingsStore.swift'), str(ROOT / 'tests' / 'memory_settings.swift'),
+                 str(SRC / 'apple' / 'PaneSplit.swift'), str(SRC / 'apple' / 'SettingsStore.swift'), str(ROOT / 'tests' / 'memory_settings.swift'),
                  str(ROOT / 'tests' / 'pane_layout_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)
             # A non-zero exit means swiftc failed; the last 3000 characters of its error are shown.

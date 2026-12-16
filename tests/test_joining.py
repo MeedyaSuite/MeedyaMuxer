@@ -40,7 +40,7 @@ import unittest
 from unittest.mock import patch
 
 # Make the project's src folder importable so the worker can be imported directly.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make this tests folder importable so media_fixtures can be imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # apple_check is the project's checker for what Apple software can play.
@@ -1379,7 +1379,7 @@ class AppleHevcNameTests(unittest.TestCase):
     # This test reads source text, so that line must not be split or have comments placed inside it.
     def test_remux_names_hevc_for_apple_unless_the_source_is_already_quicktime(self):
         # Read the worker's source text.
-        source = (Path(__file__).resolve().parents[1] / 'src' / 'remux_helper.py').read_text()
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'remux_helper.py').read_text()
         # The exact condition must still be present.
         self.assertIn("if apple_hevc or 'mp4' not in before['format']['format_name'].split(','):", source)
 
@@ -3462,7 +3462,7 @@ class LeadInTests(unittest.TestCase):
         cls.helper = cls.folder / 'AppleDecodeCheck'
         # Compile apple_decode_check.swift; check=True makes a failure stop the class.
         subprocess.run((apple_check.SWIFTC, '-parse-as-library', '-suppress-warnings', '-module-cache-path',
-                        str(cls.folder / 'cache'), str(Path(worker.__file__).with_name('apple_decode_check.swift')),
+                        str(cls.folder / 'cache'), str(Path(worker.__file__).resolve().parent.parent / 'apple' / 'apple_decode_check.swift'),
                         '-o', str(cls.helper)), check=True, capture_output=True)
 
     # Test helper: make `count` clips with sound bursts and the given options.

@@ -1,7 +1,7 @@
 # Review fixes for the picture rules: MKV and posters, carried covers that cannot be read, M4A covers, and the small items.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Generated files only. Every test here failed on the code as it was before these fixes (measured against a scratch copy of
-the old source) and passes now. Real FFmpeg and FFprobe; the picture helper is built from src/image_prepare.swift into a scratch
+the old source) and passes now. Real FFmpeg and FFprobe; the picture helper is built from src/apple/image_prepare.swift into a scratch
 folder. No app is launched."""
 # Standard library imports come first, one per line.
 # io gives StringIO, used to capture what the worker prints.
@@ -22,7 +22,7 @@ import unittest
 from unittest.mock import patch
 
 # Put the project src folder first so 'import remux_helper' finds the code under test.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put the tests folder on the path too so the helper modules beside this file can be imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # audio_export writes FLAC, OGG and M4A files, including the cover picture block.
@@ -133,7 +133,7 @@ class QueueInspectLaunch(unittest.TestCase):
     # Scenario: read the app's Swift source as text and look at the code that starts the '--queue-inspect' worker. A failure means the settings are no longer handed over.
     def test_the_queue_inspection_worker_receives_the_picture_settings(self):
         # Read the whole Swift app file as text; this test pins source text, so keep comments out of the pinned Swift snippets.
-        text = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        text = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # Cut the text so it starts at the '--queue-inspect' launch.
         launch = text[text.index('"--queue-inspect"'):]
         # Cut again so only the launch code up to the environment assignment is left.

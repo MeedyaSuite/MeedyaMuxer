@@ -22,7 +22,7 @@ from unittest.mock import patch
 # Put the tests folder and src/ first on the import path so the two modules below can be found without installing anything.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Also put src/ on the import path, so remux_helper is found.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # media_fixtures makes small test clips with FFmpeg; remux_helper is the worker whose behaviour is tested.
 import media_fixtures as media
 # The worker whose end-trim behaviour is tested.

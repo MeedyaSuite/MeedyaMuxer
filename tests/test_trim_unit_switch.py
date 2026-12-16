@@ -2,8 +2,8 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """The app is Swift and is not launched here, so no picker was clicked. What is checked: the rule
-(src/TrimUnitSwitch.swift) is built with tests/trim_unit_check.swift and run with no window, and the source of
-src/MacRemuxHelperApp.swift is read as text to prove both pickers and the restore of a stopped job use that one rule.
+(src/apple/TrimUnitSwitch.swift) is built with tests/trim_unit_check.swift and run with no window, and the source of
+src/apple/MacRemuxHelperApp.swift is read as text to prove both pickers and the restore of a stopped job use that one rule.
 HOME and TMPDIR must be scratch folders when this runs. The program part needs swiftc."""
 # Path builds file locations.
 from pathlib import Path
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Full path of swiftc, or None.
 SWIFTC = shutil.which('swiftc')
 # The app source, searched as text.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # The build script, which must compile the rule file.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 # The user guide.
@@ -42,7 +42,7 @@ class RuleProgram(unittest.TestCase):
             # Compile the rule file together with the check program; xcrun finds swiftc, and the module cache sits in the scratch folder.
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(Path(folder) / 'cache'), str(ROOT / 'src' / 'TrimUnitSwitch.swift'),
+                 '-module-cache-path', str(Path(folder) / 'cache'), str(ROOT / 'src' / 'apple' / 'TrimUnitSwitch.swift'),
                  str(ROOT / 'tests' / 'trim_unit_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=600)
             # A compile failure must show the end of the compiler's messages.
@@ -62,7 +62,7 @@ class Wiring(unittest.TestCase):
     # Scenario: the rule file is in the app build.
     def test_the_rule_file_is_compiled_into_the_app(self):
         # The build script must list the rule file or the app would not compile.
-        self.assertIn('"$sources/TrimUnitSwitch.swift"', BUILD)
+        self.assertIn('"$apple_src/TrimUnitSwitch.swift"', BUILD)
 
     # Scenario: the one shared setter exists and is the only place that writes the unit from a picker.
     def test_one_shared_setter_clears_both_tabs(self):

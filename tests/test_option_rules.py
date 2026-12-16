@@ -2,13 +2,14 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """The app is Swift and is not launched here, so no panel was looked at. What is checked is the part that can be:
-src/OptionApplicability.swift is built with tests/option_rules_check.swift (no window is opened) and run in its `rules`
+src/apple/OptionApplicability.swift is built with tests/option_rules_check.swift (no window is opened) and run in its `rules`
 mode (fixed cases for every option row, the batch rule and `effective`) and in its `facts` mode (a worker inspection
 read the way the app reads it). The source rules at the end check that the file stays pure and is in the build list.
 
 HOME and TMPDIR must be scratch folders when this runs. Skipped without swiftc."""
 # json writes inspections to a file for the Swift program and reads its answers.
 import json
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # Path builds file locations.
 from pathlib import Path
 # re finds the Swift file list in BuildApp.command and checks source text.
@@ -26,7 +27,7 @@ import unittest
 
 # Repository root (this file is in tests/).
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))  # the worker is not a package
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))  # the worker is not a package
 import remux_helper as worker  # the real inspection, for the tests that must not use hand-written JSON
 # Full path of ffmpeg, or None; tests that make real clips are skipped without it.
 FFMPEG = shutil.which('ffmpeg')
@@ -34,8 +35,8 @@ FFMPEG = shutil.which('ffmpeg')
 SWIFTC = shutil.which('swiftc')
 # Text of BuildApp.command, whose compile line lists the app's Swift files.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
-# Text of src/OptionApplicability.swift, searched by the source-rule tests at the end.
-RULES = (ROOT / 'src' / 'OptionApplicability.swift').read_text(encoding='utf-8')
+# Text of src/apple/OptionApplicability.swift, searched by the source-rule tests at the end.
+RULES = (ROOT / 'src' / 'apple' / 'OptionApplicability.swift').read_text(encoding='utf-8')
 # The four Swift files the check program is built from, in addition to its own main file.
 FILES = ('LossNotice.swift', 'CompanionPlans.swift', 'SettingsStore.swift', 'OptionApplicability.swift')
 
@@ -67,8 +68,8 @@ def app_sources():
     """The Swift files BuildApp.command builds into the app, in its order."""
     # Find the one line that compiles the app (it names the main app file and has an -o output flag).
     line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
-    # Pull each quoted $sources/Name.swift path out of that line with a regular expression.
-    return re.findall(r'"\$sources/([A-Za-z]+\.swift)"', line)
+    # Pull each quoted $apple_src/Name.swift path out of that line with a regular expression.
+    return re.findall(r'"\$apple_src/([A-Za-z]+\.swift)"', line)
 
 
 # Builds the Swift rules program and runs it with fixed cases and with inspections: the real code of the panel rules is run, not copied. They protect the rule that an option is greyed out only when it can change nothing for the file (#388 WP3). Skipped without swiftc.
@@ -88,7 +89,7 @@ class RulesProgram(unittest.TestCase):
         # Run swiftc over the four rule files plus the check main file (10 minute cap).
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-             '-module-cache-path', str(cls.folder / 'cache'), *[str(ROOT / 'src' / name) for name in FILES],
+             '-module-cache-path', str(cls.folder / 'cache'), *[str(ROOT / 'src' / src_folder(name) / name) for name in FILES],
              str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'option_rules_check.swift'), '-o', str(cls.program)],
             capture_output=True, text=True, timeout=600)
         # A non-zero exit raises, so every test in the class errors and shows the last 3000 characters of the compiler output.
@@ -296,7 +297,7 @@ class RulesProgram(unittest.TestCase):
 
 
 # Text of the app's main Swift file, read as text for the wiring tests.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 
 
 # Helper: return the Swift source of one declaration, from the name to the closing brace at column 0.
@@ -420,7 +421,7 @@ class SourceRules(unittest.TestCase):
     # Scenario (build 84 P19, D-362): the job, the row note and the per-track sheet display all use the one resolver. A
     # failure means the three places could disagree again about which track a batch-wide "Add Dolby Vision" reaches.
     def test_job_note_and_sheet_use_the_one_hdr_resolver(self):
-        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # The one function that asks the rule.
         self.assertIn('OptionRules.resolvedHDR(fileWide: hdr, perTrack: hdrByStream[video.stream]', app)
         # Both the job and the skipped-note read the resolved choices, not the raw dictionary.
@@ -432,13 +433,13 @@ class SourceRules(unittest.TestCase):
         # The per-file sheet's per-track switches start from the resolved choice.
         self.assertIn('get: { options.resolvedHDR(for: video, among: inspection.videoHdr) }', app)
         # The setting is saved under hdrAddScope and a file's own options copy it.
-        self.assertIn('static let key = "hdrAddScope"', (ROOT / 'src' / 'CompanionPlans.swift').read_text(encoding='utf-8'))
+        self.assertIn('static let key = "hdrAddScope"', (ROOT / 'src' / 'apple' / 'CompanionPlans.swift').read_text(encoding='utf-8'))
         self.assertIn('var hdrAddScope: String? = nil', app)
 
     # Scenario (#582, D-429): the Dolby Vision 7 to 8.1 choice is wired end to end. A failure means the job, the row, the loss
     # row, the toggle or the saved-queue key set no longer match.
     def test_dolby_vision_7_to_81_is_wired_through_toggle_job_row_and_loss_row(self):
-        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # The job carries both keys the worker reads, always written (an older saved job without them reads as off).
         job = body_of('private struct HDRStreamJob')
         self.assertIn('let convert_dolby_vision_81: Bool', job)
@@ -470,8 +471,8 @@ class SourceRules(unittest.TestCase):
         self.assertFalse(ops['to81'])
         self.assertFalse(ops['accept_fel'])
         self.assertTrue(ops['strip_dolby_vision'])
-        # The saved queue keeps the job as opaque text (src/QueueStore.swift), so nothing in the store needs to know the new keys.
-        store = (ROOT / 'src' / 'QueueStore.swift').read_text(encoding='utf-8')
+        # The saved queue keeps the job as opaque text (src/apple/QueueStore.swift), so nothing in the store needs to know the new keys.
+        store = (ROOT / 'src' / 'apple' / 'QueueStore.swift').read_text(encoding='utf-8')
         self.assertNotIn('convert_dolby_vision_81', store)
 
     # Scenario: the file is in the build list and uses no window or settings API. A failure means a window or UserDefaults dependency crept into the pure rules.

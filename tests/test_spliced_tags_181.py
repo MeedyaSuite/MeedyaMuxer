@@ -16,7 +16,7 @@ import tempfile
 import unittest
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the path for the shared fixtures.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Fixtures that make television-style transport stream recordings.

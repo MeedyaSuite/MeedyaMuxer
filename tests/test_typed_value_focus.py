@@ -1,6 +1,6 @@
 # A typed time is applied on losing the keyboard, as well as on Return, by a setting that is on by default (D-237, #393).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""Source-level checks of src/ChapterEditor.swift and the Settings page in src/MacRemuxHelperApp.swift, plus a real run of
+"""Source-level checks of src/apple/ChapterEditor.swift and the Settings page in src/apple/MacRemuxHelperApp.swift, plus a real run of
 the pure rule: the `TypedValueSetting` enum is cut out of the source, compiled with swiftc and run. Nothing was clicked and
 the app was not launched. HOME and TMPDIR should be scratch folders. The run is skipped without swiftc."""
 # Path builds file names.
@@ -19,9 +19,9 @@ import unittest
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # The chapter editor's Swift source as one string; the tests search it.
-EDITOR = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+EDITOR = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
 # The app's Swift source, which holds the Settings page.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # Path of the Swift compiler or None; gates the compile-and-run test.
 SWIFTC = shutil.which('swiftc')
 

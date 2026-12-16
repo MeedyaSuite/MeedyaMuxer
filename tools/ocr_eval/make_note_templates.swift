@@ -1,7 +1,7 @@
 // Draw the music-note glyphs of open-licence fonts into small grey pictures and print them as text (D-300 step 4).
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// How it fits: run by hand when the template list in src/pgs_ocr.swift needs rebuilding:
+// How it fits: run by hand when the template list in src/apple/pgs_ocr.swift needs rebuilding:
 //   swiftc tools/ocr_eval/make_note_templates.swift -o /tmp/make_note_templates
 //   /tmp/make_note_templates DejaVuSans.ttf DejaVuSans-Bold.ttf DejaVuSerif.ttf NotoSansSymbols2-Regular.ttf
 // Each argument is a font FILE (DejaVu: Bitstream Vera licence; Noto Sans Symbols 2: SIL Open Font License 1.1; see
@@ -14,7 +14,7 @@ import CoreText
 // CoreGraphics: the bitmap the glyph is drawn into.
 import CoreGraphics
 
-// Side length, in pixels, of the square every glyph is squeezed into. Must match `noteGrid` in src/pgs_ocr.swift.
+// Side length, in pixels, of the square every glyph is squeezed into. Must match `noteGrid` in src/apple/pgs_ocr.swift.
 let grid = 16
 // The two symbols: the single note and the beamed pair.
 let symbols: [(String, UniChar)] = [("\u{266A}", 0x266A), ("\u{266B}", 0x266B)]

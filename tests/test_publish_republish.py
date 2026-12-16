@@ -20,7 +20,7 @@ import unittest
 from unittest import mock
 
 # Make the application source importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The library code under test.
 import library_metadata as library
 

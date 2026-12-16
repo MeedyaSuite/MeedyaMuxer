@@ -1,6 +1,6 @@
 // Check program for tests/test_p5_440_swift_faults.py: a clock set back never gives time back to the countdown.
 // Copyright © 2026 MWBM Partners. All rights reserved.
-// How it fits: compiled with src/CompletionAction.swift and src/SettingsStore.swift; no window is opened. Prints FAIL lines and then DONE.
+// How it fits: compiled with src/apple/CompletionAction.swift and src/apple/SettingsStore.swift; no window is opened. Prints FAIL lines and then DONE.
 import Foundation
 
 /// @main marks the struct as the program entry point.

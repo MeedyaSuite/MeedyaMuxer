@@ -7,7 +7,7 @@ import unittest.mock
 from pathlib import Path
 
 # src/ first on the import path so the module under test loads.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 
 import remux_helper as rh
 

@@ -1,4 +1,4 @@
-# Tests for src/iamf_create.py: the layout rules, refusals, sound coding, command and checks of the IAMF copy (D-309).
+# Tests for src/engine/iamf_create.py: the layout rules, refusals, sound coding, command and checks of the IAMF copy (D-309).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """The rules are tested on made-up probe dictionaries. The writing and checking are tested on generated files with real
 FFmpeg: every offered layout, three codings, odd lengths, 44.1 and 96 kHz, and a file written in the WRONG stream order,
@@ -23,7 +23,7 @@ import unittest
 import unittest.mock
 
 # src/ first on the import path so the module under test loads.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The module under test.
 import iamf_create as ic
 # Shared test tools (the FFmpeg path).

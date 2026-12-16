@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# Refresh the bundled IANA language subtag registry (src/language-subtag-registry.txt). Run by hand at a release step.
+# Refresh the bundled IANA language subtag registry (src/engine/language-subtag-registry.txt). Run by hand at a release step.
 # Copyright © 2026 MWBM Partners. All rights reserved.
-# How it fits: src/language_tags.py reads the bundled copy (src/language-subtag-registry.txt) to validate and name BCP 47
+# How it fits: src/engine/language_tags.py reads the bundled copy (src/engine/language-subtag-registry.txt) to validate and name BCP 47
 # language tags such as "en-GB" or "zh-Hant". The registry changes a few times a year, so a person runs this script by hand
 # as a release step. The registry format is defined by RFC 5646 (https://www.rfc-editor.org/rfc/rfc5646.html) and the file
 # is published at https://www.iana.org/assignments/language-subtag-registry/language-subtag-registry. The build never downloads anything, so a build is the same on every day and works offline.
@@ -33,7 +33,7 @@ import urllib.request
 # The official IANA registry file. It is fixed here (never taken from user input) and uses HTTPS.
 URL = 'https://www.iana.org/assignments/language-subtag-registry/language-subtag-registry'
 # The copy shipped in the app: two folders up from this script (tools/) then src/. resolve() makes the path absolute first.
-BUNDLED = Path(__file__).resolve().parents[1] / 'src' / 'language-subtag-registry.txt'
+BUNDLED = Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'language-subtag-registry.txt'
 # A sanity ceiling of 5 million bytes; the real file is well under that, so a larger reply means something is wrong.
 MAX_BYTES = 5_000_000
 

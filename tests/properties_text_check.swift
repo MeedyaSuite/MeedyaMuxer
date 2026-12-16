@@ -1,10 +1,10 @@
 // Hosts the real Properties text view in windows that are never shown and measures how long lines are laid out.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built by tests/test_properties_view.py as main.swift with src/PropertiesTextView.swift and what it needs. Argument 1: the folder of
+// Built by tests/test_properties_view.py as main.swift with src/apple/PropertiesTextView.swift and what it needs. Argument 1: the folder of
 // stored cases. Nothing is ordered front.
 
-// Why Swift: the raw MediaInfo/FFprobe text tab (src/PropertiesTextView.swift) wraps long lines so each continuation
+// Why Swift: the raw MediaInfo/FFprobe text tab (src/apple/PropertiesTextView.swift) wraps long lines so each continuation
 // starts under the value column. That is text-layout behaviour of NSTextView and can only be measured by laying the text
 // out for real. test_properties_view.py compiles and runs this program and reads the "FAIL:" and "MEASURED" lines. A
 // failure means long report lines would be cut off, wrap under the label, or have indents on the wrong line.

@@ -24,7 +24,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hdr_metadata as hdr
 import media_fixtures as media
@@ -37,7 +37,7 @@ READY = bool(media.FFMPEG and media.has_encoder('libx265'))
 MAX_A, MAX_B = 1000.0, 400.0
 REAL_DOVI = '/opt/homebrew/bin/dovi_tool'
 # The worker program, to run a job as the app does (--job) when a stop request is tried.
-WORKER = Path(__file__).resolve().parents[1] / 'src' / 'remux_helper.py'
+WORKER = Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'remux_helper.py'
 
 # A stand-in for dovi_tool. It answers --version, generate (one fake RPU per frame), info --summary and info -f 0. Which
 # `generate` run fails, or waits to be stopped, is set through environment variables (FAKE_DOVI_*). Each run is counted.

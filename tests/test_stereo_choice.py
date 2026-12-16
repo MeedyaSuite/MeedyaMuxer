@@ -2,8 +2,8 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """The app is Swift and is not launched here, so the menu was never seen on screen. What is checked: the rules
-(src/StereoChoice.swift) are built with tests/stereo_choice_check.swift and run with no window, and the source of
-src/MacRemuxHelperApp.swift is read as text to prove the menu, the job key, the fall back and the row summary are wired
+(src/apple/StereoChoice.swift) are built with tests/stereo_choice_check.swift and run with no window, and the source of
+src/apple/MacRemuxHelperApp.swift is read as text to prove the menu, the job key, the fall back and the row summary are wired
 to those rules. HOME and TMPDIR must be scratch folders when this runs. The program part needs swiftc."""
 # Path builds file locations.
 from pathlib import Path
@@ -21,13 +21,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # Full path of swiftc, or None.
 SWIFTC = shutil.which('swiftc')
 # The app source, searched as text.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # The build script, which must compile the rule file.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 # The user guide.
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 # The in-app help.
-HELP = (ROOT / 'src' / 'HelpGuide.swift').read_text(encoding='utf-8')
+HELP = (ROOT / 'src' / 'apple' / 'HelpGuide.swift').read_text(encoding='utf-8')
 
 
 # Runs the real rule code (no copy of it) with fixed cases.
@@ -44,7 +44,7 @@ class RuleProgram(unittest.TestCase):
             # Compile the rule file together with the check program.
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(Path(folder) / 'cache'), str(ROOT / 'src' / 'StereoChoice.swift'),
+                 '-module-cache-path', str(Path(folder) / 'cache'), str(ROOT / 'src' / 'apple' / 'StereoChoice.swift'),
                  str(ROOT / 'tests' / 'stereo_choice_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=600)
             # A compile failure must show the end of the compiler's messages.
@@ -64,7 +64,7 @@ class Wiring(unittest.TestCase):
     # Scenario: the rule file is in the app build.
     def test_the_rule_file_is_compiled_into_the_app(self):
         # The build script must list the rule file or the app would not compile.
-        self.assertIn('"$sources/StereoChoice.swift"', BUILD)
+        self.assertIn('"$apple_src/StereoChoice.swift"', BUILD)
 
     # Scenario: the job carries the worker's key, and only when it is not Auto.
     def test_the_job_sends_the_key_only_through_the_rule(self):
@@ -75,14 +75,14 @@ class Wiring(unittest.TestCase):
         # The rule is asked with the output format chosen now.
         self.assertIn('StereoChoice.resolve(choice: selected.stereoscopic', APP)
         # The key name matches the worker's.
-        self.assertIn('"stereoscopic"', (ROOT / 'src' / 'StereoChoice.swift').read_text(encoding='utf-8'))
+        self.assertIn('"stereoscopic"', (ROOT / 'src' / 'apple' / 'StereoChoice.swift').read_text(encoding='utf-8'))
 
     # Scenario: there is no app-wide setting.
     def test_there_is_no_setting_for_it(self):
         # No stored setting is read for this choice.
         self.assertNotIn('AppStorage(StereoChoice', APP)
         # No Settings text mentions it.
-        self.assertNotIn('stereoscopicChoice', (ROOT / 'src' / 'SettingsStore.swift').read_text(encoding='utf-8'))
+        self.assertNotIn('stereoscopicChoice', (ROOT / 'src' / 'apple' / 'SettingsStore.swift').read_text(encoding='utf-8'))
 
     # Scenario: the per-file editor shows the menu and falls back after a format change.
     def test_the_editor_menu_and_fallback(self):

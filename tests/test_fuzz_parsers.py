@@ -40,7 +40,7 @@ import unittest
 import unittest.mock
 
 # Make src/ and tests/ importable without installing anything (tests/ holds the fixture builders).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path (it ends up first).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Fixture builders from tests/ that make small valid seed files.

@@ -10,12 +10,12 @@ together", and "feel free to further tweak/enhance the Properties tab and the di
 
 ## 0. What exists today (measured, not assumed)
 
-**The tab** (`src/MacRemuxHelperApp.swift`, `propertiesPane`, `inspectProperties`, `analyseProperties`,
+**The tab** (`src/apple/MacRemuxHelperApp.swift`, `propertiesPane`, `inspectProperties`, `analyseProperties`,
 `MediaInfoDetail`, `ReportView`): toolbar Choose File..., a Standard / Full switch, Switch File (history of 20);
 Find, Save Report..., Copy Report; "Measure whole file" check boxes (Bit rates, timing and Dolby settings - on by
 default; Loudness and peaks; Picture check), Stop / Measure Again; file name; progress line ("Checking the picture...
 79%"); then ONE monospaced `NSTextView` holding the bundled MediaInfo's text report followed by the text blocks of
-`src/media_analysis.py` (WHOLE-FILE SCAN, LOUDNESS AND PEAKS, PICTURE CHECK). The owner's screenshot (build 71) shows
+`src/engine/media_analysis.py` (WHOLE-FILE SCAN, LOUDNESS AND PEAKS, PICTURE CHECK). The owner's screenshot (build 71) shows
 exactly that: MediaInfo blocks (Text #1, Text #2...) then the scan as a flat wall with aligned colons.
 
 - MediaInfo is run by the app itself (`Contents/MacOS/mediainfo`, MediaInfoLib 26.10), text output, `--Full` for
@@ -105,7 +105,7 @@ Notice  { id, severity: "info"|"worth knowing"|"problem", text, about?: sectionI
 with the exact bit/s at Everything; frame rate as decimal plus fraction ("23.976 fps (24000/1001)"); sample rate
 "48 kHz"; light "1,000 cd/m2". The raw views keep each tool's own wording (MediaInfo's MiB stays MiB there).
 
-**Which source wins (the rules, in one table in `src/properties_model.py`, `PREFERENCE`):**
+**Which source wins (the rules, in one table in `src/engine/properties_model.py`, `PREFERENCE`):**
 
 | Fact family | Order | Why (measured above unless said) |
 |---|---|---|
@@ -231,7 +231,7 @@ text is one click away and Find works exactly as now there.
 ## 3. Worker side
 
 **One command:** `remux_helper.py --properties <absolute path>` (dispatch entry beside `--metadata-inspect`), code in
-a new `src/properties_read.py` (reading and running tools) and `src/properties_model.py` (pure merging: no programs,
+a new `src/engine/properties_read.py` (reading and running tools) and `src/engine/properties_model.py` (pure merging: no programs,
 no file reads, so golden tests and fuzzing need no media). Python 3.9 compatible (the app runs `/usr/bin/python3`).
 
 **Flow and time limits:**
@@ -284,9 +284,9 @@ stream index. Stop, progress and the three check boxes stay exactly as they are 
 
 ## 4. Swift side
 
-**Files:** `src/PropertiesModel.swift` (Decodable model; pure functions for level filtering, search, "only
-differences", the text export, section titles; no views, so a window-less test can run it), `src/PropertiesView.swift`
-(views), `src/FormatBadge.swift` (the neutral badge, reusable by other tabs later). `MacRemuxHelperApp.swift` changes
+**Files:** `src/apple/PropertiesModel.swift` (Decodable model; pure functions for level filtering, search, "only
+differences", the text export, section titles; no views, so a window-less test can run it), `src/apple/PropertiesView.swift`
+(views), `src/apple/FormatBadge.swift` (the neutral badge, reusable by other tabs later). `MacRemuxHelperApp.swift` changes
 only where it must: `propertiesPane` calls `PropertiesView`, `inspectProperties` starts the worker command instead of
 MediaInfo directly, `MediaInfoDetail` is replaced by the level and View switches, `BuildApp.command` lists the new
 files. Keeping the bulk in new files limits conflicts with the main-window layout work on other branches.
@@ -362,7 +362,7 @@ badges from the cached model and a "Show in Properties" link per track; Remuxing
 
 **Documentation (same packages, not a later sweep):** `docs/USER_GUIDE.md` "Properties" rewritten (levels, view
 switch, search, sources and "differs", notices and badges, copy and save formats, the measurements now appear in each
-track); in-app help topic in `src/HelpGuide.swift` (D-039); `README.md` "File properties"; `docs/PROJECT_PLAN.md`
+track); in-app help topic in `src/apple/HelpGuide.swift` (D-039); `README.md` "File properties"; `docs/PROJECT_PLAN.md`
 last section; `docs/HANDOFF.md`; the JSON schema described in `docs/properties-json.md` (it is an export format people
 may script against); issue #349 comments at each landing; new issues for every later package.
 

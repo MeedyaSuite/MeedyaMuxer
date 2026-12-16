@@ -1,4 +1,4 @@
-# Tests of make_fast_start in src/mp4_edits.py: moving the MP4 index (the moov box) in front of the media data (mdat).
+# Tests of make_fast_start in src/engine/mp4_edits.py: moving the MP4 index (the moov box) in front of the media data (mdat).
 # A "fast start" file lets a player begin playing from the web before the whole file has arrived. The tests build small
 # files with FFmpeg and small hand-made box edits, then check the layout, the media bytes, chapters and the refusals.
 # Copyright © 2026 MWBM Partners. All rights reserved.
@@ -23,7 +23,7 @@ from pathlib import Path
 # Project root is one folder above tests/; src/ and tests/ go on the import path (the noqa marks late imports as intended).
 ROOT = Path(__file__).resolve().parent.parent
 # Put src/ on the import path so the worker modules can be imported.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put tests/ on the import path for the fixture helpers.
 sys.path.insert(0, str(ROOT / 'tests'))
 # library_metadata reads MP4 boxes; mp4_edits holds make_fast_start; media_fixtures makes the sample clips.

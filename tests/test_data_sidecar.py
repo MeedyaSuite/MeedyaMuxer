@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 # Make the application source importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the tests folder importable for the fixture module.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Generators for small broadcast-style (MPEG transport stream) recordings.

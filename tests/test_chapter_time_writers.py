@@ -16,7 +16,7 @@ import tempfile
 import unittest
 
 # src/ holds the product modules under test; tests/ holds the shared fixture helpers.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Also put the tests folder on the path so the shared fixture modules import by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Product modules: file import/export, MP4 chapter writer, saver, the document model and the MP4 box reader; the

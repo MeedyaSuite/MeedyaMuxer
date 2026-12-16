@@ -27,7 +27,7 @@ from unittest import mock
 
 # The project folder, then src/ and tests/ on the import path.
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import remux_helper as worker
 import iamf_create
@@ -168,7 +168,7 @@ class RuleTests(unittest.TestCase):
 
     # Scenario: the worker never reads the override anywhere else.
     def test_worker_does_not_read_the_override_itself(self):
-        self.assertNotIn('MEEDYA_IAMFDEC', (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8'))
+        self.assertNotIn('MEEDYA_IAMFDEC', (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8'))
 
 
 # The real job through the worker.
@@ -351,8 +351,8 @@ class MovieJobTests(unittest.TestCase):
 
 # The app's rules, read from the source (the window itself was not opened).
 class AppRuleTests(unittest.TestCase):
-    APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-    RULES = (ROOT / 'src' / 'OptionApplicability.swift').read_text(encoding='utf-8')
+    APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+    RULES = (ROOT / 'src' / 'apple' / 'OptionApplicability.swift').read_text(encoding='utf-8')
 
     # The text of one function or block of the app, from its first line to the next line indented the same or less.
     @staticmethod

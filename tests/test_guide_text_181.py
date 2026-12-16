@@ -22,7 +22,7 @@ import unittest
 from unittest.mock import patch
 
 # Make the project's src/ folder and this tests/ folder importable without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # tests/ goes on the import path as well, so the fixture module is found.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # fixtures = test helpers that build fake broadcast recordings; guide = the module under test; worker = the copy pipeline.

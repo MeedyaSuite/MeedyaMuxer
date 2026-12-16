@@ -3,7 +3,7 @@
 // Copyright © 2026 MWBM Partners. All rights reserved.
 // Fit in the project: this file is a test helper, not part of the app. tests/test_apple_copy_details.py copies it to
 // main.swift in a temporary folder, builds it with swiftc and runs it twice (once for .mov, once for .mp4) to get real
-// APAC test files, which the Apple copy helper (src/AppleAudioCopy.swift) is then asked to copy without losing the
+// APAC test files, which the Apple copy helper (src/apple/AppleAudioCopy.swift) is then asked to copy without losing the
 // language tags and chapters. If this Mac cannot write APAC, the exit codes below make the test skip rather than fail.
 // Exit codes: 2 audio track refused, 3 audio format description failed, 4 chapter track refused, 5 track association
 // refused, 6 chapter sample failed, 7 text format description failed. Builds as a main program (top-level code).

@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 # Make the project's src folder importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The remux worker, which holds the trickplay (preview sheet) generator under test.
 import remux_helper as worker
 

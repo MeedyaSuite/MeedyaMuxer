@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 # Make src/ importable: the worker modules are not an installed package.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # join_space.gigabytes is the code under test.
 import join_space
 

@@ -1,6 +1,6 @@
 # The Settings window is one size for every section and its pages fit it (D-180).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""tests/settings_layout_check.swift is built with src/SettingsLayout.swift as main.swift. It hosts the real Settings shell
+"""tests/settings_layout_check.swift is built with src/apple/SettingsLayout.swift as main.swift. It hosts the real Settings shell
 (the sidebar and the page frame) in windows that are never ordered front, once per section, with a short page and with a
 page far taller than the window, and checks that the window asks for the same size every time. It also asks a page of the
 hardest controls (long toggle and picker labels, a long note) how much width it needs at the opening width and at the
@@ -22,6 +22,7 @@ import shutil
 import subprocess
 # sys: edits the import search path and writes progress to standard error.
 import sys
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # tempfile: scratch folder for the build.
 import tempfile
 # unittest: the standard test framework.
@@ -41,9 +42,9 @@ SWIFTC = shutil.which('swiftc')
 # Machine architecture name (arm64 or x86_64) taken from uname -m, used in the compile target.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 # Text of the app file that holds the Settings scene and most pages.
-APP = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # Text of the shared Settings layout file (sections, page frame, window size).
-LAYOUT = (SRC / 'SettingsLayout.swift').read_text(encoding='utf-8')
+LAYOUT = (SRC / 'apple' / 'SettingsLayout.swift').read_text(encoding='utf-8')
 # Text of the build script, to confirm the layout file is compiled into the app.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 
@@ -79,8 +80,8 @@ class SourceRules(unittest.TestCase):
             # The scene must have a switch branch for the section.
             self.assertIn(f'case .{name}:', scene, name)
             # Its title must be used by exactly one page, searching the app file and the two other files that hold pages.
-            self.assertEqual(len(re.findall(rf'SettingsSection\.{name}\.title', APP + (SRC / 'OutputNameViews.swift').read_text(encoding='utf-8')
-                                            + (SRC / 'CatalogSettings.swift').read_text(encoding='utf-8'))), 1, name)
+            self.assertEqual(len(re.findall(rf'SettingsSection\.{name}\.title', APP + (SRC / 'apple' / 'OutputNameViews.swift').read_text(encoding='utf-8')
+                                            + (SRC / 'apple' / 'CatalogSettings.swift').read_text(encoding='utf-8'))), 1, name)
 
     # Scenario: look for fixed widths, extra padding and tab controls in the Settings code. Failure: a page sets its
     # own size, so the window would resize between sections, which D-180 forbids.
@@ -96,7 +97,7 @@ class SourceRules(unittest.TestCase):
         # The two other files that hold Settings pages.
         for name in ('OutputNameViews.swift', 'CatalogSettings.swift'):
             # Read the file.
-            text = (SRC / name).read_text(encoding='utf-8')
+            text = (SRC / src_folder(name) / name).read_text(encoding='utf-8')
             # These two widths were used by the old fixed-size pages.
             self.assertNotIn('.frame(width: 420', text)
             self.assertNotIn('.frame(width: 520', text)
@@ -114,7 +115,7 @@ class SourceRules(unittest.TestCase):
         # ...and must not be locked to the content size, which would make it change per tab.
         self.assertNotIn('.windowResizability(.contentSize)', APP)
         # BuildApp.command must list the layout file among the sources it compiles.
-        self.assertIn('"$sources/SettingsLayout.swift"', BUILD)
+        self.assertIn('"$apple_src/SettingsLayout.swift"', BUILD)
         # The Settings window carries the Guide button that opens the "Settings" help topic.
         self.assertIn('GuideButton(topic: "Settings")', APP)
 
@@ -151,8 +152,8 @@ class RealShell(unittest.TestCase):
             # the check needs plus main.swift. Allow 15 minutes for a cold build.
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{ARCH}-apple-macos13.0',
-                 '-module-cache-path', str(root / 'cache'), str(SRC / 'SettingsLayout.swift'), str(SRC / 'ResizableSheet.swift'),
-                 str(SRC / 'SettingsStore.swift'), str(root / 'main.swift'),
+                 '-module-cache-path', str(root / 'cache'), str(SRC / 'apple' / 'SettingsLayout.swift'), str(SRC / 'apple' / 'ResizableSheet.swift'),
+                 str(SRC / 'apple' / 'SettingsStore.swift'), str(root / 'main.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=900)
             # Exit code 0 means it compiled; otherwise show the last 3000 characters of the compiler messages.
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])

@@ -25,7 +25,7 @@ import unittest
 # SOURCE is the project src folder, passed to the worker so it can import job_control.
 SOURCE = Path(__file__).resolve().parents[1] / 'src'
 # Put the src folder first so job_control is imported from the project.
-sys.path.insert(0, str(SOURCE))
+sys.path.insert(0, str(SOURCE / 'engine'))
 # job_control is the code under test: it turns a stop request into an orderly cancel and tidies staged files.
 import job_control
 
@@ -77,7 +77,7 @@ class StopTests(unittest.TestCase):
         # A scratch folder the worker stages and publishes in.
         with tempfile.TemporaryDirectory() as folder:
             # Start a separate Python process running the worker text (-B stops it writing .pyc files).
-            worker = subprocess.Popen((sys.executable, '-B', '-c', WORKER, str(SOURCE), folder, mode),
+            worker = subprocess.Popen((sys.executable, '-B', '-c', WORKER, str(SOURCE / 'engine'), folder, mode),
                                       stdout=subprocess.PIPE, text=True)
             # Read the first printed line, the sleep tool's process id.
             tool = int(worker.stdout.readline())
@@ -119,7 +119,7 @@ class StopTests(unittest.TestCase):
         # A scratch folder.
         with tempfile.TemporaryDirectory() as folder:
             # Start the worker in 'late' mode.
-            worker = subprocess.Popen((sys.executable, '-B', '-c', WORKER, str(SOURCE), folder, 'late'),
+            worker = subprocess.Popen((sys.executable, '-B', '-c', WORKER, str(SOURCE / 'engine'), folder, 'late'),
                                       stdout=subprocess.PIPE, text=True)
             # Wait until the worker has printed that it reported completion.
             while worker.stdout.readline().strip() != 'reported':

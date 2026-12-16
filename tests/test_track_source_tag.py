@@ -7,6 +7,7 @@ MP4 or MOV lists it before the job. Skipped without FFmpeg and MKVToolNix.
 HOME and TMPDIR must be scratch folders when this runs."""
 # io.StringIO captures printed output so a failing job's messages can be shown.
 import io
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # json parses mkvmerge's track report.
 import json
 # Path builds file names.
@@ -31,7 +32,7 @@ from xml.etree import ElementTree as ET
 # The repository root, two levels above this file; used to find src and read source text.
 ROOT = Path(__file__).resolve().parents[1]
 # Make the project's src folder importable.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Make the shared media_fixtures helper importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Builds and classifies the 'what would be lost' items shown before a job.
@@ -79,7 +80,7 @@ class OneName(unittest.TestCase):
         # Each module that deals with track tags.
         for name in ('library_metadata.py', 'remux_helper.py', 'loss_items.py', 'matroska_keep.py'):
             # Read the module's source code as one string.
-            text = (ROOT / 'src' / name).read_text(encoding='utf-8')
+            text = (ROOT / 'src' / src_folder(name) / name).read_text(encoding='utf-8')
             # Find every occurrence of SOURCE inside single or double quotes.
             hits = re.findall(r"""['"]SOURCE['"]""", text)
             # One hit allowed in the library, none elsewhere; the file name is the failure message.

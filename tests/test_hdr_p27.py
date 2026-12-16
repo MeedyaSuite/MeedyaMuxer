@@ -26,7 +26,7 @@ import unittest
 import unittest.mock
 
 # Make the project's src/ folder and this tests/ folder importable without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Also put tests/ on the import path, for the shared fixture module.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # hdr = HDR metadata code under test; media = helpers that run FFmpeg; worker = the remux pipeline.

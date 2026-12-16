@@ -57,7 +57,7 @@ class NameJobTests(first.JobRunner):
         # Build the generator (skips the class if the build fails).
         generator = fixtures.build_generator(cls.folder)
         # Build the copier from this checkout's source.
-        cls.helper = fixtures.build_swift(ROOT / 'src' / 'AppleAudioCopy.swift', cls.folder / 'AppleAudioCopy', True)
+        cls.helper = fixtures.build_swift(ROOT / 'src' / 'apple' / 'AppleAudioCopy.swift', cls.folder / 'AppleAudioCopy', True)
         # A named file in each container, with sound and a timed-data track.
         cls.files = {}
         # Each container.

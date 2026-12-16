@@ -11,7 +11,7 @@ Tools: FFmpeg and ffprobe 9.1 (`/opt/homebrew/bin`), the bundled reference decod
 
 The earlier measurement (`docs/plans/iamf-multitrack-measurement.md`, decision D-393) found that FFmpeg 9.1 cannot write one IAMF
 track per language: it writes at most one IAMF track per MP4 and merges every IAMF group into it. Since D-397 our own MP4 code
-(`src/chapter_mp4.py` with `src/mp4_edits.py` and the box helpers in `src/library_metadata.py`) already adds whole new tracks to a
+(`src/engine/chapter_mp4.py` with `src/engine/mp4_edits.py` and the box helpers in `src/engine/library_metadata.py`) already adds whole new tracks to a
 finished movie. Can the same method add ("graft") a SECOND IAMF track, made by FFmpeg in its own small file, so that the movie
 has one IAMF track per language? And do the tools that read the file cope?
 
@@ -100,7 +100,7 @@ French track checked against the English source differs on all 6 channels, so th
 Normal tracks and picture after the graft: decoded hashes of the three normal sound tracks and the picture packets are identical
 to the source file's, for both layouts.
 
-### (e) Can the app's own IAMF check (`verify_file` in `src/iamf_create.py`) check the second track?
+### (e) Can the app's own IAMF check (`verify_file` in `src/engine/iamf_create.py`) check the second track?
 
 Not as written. Run on the grafted movie with `first=4` or `first=8` it refuses with "the file holds 2 audio elements and 2 mix
 presentations instead of one of each". To see what else it needs, the function was run with ffprobe's group list narrowed to the

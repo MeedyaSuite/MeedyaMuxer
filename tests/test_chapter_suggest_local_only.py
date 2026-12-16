@@ -26,16 +26,16 @@ import unittest
 # Repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # src/ for the product modules and tests/ for the shared fixture module.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put the tests folder on the import path so the shared fixture module can be imported by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The shared fixtures build the small FFmpeg test clips and say whether FFmpeg is available.
 import chapter_suggest_fixtures as fx
 
 # The Python files that make up Suggest Chapters (and the test fixtures); each must stay free of network code.
-PYTHON_FILES = ('src/chapter_signals.py', 'src/chapter_suggest.py', 'src/chapter_summary.py', 'tests/chapter_suggest_fixtures.py')
+PYTHON_FILES = ('src/engine/chapter_signals.py', 'src/engine/chapter_suggest.py', 'src/engine/chapter_summary.py', 'tests/chapter_suggest_fixtures.py')
 # The Swift helper added for streaming; checked only if it exists.
-SWIFT_FILES = ('src/ChapterWorkerStream.swift', 'src/SuggestChaptersSheet.swift')
+SWIFT_FILES = ('src/apple/ChapterWorkerStream.swift', 'src/apple/SuggestChaptersSheet.swift')
 # Top-level Python module names that can open a network connection or load code from text/elsewhere (importlib and
 # selectors/asyncio are included because they can reach sockets or import by name).
 NETWORK_MODULES = {'socket', 'socketserver', 'urllib', 'http', 'ssl', 'requests', 'ftplib', 'smtplib', 'poplib',
@@ -131,7 +131,7 @@ class NoNetworkInARun(unittest.TestCase):
         # the socket functions, analyses the file, suggests chapters and prints how many rows came back.
         code = (
             "import sys, socket\n"
-            f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
+            f"sys.path.insert(0, {str(ROOT / 'src' / 'engine')!r})\n"
             "import chapter_signals, chapter_suggest\n"
             "def refuse(*a, **k):\n    raise AssertionError('a network call was made')\n"
             "for name in ('socket', 'create_connection', 'getaddrinfo', 'gethostbyname', 'socketpair'):\n"
@@ -164,7 +164,7 @@ class NoNetworkInARun(unittest.TestCase):
         # The child program: sockets blocked, a scan that keeps a summary, then a run from the summary in another cache.
         code = (
             "import sys, socket\n"
-            f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
+            f"sys.path.insert(0, {str(ROOT / 'src' / 'engine')!r})\n"
             "import chapter_signals, chapter_suggest\n"
             "def refuse(*a, **k):\n    raise AssertionError('a network call was made')\n"
             "for name in ('socket', 'create_connection', 'getaddrinfo', 'gethostbyname', 'socketpair'):\n"

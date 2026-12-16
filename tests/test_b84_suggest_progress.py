@@ -1,11 +1,12 @@
 # Protects the Suggest Chapters progress line (build 84, package P0, D-343, issue #538): plain words, never raw program text.
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""Builds the sheet's Swift file with src/ProgressEstimate.swift and tests/b84_suggest_progress_check.swift, runs it, and checks
+"""Builds the sheet's Swift file with src/apple/ProgressEstimate.swift and tests/b84_suggest_progress_check.swift, runs it, and checks
 by reading the source that the sheet no longer shows the helper's text as it arrives. The owner saw
 {"step": "Looking at the pictures", "kind": "read", "inner": 0.2369, ...} in the sheet; this keeps that from returning.
 HOME and TMPDIR must be scratch folders when this runs. Skipped without swiftc."""
 # shutil.which finds the Swift compiler on PATH.
 import shutil
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # subprocess runs swiftc and the compiled check program.
 import subprocess
 # tempfile makes the scratch folder for the build.
@@ -26,7 +27,7 @@ FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'Chapt
          'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift',
          'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
 # The sheet's source text.
-SHEET = (ROOT / 'src' / 'SuggestChaptersSheet.swift').read_text(encoding='utf-8')
+SHEET = (ROOT / 'src' / 'apple' / 'SuggestChaptersSheet.swift').read_text(encoding='utf-8')
 
 
 # Builds and runs the Swift check: the owner's exact line, damaged JSON, an empty line and an older plain-words line.
@@ -46,7 +47,7 @@ class Line(unittest.TestCase):
             # Compile the app files, the in-memory settings and main.swift into one program.
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{ARCH}-apple-macos13.0',
-                 '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / name) for name in FILES],
+                 '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / src_folder(name) / name) for name in FILES],
                  str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)
             # A failed build shows the end of the compiler's message.

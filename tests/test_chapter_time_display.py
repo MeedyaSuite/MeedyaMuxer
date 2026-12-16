@@ -15,11 +15,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 # Source texts read once at import time: the chapter editor, the chapter model (ChapterClock), the app file with the
 # settings screen, and the user guide. Every test below searches these strings.
-EDITOR = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+EDITOR = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
 # The chapter model source, which holds the wording of the rounding note.
-MODEL = (ROOT / 'src' / 'ChapterModel.swift').read_text(encoding='utf-8')
+MODEL = (ROOT / 'src' / 'apple' / 'ChapterModel.swift').read_text(encoding='utf-8')
 # The app source, where the settings screen lives.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # The user guide, searched for the precision section.
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 
@@ -62,7 +62,7 @@ class TimeDisplay(unittest.TestCase):
     # and calls label() only in forms that carry a precision. Failure means that sheet shows times differently.
     def test_the_edition_filter_sheet_shows_nine_places_in_wide_columns(self):
         # Source text of the sheet that lets the user filter chapters by edition.
-        sheet = (ROOT / 'src' / 'EditionFilterSheet.swift').read_text(encoding='utf-8')
+        sheet = (ROOT / 'src' / 'apple' / 'EditionFilterSheet.swift').read_text(encoding='utf-8')
         # The old three-place wording must be gone.
         self.assertNotIn('seconds.milliseconds', sheet)
         # The old narrow column width must be gone.

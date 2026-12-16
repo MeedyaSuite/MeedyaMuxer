@@ -23,7 +23,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the shared helpers importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Shared helpers that generate clips and measure sound.

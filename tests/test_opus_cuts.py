@@ -28,7 +28,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ on the import path for the worker modules.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path for media_fixtures.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # media_fixtures runs tools (FFmpeg, ffprobe) and says which encoders exist.

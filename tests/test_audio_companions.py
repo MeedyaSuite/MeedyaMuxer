@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 # Put <repo>/src first on the import path (parents[1] of tests/x.py is the repo root).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The worker under test; imported after the path edit above on purpose.
 import remux_helper as worker
 

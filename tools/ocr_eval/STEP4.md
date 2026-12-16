@@ -1,6 +1,6 @@
 # OCR step 4: the music-note matcher, measured (D-300, D-391)
 
-Measured on 2026-12-13, macOS 27.2.1, `src/pgs_ocr.swift` with the matcher. "Before" is the step 3 state: the same reader with the
+Measured on 2026-12-13, macOS 27.2.1, `src/apple/pgs_ocr.swift` with the matcher. "Before" is the step 3 state: the same reader with the
 matcher switched off (`MEEDYA_OCR_CLEANUP=0`) and then the correction table applied (`score.py --cleanup`). "After" is the matcher
 on (the default) and then the table. One run each; Vision may vary slightly between runs.
 

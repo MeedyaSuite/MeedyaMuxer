@@ -23,7 +23,7 @@ import unittest
 # Repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # src/ holds the worker (remux_helper); tests/ holds the shared clip generator.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Also make the tests/ folder importable so the shared clip generator can be found.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The shared generator of short test clips with known, planted cuts.
@@ -32,11 +32,11 @@ import chapter_suggest_fixtures as fx
 import remux_helper as worker
 
 
-# Helper (not a test): start src/remux_helper.py in a separate process the way the app does, with a command word and
+# Helper (not a test): start src/engine/remux_helper.py in a separate process the way the app does, with a command word and
 # the job as one JSON argument. Returns the finished process (exit code, stdout, stderr). Times out after 300 s.
 def run(mode, job):
     # -B stops Python writing .pyc files into the source folder during tests.
-    done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), mode, json.dumps(job)],
+    done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), mode, json.dumps(job)],
                           capture_output=True, text=True, timeout=300)
     # Hand the finished process back so the test can check its exit code and output.
     return done
@@ -176,7 +176,7 @@ class Answering(unittest.TestCase):
     # a malformed job instead of refusing it with a Chapters: message and exit 1.
     def test_a_job_that_is_not_an_object_is_refused(self):
         # Run the worker directly because run() always encodes a dict.
-        done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--chapter-suggest', '[1]'],
+        done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), '--chapter-suggest', '[1]'],
                               capture_output=True, text=True, timeout=60)
         # Refused with exit 1.
         self.assertEqual(done.returncode, 1)

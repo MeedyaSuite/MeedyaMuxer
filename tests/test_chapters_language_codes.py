@@ -2,8 +2,8 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How this file fits: it is a regression test for review finding 1 of the chapter worker. Chapter names carry a
 # language, and MP4 stores it as a packed ISO 639-2 three-letter code while Matroska stores ISO 639-2 plus an optional
-# BCP 47 tag. It exercises src/chapters.py (the table and the conversions), src/chapter_mp4.py (the packed form) and
-# src/remux_helper.py (the command line entry point that must never print a Python traceback).
+# BCP 47 tag. It exercises src/engine/chapters.py (the table and the conversions), src/engine/chapter_mp4.py (the packed form) and
+# src/engine/remux_helper.py (the command line entry point that must never print a Python traceback).
 """Review finding 1 of the chapter worker: 32 languages (he, id, la, ...) crashed every MP4 check and save."""
 # contextlib.redirect_stderr captures what the worker prints to the error stream.
 import contextlib
@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import patch
 
 # Make the project's src folder importable without installing it.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make sibling test helpers importable too.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The MP4 chapter writer: owns the packed three-letter language form.

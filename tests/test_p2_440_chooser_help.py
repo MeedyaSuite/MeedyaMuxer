@@ -14,7 +14,7 @@ class ChooserHelp(unittest.TestCase):
     # Scenario: the Swift source of the chapter picture chooser. Expectation: its help text uses the setting, not 2160.
     def test_the_help_text_uses_the_chapter_side_setting(self):
         # Read the Swift source as text: the app is not launched, so the text is what can be pinned.
-        source = (ROOT / 'src' / 'ChapterPictures.swift').read_text(encoding='utf-8')
+        source = (ROOT / 'src' / 'apple' / 'ChapterPictures.swift').read_text(encoding='utf-8')
         # Find where the help text is assigned.
         start = source.index('panel.message =')
         # Cut out that one line, to the end of the line.

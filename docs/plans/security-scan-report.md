@@ -14,10 +14,10 @@ kept in the session's scratch folder, with `HOME` and `TMPDIR` pointed there. No
 | Bandit | 1.9.4 | `bandit -r src tools` | 2 High, 8 Medium, 94 Low | 0 High, 0 Medium, 85 Low |
 | Semgrep CE | 1.187.0 | `semgrep scan --config <rules>/python --config <rules>/bash --config <rules>/c` (rules: a local clone of `semgrep/semgrep-rules`, commit `a5ad1714f00c`) | 43 (3 files timed out), then 79 with no timeout | 79 (all triaged, see below) |
 | gitleaks | 8.30.1 | `gitleaks git --redact -v .` (305 commits) and `gitleaks dir --redact .` | no leaks | no leaks |
-| ShellCheck | 0.11.0 | `shellcheck -s bash -S warning BuildApp.command Launch.command src/build_fdk_ffmpeg.zsh`, and `zsh -n` on each | clean, `zsh -n` passes | unchanged |
+| ShellCheck | 0.11.0 | `shellcheck -s bash -S warning BuildApp.command Launch.command src/apple/build_fdk_ffmpeg.zsh`, and `zsh -n` on each | clean, `zsh -n` passes | unchanged |
 | SwiftLint | 0.65.1 | `swiftlint lint --reporter json src tools tests/*.swift` | 193 (53 serious) | unchanged (style, see below) |
 | swiftc | Xcode's | `swiftc -typecheck` with the `BuildApp.command` flags on the five app programs, `pgs_ocr.swift`, `shapecheck.swift` | no warnings or errors | unchanged |
-| clang analyzer | Xcode's | `clang --analyze -I/opt/homebrew/include src/compact_flac.c src/pgs_images.c` | nothing | nothing |
+| clang analyzer | Xcode's | `clang --analyze -I/opt/homebrew/include src/engine/compact_flac.c src/engine/pgs_images.c` | nothing | nothing |
 | compile | Python 3.14 | `python3 -X dev -W error -m compileall -q -f src tests` | passes | passes |
 
 Semgrep needed `--timeout 0 --max-target-bytes 0`: the three largest files (`remux_helper.py`, `library_metadata.py`, `mp4_edits.py`) timed out under the defaults, so the first
@@ -27,7 +27,7 @@ run silently skipped them. The 79 results were all reviewed.
 
 | # | Finding | Tool | Fix | Commit |
 |---|---|---|---|---|
-| 1 | Tags and chapters that MKVToolNix writes out of a file were parsed with the standard XML reader, which accepts a document that declares nested entities (the "billion laughs" expansion). Five places. | Bandit B314, Ruff S314, Semgrep use-defused-xml | New `src/safe_xml.py` refuses entity declarations (MKVToolNix's own harmless `<!DOCTYPE ... SYSTEM "matroskatags.dtd">` line is still accepted); used at all five places; added to the `BuildApp.command` copy list. Tests: `tests/test_security_scan.py` (5). | `5d8a7c2` |
+| 1 | Tags and chapters that MKVToolNix writes out of a file were parsed with the standard XML reader, which accepts a document that declares nested entities (the "billion laughs" expansion). Five places. | Bandit B314, Ruff S314, Semgrep use-defused-xml | New `src/engine/safe_xml.py` refuses entity declarations (MKVToolNix's own harmless `<!DOCTYPE ... SYSTEM "matroskatags.dtd">` line is still accepted); used at all five places; added to the `BuildApp.command` copy list. Tests: `tests/test_security_scan.py` (5). | `5d8a7c2` |
 | 2 | In `flac_removal.py`, two `assert` statements carried the calls into the native helper (`lib.ranges`, `lib.copy_filtered`). Python drops asserts under `-O`, which would skip the work and leave a damaged file. Seven more asserts were checks on untrusted file data. | Ruff S101 | All nine are now `require(...)` checks that stop with a plain message. Tried end to end on a generated MP4 with AAC and FLAC tracks (FLAC removed, file decodes). Tests: no `assert` left in the file, and `require`. | `a2f475f` |
 | 3 | `catalog_json` sends the user's key or session token, and `urllib` keeps the `Authorization` header on a redirect, so a redirect to another host or to plain HTTP would carry the token. | Bandit B310 (reasoned further by hand) | `StayOnServer` redirect handler refuses redirects to another host or to non-HTTPS; a non-HTTPS root is refused before anything is sent. Tests (4). | `6c95902` |
 
@@ -35,10 +35,10 @@ run silently skipped them. The 79 results were all reviewed.
 
 | Where | Rule | Why |
 |---|---|---|
-| `src/library_metadata.py` three `urlopen` calls and the request line | Ruff S310, Bandit B310 | The scheme and host were checked just above each one (HTTPS only; `tv.apple.com`; `image.tmdb.org` or `*.mzstatic.com`, port 443, no credentials). |
-| `src/safe_xml.py` | S314, B314 | `_check()` has just refused entity declarations, which is the unsafe part. |
-| `src/remux_helper.py:3974` | S105, B105 | `token` is a subtitle markup tag such as `</font>`, not a password. |
-| `src/library_metadata.py`, `src/inventory.py` | S324, B324 | Not a suppression: `hashlib.md5(..., usedforsecurity=False)`. The MD5 is a field in the VSMeta format and the MD5 of an empty string, not a security use. |
+| `src/engine/library_metadata.py` three `urlopen` calls and the request line | Ruff S310, Bandit B310 | The scheme and host were checked just above each one (HTTPS only; `tv.apple.com`; `image.tmdb.org` or `*.mzstatic.com`, port 443, no credentials). |
+| `src/engine/safe_xml.py` | S314, B314 | `_check()` has just refused entity declarations, which is the unsafe part. |
+| `src/engine/remux_helper.py:3974` | S105, B105 | `token` is a subtitle markup tag such as `</font>`, not a password. |
+| `src/engine/library_metadata.py`, `src/engine/inventory.py` | S324, B324 | Not a suppression: `hashlib.md5(..., usedforsecurity=False)`. The MD5 is a field in the VSMeta format and the MD5 of an empty string, not a security use. |
 | `ruff.toml` (project-wide, each with the reason in the file) | S603, S607 | Every subprocess call uses an argument list, never a shell (no `shell=True` anywhere; `os.system`, `eval`, `exec`, `pickle`, `extractall`, `mktemp` and `yaml.load` are not used). |
 | `ruff.toml` | B905 | `zip(strict=)` needs Python 3.10; the app runs on the system 3.9. Style. |
 | `ruff.toml` | B023 (34 sites) | Checked one by one: each inner function is called inside the loop that defines it and never kept for later. |
@@ -79,7 +79,7 @@ run silently skipped them. The 79 results were all reviewed.
 
 ## Later changes to the same files (#185, same sitting)
 
-The review fixes for #185 touched `src/remux_helper.py` too (a per-clip PCM hole check before a join into MP4 or MOV, and a refusal of MKV chapters stored out of order; tests in `tests/test_review_185.py`; the AAC hole is #186). They are separate commits from the scan fixes above.
+The review fixes for #185 touched `src/engine/remux_helper.py` too (a per-clip PCM hole check before a join into MP4 or MOV, and a refusal of MKV chapters stored out of order; tests in `tests/test_review_185.py`; the AAC hole is #186). They are separate commits from the scan fixes above.
 
 ## Fuzzing (#190, D-092, 2 December 2026, not yet reviewed)
 

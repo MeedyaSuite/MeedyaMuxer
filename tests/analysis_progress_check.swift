@@ -1,7 +1,7 @@
-// Runs src/AnalysisProgress.swift against a clock the check controls, with no window.
+// Runs src/apple/AnalysisProgress.swift against a clock the check controls, with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/AnalysisProgress.swift, src/ProgressEstimate.swift and src/SettingsStore.swift by
+// Built with src/apple/AnalysisProgress.swift, src/apple/ProgressEstimate.swift and src/apple/SettingsStore.swift by
 // test_analysis_speed.py. Prints "FAIL ..." for each wrong answer and "DONE". Nothing is saved.
 import Foundation
 

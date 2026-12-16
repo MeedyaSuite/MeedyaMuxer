@@ -26,7 +26,7 @@ import unittest
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # Make src/ importable.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Make tests/ importable.
 sys.path.insert(0, str(ROOT / 'tests'))
 # properties_read runs the tools in parallel under limits and builds the revisions (the code under test).
@@ -446,11 +446,11 @@ class EndToEnd(unittest.TestCase):
             # Create the temporary folder.
             scratch.mkdir()
             # A minimal environment: PATH to find the tools, scratch HOME and TMPDIR, src/ for imports, a private cache folder and a test build id.
-            env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(home), 'TMPDIR': str(scratch), 'PYTHONPATH': str(ROOT / 'src'),
+            env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(home), 'TMPDIR': str(scratch), 'PYTHONPATH': str(ROOT / 'src' / 'engine'),
                    # (Continuation: cache folder and build id.)
                    'MEEDYA_PROPERTIES_CACHE': str(root / 'cache'), 'MEEDYA_APP_BUILD': 'test'}
             # Run the real worker with --properties on the clip; -B stops Python writing .pyc files into the source folder.
-            done = subprocess.run([PYTHON, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--properties', str(clip)],
+            done = subprocess.run([PYTHON, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), '--properties', str(clip)],
                                   # (Continuation: capture text output, 3-minute limit, the minimal environment.)
                                   capture_output=True, text=True, timeout=180, env=env)
             # Exit status 0.
@@ -476,7 +476,7 @@ class EndToEnd(unittest.TestCase):
             # The raw MediaInfo text is not empty.
             self.assertTrue(final['raw']['mediainfoText'])
             # Run the same command a second time.
-            again = subprocess.run([PYTHON, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--properties', str(clip)],
+            again = subprocess.run([PYTHON, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), '--properties', str(clip)],
                                    # (Continuation: same options.)
                                    capture_output=True, text=True, timeout=180, env=env)
             # From the cache only one revision file is announced.
@@ -495,13 +495,13 @@ class EndToEnd(unittest.TestCase):
                             # (Continuation: output path; fail the test if FFmpeg fails.)
                             str(clip)], check=True, timeout=120)
             # A hostile environment: the C locale, and Python's UTF-8 helpers switched off, to prove the worker states its own locale.
-            env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(root), 'TMPDIR': str(root), 'PYTHONPATH': str(ROOT / 'src'),
+            env = {'PATH': os.environ.get('PATH', ''), 'HOME': str(root), 'TMPDIR': str(root), 'PYTHONPATH': str(ROOT / 'src' / 'engine'),
                    # (Continuation: locale and cache settings.)
                    'LC_ALL': 'C', 'LANG': 'C', 'PYTHONUTF8': '0', 'PYTHONCOERCECLOCALE': '0',
                    # (Continuation: private cache folder.)
                    'MEEDYA_PROPERTIES_CACHE': str(root / 'cache')}
             # Run the worker; output is captured as bytes (no text=True) so decoding is under the test's control.
-            done = subprocess.run([PYTHON, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--properties', str(clip)],
+            done = subprocess.run([PYTHON, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), '--properties', str(clip)],
                                   # (Continuation: options.)
                                   capture_output=True, timeout=180, env=env)
             # Exit status 0.
@@ -524,7 +524,7 @@ class EndToEnd(unittest.TestCase):
         # Scratch folder used as the (wrong) input.
         with tempfile.TemporaryDirectory() as holder:
             # Run the worker on the folder.
-            done = subprocess.run([PYTHON, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--properties', holder],
+            done = subprocess.run([PYTHON, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), '--properties', holder],
                                   # (Continuation: options.)
                                   capture_output=True, text=True, timeout=60,
                                   # (Continuation: scratch HOME and TMPDIR.)

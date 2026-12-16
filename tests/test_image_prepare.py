@@ -2,12 +2,12 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
 # What this file is for: chapter pictures and cover art chosen by the user can be any size or format. The
-# Swift helper ImagePrepare (src/image_prepare.swift) decodes them with Apple's image frameworks, scales,
-# flattens transparency, strips metadata and writes a JPEG or PNG. src/image_rules.py is the Python side that
+# Swift helper ImagePrepare (src/apple/image_prepare.swift) decodes them with Apple's image frameworks, scales,
+# flattens transparency, strips metadata and writes a JPEG or PNG. src/engine/image_rules.py is the Python side that
 # starts the helper and turns its replies and failures into plain messages. These tests pin the picture
 # rules (size limits, orientation, colour, refusal messages), the memory ceiling that motivated the helper,
 # and the build script's wiring of the helper.
-"""Generated pictures only. The helper is compiled from src/image_prepare.swift into a scratch folder. Peak memory is
+"""Generated pictures only. The helper is compiled from src/apple/image_prepare.swift into a scratch folder. Peak memory is
 measured with /usr/bin/time -l (maximum resident set size). Nothing is played; no app is launched."""
 # Standard-library imports: JSON replies, paths, regex, tool lookup, subprocesses, temp folders, unittest, mock.
 import json
@@ -29,7 +29,7 @@ import unittest
 from unittest import mock
 
 # Make the project's src/ folder and this tests/ folder importable without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Also make this tests/ folder importable (for picture_fixtures).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # rules = Python side of the picture helper (module under test); fx = helpers that build sample pictures.
@@ -529,11 +529,11 @@ class BuildScript(unittest.TestCase):
     def test_the_helper_is_compiled_signed_and_its_worker_module_copied(self):
         # A swiftc command (possibly continued over several lines with trailing backslashes) that names
         # image_prepare.swift and outputs ImagePrepare in the bundle's MacOS folder.
-        self.assertRegex(self.BUILD, r'swiftc[^\n]*\\\n(?:[^\n]*\\\n)*\s*"\$sources/image_prepare\.swift" -o "\$bundle/Contents/MacOS/ImagePrepare"')
+        self.assertRegex(self.BUILD, r'swiftc[^\n]*\\\n(?:[^\n]*\\\n)*\s*"\$apple_src/image_prepare\.swift" -o "\$bundle/Contents/MacOS/ImagePrepare"')
         # The helper binary is code-signed (--force replaces any earlier signature).
         self.assertIn('"${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"', self.BUILD)
         # Extract the brace list in the cp command that copies Python modules (re.S lets . match newlines).
-        listed = re.search(r'cp "\$sources"/\{(.*?)\}', self.BUILD, re.S).group(1)
+        listed = re.search(r'cp "\$engine_src"/\{(.*?)\}', self.BUILD, re.S).group(1)
         # The picture rules module and the SVG cleaner must be in that list.
         self.assertIn('image_rules.py', listed)
         # The SVG cleaner must be copied too.

@@ -19,7 +19,7 @@ import urllib.request
 from xml.etree import ElementTree
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The module under test for the FLAC check helper and the no-assert rule.
 import flac_removal
 # The module under test for catalog web requests and their redirect handler.

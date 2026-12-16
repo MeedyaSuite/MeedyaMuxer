@@ -133,7 +133,7 @@ written files this way. Measured (`f91/rep`):
 
 **Why joins fail.** For MP4 sources the app first copies each clip to MKV with FFmpeg and then appends with
 `mkvmerge`. FFmpeg's MKV keeps "1024 samples, padding 512"; `mkvmerge` rewrites that last packet of each section as
-"11 ms, padding 512". Both mean the same 512 samples play. `verify_join_packets` (`src/remux_helper.py`) compares raw
+"11 ms, padding 512". Both mean the same 512 samples play. `verify_join_packets` (`src/engine/remux_helper.py`) compares raw
 packet durations and allows only the opposite case (a short packet that arrives as a full frame), so it raises
 "Joining changed a packet duration in track 2" and the app falls back to the FFmpeg route.
 
@@ -191,7 +191,7 @@ Fix: in the remux check, compare each sound track's played sample count with the
 was lost, write it back with the app's own edit-list writer (`mp4_edits`), otherwise report it. Also worth an FFmpeg
 bug report.
 
-**A8 (M): MP4/MOV joins count end padding as sound.** The layout of an MP4 or MOV join (`src/mp4_edits.py`,
+**A8 (M): MP4/MOV joins count end padding as sound.** The layout of an MP4 or MOV join (`src/engine/mp4_edits.py`,
 `sound_positions` and `place_sound`) measures each section's sound as "packets x frame length" and ignores the end
 padding that `section_facts` already records. With 9.1's AC-3 (126 packets, 1,280 samples of padding) a 4.000 s
 section is counted as 4.032 s, so the join holds the last picture "for up to 28 ms while its sound ends" and plays the
@@ -230,7 +230,7 @@ tracks, Apple's own copy shortens the AAC track by 32 samples (0.7 ms) at the ve
 warning for each. It also always drops the source's MP4 brand tags when copying metadata. The test helper
 `decoding_complaints` (`tests/test_exact_sections.py`) decodes to the null output at warning level and expects no
 output, so it fails. The app itself is not affected: its own decode checks use error level and exit codes
-(`src/remux_helper.py` null decodes, `src/lossless.py`). Fix: ignore lines matching that warning (or add
+(`src/engine/remux_helper.py` null decodes, `src/engine/lossless.py`). Fix: ignore lines matching that warning (or add
 `-map_metadata -1`, accepted by both versions). Note for later: when the app converts sound with 9.1, those tags are
 no longer carried to the converted track; no test depends on that today.
 
@@ -243,7 +243,7 @@ FFmpeg now plays it correctly. Fix: keep the structural assertion; accept either
 **E. MP3 chapter frames (`e828b52165`, "honor the tag version in CHAP frame sizes").** FFmpeg 9.1 reads version 2.4
 ID3 chapter frames with pictures, which 9.0.2 could not. The test asserts "FFmpeg reads none of it". Accept either.
 D-128 (write such tags as version 2.3) stays right: 9.0.x and other readers still need it; only the note in
-`src/chapter_sound.py` about 9.0.2 should say "9.0.x and earlier".
+`src/engine/chapter_sound.py` about 9.0.2 should say "9.0.x and earlier".
 
 **F. Colour (`7c2853dfc1`).** An MKV that states only its colour matrix used to make FFmpeg 9.0.x report the
 transfer and primaries as "unknown", even though the HEVC picture data states PQ (smpte2084) and BT.2020. 9.1 reports
@@ -262,19 +262,19 @@ far more accurate lengths (1.01 s test: 9.0.2 gave 49,152 samples in MP4 and 50,
 exact 48,480).
 
 **Fragile places to watch** (they pass on 9.1 today but depend on FFmpeg's exact output): the expected boxes of
-FFmpeg's chapter track (`src/chapter_mp4.py`, "read from FFmpeg 9.0.2's output"), and the list of the only damage
-messages FFmpeg may print while copying a transport stream (`src/plain_copy.py`, "measured, FFmpeg 9.0.2").
+FFmpeg's chapter track (`src/engine/chapter_mp4.py`, "read from FFmpeg 9.0.2's output"), and the list of the only damage
+messages FFmpeg may print while copying a transport stream (`src/engine/plain_copy.py`, "measured, FFmpeg 9.0.2").
 
 ## 6. The plan, in order
 
 | Step | Work | Files | Size | Who (tier) |
 | --- | --- | --- | --- | --- |
-| 1 | A1: played-length comparison in `verify_join_packets`, including spans; tests with both packet forms and Apple-encoded sound | `src/remux_helper.py`, `tests/test_joining.py`, `tests/media_fixtures.py` | S to M | Sonnet builds; Opus reviews |
+| 1 | A1: played-length comparison in `verify_join_packets`, including spans; tests with both packet forms and Apple-encoded sound | `src/engine/remux_helper.py`, `tests/test_joining.py`, `tests/media_fixtures.py` | S to M | Sonnet builds; Opus reviews |
 | 2 | Test helpers and expectations: C (warning filter), D, E, F, G (start time) | `tests/test_exact_sections.py`, `tests/test_mp4_edits.py`, `tests/test_chapter_pictures_mp3.py`, `tests/test_review_r9a.py` | S | Haiku or Sonnet; Opus reviews |
-| 2b | A8: place MP4/MOV join sound by played length (padding excluded); D-064 wording on both versions | `src/mp4_edits.py`, `src/remux_helper.py`, `tests/test_joining.py`, `tests/test_mp4_edits.py` | M | Sonnet builds; Opus reviews |
-| 2c | A7: the remux check compares each sound track's played sample count with the source and writes back a lost AC-3 end trim with `mp4_edits` (or refuses with the reason) | `src/remux_helper.py`, `src/mp4_edits.py`, `tests/test_hidden_pictures.py` | M | Opus plans; Sonnet builds; Opus reviews |
+| 2b | A8: place MP4/MOV join sound by played length (padding excluded); D-064 wording on both versions | `src/engine/mp4_edits.py`, `src/engine/remux_helper.py`, `tests/test_joining.py`, `tests/test_mp4_edits.py` | M | Sonnet builds; Opus reviews |
+| 2c | A7: the remux check compares each sound track's played sample count with the source and writes back a lost AC-3 end trim with `mp4_edits` (or refuses with the reason) | `src/engine/remux_helper.py`, `src/engine/mp4_edits.py`, `tests/test_hidden_pictures.py` | M | Opus plans; Sonnet builds; Opus reviews |
 | 3 | B: make uneven sound lengths on purpose | `tests/test_hidden_pictures.py`, `tests/test_joining.py` | S to M | Sonnet; Opus reviews |
-| 4 | FFmpeg version in the Run Log and in Set Up Tools; a supported override (for example `MEEDYA_FFMPEG_DIR`) so tests can run against a second FFmpeg without the scratch shim; a list of tested versions | `src/remux_helper.py`, `src/media_analysis.py`, `src/recording_details.py`, README | S | Sonnet; Opus reviews |
+| 4 | FFmpeg version in the Run Log and in Set Up Tools; a supported override (for example `MEEDYA_FFMPEG_DIR`) so tests can run against a second FFmpeg without the scratch shim; a list of tested versions | `src/engine/remux_helper.py`, `src/engine/media_analysis.py`, `src/engine/recording_details.py`, README | S | Sonnet; Opus reviews |
 | 5 | Non-blocking notice when FFmpeg is newer than the newest tested version | worker and app text | S to M | Sonnet; Opus reviews |
 | 6 | Run the failing modules, then the full suite, on 9.1 and on a pinned 9.0.2 build | central Cache for the 9.0.2 build | S | Sonnet runs; Opus checks results |
 | 7 | Separate issues: A2 (MP4 text subtitles in the FFmpeg route), A6 (MKVToolNix unchanged-copy placement), review_197 (chapter check on the FFmpeg route), FFmpeg route loses regional language tags, option 3 of section 8 (bundling) for later, FFmpeg upstream report for A7 | tracker | M each | Opus plans each |

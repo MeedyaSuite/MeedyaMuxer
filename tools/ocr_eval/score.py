@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# Run the app's own picture-subtitle reader (src/pgs_ocr.swift) over a folder of PNGs and score it against known text.
+# Run the app's own picture-subtitle reader (src/apple/pgs_ocr.swift) over a folder of PNGs and score it against known text.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How this file fits: it is the second measuring tool (D-300 step 1). make_set.py writes a synthetic folder; the owner may
 # also point it at real disc pictures with their own expected.json. It compiles pgs_ocr.swift with the same swiftc command as
-# draft_pgs_subtitles in src/remux_helper.py, runs it, and prints and saves scores. It does not change the app. Pictures
+# draft_pgs_subtitles in src/engine/remux_helper.py, runs it, and prints and saves scores. It does not change the app. Pictures
 # are only read; they are never copied. For a real-disc folder the report holds scores only, never any text.
 """Score OCR output against expected text, per category.
 
@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The pure scoring functions.
 import ocr_eval_lib as lib  # noqa: E402
 # The correction table (D-300 step 3), measured with --cleanup. It lives in src/ and is pure Python.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'engine'))
 import ocr_corrections  # noqa: E402
 
 # The repository root: this file is in tools/ocr_eval, two levels down.
@@ -45,12 +45,12 @@ CATEGORY_ORDER = ['plain', 'music', 'bracket', 'dash', 'ellipsis', 'quote', 'ita
 # Input: the picture folder and a scratch folder. Output: dict mapping file name to the list of recognised lines.
 # Raises subprocess.CalledProcessError if compiling or running fails.
 def run_reader(folder, scratch, source=None, languages=None):
-    """Compile and run src/pgs_ocr.swift on folder; return {file name: lines}."""
+    """Compile and run src/apple/pgs_ocr.swift on folder; return {file name: lines}."""
     # Where the compiled program goes.
     recognizer = Path(scratch) / 'pgs-ocr'
-    # Same command as src/remux_helper.py draft_pgs_subtitles (module cache kept in scratch).
+    # Same command as src/engine/remux_helper.py draft_pgs_subtitles (module cache kept in scratch).
     subprocess.run(['/usr/bin/xcrun', 'swiftc', '-module-cache-path', str(Path(scratch) / 'swift-cache'),
-                    str(source or ROOT / 'src' / 'pgs_ocr.swift'), '-o', str(recognizer)], check=True)
+                    str(source or ROOT / 'src' / 'apple' / 'pgs_ocr.swift'), '-o', str(recognizer)], check=True)
     # Run it; each output line is one JSON object for one picture.
     output = subprocess.run([str(recognizer), str(folder)] + ([languages] if languages else []), check=True, capture_output=True, text=True).stdout
     # Parse and index by file name.
@@ -151,8 +151,8 @@ def main():
     parser.add_argument('--detail', action='store_true',
                         help='include expected and read text per picture (synthetic sets only; ignored with --folder)')
     # Which reader source to measure (default: the app's own), and which languages to pass it (default: none).
-    parser.add_argument('--source', help='reader .swift file to measure instead of src/pgs_ocr.swift')
-    parser.add_argument('--cleanup', action='store_true', help='apply src/ocr_corrections.json to each line before scoring (D-300 step 3)')
+    parser.add_argument('--source', help='reader .swift file to measure instead of src/apple/pgs_ocr.swift')
+    parser.add_argument('--cleanup', action='store_true', help='apply src/engine/ocr_corrections.json to each line before scoring (D-300 step 3)')
     parser.add_argument('--languages', help='Vision language codes to pass as the reader\'s second argument, such as en-US')
     # Read.
     args = parser.parse_args()

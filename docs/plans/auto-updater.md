@@ -66,8 +66,8 @@ MeedyaMuxer can match all of that and close the gaps above (job guard, Skip This
 - `CFBundleVersion` is the plain build number (69 now) and only goes up, so "newer" is simply a bigger number.
 - The app targets macOS 13 (`LSMinimumSystemVersion` 13.0, `swiftc -target ...-macos13.0`), arm64 only.
 - The app already asks before quitting while a workflow runs or chapters are saving or unsaved
-  (`AppDelegate.applicationShouldTerminate`, `src/MacRemuxHelperApp.swift`).
-- `src/InstallPlace.swift` (D-140) already does atomic swaps with `renamex_np` and Trash-only removal; useful as a model,
+  (`AppDelegate.applicationShouldTerminate`, `src/apple/MacRemuxHelperApp.swift`).
+- `src/apple/InstallPlace.swift` (D-140) already does atomic swaps with `renamex_np` and Trash-only removal; useful as a model,
   not needed by Sparkle.
 - Machine-wide rule A17: a macOS release publishes the DMG and its `.sha256` "and nothing else"; a ZIP only "if a project
   needs one for its own updater, and records that". With Sparkle the existing notarised DMG can be the update file, so

@@ -24,7 +24,7 @@ import shutil
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # Put src/ first on the import path so the modules under test are found without installing them.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # The code under test.
 import properties_ours as ours
 # properties_model builds the merged model (sections, badges, groups) that the second test class checks.

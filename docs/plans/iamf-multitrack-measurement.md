@@ -19,7 +19,7 @@ mix presentations is allowed in it. The language tag belongs to the whole track,
 
 Test movie: 6 seconds, a test picture, and three normal tracks made from generated sound: ALAC 5.1 English (default), AAC
 stereo English "commentary", ALAC 5.1 French. Each 5.1 channel carries a different tone. The IAMF form copied the way
-`src/iamf_create.py` builds the "movie form" (`iamf_arguments`: pan filters, one substream per pair or single channel,
+`src/engine/iamf_create.py` builds the "movie form" (`iamf_arguments`: pan filters, one substream per pair or single channel,
 `-disposition:N 0`, `-stream_group` for the audio element and the mix presentation, `-streamid`), with the movie's tracks
 copied first and the IAMF streams last. Only the group ids, parameter ids and the `stg=` index were made different for each
 extra track, because the code today hard-codes id 1 and 2.

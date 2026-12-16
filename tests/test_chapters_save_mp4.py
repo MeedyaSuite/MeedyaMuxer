@@ -1,9 +1,9 @@
 # Saving chapters in MP4, M4A and MOV by rewriting only the movie index (package C4, D-119, D-120, D-121).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How this file fits: an end-to-end test of the QuickTime-family chapter save (MP4, M4A, MOV). Chapters there live in
-# a text track inside the movie index (the 'moov' box) and optionally in a 'chpl' list. The writer in src/chapter_mp4.py
-# and src/chapter_save.py changes only that index and leaves every media byte alone, using helpers from
-# src/mp4_edits.py and src/library_metadata.py. This test builds small clips with FFmpeg, saves through the real worker,
+# a text track inside the movie index (the 'moov' box) and optionally in a 'chpl' list. The writer in src/engine/chapter_mp4.py
+# and src/engine/chapter_save.py changes only that index and leaves every media byte alone, using helpers from
+# src/engine/mp4_edits.py and src/engine/library_metadata.py. This test builds small clips with FFmpeg, saves through the real worker,
 # and checks the layout (index in front with or without reserved room, or at the end), the languages (several text
 # tracks, an 'elng' extended language box), the contents, and the safety rules (cancel at any stage, damaged result,
 # fragmented files). The Trash is a folder. Apple's own reader is used, read only, where swiftc exists.
@@ -29,7 +29,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src importable without installing.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the sibling fixture modules importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Apple's chapter reader (a small Swift program), used read only.

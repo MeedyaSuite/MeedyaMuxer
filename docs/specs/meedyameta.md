@@ -205,7 +205,7 @@ A list of tag records, so that several values, languages, scopes and the origin 
 
 ## 8. Editions and chapters (D-262)
 
-The chapter model of MeedyaMuxer's `src/chapters.py`, written as JSON, so that no second model is invented.
+The chapter model of MeedyaMuxer's `src/engine/chapters.py`, written as JSON, so that no second model is invented.
 
 ### 8.1 Edition
 

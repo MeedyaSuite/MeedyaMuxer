@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ on the import path for the worker modules.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # remux_helper is the worker whose checks are under test.
 import remux_helper as worker
 

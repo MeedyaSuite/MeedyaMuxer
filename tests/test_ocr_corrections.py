@@ -1,8 +1,9 @@
-# Tests for D-300 step 3: the versioned OCR correction table (src/ocr_corrections.py + .json), its use in the draft and the setting.
+# Tests for D-300 step 3: the versioned OCR correction table (src/engine/ocr_corrections.py + .json), its use in the draft and the setting.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Fast tests: no Vision, no Swift. The draft test replaces the compile and reader steps with stand-ins."""
 # json reads the review file the draft writes.
 import json
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # os holds the environment the setting travels in.
 import os
 # re finds the rule ids in the table.
@@ -21,7 +22,7 @@ from unittest import mock
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # Put src first on the import path.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Module under test: the table and its handlers.
 import ocr_corrections as oc
 # Module under test: the draft maker.
@@ -160,7 +161,7 @@ class CueSafetyTests(unittest.TestCase):
 
     # A malformed PGS_OCR_PREP value and the Chinese language mapping are pinned by reading the sources.
     def test_swift_prep_guard_and_chinese(self):
-        swift = (ROOT / 'src' / 'pgs_ocr.swift').read_text(encoding='utf-8')
+        swift = (ROOT / 'src' / 'apple' / 'pgs_ocr.swift').read_text(encoding='utf-8')
         self.assertIn('if pair.count > 1 { marginFraction', swift)
         self.assertIn('if pair.count < 2 { break }', swift)
         for value in ('chi', 'zho', 'zh', 'zh-Hant', 'zh-TW', 'zh_TW'):
@@ -232,7 +233,7 @@ class SettingWiring(unittest.TestCase):
     # Read a source file as text.
     @staticmethod
     def read(name):
-        return (ROOT / 'src' / name).read_text(encoding='utf-8')
+        return (ROOT / 'src' / src_folder(name) / name).read_text(encoding='utf-8')
 
     # The key name agrees, and the setting defaults to on.
     def test_key_and_default(self):

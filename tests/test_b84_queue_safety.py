@@ -11,15 +11,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 import remux_helper as worker  # noqa: E402
 import test_metadata_editor as editor  # noqa: E402
 
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-CHAPTERS = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
-WORKER = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+CHAPTERS = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+WORKER = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
 
 
 def block(text, start, end):

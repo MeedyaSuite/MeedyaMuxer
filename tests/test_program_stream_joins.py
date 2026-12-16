@@ -24,7 +24,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src/ importable so remux_helper (the worker) can be imported.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make tests/ importable so broadcast_fixtures can be imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # broadcast_fixtures makes small DVD and television sample files with FFmpeg.

@@ -18,7 +18,7 @@ from unittest import mock
 
 # The project folder, then src/ and tests/ on the import path.
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import remux_helper as worker
 import iamf_create

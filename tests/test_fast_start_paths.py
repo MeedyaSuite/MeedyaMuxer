@@ -24,7 +24,7 @@ from unittest.mock import patch
 # Project root is one folder above tests/; src/ and tests/ go on the import path (noqa marks late imports as intended).
 ROOT = Path(__file__).resolve().parent.parent
 # Put src/ on the import path so the worker modules can be imported.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put tests/ on the import path for the fixture helpers.
 sys.path.insert(0, str(ROOT / 'tests'))
 # Fixtures, the MP4 editing module, the worker, the web-optimising step, and the join helper from another test file.

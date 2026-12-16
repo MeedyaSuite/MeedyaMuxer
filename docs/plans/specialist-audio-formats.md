@@ -5,8 +5,8 @@ Status: Study done 6 Dec 2026; point-in-time, not maintained; decisions in D-226
 Research and planning only, 6 December 2026, one pass. Model: Opus. Nothing in the repository was changed; every test file was
 made in `/private/tmp/claude-501/s/905453578315/scratchpad/audiofmt/` (scripts in `audiofmt/scripts/`, outputs in `audiofmt/t/`).
 Checked against the `MacRemuxHelper-apac` checkout read-only (decisions D-002, D-012, D-018, D-026, D-027, D-030, D-033, D-046,
-D-051, D-066, D-069, D-082, D-094, D-109, D-117, D-155; `docs/plans/remux-trim.md` sections 3 and 8; `src/remux_helper.py`
-`is_spatial_audio`, `is_ambisonic`, `needs_spatial_render`, `iamf_groups`; `src/MacRemuxHelperApp.swift` `MediaTypes`).
+D-051, D-066, D-069, D-082, D-094, D-109, D-117, D-155; `docs/plans/remux-trim.md` sections 3 and 8; `src/engine/remux_helper.py`
+`is_spatial_audio`, `is_ambisonic`, `needs_spatial_render`, `iamf_groups`; `src/apple/MacRemuxHelperApp.swift` `MediaTypes`).
 
 ## 1. The short answer
 

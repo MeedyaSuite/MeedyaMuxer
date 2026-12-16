@@ -1,7 +1,7 @@
 # Which FFmpeg is in use, the supported range, the notice for a newer one, and the override folder (D-200).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # These tests use tiny fake "ffmpeg" shell scripts that only print a version banner, so no real FFmpeg is needed. They cover
-# src/ffmpeg_choice.py (version parsing, the notice, the override folder) and how remux_helper and media_analysis use it.
+# src/engine/ffmpeg_choice.py (version parsing, the notice, the override folder) and how remux_helper and media_analysis use it.
 from pathlib import Path  # Path builds file paths.
 # os gives access to the environment.
 import os
@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src/ importable without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The module that decides which FFmpeg is used and what notice to give.
 import ffmpeg_choice
 # The media analysis module, which also looks up FFmpeg.

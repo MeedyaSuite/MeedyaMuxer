@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 # Make the project's src folder importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the tests folder importable for the shared helpers.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Low-level MP4 box reading and writing helpers.

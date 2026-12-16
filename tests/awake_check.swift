@@ -1,4 +1,4 @@
-// Runs src/SettingsStore.swift's AwakeKeeper: with a stand-in system for the lifecycle, and with the real one, read back
+// Runs src/apple/SettingsStore.swift's AwakeKeeper: with a stand-in system for the lifecycle, and with the real one, read back
 // with pmset, for the assertion itself (D-148). The display is never held awake. Settings are held in memory only.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
@@ -7,7 +7,7 @@
 // that an abandoned hold lets go by itself, that the setting switches it on and off at once, and that the system really lists
 // (then drops) the assertion. A failure prints 'FAIL <what>' and the program exits 1; 'DONE' means it ran to the end.
 // AwakeKeeper hands out Hold objects; System is its seam to the operating system (begin and end of an assertion).
-// Built with src/SettingsStore.swift and tests/memory_settings.swift by test_completion_action.py.
+// Built with src/apple/SettingsStore.swift and tests/memory_settings.swift by test_completion_action.py.
 
 import Foundation  // Foundation supplies the basic types
 

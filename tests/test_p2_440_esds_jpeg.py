@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 # Folder of the app's Python sources.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The module under test.
 import chapter_mp4
 

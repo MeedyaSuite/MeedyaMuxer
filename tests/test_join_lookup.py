@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 # Put the project src folder first so the code under test is imported.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # remux_helper is the worker program that joins and tags files.
 import remux_helper as worker
 
@@ -225,14 +225,14 @@ class WiredIn(unittest.TestCase):
     # Scenario: the worker source tests the 'lookup' job flag and skips nested joins. A failure means silent lookups or lookups inside nested joins.
     def test_a_join_looks_up_only_when_the_job_asks_and_is_not_a_nested_one(self):
         # The worker source as text; this test pins source text, so keep comments out of that statement.
-        source = (self.ROOT / 'src' / 'remux_helper.py').read_text()
+        source = (self.ROOT / 'src' / 'engine' / 'remux_helper.py').read_text()
         # The pinned condition must be present.
         self.assertIn("if job.get('lookup') is True and not nested:", source)
 
     # Scenario: the app source reads the Keychain (the password store) for a join only when lookup is switched on. A failure means a needless password prompt.
     def test_the_keychain_is_read_for_a_join_only_when_lookup_is_on(self):
         # The app source as text; this test pins source text.
-        app = (self.ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        app = (self.ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         # Cut out the CatalogNeed enum, which decides which jobs need catalog access.
         need = app[app.index('private enum CatalogNeed'):app.index('Free space where the joined file')]
         # It has a case for joins.
