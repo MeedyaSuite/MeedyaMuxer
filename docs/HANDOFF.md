@@ -5,7 +5,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 16 Dece
 
 ## Where the work is
 
-Release in progress: version 0.36.0, build 87 (A18: counts up). The owner approved publishing it as an ALPHA PRE-RELEASE once the full suite and Opus reviews pass (D-435). Steps: (1) fast-forward `wip` to `b87-ffmpeg`; (2) PR `wip` into `alpha`, merge; (3) `./BuildApp.command --release` from the merged `alpha` commit with the tool folders below, DMG notarised and stapled; (4) `tools/publish_release.zsh` (dry run first), tag `v0.36.0-build87-alpha`; notes say plainly: Dolby Vision profile 7 was tried only on synthetic files, the app was not tried on a Mac without Homebrew FFmpeg, windows were not clicked through by the assistant. Never publish the Plus copy (D-333).
+Published: 0.36.0 build 87 as the alpha pre-release `v0.36.0-build87-alpha` (16 December 2026, source commit 3d43a9c on `alpha`, PR #592; D-435). App and DMG notarised and stapled; DMG sha256 0d3f0bac…c022d. The private Plus copy was not published (D-333); the notarised test pair is in `build/test/`. Next build number is 88 (A18). Open owner items are below; the release notes list what was not tested.
 
 Branch `b87-ffmpeg` (head: see `git log`) holds everything: chapter and IAMF work, 7 to 8.1 conversion (D-429, D-431, D-437, D-438), the app's own LGPL FFmpeg and the automatic choice (D-432 to D-434), the private Plus FFmpeg pair (D-436), the FFmpeg source offer link (D-430). Full suite on the final head: 4,061 tests, 19 skipped, none failed.
 
