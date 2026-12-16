@@ -448,3 +448,4 @@ machine-detectable:
 | [D-445](445-the-sing-along-text-track-made-from-an-animated-pgs-track-keeps-the-original-colours-and-every-colour-swap.md) | 2026-12-16 | A sing-along text track made from an animated PGS track keeps the original colours and every colour swap |
 | [D-446](446-colour-is-kept-when-any-bitmap-subtitle-format-is-read-into-text.md) | 2026-12-16 | Colour is kept when any bitmap subtitle format is read into text |
 | [D-448](448-brighten-sing-along-colours-is-on-by-default-and-the-exact-disc-colours-stay-recorded.md) | 2026-12-16 | "Brighten sing-along colours" is on by default; the exact disc colours stay recorded |
+| [D-449](449-the-subtitle-and-caption-writer-is-our-own-self-contained-module-that-keeps-colour-bold-italic-and-underline-and-is-meant-for-meedyasuite-core.md) | 2026-12-16 | The subtitle and caption writer is our own self-contained module (colour, bold, italic, underline), meant for MeedyaSuite-core |
