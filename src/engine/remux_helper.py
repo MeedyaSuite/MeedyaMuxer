@@ -7562,7 +7562,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     # The stream indexes of the bitmap subtitle tracks (PGS) that will be saved beside the file.
     pgs_indices = {stream['index'] for stream in pgs_tracks}
     # Sing-along text (D-447): in MKV the ASS file is added through the same companion path as a positioned ASS file (checked packet
-    # by packet); in MP4 and MOV the timed-text file made by the Tx3gWriter is added as an input below.
+    # by packet); in MP4 and MOV the timed-text file made by the subtitle_writer package is added as an input below.
     singalong_text = singalong_text or {}
     # MKV: hand the ASS files to the companion path.
     if destination.suffix.lower() == '.mkv' and any(item.get('ass') for item in singalong_text.values()):
@@ -8224,7 +8224,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             hdr_inputs[index] = next_input + position
             # Add the staged video as a FFmpeg input.
             command.extend(('-i', str(hdr_staged[index]['path'])))
-        # Sing-along timed-text tracks (D-447): each is a small MP4 or MOV made by the Tx3gWriter, added as one more input and copied
+        # Sing-along timed-text tracks (D-447): each is a small MP4 or MOV made by the subtitle_writer package, added as one more input and copied
         # in without change (-c copy). Entries are (input number, file, the source picture-subtitle track it was made from).
         singalong_inputs = []
         # Only MP4 and MOV take this form; MKV took the ASS file above.

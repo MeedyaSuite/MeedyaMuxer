@@ -321,6 +321,13 @@ def write_tx3g(model, path):
     return sw.write_tx3g_mp4(path, to_document(model))
 
 
+# A time as h:mm:ss.mmm for the notes file.
+def vtt_time(t):
+    """Return the time as hh:mm:ss.mmm."""
+    ms = round(t * 1000)
+    return '%02d:%02d:%02d.%03d' % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
+
+
 # The plain-English notes written beside the output (and shown in the review): which files hold what, what is lost.
 # Input: model, formats (list of the file names written). Output: the text.
 def notes_text(model, formats):
