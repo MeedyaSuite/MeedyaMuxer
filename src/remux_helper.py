@@ -19563,6 +19563,17 @@ def collect_rpu_units(split, layout):
     return units
 
 
+# Runs one dovi_tool command for the 7 to 8.1 change; when it fails (for example on damaged per-picture data) the error says so in plain words.
+# Input: dovi_tool (path), then the command's arguments. Output: what the tool printed. Errors: RuntimeError that begins with a plain sentence, carries the tool's own text and says "Nothing was saved."
+def run_dovi_tool_for_81(dovi_tool, *arguments):
+    """Run dovi_tool; on failure raise a plain-English error that says nothing was saved."""
+    try:
+        return run(dovi_tool, *arguments)
+    except RuntimeError as error:
+        raise RuntimeError('The Dolby Vision data of this video could not be read or changed (it may be damaged). '
+                           f'Nothing was saved. Details: {error}') from error
+
+
 # Changes the per-picture Dolby Vision data of the staged copy from profile 7 to 8.1 with `dovi_tool editor` (mode 2).
 # Input: split, layout, count (pictures), ops, analysis, source_record (the source's Dolby Vision record), dovi_tool (path), folder, report.
 # Output: (converted RPU units in decode order, Dolby Vision level for the new record). Errors: RuntimeError when the data is not profile 7, the second layer is a FEL that was not approved, the tool fails, or the counts or profile of its output are wrong. Writes rpu.bin, edit.json, rpu81.bin in folder.
@@ -19573,7 +19584,7 @@ def convert_rpus_to_81(split, layout, count, ops, analysis, source_record, dovi_
         raise RuntimeError('The number of Dolby Vision data units does not match the number of pictures.')
     (folder / 'rpu.bin').write_bytes(hdr_metadata.rpu_file_bytes(units))
     # What the data really is, before any change.
-    before = hdr_metadata.parse_rpu_summary(run(dovi_tool, 'info', '-i', str(folder / 'rpu.bin'), '--summary'))
+    before = hdr_metadata.parse_rpu_summary(run_dovi_tool_for_81(dovi_tool, 'info', '-i', str(folder / 'rpu.bin'), '--summary'))
     if before['profile'] != 7:
         raise RuntimeError(f'The Dolby Vision data is profile {before["profile"]}, not 7. Nothing was saved.')
     if before['el_type'] is None:
@@ -19585,11 +19596,11 @@ def convert_rpus_to_81(split, layout, count, ops, analysis, source_record, dovi_
     report(f'Changing Dolby Vision 7 ({before["el_type"]}) to 8.1…')
     # Mode 2 converts to 8.1 and leaves the picture alone (mode 5 would change more).
     (folder / 'edit.json').write_text(json.dumps({'mode': 2}), encoding='utf-8')
-    run(dovi_tool, 'editor', '-i', str(folder / 'rpu.bin'), '-j', str(folder / 'edit.json'),
+    run_dovi_tool_for_81(dovi_tool, 'editor', '-i', str(folder / 'rpu.bin'), '-j', str(folder / 'edit.json'),
         '-o', str(folder / 'rpu81.bin'))
     # One converted unit per picture (this raises on a wrong count or a malformed record).
     converted = hdr_metadata.generated_rpu_nals((folder / 'rpu81.bin').read_bytes(), count)
-    after = hdr_metadata.parse_rpu_summary(run(dovi_tool, 'info', '-i', str(folder / 'rpu81.bin'), '--summary'))
+    after = hdr_metadata.parse_rpu_summary(run_dovi_tool_for_81(dovi_tool, 'info', '-i', str(folder / 'rpu81.bin'), '--summary'))
     if after['profile'] != 8 or after['el_type'] is not None:
         raise RuntimeError(f'dovi_tool produced profile {after["profile"]}, expected 8. Nothing was saved.')
     # The level stays what the source declared; otherwise it is chosen from the picture size and rate.
