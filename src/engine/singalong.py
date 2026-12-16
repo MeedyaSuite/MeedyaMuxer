@@ -188,29 +188,72 @@ def clean_cues(states):
     return out
 
 
-# Put the OCR result for one line against the pixel word boxes. Input: cue (from clean_cues), line (None, or a dict with text,
-# confidence and words [{text, x0, x1}] in the picture's pixel columns, the same columns as the cue's word boxes).
-# Output: (list of word texts or None, list of reasons the colours were not recovered).
-def match_words(cue, line):
-    """Give each pixel word the text of the OCR word that overlaps it most, and say why it could not."""
+# How wide a letter is, roughly, for dividing a text token across the pixel words it covers (capitals of a serif face).
+def letter_weight(ch):
+    """Return a relative width for one character."""
+    if ch in 'IiJjl1.,;:!\'|':
+        return 0.45
+    if ch in 'MW':
+        return 1.45
+    if ch in ' ':
+        return 0.0
+    return 1.0
+
+
+# Put the OCR result for one line against the pixel word boxes. The PIXEL words are the truth for how many words there are, where
+# they are and when they change colour; the text reading only supplies the letters (D-451). Every letter of every text token is
+# placed at its estimated position inside the token's box and given to the pixel word that holds it (or the nearest one), so a token
+# that joins two pixel words (the reader wrote "WEMISBEHAVE") is split at the gap, and two tokens that sit in one pixel word are joined
+# with a space. Input: cue (from clean_cues), line (None, or a dict with text, confidence and words [{text, x0, x1}] in the picture's
+# pixel columns, the same columns as the cue's word boxes).
+# Output: (list of word texts or None, list of reasons the colours were not recovered, True when any text was split or joined by position).
+def align_words(cue, line):
+    """Give each pixel word the letters that lie on it and say why that could not be done."""
     reasons = []
     if line is None:
-        return None, ['the picture could not be read as text']
+        return None, ['the picture could not be read as text'], False
     if line.get('confidence', 0) < MIN_CONFIDENCE:
         reasons.append('the text reading was not confident (%.2f)' % line.get('confidence', 0))
-    ocr_words = line.get('words', [])
-    if len(ocr_words) != len(cue['words']):
-        reasons.append('the text has %d words but the pixels show %d' % (len(ocr_words), len(cue['words'])))
-        return None, reasons
-    texts, used = [], []
-    for word in cue['words']:
-        # The OCR word whose columns overlap this pixel word most.
-        index = max(range(len(ocr_words)), key=lambda n: min(ocr_words[n]['x1'], word['box'][1]) - max(ocr_words[n]['x0'], word['box'][0]))
-        used.append(index)
-        texts.append(ocr_words[index]['text'])
-    if len(set(used)) != len(used):
-        # Two pixel words claimed the same text word: the pairing is wrong.
-        reasons.append('the words could not be matched one to one')
+    tokens = [t for t in line.get('words', []) if t.get('text', '').strip()]
+    if not tokens:
+        return None, reasons + ['the text reading gave no words'], False
+    boxes = [w['box'] for w in cue['words']]
+    pieces = [[] for _ in boxes]  # per pixel word: list of (token number, letters)
+    for number, token in enumerate(tokens):
+        text = token['text'].strip()
+        weights = [letter_weight(c) or 0.45 for c in text]
+        total = sum(weights)
+        left, width = token['x0'], max(1e-6, token['x1'] - token['x0'])
+        run, done = [], 0.0
+        for ch, weight in zip(text, weights):
+            centre = left + (done + weight / 2) / total * width
+            done += weight
+            # The pixel word holding this letter, else the nearest.
+            owner = min(range(len(boxes)), key=lambda k: 0 if boxes[k][0] <= centre <= boxes[k][1] else min(abs(centre - boxes[k][0]), abs(centre - boxes[k][1])))
+            run.append((owner, ch))
+        for owner in sorted({o for o, _ in run}):
+            pieces[owner].append((number, ''.join(c for o, c in run if o == owner)))
+    texts, adjusted = [], False
+    for k, parts in enumerate(pieces):
+        if not parts:
+            return None, reasons + ['a pixel word had no text under it'], False
+        texts.append(' '.join(t for _, t in parts))
+        if len(parts) > 1:
+            adjusted = True
+    # A token spread over two pixel words was split by position.
+    spread = {}
+    for k, parts in enumerate(pieces):
+        for number, _ in parts:
+            spread.setdefault(number, set()).add(k)
+    if any(len(v) > 1 for v in spread.values()):
+        adjusted = True
+    return texts, reasons, adjusted
+
+
+# The old two-value form (kept for callers that do not need the "split by position" flag).
+def match_words(cue, line):
+    """Return (texts or None, reasons)."""
+    texts, reasons, _ = align_words(cue, line)
     return texts, reasons
 
 
@@ -222,9 +265,9 @@ def build_model(states, ocr, brighten=True, source=None, language=None):
     cues = clean_cues(states)
     colours = state_colours(states['groups'], brighten)
     disc = state_colours(states['groups'], False)
-    model_cues, review = [], []
+    model_cues, review, by_position = [], [], []
     for number, (cue, line) in enumerate(zip(cues, ocr)):
-        texts, reasons = match_words(cue, line)
+        texts, reasons, adjusted = align_words(cue, line)
         if any(not w['swaps'] for w in cue['words']):
             reasons.append('a word had no readable colour')
         recovered = texts is not None and not reasons
@@ -235,18 +278,22 @@ def build_model(states, ocr, brighten=True, source=None, language=None):
             words.append({'text': texts[k] if texts else None, 'box': word['box'], 'swaps': swaps})
         entry = {'id': number, 'start': round(cue['start'], 3), 'end': round(cue['end'], 3), 'x': cue['x'], 'y': cue['y'],
                  'band': cue['band'], 'text': text, 'ocr_confidence': (line or {}).get('confidence'),
-                 'status': 'ok' if recovered else 'colours not recovered', 'reasons': reasons, 'words': words}
+                 'status': 'ok' if recovered else 'colours not recovered', 'reasons': reasons, 'text_split_by_position': bool(adjusted and recovered), 'words': words}
         model_cues.append(entry)
+        if adjusted and recovered:
+            by_position.append({'id': number, 'start': entry['start'], 'end': entry['end'], 'text': text, 'reason': 'text split by position'})
         if not recovered:
             review.append({'id': number, 'start': entry['start'], 'end': entry['end'], 'text': text, 'reasons': reasons, 'disc_colours': {n: hex_rgb(c) for n, c in disc.items()}})
     notes = [('The colours are the disc colours made brighter (same hue, the three states kept clearly apart); the exact disc colours are recorded in the model file (disc_rgb) and in the picture original.' if brighten else 'The disc colours are used exactly as they are on the disc.'),
              'Lost in every text form (the bitmap original keeps them): ' + ', '.join(LOSSES) + '.']
+    if by_position:
+        notes.append('%d lines had their text divided between the words by position (the colours and times are exact; the split of the letters is an estimate): see split_by_position in the model file.' % len(by_position))
     if review:
         notes.append('%d lines are marked "colours not recovered": their text is kept in one colour and the picture original is the exact copy.' % len(review))
     return {'version': 1, 'source': source, 'language': language, 'canvas': states.get('canvas', [1920, 1080]),
             'colours': {name: hex_rgb(rgb) for name, rgb in colours.items()},
             'disc_colours': {name: hex_rgb(rgb) for name, rgb in disc.items()}, 'brightened': bool(brighten),
-            'cues': model_cues, 'review': review, 'notes': notes}
+            'cues': model_cues, 'review': review, 'split_by_position': by_position, 'notes': notes}
 
 
 # A #RRGGBB text colour as the package's (r, g, b, a) tuple.

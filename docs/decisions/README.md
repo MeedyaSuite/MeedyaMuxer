@@ -449,3 +449,4 @@ machine-detectable:
 | [D-446](446-colour-is-kept-when-any-bitmap-subtitle-format-is-read-into-text.md) | 2026-12-16 | Colour is kept when any bitmap subtitle format is read into text |
 | [D-447](447-sing-along-text-from-animated-pgs-is-built-in-our-own-portable-subtitle-writer-and-shown-in-mp4-mov-and-mkv.md) | 2026-12-16 | Sing-along text from animated PGS is built, written by our own portable subtitle writer, and shown in MP4, MOV and MKV |
 | [D-450](450-a-sing-along-line-is-cut-in-two-only-when-the-new-picture-starts-afresh-not-when-a-bold-word-moves-its-edges.md) | 2026-12-16 | A sing-along line is cut in two on an edge move only when the new picture starts afresh, not when a bold word moves its edges |
+| [D-451](451-in-a-sing-along-line-the-pixel-words-are-the-truth-and-the-text-reading-only-supplies-the-letters.md) | 2026-12-16 | In a sing-along line the pixel words are the truth and the text reading only supplies the letters |

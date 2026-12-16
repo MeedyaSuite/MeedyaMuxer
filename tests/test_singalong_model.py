@@ -130,9 +130,48 @@ class SingAlongModelTests(unittest.TestCase):
         model = sg.build_model(self.states, fake_ocr(self.cues, drop_word=0), brighten=False)
         self.assertEqual([r['id'] for r in model['review']], [0])
         self.assertEqual(model['cues'][0]['status'], 'colours not recovered')
-        self.assertIn('words', model['review'][0]['reasons'][0])
+        self.assertIn('no text under it', model['review'][0]['reasons'][0])
         self.assertEqual(len(model['cues']), 3)
         self.assertIn('1 lines are marked', ' '.join(model['notes']))
+
+    # The reader joins two words into one token ("WEMISBEHAVE"): the pixel words stay the truth, the token is divided at the gap by
+    # position, the colours are kept and the line is listed as "text split by position" (D-451).
+    def test_a_token_joining_two_pixel_words_is_split_at_the_gap(self):
+        ocr = fake_ocr(self.cues)
+        words = ocr[0]['words']
+        joined = {'text': words[1]['text'] + words[2]['text'], 'x0': words[1]['x0'], 'x1': words[2]['x1']}
+        ocr[0]['words'] = [words[0], joined] + words[3:]
+        model = sg.build_model(self.states, ocr, brighten=False)
+        cue = model['cues'][0]
+        self.assertEqual(cue['status'], 'ok')
+        texts = [w['text'] for w in cue['words']]
+        # The letters are all kept, in order, over the same number of words as the pixels; where the cut falls is an estimate.
+        self.assertEqual(len(texts), len(fake_ocr(self.cues)[0]['words']))
+        self.assertEqual(''.join(texts[1:3]), 'TWOTHREE')
+        self.assertTrue(texts[1] and texts[2])
+        self.assertEqual(texts[0], 'ONE')
+        self.assertTrue(cue['text_split_by_position'])
+        self.assertEqual([r['id'] for r in model['split_by_position']], [0])
+        self.assertEqual(model['review'], [])
+        self.assertTrue(all(len(w['swaps']) >= 1 for w in cue['words']))
+
+    # Two tokens that sit inside one pixel word (the pixels show one word, the reader two) are joined with a space.
+    def test_two_tokens_in_one_pixel_word_are_joined(self):
+        ocr = fake_ocr(self.cues)
+        words = ocr[0]['words']
+        mid = (words[0]['x0'] + words[0]['x1']) / 2
+        ocr[0]['words'] = [{'text': 'ON', 'x0': words[0]['x0'], 'x1': mid - 1}, {'text': 'E', 'x0': mid + 1, 'x1': words[0]['x1']}] + words[1:]
+        model = sg.build_model(self.states, ocr, brighten=False)
+        cue = model['cues'][0]
+        self.assertEqual(cue['status'], 'ok')
+        self.assertEqual(cue['words'][0]['text'], 'ON E')
+        self.assertTrue(cue['text_split_by_position'])
+
+    # A reading that matches the pixel words one to one is not marked as split by position.
+    def test_a_one_to_one_reading_is_not_marked(self):
+        model = sg.build_model(self.states, fake_ocr(self.cues), brighten=False)
+        self.assertFalse(any(c['text_split_by_position'] for c in model['cues']))
+        self.assertEqual(model['split_by_position'], [])
 
     # A line Vision is unsure of, and a line that could not be read at all, are listed too.
     def test_low_confidence_and_unread_lines_are_listed(self):
