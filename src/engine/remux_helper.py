@@ -21560,7 +21560,9 @@ def queue_inspection(movie, path=None):
             # Sound tracks that can be re-encoded (#512).
             'audioReencode': reencode_inspection(movie, path),
             # What the file's 3D says and why each Stereoscopic choice cannot be used for a format (#447).
-            'stereo': stereo_inspection(movie, path)}
+            'stereo': stereo_inspection(movie, path),
+            # A transport stream that goes through the full workflow still offers the picture shape choice (P33).
+            **({'pictureShapes': inspection_shapes(movie, path)} if path is not None and plain_copy.is_transport_stream(movie) else {})}
 
 
 def reencode_inspection(movie, path):
@@ -23057,7 +23059,7 @@ def run_native_job(job, batch=False):
             # try: the copy may fail with a layout message.
             try:
                 # Copy without re-encoding into the staged MKV.
-                progress(copy_plain(source, staged, progress, data_sidecar=None))
+                progress(copy_plain(source, staged, progress, picture_shape=job.get('pictureShape'), data_sidecar=None))
             # Failure.
             except RuntimeError as error:
                 # A layout problem message.

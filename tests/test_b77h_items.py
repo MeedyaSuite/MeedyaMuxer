@@ -291,7 +291,7 @@ class TransportStreamTests(unittest.TestCase):
         said = []
 
         # The stand-in for the copy into the temporary MKV: a real stream copy.
-        def copy(src, dst, progress, data_sidecar=None):
+        def copy(src, dst, progress, data_sidecar=None, **kwargs):
             # Copy without re-encoding.
             subprocess.run([FFMPEG, '-v', 'error', '-y', '-i', str(src), '-c', 'copy', str(dst)], check=True)
             # The job prints what this returns.

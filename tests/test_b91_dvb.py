@@ -204,5 +204,49 @@ class CeaLoopTests(unittest.TestCase):
             self.assertFalse(caption_tracks.sdh_picture_track({'codec_name': codec, 'tags': {'title': 'English'}}), codec)
 
 
+# The picture shape choice survives the full workflow for a one-programme transport stream.
+@unittest.skipUnless(FFMPEG, 'ffmpeg is needed')
+class PictureShapeTests(unittest.TestCase):
+    # Make a tiny real transport stream and return its path.
+    def make_ts(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        source = folder / 'clip.ts'
+        subprocess.run([FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=25:d=1', '-c:v', 'libx264',
+                        '-f', 'mpegts', str(source)], check=True)
+        return source
+
+    # Scenario: the file goes through the full workflow. Failure: the options sheet loses "Picture shape".
+    def test_full_inspection_of_a_transport_stream_lists_picture_shapes(self):
+        source = self.make_ts()
+        shapes = [{'number': 1, 'name': '4:3', 'times': '0:00', 'seconds': 1.0}]
+        with mock.patch.object(plain_copy, 'needs_full_workflow', return_value=True),                 mock.patch.object(worker, 'inspection_shapes', return_value=shapes),                 mock.patch.object(worker, 'embedded_caption_capability', return_value=None):
+            report = worker.queue_inspection(worker.probe(source), source)
+        self.assertEqual(report['pictureShapes'], shapes)
+
+    # Scenario: the job's picture shape choice. Failure: the temporary MKV always declares the longest-running shape.
+    def test_the_temporary_copy_gets_the_picture_shape_choice(self):
+        source = self.make_ts()
+        folder = source.parent
+        job = {'source': str(source), 'destination': str(folder / 'out.mkv'), 'subtitles': True, 'aac': False,
+               'audio_changes': {}, 'titles': False, 'pictureShape': 'choose:2'}
+        seen = []
+
+        # A stand-in copy that records the choice and stops the job.
+        def copy(src, dst, progress, **kwargs):
+            seen.append(kwargs.get('picture_shape'))
+            raise RuntimeError('stop here')
+        with mock.patch.object(worker, 'start_run_log', return_value=(folder / 'log', None)), mock.patch.object(worker, 'close_run_log'), \
+                mock.patch('sys.stdout', new_callable=io.StringIO), mock.patch.object(worker, 'check_dependencies', return_value=True), \
+                mock.patch.object(plain_copy, 'needs_full_workflow', return_value=True), \
+                mock.patch.object(worker, 'copy_plain', copy), mock.patch.object(worker, 'keep_data_sidecar', return_value=None), \
+                mock.patch.object(worker, 'report_failure', lambda stage, error: None):
+            try:
+                worker.run_native_job(job)
+            except SystemExit:
+                pass
+        self.assertEqual(seen, ['choose:2'])
+
+
 if __name__ == '__main__':
     unittest.main()

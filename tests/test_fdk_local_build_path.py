@@ -21,7 +21,7 @@ class FdkLocalBuildPathTests(unittest.TestCase):
             fake.write_text('x')
             # Make the worker believe it lives in the pretend engine folder.
             with mock.patch.object(remux_helper, '__file__', str(engine / 'remux_helper.py')):
-                self.assertEqual(remux_helper.fdk_ffmpeg(), str(fake))
+                self.assertEqual(remux_helper.fdk_ffmpeg(), str(fake.resolve()))
 
 
 if __name__ == '__main__':
