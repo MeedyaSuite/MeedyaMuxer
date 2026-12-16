@@ -57,10 +57,15 @@ enum MediaTools {
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
-    /// The app's own copy (ffmpeg-lgpl or ffprobe-lgpl in Contents/MacOS), or nil when this build carries none.
+    /// The app's own copy in Contents/MacOS, or nil when this build carries none: the private Plus pair
+    /// (ffmpeg-fdk and ffprobe-fdk) when both are there (D-436), else the public ffmpeg-lgpl / ffprobe-lgpl.
     private static func bundled(_ name: String) -> URL? {
         // The app bundle's own folder for programs.
-        let file = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/\(name)-lgpl")
+        let folder = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS")
+        // The Plus pair counts only when both of its programs can be run.
+        let plus = FFmpegSide.plusSuffix(inFolder: folder)
+        // The public pair is the fallback.
+        let file = folder.appendingPathComponent("\(name)-\(plus ? "fdk" : "lgpl")")
         return FileManager.default.isExecutableFile(atPath: file.path) ? file : nil
     }
 

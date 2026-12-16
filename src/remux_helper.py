@@ -34973,8 +34973,10 @@ def analysis_block_path():
 def bundled_ffmpeg_path():
     # Beside the other bundled tools in Contents/MacOS: the public build's own FFmpeg first, then the Plus build's.
     folder = Path(__file__).resolve().parent.parent / 'MacOS'
+    # The Plus pair counts only when ffprobe-fdk is beside it (D-436); then it wins, being the richer one.
+    plus = (folder / 'ffprobe-fdk').is_file() and os.access(folder / 'ffprobe-fdk', os.X_OK)
     # The first runnable regular file wins.
-    for name in ('ffmpeg-lgpl', 'ffmpeg-fdk'):
+    for name in (('ffmpeg-fdk', 'ffmpeg-lgpl') if plus else ('ffmpeg-lgpl', 'ffmpeg-fdk')):
         # Only a runnable regular file counts.
         candidate = folder / name
         if candidate.is_file() and os.access(candidate, os.X_OK):

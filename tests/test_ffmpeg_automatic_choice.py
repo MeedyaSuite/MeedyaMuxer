@@ -199,6 +199,69 @@ class ChoiceTests(unittest.TestCase):
             self.assertEqual(ffmpeg_choice.abilities(path), {'zscale', 'libopus', 'iamf'})
 
 
+# The private Plus app carries a second pair, ffmpeg-fdk and ffprobe-fdk, which becomes the bundled side when both are there (D-436).
+class PlusPairTests(unittest.TestCase):
+    # Adds the fdk pair to a Setup's app folder; `only_ffmpeg` leaves out ffprobe-fdk.
+    def add_plus(self, setup, abilities, only_ffmpeg=False):
+        fake(setup.folder / 'ffmpeg-fdk', abilities)
+        if not only_ffmpeg:
+            fake(setup.folder / 'ffprobe-fdk', abilities)
+
+    # Picks a program the way ChoiceTests.pick does, pointing the bundled folder at the fake app folder.
+    def pick(self, setup, name='ffmpeg', choice=None, needs=()):
+        env = {ffmpeg_choice.CHOICE_VARIABLE: choice} if choice else {}
+        ffmpeg_choice._decisions.clear()
+        with patch.dict(os.environ, env), patch.object(ffmpeg_choice, 'bundled_folder', lambda: setup.folder):
+            return ffmpeg_choice.pick(name, setup.finder, needs)
+
+    # With both fdk programs present they are the bundled side, for ffmpeg and ffprobe alike.
+    def test_plus_pair_is_the_bundled_side(self):
+        s = Setup(None, {'zscale'})
+        self.add_plus(s, {'libfdk_aac', 'libopus', 'iamf', 'zscale'})
+        self.assertEqual(self.pick(s), str(s.folder / 'ffmpeg-fdk'))
+        self.assertEqual(self.pick(s, 'ffprobe'), str(s.folder / 'ffprobe-fdk'))
+
+    # The standard layout (no fdk programs) is unchanged: the lgpl pair.
+    def test_standard_layout_is_unchanged(self):
+        s = Setup(None, {'zscale'})
+        self.assertEqual(self.pick(s), str(s.folder / 'ffmpeg-lgpl'))
+        self.assertEqual(self.pick(s, 'ffprobe'), str(s.folder / 'ffprobe-lgpl'))
+
+    # A lone ffmpeg-fdk is not a pair: the lgpl pair is used.
+    def test_lone_ffmpeg_fdk_falls_back_to_lgpl_pair(self):
+        s = Setup(None, {'zscale'})
+        self.add_plus(s, {'libfdk_aac'}, only_ffmpeg=True)
+        self.assertEqual(self.pick(s), str(s.folder / 'ffmpeg-lgpl'))
+        self.assertEqual(self.pick(s, 'ffprobe'), str(s.folder / 'ffprobe-lgpl'))
+
+    # The settings work with the Plus pair: bundled uses it, installed uses the installed pair, automatic keeps the Plus
+    # pair when the installed one has nothing extra and goes to the installed one when it has x265 (which the Plus pair lacks).
+    def test_settings_with_the_plus_pair(self):
+        s = Setup({'zscale'}, {'zscale'})
+        self.add_plus(s, {'libfdk_aac', 'libopus', 'iamf', 'zscale'})
+        self.assertEqual(self.pick(s, choice='bundled'), str(s.folder / 'ffmpeg-fdk'))
+        self.assertEqual(self.pick(s, choice='installed'), s.installed)
+        self.assertEqual(self.pick(s, choice='automatic'), str(s.folder / 'ffmpeg-fdk'))
+        s2 = Setup({'zscale', 'libx265'}, {'zscale'})
+        self.add_plus(s2, {'libfdk_aac', 'libopus', 'iamf', 'zscale'})
+        self.assertEqual(self.pick(s2, choice='automatic'), s2.installed)
+        # A feature that needs IAMF still uses the Plus pair against the general choice.
+        self.assertEqual(self.pick(s2, needs=ffmpeg_choice.IAMF_NEEDS), str(s2.folder / 'ffmpeg-fdk'))
+
+    # The worker's bundled_ffmpeg_path prefers the Plus ffmpeg only when ffprobe-fdk is beside it.
+    def test_worker_bundled_path(self):
+        with tempfile.TemporaryDirectory() as base:
+            app = Path(base)
+            (app / 'MacOS').mkdir()
+            (app / 'Resources').mkdir()
+            fake(app / 'MacOS' / 'ffmpeg-lgpl')
+            fake(app / 'MacOS' / 'ffmpeg-fdk')
+            with patch.object(worker, '__file__', str(app / 'Resources' / 'remux_helper.py')):
+                self.assertEqual(worker.bundled_ffmpeg_path(), str(app / 'MacOS' / 'ffmpeg-lgpl'))
+                fake(app / 'MacOS' / 'ffprobe-fdk')
+                self.assertEqual(worker.bundled_ffmpeg_path(), str(app / 'MacOS' / 'ffmpeg-fdk'))
+
+
 # The build's archive check (tools/check_ffmpeg_lgpl.zsh) on a stand-in archive laid out like the real one:
 # bin/ffmpeg-lgpl, bin/ffprobe-lgpl and 'FFmpeg Notices/' beside bin/.
 class ArchiveCheckTests(unittest.TestCase):

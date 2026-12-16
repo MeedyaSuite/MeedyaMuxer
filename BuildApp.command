@@ -585,6 +585,16 @@ if [[ "$release_build" == false ]]; then
     fi
     # Copy the program into the app.
     cp "$fdk_binary" "$bundle/Contents/MacOS/ffmpeg-fdk"
+    # Its ffprobe-fdk, when one sits beside it, makes the private FFmpeg a PAIR (D-436); the app uses the pair only when both are there.
+    # fdk_probe_bundled stays false when there is none, so the build still works and the signing step below skips it.
+    fdk_probe_bundled=false
+    if [[ -x "${fdk_binary:h}/ffprobe-fdk" ]]; then
+        # Copy it into the app beside ffmpeg-fdk.
+        cp "${fdk_binary:h}/ffprobe-fdk" "$bundle/Contents/MacOS/ffprobe-fdk"
+        fdk_probe_bundled=true
+    else
+        print "NOTE: no ffprobe-fdk beside $fdk_binary, so the Plus app carries a lone ffmpeg-fdk and uses its public FFmpeg pair."
+    fi
     # Copy the licence folder.
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
 fi
@@ -704,6 +714,10 @@ fi
 if [[ "$release_build" == false ]]; then
     # Sign it.
     "${sign[@]}" --force "$bundle/Contents/MacOS/ffmpeg-fdk"
+    # The private ffprobe, when it was copied.
+    if [[ "$fdk_probe_bundled" == true ]]; then
+        "${sign[@]}" --force "$bundle/Contents/MacOS/ffprobe-fdk"
+    fi
 fi
 # Sign the complete bundle after adding its helper executables and resources.
 # Sign the whole app with its entitlements file (the permissions it asks for).

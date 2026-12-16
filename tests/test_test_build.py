@@ -31,10 +31,11 @@ mkdir -p "$repo/build/release/MeedyaMuxerPlus" "$repo/build/release/MeedyaMuxer.
 print -r -- "$plist" > "$repo/build/release/MeedyaMuxer.app/Contents/Info.plist"
 print -r -- "$plist" > "$repo/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/Info.plist"
 print x > "$repo/build/release/MeedyaMuxer.app/Contents/MacOS/MeedyaMuxer.macho"
-[[ "${SHIM_NORMAL_FDK:-no}" == yes ]] && print x > "$repo/build/release/MeedyaMuxer.app/Contents/MacOS/ffmpeg-fdk"
+[[ "${SHIM_NORMAL_FDK:-no}" == yes ]] && print x > "$repo/build/release/MeedyaMuxer.app/Contents/MacOS/${SHIM_NORMAL_FDK_NAME:-ffmpeg-fdk}"
 plus="$repo/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS"
 print x > "$plus/MeedyaMuxer.macho"; print x > "$plus/deeper/mid.macho"; print x > "$plus/deeper/deepest/low.macho"; print text > "$plus/readme.txt"
 if [[ "${SHIM_PLUS_FDK:-yes}" == yes ]]; then print x > "$plus/ffmpeg-fdk"; chmod 755 "$plus/ffmpeg-fdk"; fi
+if [[ "${SHIM_PLUS_PROBE:-yes}" == yes && "${SHIM_PLUS_FDK:-yes}" == yes ]]; then print x > "$plus/ffprobe-fdk"; chmod 755 "$plus/ffprobe-fdk"; fi
 [[ "${SHIM_PLUS_STALE:-no}" == yes ]] && /usr/bin/touch -t 200001010000 "$repo/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/Info.plist"
 if [[ -n "${MEEDYA_ANALYSIS_HELPER_BUILD:-}" && "${SHIM_HELPER:-yes}" == yes ]]; then print x > "$repo/build/release/MeedyaMuxer.app/Contents/MacOS/meedya-analysis-block"; print x > "$plus/meedya-analysis-block"; fi
 [[ "${SHIM_DMG:-yes}" == yes ]] && : > "$repo/build/release/MeedyaMuxer-9.9.9-build99-macOS-$(/usr/bin/uname -m).dmg"
@@ -219,6 +220,7 @@ class TestBuildScriptTests(unittest.TestCase):
         self.assertFalse((self.test_dir / 'MeedyaMuxerPlus.app' / 'OLD').exists())
         self.assertFalse((self.test_dir / 'MeedyaMuxer.app' / 'Contents' / 'MacOS' / 'ffmpeg-fdk').exists())
         self.assertTrue((self.test_dir / 'MeedyaMuxerPlus.app' / 'Contents' / 'MacOS' / 'ffmpeg-fdk').exists())
+        self.assertTrue((self.test_dir / 'MeedyaMuxerPlus.app' / 'Contents' / 'MacOS' / 'ffprobe-fdk').exists())
         self.assertEqual((self.test_dir / 'keep-me.txt').read_text(), 'keep')
         self.assertEqual(sorted(path.name for path in self.test_dir.iterdir()),
                          ['MeedyaMuxer.app', 'MeedyaMuxerPlus.app', 'keep-me.txt'])
@@ -289,7 +291,9 @@ class TestBuildScriptTests(unittest.TestCase):
         # Each case is a name and the stand-in settings that cause it, with the text the error must contain.
         cases = (('apple refuses', {'SHIM_STATUS': 'Invalid'}, 'did not accept'),
                  ('plus lacks the fdk encoder', {'SHIM_PLUS_FDK': 'no'}, 'ffmpeg-fdk is missing'),
+                 ('plus lacks ffprobe-fdk', {'SHIM_PLUS_PROBE': 'no'}, 'ffprobe-fdk is missing'),
                  ('normal app has the fdk encoder', {'SHIM_NORMAL_FDK': 'yes'}, 'must never be in it'),
+                 ('normal app has ffprobe-fdk', {'SHIM_NORMAL_FDK': 'yes', 'SHIM_NORMAL_FDK_NAME': 'ffprobe-fdk'}, 'must never be in it'),
                  ('plus copy is stale', {'SHIM_PLUS_STALE': 'yes'}, 'older than this build'),
                  ('no dmg', {'SHIM_DMG': 'no'}, 'no DMG'),
                  ('build fails', {'SHIM_BUILD': 'fail'}, ''))

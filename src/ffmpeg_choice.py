@@ -123,8 +123,10 @@ def describe(path):
 CHOICE_VARIABLE = 'MEEDYA_FFMPEG_CHOICE'
 # The three values the setting may have; anything else counts as automatic.
 CHOICES = ('automatic', 'bundled', 'installed')
-# The app's own LGPL programs, inside the app's Contents/MacOS folder: program name -> file name there.
+# The app's own public LGPL programs, inside the app's Contents/MacOS folder: program name -> file name there.
 BUNDLED_NAMES = {'ffmpeg': 'ffmpeg-lgpl', 'ffprobe': 'ffprobe-lgpl'}
+# The private Plus app's richer pair (FDK AAC, Opus, zscale, IAMF writer): used as the bundled side when BOTH programs are there (D-436).
+PLUS_NAMES = {'ffmpeg': 'ffmpeg-fdk', 'ffprobe': 'ffprobe-fdk'}
 # The installed copies are looked for in these folders, in this order (Homebrew's ffmpeg-full first), by every caller.
 INSTALLED_DIRECTORIES = ('/opt/homebrew/opt/ffmpeg-full/bin', '/usr/local/opt/ffmpeg-full/bin', '/opt/homebrew/bin',
                          '/usr/local/bin', '/usr/bin', '/opt/homebrew/opt/ffmpeg/bin', '/usr/local/opt/ffmpeg/bin')
@@ -152,10 +154,19 @@ def bundled_folder():
     return Path(__file__).resolve().parent.parent / 'MacOS'
 
 
+# Whether this app carries the private Plus pair: it counts only when BOTH ffmpeg-fdk and ffprobe-fdk are runnable files.
+def plus_pair_present():
+    """True when Contents/MacOS holds both ffmpeg-fdk and ffprobe-fdk (the private Plus build, D-436)."""
+    folder = bundled_folder()
+    return all((folder / name).is_file() and os.access(folder / name, os.X_OK) for name in PLUS_NAMES.values())
+
+
 # The app's own copy of a program, or None. Input: 'ffmpeg' or 'ffprobe'. Only a runnable regular file counts.
+# The Plus pair is the bundled side when both its programs are there (D-436); otherwise the public LGPL pair.
 def bundled_path(name):
-    """The path of the bundled ffmpeg-lgpl / ffprobe-lgpl, or None when the build carries none."""
-    file = bundled_folder() / BUNDLED_NAMES.get(name, name + '-lgpl')
+    """The path of the bundled program: ffmpeg-fdk / ffprobe-fdk in the Plus app, else ffmpeg-lgpl / ffprobe-lgpl, or None."""
+    names = PLUS_NAMES if plus_pair_present() else BUNDLED_NAMES
+    file = bundled_folder() / names.get(name, name + '-lgpl')
     return str(file) if file.is_file() and os.access(file, os.X_OK) else None
 
 

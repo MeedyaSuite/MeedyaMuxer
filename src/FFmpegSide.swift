@@ -47,6 +47,13 @@ enum FFmpegSide {
         return side
     }
 
+    /// True when `folder` (Contents/MacOS) holds both ffmpeg-fdk and ffprobe-fdk as runnable files: the private Plus
+    /// pair, which then is the bundled side (D-436; mirrors plus_pair_present in src/ffmpeg_choice.py).
+    static func plusSuffix(inFolder folder: URL) -> Bool {
+        // Both programs must be there; one alone does not make a pair.
+        ["ffmpeg-fdk", "ffprobe-fdk"].allSatisfy { FileManager.default.isExecutableFile(atPath: folder.appendingPathComponent($0).path) }
+    }
+
     /// Cache of abilities, by path, modification time and size, so each program is asked once while it is unchanged.
     /// The cache itself; unsafe-marked for the compiler, but every use below holds the lock.
     private nonisolated(unsafe) static var cache: [String: Set<String>] = [:]

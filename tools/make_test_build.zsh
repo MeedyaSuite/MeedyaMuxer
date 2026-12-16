@@ -347,10 +347,12 @@ check_app() {
     if [[ "$wants_fdk" == yes ]]; then
         # Plus: the encoder must be there.
         [[ -x "$app/Contents/MacOS/ffmpeg-fdk" ]] || die "$label: ffmpeg-fdk is missing from the Plus copy."
+        # The private FFmpeg is a pair (D-436): ffprobe-fdk must be beside it.
+        [[ -x "$app/Contents/MacOS/ffprobe-fdk" ]] || die "$label: ffprobe-fdk is missing from the Plus copy."
     # Normal: no file of that name anywhere in the app.
     else
         # No file of that name may exist anywhere in the normal app.
-        [[ -z "$(/usr/bin/find "$app" -name 'ffmpeg-fdk' -print -quit)" ]] || die "$label: the normal app contains ffmpeg-fdk, which must never be in it."
+        [[ -z "$(/usr/bin/find "$app" \( -name 'ffmpeg-fdk' -o -name 'ffprobe-fdk' \) -print -quit)" ]] || die "$label: the normal app contains ffmpeg-fdk or ffprobe-fdk, which must never be in it."
     fi
     # All passed for this app.
     print -r -- "   $label: all checks passed."
