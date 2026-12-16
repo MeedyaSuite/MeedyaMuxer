@@ -558,10 +558,10 @@ def fdk_vbr_mode():
 
 
 # Capture tool output and turn a failed exit into an exception containing its diagnostics.
-def run(*args):
+def run(*args, env=None):
     # Run the program with all its output captured as text; the arguments are a sequence, so no shell is involved and no
-    # quoting problems arise.
-    result = subprocess.run(args, capture_output=True, text=True)
+    # quoting problems arise. env, when given, is the environment the program sees (None means the current one).
+    result = subprocess.run(args, capture_output=True, text=True, env=env)
     # A non-zero return code means the program failed.
     if result.returncode:
         # Raise an error that names the program and carries its error text.
@@ -11721,6 +11721,50 @@ def with_corrections(lines, language=None):
     return [dict(line, corrected_text=new, corrections=ids) if ids else line for line, (new, ids) in zip(lines, results)]
 
 
+# The pieces of one recognised line that have their own colour, for a line where speakers change colour part way (D-456).
+# Input: a line dict from the review with its text, an optional corrected_text, its colour and, from the reader run with per-word
+# boxes, a words list (each word with text and, when found, color). Output: a list of {'text', 'color'} spans whose texts join to
+# exactly line_text(line), or None when the line has only one colour (nothing to split).
+# Side effect: when the correction table changed the text and the word count no longer matches, the colours cannot be paired, so
+# the single line colour is used and line['colour_split'] is set to 'not recovered' so the review file says so.
+def word_colour_spans(line):
+    """Return per-colour spans for a line whose words differ in colour, else None."""
+    # The words the reader found, in order.
+    words = line.get('words') or []
+    # Each word's colour, the whole line's colour standing in where a word has none.
+    colours = [word.get('color') or line.get('color') for word in words]
+    # One colour or none at all: nothing to split.
+    if len({colour for colour in colours if colour}) < 2:
+        # Keep the line as it is.
+        return None
+    # The text the draft shows.
+    text = line_text(line)
+    # The words of that text, with where each starts.
+    tokens = list(re.finditer(r'[^ ]+', text))
+    # Colours pair with words only when the counts agree.
+    if len(tokens) != len(colours):
+        # Say in the review file that the colour change was not recovered.
+        line['colour_split'] = 'not recovered'
+        # Fall back to the single line colour.
+        return None
+    # Each span starts as one word plus the spaces after it; the first one also takes any leading spaces.
+    spans = []
+    # Walk the words with their colours.
+    for position, (token, colour) in enumerate(zip(tokens, colours)):
+        # Where this piece starts and ends in the text.
+        begin = 0 if position == 0 else token.start()
+        end = len(text) if position == len(tokens) - 1 else tokens[position + 1].start()
+        # Join with the previous span when the colour is the same.
+        if spans and spans[-1]['color'] == colour:
+            # Extend the earlier span.
+            spans[-1]['text'] += text[begin:end]
+        else:
+            # Start a new span.
+            spans.append({'text': text[begin:end], 'color': colour})
+    # More than one run of colour was found.
+    return spans
+
+
 # Run local bitmap OCR and retain review information for cues that need attention.
 # Run on-device OCR on bitmap subtitle sidecars and write draft SRT, review JSON and positioned TTML files for each.
 # Inputs: sidecars is the folder of exported files, manifest the entries from extract_pgs_sidecars (updated with ocr_* keys),
@@ -11798,7 +11842,9 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong
             # The track's language, when the manifest knows it, is passed on so Vision does not have to guess.
             language = vision_language(entry.get('language'))
             # Run the reader with the language list only when there is one.
-            readback = [json.loads(line) for line in run(str(recognizer), images, *([language] if language else [])).splitlines()]
+            # PGS_OCR_WORDS=1 asks the reader for each word's own box and colour, so a colour change inside one line is kept (D-456).
+            readback = [json.loads(line) for line in run(str(recognizer), images, *([language] if language else []),
+                                                         env=dict(os.environ, PGS_OCR_WORDS='1')).splitlines()]
         # Look the results up by image file name.
         recognized = {item['file']: item for item in readback}
         # cues is the draft SRT text, review the record for the person to check.
@@ -11832,6 +11878,14 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong
             if ocr_corrections.cleanup_enabled(os.environ):
                 # Rebuild the cue's lines with their corrections, if any (the track language decides whether letters may change).
                 lines = with_corrections(lines, entry.get('language'))
+            # Lines whose words differ in colour get one span per colour (D-456); the review file keeps them.
+            for line in lines:
+                # None when the line has a single colour.
+                spans = word_colour_spans(line)
+                # Remember the spans on the line.
+                if spans:
+                    # The TTML writer and the draft SRT both read them.
+                    line['spans'] = spans
             # The cue's plain text: lines joined with new lines and trimmed.
             text = '\n'.join(line_text(line) for line in lines).strip()
             # A cue is usable when it has text, an end time, a positive length and distinct SRT start and end times.
@@ -11855,6 +11909,12 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong
                     if re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
                         # Wrap the text in an SRT font colour tag.
                         content = f'<font color="{color}">{content}</font>'
+                    # A line with several colours gets one tag per part.
+                    if line.get('spans'):
+                        # Each part in its own colour.
+                        content = ''.join(f'<font color="{span["color"]}">{escape(span["text"], quote=False)}</font>'
+                                          if re.fullmatch(r'#[0-9A-Fa-f]{6}', span.get('color') or '') else escape(span['text'], quote=False)
+                                          for span in line['spans'])
                     # Keep the finished line.
                     styled.append(content)
                 # Join the styled lines with new lines.

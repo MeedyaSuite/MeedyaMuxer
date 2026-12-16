@@ -187,7 +187,7 @@ class DraftTests(unittest.TestCase):
                 {'text': '| am sure', 'x': 0.1, 'y': 0.9, 'w': 0.5, 'h': 0.05}]})
 
             # A stand-in for run(): the first three calls compile, the decoder prints events, the reader prints the lines.
-            def fake_run(*args):
+            def fake_run(*args, **kwargs):
                 if args[0].endswith('pgs-images') and len(args) == 3:
                     return events
                 if args[0].endswith('pgs-ocr'):

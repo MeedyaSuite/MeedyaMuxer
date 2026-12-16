@@ -723,7 +723,14 @@ for image in images {
                             wb = boxInOriginal(wb, originalSize: CGSize(width: bitmap.width, height: bitmap.height),
                                                preparedSize: CGSize(width: preparedImage.width, height: preparedImage.height), prep: prep)
                         }
-                        found.append(["text": String(part), "x0": wb.minX, "x1": wb.maxX])
+                        // The word's own box: its width, but the line's height, so a colour change inside one line is seen (D-456).
+                        var word: [String: Any] = ["text": String(part), "x0": wb.minX, "x1": wb.maxX]
+                        // The word's own colour, when the bitmap loaded and a bright pixel was found in that box.
+                        if let bitmap, let wordColor = foregroundColor(bitmap, in: CGRect(x: wb.minX, y: b.minY, width: wb.width, height: b.height)) {
+                            // Keep it beside the word.
+                            word["color"] = wordColor
+                        }
+                        found.append(word)
                     }
                     // Attach them to the line.
                     line["words"] = found
