@@ -18,8 +18,11 @@
 ## Checked and not checked
 - Checked on this head: the decision register check prints OK; guide tests green; `zsh -n` on `BuildApp.command`; every
   engine and tools `.py` parses; the 51-file Swift app list type-checks against the 27.3 SDK with and without
-  `-D MEEDYA_LIVE_ACTIVITY`; `src/apple/pgs_ocr.swift` type-checks. Full test-suite result: see the commit message
-  that follows this file's commit, or re-run it.
+  `-D MEEDYA_LIVE_ACTIVITY`; `src/apple/pgs_ocr.swift` type-checks; `tests/test_publish_release.py` and `tests/test_dmg.py`.
+- The FULL suite for build 90 is still to be run, after two fixes found by the Opus review: (1) the picture shape of the
+  first MP4 sample description when the temporary MKV states a different shape; (2) a sing-along track plus an ordinary
+  picture subtitle track in one MP4 job failing because FFmpeg adds empty samples. A partial run (about 2,000 tests,
+  stopped on purpose) showed only the known failure below.
 - Known failure: `test_hidden_pictures.OpenGopTests` (#603; fails on alpha too).
 - NOT checked: the Live Activity on a real macOS 27.3 Mac (this machine runs 27.2); QuickTime Player, Apple TV and
   iPhone playback of the text tracks; standard-definition DVB; a multi-programme `.ts` with DVB (still plain-copied);
