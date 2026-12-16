@@ -121,6 +121,46 @@ class PgsStatesTests(unittest.TestCase):
         self.assertIn(2, counts)
         self.assertIn(6, counts)
 
+    # One line whose word being sung turns bold and wider moves the line's edges by about 20 pixels. That is still ONE line (on the real
+    # track this cut about a hundred lines in two, D-450). The being-sung word is 22 pixels wider than when it is not sung.
+    def test_bold_word_moving_the_edges_does_not_split_the_line(self):
+        widths = [120, 200, 90, 160]
+        data = bytearray()
+        number = 0
+        for t in range(0, 40):
+            current = t // 10  # which word is being sung (0 to 3), one word every ten frames
+            states = []
+            for k, w in enumerate(widths):
+                if k < current:
+                    states.append((w, 3))
+                elif k == current:
+                    states.append((w + 22, 2))
+                else:
+                    states.append((w, 1))
+            number += 1
+            data += fx.picture_set(round((100 + t / 12) * 90000), fx.line_rows(states), x=400, number=number, state=0x80 if t == 0 else 0)
+        data += fx.picture_set(round((100 + 3.5) * 90000), fx.line_rows([(120, 3), (200, 3), (90, 3), (160, 3)]), x=400, number=99)
+        data += fx.empty_set(round((100 + 4) * 90000), 100)
+        result = self.read(bytes(data))
+        long_cues = [c for c in result['cues'] if c['end'] - c['start'] > 0.3]
+        self.assertEqual(len(long_cues), 1, [(c['start'], c['end']) for c in result['cues']])
+        self.assertEqual(len(long_cues[0]['words']), 4)
+
+    # A different line of the same number of words, in the same place, that starts afresh after the old line had made progress is a
+    # new cue even though no word turned back to unsung (the new first word is already being sung and the old words were not the same).
+    def test_fresh_line_with_the_same_word_count_but_far_edges_is_a_new_cue(self):
+        data = bytearray()
+        number = 0
+        for t in range(0, 24):
+            states = [(120, 3), (200, 2), (90, 1)] if t < 12 else [(320, 2), (150, 1), (170, 1)]
+            number += 1
+            data += fx.picture_set(round((100 + t / 12) * 90000), fx.line_rows(states), x=400, number=number, state=0x80 if t == 0 else 0)
+        data += fx.picture_set(round((100 + 2.1) * 90000), fx.line_rows([(120, 1), (200, 3), (90, 3)]), x=400, number=99)
+        data += fx.empty_set(round((100 + 3) * 90000), 100)
+        result = self.read(bytes(data))
+        starts = [round(c['start'], 2) for c in result['cues']]
+        self.assertIn(101.0, starts, starts)  # the new line starts when its picture changes (the last cue is the colour-finder picture)
+
     # A plain track (one colour) is reported degenerate: no sweep to find, and the second pass is skipped.
     def test_plain_track_has_no_colour_groups(self):
         result = self.read(fx.ordinary_track())

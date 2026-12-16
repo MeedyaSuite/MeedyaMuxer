@@ -462,11 +462,27 @@ static void epoch_process(double t_end) {
                 if (gone) { inst.end = f->t; push_cue(&inst); have = 0; }
             }
             // The whole line's left or right edge moved by more than a bold word can move it (a word turning bold grows the line by
-            // about 10 pixels at 1920 wide): a different lyric line took the place, so this is a new cue. Found on the real
-            // track, where short lines followed one another in the same place without a clear screen (D-447).
+            // about 10 to 15 pixels at 1920 wide). That alone does NOT make a new line: on the real track, a bold word moved the edges
+            // of the same line past the limit about a hundred times and cut it into two cues (D-450). It is a new lyric line only when
+            // the picture's own words also start afresh (no sung word, at most one being sung) after the old line had made progress.
+            // That catches short lines that follow one another in the same place without a clear screen (D-447).
             if (have && f->ods) {
                 int reach = (int)(14 * g_scale), nx0 = best[3], nx1 = best[4 + 2 * (bw - 1)];
-                if (abs(nx0 - inst.ex0) > reach || abs(nx1 - inst.ex1) > reach) { inst.end = f->t; push_cue(&inst); have = 0; }
+                if (abs(nx0 - inst.ex0) > reach || abs(nx1 - inst.ex1) > reach) {
+                    int progressed = 0;
+                    for (int k = 0; k < inst.nbox; k++) if (inst.hn[k] && inst.hs[k][inst.hn[k] - 1] != ST_UNSUNG && inst.hs[k][inst.hn[k] - 1] != ST_UNKNOWN) progressed = 1;
+                    int sung = 0, current = 0, readable = 0;
+                    for (int k = 0; k < bw; k++) {
+                        int v = sample(f, inst.y0, inst.y1, best[3 + 2 * k], best[4 + 2 * k]);
+                        if (v < 0) continue;
+                        readable++;
+                        if (v == ST_SUNG) sung++; else if (v == ST_CURRENT) current++;
+                    }
+                    int afresh = readable > 0 && sung == 0 && current <= 1;
+                    // The same number of words, shifted by little more than a bold word could shift it: the same line.
+                    if (bw == inst.nbox && abs(nx0 - inst.ex0) <= (int)(45 * g_scale) && abs(nx1 - inst.ex1) <= (int)(45 * g_scale)) afresh = 0;
+                    if (progressed && afresh) { inst.end = f->t; push_cue(&inst); have = 0; }
+                }
             }
             if (!have) { inst = new_cue(f, best); have = 1; }
             else if (f->ods && bw > inst.nbox) {
