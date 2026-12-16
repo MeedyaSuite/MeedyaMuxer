@@ -7,7 +7,7 @@ read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 16 Dece
 
 Build 88 (0.36.1) is published as an alpha pre-release from `alpha` at `a4482ac` (D-439, D-435). Build numbers count up (A18); the next is 89.
 
-Branch `b89` holds build 89 (D-440): (1) the folder split of `src/` into `src/apple/` and `src/engine/` (commit `0dbe4ff`, no behaviour change; map in `docs/LAYOUT.md`); (2) the Live Activity for macOS 27.3 and later (D-441): add-on `Contents/PlugIns/MeedyaMuxerLiveActivity.appex`, files `src/apple/LiveActivity*.swift`, Settings switch "Show progress in the menu bar (Live Activity)" (off by default), checks in `tests/test_live_activity.py` and `tests/live_activity_state_check.swift`. The version in `BuildApp.command` (`app_build`, `app_version`) is still 88 / 0.36.1 and must be set to 89 at release time. Branch `b89` is pushed; not merged, no PR, no tag. Not yet reviewed (Opus review and the full test suite still to run).
+Branch `b89` holds build 89 (D-440): (1) the folder split of `src/` into `src/apple/` and `src/engine/` (commit `0dbe4ff`, no behaviour change; map in `docs/LAYOUT.md`); (2) the Live Activity for macOS 27.3 and later (D-441): add-on `Contents/PlugIns/MeedyaMuxerLiveActivity.appex`, files `src/apple/LiveActivity*.swift`, Settings switch "Show progress in the menu bar (Live Activity)" (off by default), checks in `tests/test_live_activity.py` and `tests/live_activity_state_check.swift`. The version in `BuildApp.command` (`app_build`, `app_version`) is now 89 / 0.37.0. Branch `b89` is pushed; not merged, no PR, no tag. Not yet reviewed (Opus review and the full test suite still to run).
 
 ## What was checked, and not
 

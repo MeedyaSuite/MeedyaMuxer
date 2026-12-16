@@ -302,7 +302,7 @@ class LiveActivitySource(unittest.TestCase):
         # The add-on plist text.
         text = BUILD[BUILD.index('<?xml', start):BUILD.index('</plist>', start) + len('</plist>')]
         # Fill the two shell variables, then read it as a real property list.
-        info = plistlib.loads(text.replace('$app_build', '88').replace('$app_version', '0.36.1').encode())
+        info = plistlib.loads(text.replace('$app_build', '89').replace('$app_version', '0.37.0').encode())
         # Check one promise.
         self.assertEqual(info['CFBundleIdentifier'], 'com.MeedyaSuite.MeedyaMuxer.LiveActivity')
         # Check one promise.
