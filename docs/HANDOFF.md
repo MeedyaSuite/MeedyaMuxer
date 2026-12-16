@@ -8,8 +8,10 @@
 - `b89` holds: the folder split `src/apple` + `src/engine` (D-440); the Live Activity (D-441, D-443; switch off by default;
   never seen on real hardware, the owner will check on a macOS 27.3 Mac); the Dolby Vision 7 to 8.1 fix for files with PGS
   tracks (D-442); the local FDK path fix. Branches `b89-pgs` and `b89-la` are merged into `b89`.
-- Branch `b90-sing` (sing-along text track from animated PGS, with our own subtitle writer: D-445, D-446, D-448, D-449;
-  issues #598, #601, #602) is IN PROGRESS and not in build 89. D-447 is reserved for that branch's own record.
+- Branch `b90-sing` (51ab026; sing-along text track from animated PGS, with our own subtitle writer: D-445 to D-452;
+  issues #598, #601, #602, #604) is built and has passed two Opus reviews (serious findings fixed and re-checked);
+  it is NOT in build 89 and waits for a later build. It has b89 merged in. Not tested: QuickTime Player, Apple TV, iOS,
+  other discs; on the one real track 1.0% of lines keep only the picture and 22.6% have estimated letter splits.
 - Fixed on `b89` after the final review: `tools/publish_release.zsh` and `tools/ocr_learn/collect.py` now read
   `app_build=` / `app_version=` from `BuildApp.command` (old literal form still accepted); tests cover the real file.
 
@@ -29,8 +31,8 @@
 
 ## Waiting on the owner
 - Release approval for build 89.
-- Where MeedyaSuite-core lives (to copy the subtitle-writer note across, D-449).
 - The GitHub Actions / pull request setting for MeedyaSuite-tools and FFmpeg-complete.
 - Creating the private repository MeedyaSuite-tools-private.
 - The Advanced Security trial.
-- Merging security PRs #572-#575 (they list the old `src/` paths, so expect conflicts after the split).
+- Nothing else is blocked on the owner. Decided and recorded 16 Dec 2026: build 90 (sing-along, `b90-sing`) may be published as an alpha pre-release after 89 is out and its checks pass (D-453); MeedyaSuite-core is at github.com/MWBMPartners/MeedyaSuite-core and the subtitle-writer note is MeedyaSuite-core issue #152 (D-454).
+- Security PRs (D-455): #575 release-candidate, #574 beta and #572 main are merged (one at a time, checks green). #573 (alpha) is still open: after build 89 is on `alpha`, close it and recreate it on the new layout (its Bandit baseline lists old `src/` paths), watch its checks, merge it. Watch Dependabot's new grouped PRs (one per target branch, D-406).
