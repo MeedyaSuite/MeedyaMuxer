@@ -467,6 +467,20 @@ def lift_entry(ffmpeg, ffprobe, source, stream, codec, extension, run, work):
     return entry
 
 
+# Read the picture shape a video sample entry states: its size and its pixel shape.
+# Input: an entry as (type, payload). Output: (width, height, pixel shape as a Fraction); a missing pasp box counts as 1:1. Never raises for a normal entry.
+def entry_shape(entry):
+    """The (width, height, pixel shape) a video sample description states, in the form runs_of uses."""
+    # Width and height are two 16-bit numbers at bytes 24 to 28 of the entry's fixed fields (see compose_entry).
+    width, height = struct.unpack('>HH', entry[1][24:28])
+    # The pixel shape box (pasp) holds two 32-bit numbers: horizontal and vertical spacing.
+    spacing = dict(library.atoms(entry[1][PAYLOAD_HEAD:])).get(b'pasp')
+    # Without a box the pixels are square; with one, use its two numbers (a zero is treated as square).
+    top, bottom = struct.unpack('>II', spacing[:8]) if spacing and len(spacing) >= 8 else (1, 1)
+    # Return the exact shape.
+    return width, height, Fraction(top, bottom) if top and bottom else Fraction(1)
+
+
 # Make the entry for a new shape: the first shape's entry with the new shape's width, height, setup data and pixel shape.
 # Inputs: the first entry and the lifted entry, each (type, payload). Output: a new (type, payload). Raises RuntimeError when the new shape has no setup data box although the first had one.
 def compose_entry(first, lifted):
@@ -618,8 +632,18 @@ def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stre
         raise RuntimeError('Picture shape changes are not written for this kind of video yet.')
     # Maps each shape already given an entry to its description number; the first shape is entry 1.
     made = {runs[0]['shape']: 1}
-    # The new entry list starts with the old entry as number 1.
-    new_entries = [entries[0]]
+    # The first entry the written file holds states ONE shape for the whole track (for example the shape a temporary MKV
+    # declared, which may be the longest part and not the first). Make entry 1 carry the first run's own shape.
+    first_entry = entries[0]
+    # Only a mismatch is touched, so a file whose first entry is already right is written exactly as before.
+    if entry_shape(first_entry) != runs[0]['shape'] and runs[0]['shape'][2] is not None:
+        # Lift the first run's description from the source, like the later shapes.
+        lifted_first = lift_entry(ffmpeg, ffprobe, runs[0].get('source', source), runs[0].get('stream', source_stream),
+                                  codec_name, extension, runs[0], work)
+        # Keep the written entry's other fields and swap in the first run's size, setup data and pixel shape.
+        first_entry = compose_entry(entries[0], lifted_first)
+    # The new entry list starts with the (possibly corrected) first entry as number 1.
+    new_entries = [first_entry]
     # Go through the runs in time order.
     for number, run in enumerate(runs):
         # Skip a shape that already has an entry.
@@ -630,7 +654,7 @@ def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stre
         lifted = lift_entry(ffmpeg, ffprobe, run.get('source', source), run.get('stream', source_stream), codec_name,
                             extension, run, work)
         # Make the new shape's entry from the first one and the lifted one.
-        new_entries.append(compose_entry(entries[0], lifted))
+        new_entries.append(compose_entry(first_entry, lifted))
         # Record the new entry's number, which is its 1-based position in the list.
         made[run['shape']] = len(new_entries)
     # For each run, the sample where it starts and the description to use.
