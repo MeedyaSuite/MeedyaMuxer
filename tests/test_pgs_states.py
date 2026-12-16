@@ -1,0 +1,129 @@
+# The sing-along pixel reader pgs_states.c, on synthetic sing-along and ordinary tracks (D-447, #598 stage 1).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+"""What these tests prove, in plain words.
+
+The C program that reads an animated PGS subtitle track is compiled and run on tracks made here (no real disc data). It must
+find the three colours of the sweep without being told them, give each word its exact swap times, split a line when the lyric
+line is replaced, and report a plain track (one colour, or a speaker colour per line) as having no sweep. Needs clang."""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import singalong_fixtures as fx
+
+CLANG = shutil.which('clang') or '/usr/bin/clang'
+
+
+# Compile pgs_states.c once for the whole test run. Output: the program's path (in a temporary folder removed at exit).
+def build_program(folder):
+    """Compile src/engine/pgs_states.c with clang and return the path of the program."""
+    program = Path(folder) / 'pgs_states'
+    subprocess.run([CLANG, '-O2', '-Wall', '-Werror', str(ROOT / 'src' / 'engine' / 'pgs_states.c'), '-o', str(program), '-lm'], check=True)
+    return program
+
+
+@unittest.skipUnless(Path(CLANG).exists(), 'clang is needed to compile pgs_states.c')
+class PgsStatesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # One temporary folder for the compiled program and the generated tracks.
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.program = build_program(cls.folder.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    # Run the program on bytes of a .sup and return its JSON.
+    def read(self, data, name='t.sup'):
+        path = Path(self.folder.name) / name
+        path.write_bytes(data)
+        return json.loads(subprocess.run([str(self.program), str(path)], check=True, capture_output=True, text=True).stdout)
+
+    LINES = [{'start': 1.0, 'widths': [120, 200, 90, 160], 'step': 0.5},
+             {'start': 6.0, 'widths': [150, 110, 180], 'step': 0.6}]
+
+    # The three colours are found from the track itself and are the exact fixture colours.
+    def test_finds_the_three_colours_without_being_told(self):
+        data, _ = fx.sing_along_track(self.LINES)
+        result = self.read(data)
+        self.assertFalse(result['degenerate'])
+        self.assertEqual([g['state'] for g in result['groups']], ['unsung', 'current', 'sung'])
+        self.assertEqual([tuple(g['rgb']) for g in result['groups']], [fx.UNSUNG, fx.CURRENT, fx.SUNG])
+
+    # Every word's swap times match the times the fixture was built with, to within one redraw (1/12 second).
+    def test_word_swap_times_match_the_fixture(self):
+        data, expected = fx.sing_along_track(self.LINES)
+        result = self.read(data)
+        self.assertEqual(len(result['cues']), 2)
+        for cue, want in zip(result['cues'], expected):
+            self.assertEqual(len(cue['words']), len(want['words']))
+            for word, times in zip(cue['words'], want['words']):
+                seen = {state: t for t, state in word['hist']}
+                self.assertAlmostEqual(seen[1] - 100.0, times['current'], delta=1 / 12 + 1e-3)
+                self.assertAlmostEqual(seen[2] - 100.0, times['sung'], delta=1 / 12 + 1e-3)
+
+    # Word boxes are where the fixture drew them.
+    def test_word_boxes(self):
+        data, _ = fx.sing_along_track(self.LINES)
+        cue = self.read(data)['cues'][0]
+        widths = [b['box'][1] - b['box'][0] for b in cue['words']]
+        self.assertEqual(widths, [120, 200, 90, 160])
+        self.assertEqual(cue['x'], 400)
+
+    # The line is on screen for as long as the fixture drew it, and the fade-in is not counted as fully opaque.
+    def test_line_times_and_fade(self):
+        data, expected = fx.sing_along_track(self.LINES)
+        cue = self.read(data)['cues'][0]
+        self.assertAlmostEqual(cue['start'] - 100.0, expected[0]['start'], delta=0.01)
+        self.assertAlmostEqual(cue['end'] - 100.0, expected[0]['end'], delta=0.01)
+        self.assertGreater(cue['opaque'][0], cue['start'])
+
+    # A new lyric line drawn over the old one without a clear screen starts a new cue (a sung word turns back to unsung).
+    def test_line_replaced_in_place_splits_the_cue(self):
+        data = bytearray()
+        number = 0
+        for t in range(0, 36):
+            # Second half of the run shows another line of the same size, starting unsung again.
+            later = t >= 18
+            states = [(120, 3), (200, 3), (90, 3)] if not later else [(120, 1), (200, 1), (90, 1)]
+            if t == 14:
+                states = [(120, 3), (200, 3), (90, 2)]
+            if t == 22:
+                states = [(120, 2), (200, 1), (90, 1)]
+            number += 1
+            data += fx.picture_set(round((100 + t / 12) * 90000), fx.line_rows(states), x=400, number=number, state=0x80 if t == 0 else 0)
+        # Also a first stretch where every colour appears, so the colour finder has all three.
+        data += fx.picture_set(round((100 + 3.2) * 90000), fx.line_rows([(120, 1), (200, 2), (90, 3)]), x=400, number=99)
+        data += fx.empty_set(round((100 + 4) * 90000), 100)
+        result = self.read(bytes(data))
+        self.assertGreaterEqual(len(result['cues']), 2)
+        self.assertTrue(result['cues'][0]['split'])
+
+    # A plain track (one colour) is reported degenerate: no sweep to find, and the second pass is skipped.
+    def test_plain_track_has_no_colour_groups(self):
+        result = self.read(fx.ordinary_track())
+        self.assertTrue(result['degenerate'])
+        self.assertEqual(result['cues'], [])
+
+    # A track with a speaker colour per line has two colours and no word ever changes: no word goes through the three states.
+    def test_speaker_colour_track_has_no_progression(self):
+        result = self.read(fx.ordinary_track(speakers=True))
+        progressed = [w for c in result['cues'] for w in c['words'] if [s for _, s in w['hist']][:3] == [0, 1, 2]]
+        self.assertEqual(progressed, [])
+
+    # An empty file or a file that is not PGS gives an empty, plain result and a successful exit.
+    def test_empty_file(self):
+        result = self.read(b'')
+        self.assertEqual(result['cues'], [])
+        self.assertTrue(result['degenerate'])
+
+
+if __name__ == '__main__':
+    unittest.main()
