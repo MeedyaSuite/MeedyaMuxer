@@ -8,8 +8,10 @@
 - `b89` holds: the folder split `src/apple` + `src/engine` (D-440); the Live Activity (D-441, D-443; switch off by default;
   never seen on real hardware, the owner will check on a macOS 27.3 Mac); the Dolby Vision 7 to 8.1 fix for files with PGS
   tracks (D-442); the local FDK path fix. Branches `b89-pgs` and `b89-la` are merged into `b89`.
-- Branch `b90-sing` (sing-along text track from animated PGS, with our own subtitle writer: D-445, D-446, D-448, D-449;
-  issues #598, #601, #602) is IN PROGRESS and not in build 89. D-447 is reserved for that branch's own record.
+- Branch `b90-sing` (51ab026; sing-along text track from animated PGS, with our own subtitle writer: D-445 to D-452;
+  issues #598, #601, #602, #604) is built and has passed two Opus reviews (serious findings fixed and re-checked);
+  it is NOT in build 89 and waits for a later build. It has b89 merged in. Not tested: QuickTime Player, Apple TV, iOS,
+  other discs; on the one real track 1.0% of lines keep only the picture and 22.6% have estimated letter splits.
 - Fixed on `b89` after the final review: `tools/publish_release.zsh` and `tools/ocr_learn/collect.py` now read
   `app_build=` / `app_version=` from `BuildApp.command` (old literal form still accepted); tests cover the real file.
 
