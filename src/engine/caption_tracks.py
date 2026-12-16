@@ -1392,6 +1392,20 @@ def cea_language_words(stream, name_of=None):
     return name_of(key) if name_of else key
 
 
+# sdh_picture_track: say whether a stream is a picture subtitle (PGS, VobSub or DVB) made for the deaf and hard of hearing.
+# Input: one stream dictionary from ffprobe. Output: True or False. No side effects.
+# Why: such a track keeps its SDH role as a text track and is not turned into CEA captions (D-457).
+def sdh_picture_track(stream):
+    # Only the picture subtitle codecs count.
+    if stream.get('codec_name') not in CEA_BITMAP_CODECS:
+        # Not a picture subtitle.
+        return False
+    # The title and handler name, where the word SDH may appear.
+    label = ' '.join(str((stream.get('tags') or {}).get(key, '')) for key in ('title', 'handler_name'))
+    # SDH is the disposition flag or the word in the title.
+    return bool((stream.get('disposition') or {}).get('hearing_impaired') or re.search(r'\bSDH\b', label, re.I))
+
+
 # Works out, for each of CEA-608 and CEA-708, which subtitles still need a caption track, and why the others do not.
 # Inputs: movie (an ffprobe dict with "streams"); embedded ('present', 'absent' or 'unknown': whether caption data was
 # found inside the video picture data, which does NOT count as an existing caption track for MP4 and MOV); name_of
@@ -1455,10 +1469,8 @@ def cea_plan(movie, embedded='unknown', name_of=None):
             continue
         # The stream number used in the plan.
         number = stream['index']
-        # A bitmap subtitle for the deaf and hard of hearing stays as a sidecar (the job keeps it to retain the role).
-        label = ' '.join(str((stream.get('tags') or {}).get(key, '')) for key in ('title', 'handler_name'))
-        # SDH is the disposition flag or the word in the title.
-        sdh = (stream.get('disposition') or {}).get('hearing_impaired') or re.search(r'\bSDH\b', label, re.I)
+        # A picture subtitle for the deaf and hard of hearing keeps its role as a text track and makes no captions (D-457).
+        sdh = sdh_picture_track(stream)
         # Language words for the reasons.
         language = cea_language_words(stream, name_of)
         # Judge each kind on its own.
@@ -1474,7 +1486,7 @@ def cea_plan(movie, embedded='unknown', name_of=None):
             # SDH picture subtitles are not made into captions.
             elif form == 'bitmap' and sdh:
                 # Say why.
-                entry['skipped'][str(number)] = 'An SDH picture subtitle is kept as it is, not made into captions.'
+                entry['skipped'][str(number)] = 'An SDH picture subtitle keeps its own role as a text track, not made into captions.'
             # The language already has this kind of caption track.
             elif cea_covered(plan, kind, cea_language_key(stream)):
                 # The wording the owner asked for, for example "English CEA-608 already present, not added."

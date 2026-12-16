@@ -257,9 +257,9 @@ class PlusPairTests(unittest.TestCase):
             fake(app / 'MacOS' / 'ffmpeg-lgpl')
             fake(app / 'MacOS' / 'ffmpeg-fdk')
             with patch.object(worker, '__file__', str(app / 'Resources' / 'remux_helper.py')):
-                self.assertEqual(worker.bundled_ffmpeg_path(), str(app / 'MacOS' / 'ffmpeg-lgpl'))
+                self.assertEqual(worker.bundled_ffmpeg_path(), str((app / 'MacOS' / 'ffmpeg-lgpl').resolve()))
                 fake(app / 'MacOS' / 'ffprobe-fdk')
-                self.assertEqual(worker.bundled_ffmpeg_path(), str(app / 'MacOS' / 'ffmpeg-fdk'))
+                self.assertEqual(worker.bundled_ffmpeg_path(), str((app / 'MacOS' / 'ffmpeg-fdk').resolve()))
 
 
 # The build's archive check (tools/check_ffmpeg_lgpl.zsh) on a stand-in archive laid out like the real one:

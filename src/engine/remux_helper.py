@@ -558,10 +558,10 @@ def fdk_vbr_mode():
 
 
 # Capture tool output and turn a failed exit into an exception containing its diagnostics.
-def run(*args):
+def run(*args, env=None):
     # Run the program with all its output captured as text; the arguments are a sequence, so no shell is involved and no
-    # quoting problems arise.
-    result = subprocess.run(args, capture_output=True, text=True)
+    # quoting problems arise. env, when given, is the environment the program sees (None means the current one).
+    result = subprocess.run(args, capture_output=True, text=True, env=env)
     # A non-zero return code means the program failed.
     if result.returncode:
         # Raise an error that names the program and carries its error text.
@@ -9991,6 +9991,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     continue
                 # The track's position, used to name the files and look up its text.
                 index = stream['index']
+                # A text track read from an SDH picture subtitle keeps its role and makes no captions (D-457).
+                if 0 <= index - len(planned) < len(reviewed_inputs) and caption_tracks.sdh_picture_track(reviewed_inputs[index - len(planned)][1]):
+                    # Next track.
+                    continue
                 # The kinds this track still needs; the others already exist in its language (decision B).
                 wanted = []
                 # Ask about each requested kind of CEA captions in turn.
@@ -11717,6 +11721,50 @@ def with_corrections(lines, language=None):
     return [dict(line, corrected_text=new, corrections=ids) if ids else line for line, (new, ids) in zip(lines, results)]
 
 
+# The pieces of one recognised line that have their own colour, for a line where speakers change colour part way (D-456).
+# Input: a line dict from the review with its text, an optional corrected_text, its colour and, from the reader run with per-word
+# boxes, a words list (each word with text and, when found, color). Output: a list of {'text', 'color'} spans whose texts join to
+# exactly line_text(line), or None when the line has only one colour (nothing to split).
+# Side effect: when the correction table changed the text and the word count no longer matches, the colours cannot be paired, so
+# the single line colour is used and line['colour_split'] is set to 'not recovered' so the review file says so.
+def word_colour_spans(line):
+    """Return per-colour spans for a line whose words differ in colour, else None."""
+    # The words the reader found, in order.
+    words = line.get('words') or []
+    # Each word's colour, the whole line's colour standing in where a word has none.
+    colours = [word.get('color') or line.get('color') for word in words]
+    # One colour or none at all: nothing to split.
+    if len({colour for colour in colours if colour}) < 2:
+        # Keep the line as it is.
+        return None
+    # The text the draft shows.
+    text = line_text(line)
+    # The words of that text, with where each starts.
+    tokens = list(re.finditer(r'[^ ]+', text))
+    # Colours pair with words only when the counts agree.
+    if len(tokens) != len(colours):
+        # Say in the review file that the colour change was not recovered.
+        line['colour_split'] = 'not recovered'
+        # Fall back to the single line colour.
+        return None
+    # Each span starts as one word plus the spaces after it; the first one also takes any leading spaces.
+    spans = []
+    # Walk the words with their colours.
+    for position, (token, colour) in enumerate(zip(tokens, colours)):
+        # Where this piece starts and ends in the text.
+        begin = 0 if position == 0 else token.start()
+        end = len(text) if position == len(tokens) - 1 else tokens[position + 1].start()
+        # Join with the previous span when the colour is the same.
+        if spans and spans[-1]['color'] == colour:
+            # Extend the earlier span.
+            spans[-1]['text'] += text[begin:end]
+        else:
+            # Start a new span.
+            spans.append({'text': text[begin:end], 'color': colour})
+    # More than one run of colour was found.
+    return spans
+
+
 # Run local bitmap OCR and retain review information for cues that need attention.
 # Run on-device OCR on bitmap subtitle sidecars and write draft SRT, review JSON and positioned TTML files for each.
 # Inputs: sidecars is the folder of exported files, manifest the entries from extract_pgs_sidecars (updated with ocr_* keys),
@@ -11794,7 +11842,9 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong
             # The track's language, when the manifest knows it, is passed on so Vision does not have to guess.
             language = vision_language(entry.get('language'))
             # Run the reader with the language list only when there is one.
-            readback = [json.loads(line) for line in run(str(recognizer), images, *([language] if language else [])).splitlines()]
+            # PGS_OCR_WORDS=1 asks the reader for each word's own box and colour, so a colour change inside one line is kept (D-456).
+            readback = [json.loads(line) for line in run(str(recognizer), images, *([language] if language else []),
+                                                         env=dict(os.environ, PGS_OCR_WORDS='1')).splitlines()]
         # Look the results up by image file name.
         recognized = {item['file']: item for item in readback}
         # cues is the draft SRT text, review the record for the person to check.
@@ -11828,6 +11878,14 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong
             if ocr_corrections.cleanup_enabled(os.environ):
                 # Rebuild the cue's lines with their corrections, if any (the track language decides whether letters may change).
                 lines = with_corrections(lines, entry.get('language'))
+            # Lines whose words differ in colour get one span per colour (D-456); the review file keeps them.
+            for line in lines:
+                # None when the line has a single colour.
+                spans = word_colour_spans(line)
+                # Remember the spans on the line.
+                if spans:
+                    # The TTML writer and the draft SRT both read them.
+                    line['spans'] = spans
             # The cue's plain text: lines joined with new lines and trimmed.
             text = '\n'.join(line_text(line) for line in lines).strip()
             # A cue is usable when it has text, an end time, a positive length and distinct SRT start and end times.
@@ -11851,6 +11909,12 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong
                     if re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
                         # Wrap the text in an SRT font colour tag.
                         content = f'<font color="{color}">{content}</font>'
+                    # A line with several colours gets one tag per part.
+                    if line.get('spans'):
+                        # Each part in its own colour.
+                        content = ''.join(f'<font color="{span["color"]}">{escape(span["text"], quote=False)}</font>'
+                                          if re.fullmatch(r'#[0-9A-Fa-f]{6}', span.get('color') or '') else escape(span['text'], quote=False)
+                                          for span in line['spans'])
                     # Keep the finished line.
                     styled.append(content)
                 # Join the styled lines with new lines.
@@ -21324,10 +21388,10 @@ def run_iamf_job(job, source, destination, movie, statistics):
 # Builds the report of what a file can do (capabilities, blockers, losses, HDR, companions) before the user adds it to the queue.
 # Input: movie (ffprobe dict), path (optional file). Output: one dict of facts for the app. Side effects: runs ffprobe, reads the file and may scan it for HDR and captions.
 def queue_inspection(movie, path=None):
-    # A transport stream with PGS pictures has the full options: the job copies it to a staged MKV first (P29).
+    # A transport stream with picture subtitles (PGS or DVB) has the full options: the job copies it to a staged MKV first (P29).
     # Transport streams and similar get a simple plain-copy report unless they need the full workflow.
     if (path is not None and Path(path).suffix.lower() in plain_copy.OTHER_INPUTS
-            and not plain_copy.needs_full_workflow(movie)):
+            and not plain_copy.needs_full_workflow(movie, only_programme_number(path, movie) is not None)):
         # Return that simple report.
         return plain_inspection(movie, path)
     # All streams of the probed file.
@@ -21496,7 +21560,9 @@ def queue_inspection(movie, path=None):
             # Sound tracks that can be re-encoded (#512).
             'audioReencode': reencode_inspection(movie, path),
             # What the file's 3D says and why each Stereoscopic choice cannot be used for a format (#447).
-            'stereo': stereo_inspection(movie, path)}
+            'stereo': stereo_inspection(movie, path),
+            # A transport stream that goes through the full workflow still offers the picture shape choice (P33).
+            **({'pictureShapes': inspection_shapes(movie, path)} if path is not None and plain_copy.is_transport_stream(movie) else {})}
 
 
 def reencode_inspection(movie, path):
@@ -22956,9 +23022,9 @@ def run_native_job(job, batch=False):
             print('MEEDYA_PROGRESS=1.000', flush=True)
             # Job complete.
             return
-        # Transport streams with PGS pictures need the full workflow.
-        if extension != '.webm' and plain_copy.needs_full_workflow(movie):
-            # The full workflow reads MKV, MP4 and MOV. A transport stream with PGS pictures is first copied, checked,
+        # Transport streams with picture subtitles (PGS, or DVB with one programme) need the full workflow.
+        if extension != '.webm' and plain_copy.needs_full_workflow(movie, only_programme_number(source, movie) is not None):
+            # The full workflow reads MKV, MP4 and MOV. A transport stream with picture subtitles is first copied, checked,
             # into a staged MKV with its own name, which then goes through the whole workflow (E.1 step 7, P29).
             # Stage.
             stage_name = 'Copying the transport stream into a staged MKV'
@@ -22974,7 +23040,7 @@ def run_native_job(job, batch=False):
                                    'the others would be lost. This cannot be saved yet. Nothing was saved and the original '
                                    'is untouched.')
             # Tell the user what happens.
-            progress('This transport stream has PGS pictures, so it goes through the full workflow. It is first '
+            progress('This transport stream has picture subtitles (PGS or DVB), so it goes through the full workflow. It is first '
                      'copied without re-encoding into a temporary MKV, and the copy is verified.')
             # A working folder for the staged MKV.
             folder = conversion.enter_context(job_control.staging('.meedya-ts-', destination.parent))
@@ -22993,7 +23059,7 @@ def run_native_job(job, batch=False):
             # try: the copy may fail with a layout message.
             try:
                 # Copy without re-encoding into the staged MKV.
-                progress(copy_plain(source, staged, progress, data_sidecar=None))
+                progress(copy_plain(source, staged, progress, picture_shape=job.get('pictureShape'), data_sidecar=None))
             # Failure.
             except RuntimeError as error:
                 # A layout problem message.
@@ -23314,13 +23380,11 @@ def run_native_job(job, batch=False):
                         continue
                     # Only those with an OCR draft.
                     if entry.get('ocr_draft'):
-                        # SDH tracks (for hearing impaired) are kept as sidecars to retain the role.
+                        # SDH tracks (for the deaf and hard of hearing) go into the text track like any other; the existing route keeps the role (D-457).
                         if entry['disposition'].get('hearing_impaired'):
-                            # Say so.
-                            progress(f'Keeping bitmap track {entry["source_stream_index"] + 1} and its OCR draft '
-                                     'as sidecars to retain the SDH role.')
-                            # Next entry.
-                            continue
+                            # Say so, in plain words.
+                            progress(f'Bitmap track {entry["source_stream_index"] + 1} is for the deaf and hard of hearing (SDH): '
+                                     'its text track keeps that role.')
                         # Source stream index.
                         index = entry['source_stream_index']
                         # Path of the draft.

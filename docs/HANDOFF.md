@@ -15,6 +15,12 @@
 - Fixed on `b89` after the final review: `tools/publish_release.zsh` and `tools/ocr_learn/collect.py` now read
   `app_build=` / `app_version=` from `BuildApp.command` (old literal form still accepted); tests cover the real file.
 
+- Branch `b91-dvb` (D-456, D-457; issue #601): DVB subtitles. MKV keeps them unchanged; MP4/MOV get a text track keeping each
+  line's colour and each part of a line's colour (per-word colours from `src/apple/pgs_ocr.swift`), SDH tracks keep their
+  role (flag in MP4, Apple markers in MOV) and make no CEA captions, and a one-programme .ts with DVB now goes through the full
+  workflow. Not reviewed yet. Measured on one 10-minute real BBC cut only; not played in QuickTime Player, Apple TV or iPhone;
+  standard-definition DVB not tried; multi-programme .ts with DVB still plain-copied.
+
 ## Checked and not checked
 - Full suite on `b89`: 4093 tests, 1 failure (the known x265 one, #603, which fails on alpha too).
 - Checked: a real Profile 7 FEL 60 s cut converted to 8.1 and inspected (details in D-442).
