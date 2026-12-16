@@ -16,6 +16,10 @@
 //     from the pixels, and records for every word the time each state first appears. A line that is replaced by a new
 //     line (its words vanish, or a sung word turns back to unsung) starts a new cue.
 //  3. Counts that a caller needs to decide whether the track is a sing-along track at all are reported in "stats".
+// A second use, `pgs_states file.sup --pictures FOLDER TIMES.txt`, writes the subtitle picture shown at each time listed in
+// TIMES.txt (one time in seconds per line) as FOLDER/<line number, 5 digits>.bmp, flattened onto black like the OCR path does,
+// so one picture per lyric line can be read with Apple Vision without decoding every picture of the track. It prints one line
+// per picture: number, time shown, picture x, picture y, width, height (tab separated).
 // Exit status: 0 on success (also when the file is not sing-along: cues is then empty or plain), 1 on a file problem,
 // 2 for a wrong argument count.
 #include <stdio.h>
@@ -86,6 +90,8 @@ static uint32_t g_hkey[HSIZE]; static long g_hcnt[HSIZE]; static uint8_t g_hused
 static double g_sat[SAT_BINS];
 // Scale from the 1920-wide design to this track's picture width.
 static double g_scale = 1.0;
+// The picture size the track was made for (from the composition segments).
+static int g_cw = 1920, g_ch = 1080;
 // Counts for the caller's decision.
 static long st_ds, st_ods, st_palonly, st_empty, st_palcolour, st_intervals, st_fast;
 static double st_first = -1, st_last = 0;
@@ -170,7 +176,7 @@ static int walk(const char *path, DsFn fn, void *ud) {
                 p += 8; if (flg & 0x80) p += 8;
                 if (kept < 8) { oid_[kept] = oid; ox_[kept] = x; oy_[kept] = y; kept++; }
             }
-            nobj = kept; (void)ch;
+            nobj = kept; g_cw = cw; g_ch = ch;
         } else if (type == 0x14 && size >= 2) {
             int id = body[0];
             for (int k = 2; k + 5 <= size; k += 5) memcpy(g_pal[id][body[k]], body + k + 1, 4);
@@ -453,6 +459,13 @@ static void epoch_process(double t_end) {
                 int gone = 0; for (int k = 0; k < inst.nbox; k++) if (sample(f, inst.y0, inst.y1, inst.box[k].x0, inst.box[k].x1) < 0) { gone = 1; break; }
                 if (gone) { inst.end = f->t; push_cue(&inst); have = 0; }
             }
+            // More words than before, spreading well beyond the old words: a different lyric line took the place, so this
+            // is a new cue and not a bold neighbour shrinking back (D-447: found on the real track, where a two-word line
+            // was followed in place by a seven-word line).
+            if (have && f->ods && bw > inst.nbox) {
+                int reach = (int)(40 * g_scale), ox0 = inst.box[0].x0, ox1 = inst.box[inst.nbox - 1].x1;
+                if (best[3] < ox0 - reach || best[4 + 2 * (bw - 1)] > ox1 + reach) { inst.end = f->t; push_cue(&inst); have = 0; }
+            }
             if (!have) { inst = new_cue(f, best); have = 1; }
             else if (f->ods && bw > inst.nbox) {
                 // A merged word box split later (a bold neighbour shrank): use the finer boxes, start the history again.
@@ -489,6 +502,48 @@ static void pass2(double t, int empty, int ods, Bitmap *bmp, int ox, int oy, con
     epoch_add(t, ods, bmp, ox, oy, pal);
 }
 
+
+// ---- Writing the pictures asked for with --pictures ----
+// The times asked for (seconds, ascending) and how many have been written.
+static double *g_want; static int g_nwant, g_done; static const char *g_dir;
+
+// Write one picture as a 24-bit BMP flattened onto black. Input: path, picture, palette. Output: 0 on success, -1 on failure.
+static int write_bmp(const char *path, const Bitmap *b, const uint8_t pal[256][4]) {
+    int w = b->w, h = b->h, rowbytes = (w * 3 + 3) & ~3;
+    uint32_t size = 54 + (uint32_t)rowbytes * h;
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    uint8_t hd[54] = {'B', 'M'};
+    hd[2] = size; hd[3] = size >> 8; hd[4] = size >> 16; hd[5] = size >> 24; hd[10] = 54; hd[14] = 40;
+    hd[18] = w; hd[19] = w >> 8; hd[20] = w >> 16; hd[21] = w >> 24; hd[22] = h; hd[23] = h >> 8; hd[24] = h >> 16; hd[25] = h >> 24;
+    hd[26] = 1; hd[28] = 24;
+    fwrite(hd, 1, 54, f);
+    // The colour of each palette entry, flattened onto black by its opacity.
+    uint8_t flat[256][3];
+    for (int i = 0; i < 256; i++) {
+        int r, g, bl; ycc2rgb(pal[i][0], pal[i][1], pal[i][2], &r, &g, &bl);
+        flat[i][0] = bl * pal[i][3] / 255; flat[i][1] = g * pal[i][3] / 255; flat[i][2] = r * pal[i][3] / 255;
+    }
+    uint8_t *row = calloc(rowbytes, 1);
+    for (int y = h - 1; y >= 0; y--) {
+        for (int x = 0; x < w; x++) memcpy(row + 3 * x, flat[b->px[(size_t)y * w + x]], 3);
+        fwrite(row, 1, rowbytes, f);
+    }
+    free(row);
+    return fclose(f);
+}
+
+// Pass three callback: write each requested picture at the first display set that shows a picture at or after its time.
+static void pass3(double t, int empty, int ods, Bitmap *bmp, int ox, int oy, const uint8_t pal[256][4], int cw, void *ud) {
+    (void)ods; (void)cw; (void)ud;
+    if (empty || !bmp) return;
+    while (g_done < g_nwant && g_want[g_done] <= t + 0.0005) {
+        char path[4096]; snprintf(path, sizeof path, "%s/%05d.bmp", g_dir, g_done);
+        if (write_bmp(path, bmp, pal) == 0) printf("%d\t%.3f\t%d\t%d\t%d\t%d\n", g_done, t, ox, oy, bmp->w, bmp->h);
+        g_done++;
+    }
+}
+
 // Order cues by start time, then top first.
 static int cue_cmp(const void *a, const void *b) {
     const Cue *x = a, *y = b;
@@ -504,7 +559,7 @@ static void print_json(void) {
     static const char *names[3] = {"unsung", "current", "sung"};
     qsort(g_cues, g_ncues, sizeof(Cue), cue_cmp);
     double median = 0; if (g_gapn) { qsort(g_gaps, g_gapn, sizeof(double), dbl_cmp); median = g_gaps[g_gapn / 2]; }
-    printf("{\"version\":1,\"degenerate\":%s,\"groups\":[", g_degenerate ? "true" : "false");
+    printf("{\"version\":1,\"degenerate\":%s,\"canvas\":[%d,%d],\"groups\":[", g_degenerate ? "true" : "false", g_cw, g_ch);
     for (int j = 0; j < 3; j++)
         printf("%s{\"state\":\"%s\",\"saturation\":%.4f,\"rgb\":[%d,%d,%d],\"pixels\":%ld}", j ? "," : "", names[j], g_centre[j], g_face[j][0], g_face[j][1], g_face[j][2], g_cluster_px[j]);
     printf("],\"thresholds\":[%.4f,%.4f],", g_thr1, g_thr2);
@@ -528,7 +583,17 @@ static void print_json(void) {
 
 // Entry point. Input: one .sup file path.
 int main(int argc, char **argv) {
-    if (argc != 2) { fprintf(stderr, "usage: pgs_states file.sup\n"); return 2; }
+    if (argc == 5 && strcmp(argv[2], "--pictures") == 0) {
+        // Picture mode: read the wanted times, then write the pictures.
+        FILE *tf = fopen(argv[4], "r");
+        if (!tf) return 1;
+        double v; int cap = 0;
+        while (fscanf(tf, "%lf", &v) == 1) { if (g_nwant == cap) { cap = cap ? cap * 2 : 256; g_want = realloc(g_want, cap * sizeof(double)); } g_want[g_nwant++] = v; }
+        fclose(tf);
+        g_dir = argv[3];
+        return walk(argv[1], pass3, NULL) == 0 ? 0 : 1;
+    }
+    if (argc != 2) { fprintf(stderr, "usage: pgs_states file.sup | pgs_states file.sup --pictures FOLDER TIMES.txt\n"); return 2; }
     if (walk(argv[1], pass1, NULL) != 0) { fprintf(stderr, "cannot read %s\n", argv[1]); return 1; }
     find_groups();
     // A track with no colour differences has no sing-along sweep, so the second pass is skipped.

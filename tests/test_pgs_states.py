@@ -106,6 +106,21 @@ class PgsStatesTests(unittest.TestCase):
         self.assertGreaterEqual(len(result['cues']), 2)
         self.assertTrue(result['cues'][0]['split'])
 
+    # A short line followed in the same place by a much wider line is two lyric lines, not one line whose word boxes split.
+    def test_wider_line_in_the_same_place_is_a_new_cue(self):
+        data = bytearray()
+        number = 0
+        for t in range(0, 24):
+            states = [(120, 1), (200, 2)] if t < 8 else [(120, 1), (200, 1), (90, 1), (160, 2), (140, 3), (100, 1)]
+            number += 1
+            data += fx.picture_set(round((100 + t / 12) * 90000), fx.line_rows(states), x=400, number=number, state=0x80 if t == 0 else 0)
+        data += fx.picture_set(round((100 + 2.1) * 90000), fx.line_rows([(120, 3), (200, 3)]), x=400, number=99)
+        data += fx.empty_set(round((100 + 3) * 90000), 100)
+        result = self.read(bytes(data))
+        counts = [len(c['words']) for c in result['cues'] if c['end'] - c['start'] > 0.3]
+        self.assertIn(2, counts)
+        self.assertIn(6, counts)
+
     # A plain track (one colour) is reported degenerate: no sweep to find, and the second pass is skipped.
     def test_plain_track_has_no_colour_groups(self):
         result = self.read(fx.ordinary_track())

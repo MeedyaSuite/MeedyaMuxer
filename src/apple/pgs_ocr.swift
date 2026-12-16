@@ -11,6 +11,9 @@
 // matcher is off when MEEDYA_OCR_CLEANUP=0, like the correction table.
 // alternatives lists Vision's other readings of the same line, [{"text", "confidence"}], best first (may be empty); "text"
 // is always Vision's first choice. The picture is prepared before reading (D-300 step 2); the boxes are mapped back.
+// With the environment switch PGS_OCR_WORDS=1 (the sing-along path, D-447) every line also carries "words": [{"text", "x0", "x1"}],
+// the left and right edge of each word as fractions (0 to 1) of the ORIGINAL image width, so the worker can match each word
+// to the word its pixels were measured for. Without the switch the output is exactly as before.
 // Foundation: URL, FileManager, JSON, FileHandle (https://developer.apple.com/documentation/foundation).
 import Foundation
 // Vision: Apple's text recognition (https://developer.apple.com/documentation/vision/vnrecognizetextrequest).
@@ -593,7 +596,7 @@ guard args.count == 2 || args.count == 3 else {
 let directory = URL(fileURLWithPath: args[1], isDirectory: true)
 // All .png files in the folder, sorted by name so output order is stable (the names are zero-padded frame numbers). `try` without a catch at top level ends the program on error.
 let images = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-    .filter { $0.pathExtension == "png" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    .filter { $0.pathExtension == "png" || $0.pathExtension == "bmp" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
 // One recognition request reused for every image.
 let request = VNRecognizeTextRequest()
 // .accurate is slower but better at small subtitle text than .fast.
@@ -648,6 +651,8 @@ for part in (ProcessInfo.processInfo.environment["PGS_OCR_PREP"] ?? "").split(se
     default: break
     }
 }
+// The sing-along path asks for a box for every word (D-447); everything else gets the output it always had.
+let wantWords = ProcessInfo.processInfo.environment["PGS_OCR_WORDS"] == "1"
 // Use the language model to correct likely misreadings.
 request.usesLanguageCorrection = true
 // One image at a time.
@@ -699,6 +704,30 @@ for image in images {
                 var line: [String: Any] = ["text": candidate.string, "confidence": candidate.confidence,
                                            "x": b.minX, "y": 1 - b.maxY, "w": b.width, "h": b.height,
                                            "alternatives": candidates.dropFirst().map { ["text": $0.string, "confidence": $0.confidence] }]
+                // Per-word boxes, only when asked for (the sing-along path). Words are the space-separated parts of Vision's text.
+                if wantWords {
+                    // The words found so far.
+                    var found: [[String: Any]] = []
+                    // The text and where the next search starts.
+                    let text = candidate.string
+                    var cursor = text.startIndex
+                    // Each part between spaces.
+                    for part in text.split(separator: " ") {
+                        // Where this part sits in the text, searching on from the end of the last one.
+                        guard let range = text.range(of: part, range: cursor..<text.endIndex) else { continue }
+                        cursor = range.upperBound
+                        // Vision's box for the range, in the same bottom-left normalised space as the line's box.
+                        guard var wb = (try? candidate.boundingBox(for: range))?.boundingBox else { continue }
+                        // Undo the margin and enlargement when the picture was changed before reading.
+                        if let (preparedImage, prep) = prepared, let bitmap {
+                            wb = boxInOriginal(wb, originalSize: CGSize(width: bitmap.width, height: bitmap.height),
+                                               preparedSize: CGSize(width: preparedImage.width, height: preparedImage.height), prep: prep)
+                        }
+                        found.append(["text": String(part), "x0": wb.minX, "x1": wb.maxX])
+                    }
+                    // Attach them to the line.
+                    line["words"] = found
+                }
                 // Add the colour when the bitmap loaded and a bright pixel was found.
                 if let bitmap, let color = foregroundColor(bitmap, in: b) {
                     // Store it.
