@@ -380,6 +380,8 @@ TO81_REASONS = {
     'other': 'Only Dolby Vision 7 is changed to 8.1.',
     'p7-base': ('This Dolby Vision 7 video does not have the base picture that changing to 8.1 needs (an HDR10 base, '
                 'compatibility 6), so it is not changed.'),
+    'split-layer': ('This file keeps the Dolby Vision second layer as a separate video track. Changing it to 8.1 is not '
+                    'supported; nothing was saved.'),
     'dual-stream': ('This Dolby Vision 7 video is held in two separate streams (a base picture and an extra-detail '
                     'picture). Changing it to 8.1 is not offered for that layout yet.'),
 }
@@ -425,6 +427,40 @@ def to81_decision(dolby_vision):
         return False, TO81_REASONS['old']
     # Anything else.
     return False, TO81_REASONS['other']
+
+
+# Finds the video tracks whose Dolby Vision 7 to 8.1 change must be refused because the file looks like a base picture and a separate second-layer track (D-437).
+# Input: analyses (list of analysis dicts of the file's video tracks, in track order; each has width, height, dolby_vision and eligible). Output: set of track positions (indexes in the list) to refuse. Pure: it changes nothing.
+def split_layer_tracks(analyses):
+    """Positions in `analyses` that look like one half of a base layer + separate second layer pair."""
+    refused = set()
+    # One video track alone is never half of a pair.
+    if len(analyses) < 2:
+        return refused
+    for position, analysis in enumerate(analyses):
+        record = analysis.get('dolby_vision') or {}
+        size = (analysis.get('width'), analysis.get('height'))
+        # (a) another video track in the file has a different frame size: an enhancement layer is usually smaller than its base picture.
+        different = any((other.get('width'), other.get('height')) != size for k, other in enumerate(analyses) if k != position)
+        # (b) this track carries the second layer without a base layer, or it is a later track with Dolby Vision data beside a first track without any.
+        second_layer_only = bool(record) and record.get('el') and record.get('bl') is False
+        data_beside_plain_first = bool(record) and position > 0 and not analyses[0].get('dolby_vision')
+        if different or second_layer_only or data_beside_plain_first:
+            refused.add(position)
+    return refused
+
+
+# Takes the Dolby Vision 7 to 8.1 choice away from tracks that look like half of a base layer + second layer pair, and says why.
+# Input: analyses (dict of stream index to analysis dict, as the worker builds it). Output: none; it marks the analyses (split_layer) and recomputes their eligible set and reasons.
+def refuse_split_layer_81(analyses):
+    """Apply split_layer_tracks to a whole file's analyses."""
+    ordered = [analyses[key] for key in sorted(analyses)]
+    for position in split_layer_tracks(ordered):
+        analysis = ordered[position]
+        # Only tracks that were going to be offered need the mark; the mark is kept so that validate_ops refuses the job too.
+        if 'dv-to-81' in analysis['eligible']:
+            analysis['split_layer'] = True
+            analysis['eligible'], analysis['reasons'] = eligibility(analysis, analysis.get('blocker'))
 
 
 def eligibility(analysis, blocker=None):
@@ -494,6 +530,10 @@ def eligibility(analysis, blocker=None):
            scan_reason if not complete else 'No HDR10+ metadata.')
     # Changing Dolby Vision 7 to 8.1 (#582, D-429): only profile 7 qualifies; every other profile gets its own plain reason.
     decide('dv-to-81', *to81_decision(dolby_vision))
+    # A track found to be half of a base layer + separate second layer pair is refused too (D-437; set by refuse_split_layer_81).
+    if analysis.get('split_layer') and 'dv-to-81' in eligible:
+        eligible.discard('dv-to-81')
+        reasons['dv-to-81'] = TO81_REASONS['split-layer']
     # Return the allowed actions and the reason for every action that is not allowed.
     return eligible, reasons
 
