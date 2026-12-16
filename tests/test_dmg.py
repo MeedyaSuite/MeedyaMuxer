@@ -293,6 +293,42 @@ class StandInDmgTests(unittest.TestCase):
         # The message says the file already exists.
         self.assertIn('already exists', again.stderr)
 
+    # Writes a stand-in Live Activity add-on into the fake app with the given version and build number.
+    def add_live_activity(self, version, build):
+        # The add-on folder, as BuildApp.command makes it.
+        appex = self.app / 'Contents' / 'PlugIns' / 'MeedyaMuxerLiveActivity.appex' / 'Contents'
+        # Create it with its program folder.
+        (appex / 'MacOS').mkdir(parents=True)
+        # Only the two version keys matter to the check.
+        (appex / 'Info.plist').write_text(
+            '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>' + version +
+            '</string><key>CFBundleVersion</key><string>' + build + '</string></dict></plist>')
+
+    # Scenario: the app has a Live Activity add-on whose version matches (D-441). Expect the DMG to be made. Failure means a good add-on is refused.
+    def test_a_matching_live_activity_addon_is_accepted(self):
+        # Add the add-on with the app's own version and build.
+        self.add_live_activity('9.9.9', '99')
+        # Run with the test switch.
+        result = self.run_script(**{SWITCH: '1'})
+        # It must succeed.
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    # Scenario: the add-on has another build number than the app. Expect a refusal that names the add-on and no kept DMG record of success. Failure means a mismatched add-on could be published.
+    def test_a_live_activity_addon_with_another_version_is_refused(self):
+        # An add-on one build behind the app.
+        self.add_live_activity('9.9.9', '98')
+        # Run with the test switch.
+        result = self.run_script(**{SWITCH: '1'})
+        # It must fail and say why.
+        self.assertNotEqual(result.returncode, 0)
+        # The reason is named.
+        self.assertIn("Live Activity add-on's version differs", result.stderr)
+
+    # Scenario: the script's text checks the add-on's signature in a real run. Failure means an unsigned add-on could be published.
+    def test_the_script_checks_the_addon_signature_outside_test_mode(self):
+        # The check is in the source.
+        self.assertIn('codesign --verify --strict "$inside/$live_appex"', SOURCE)
+
     # Scenario: the output folder is inside /Applications. Failure means the script could write into the installed apps folder.
     def test_applications_is_never_written_to(self):
         # Point the output at an impossible place inside /Applications.

@@ -1,0 +1,144 @@
+// The app's side of the Live Activity (D-440, D-441): starts one activity for a queue run, sends it progress, and ends it.
+// It never shows an alert and never stops a job: if anything is missing or refused, it writes one line to the log and goes quiet.
+// Copyright © 2026 MWBM Partners. All rights reserved.
+//
+// How it fits: MacRemuxHelperApp.swift calls `update` from the progress refresh, `finish` when a queue run ends,
+// `endLeftovers` at launch and `endAllNow` on quit. The rules (what to say, how often) are in LiveActivityState.swift.
+// ActivityKit is linked weakly and every call is behind #available(macOS 27.3, *), so the app still starts on older systems.
+
+// Foundation for dates, defaults and logging.
+import Foundation
+// ActivityKit only exists in newer SDKs; without it the bridge does nothing.
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
+
+/// Sends the queue run's progress to the system as a Live Activity.
+@MainActor
+final class LiveActivityBridge {
+    /// The one bridge the app uses.
+    static let shared = LiveActivityBridge()
+
+    /// The running activity (an `Activity<MeedyaMuxerActivityAttributes>`), kept untyped so this class loads on older systems.
+    private var current: Any?
+    /// True once a start was tried in this run, so a refusal is not retried on every progress tick.
+    private var triedToStart = false
+    /// The send throttle for this run.
+    private var throttle = LiveActivityThrottle()
+
+    /// Whether to show an activity at all: the Settings switch is on and the system is new enough.
+    private var wanted: Bool {
+        // Off unless the owner switched it on; always off below macOS 27.3.
+        UserDefaults.standard.bool(forKey: LiveActivityRules.settingKey) && LiveActivityRules.systemSupportsIt
+    }
+
+    /// Writes one line to the system log. Nothing is shown to the person.
+    private func note(_ text: String) { NSLog("LiveActivity: %@", text) }
+
+    /// Called on every progress refresh while a queue run is under way: starts the activity on the first call, then updates it
+    /// when the throttle allows.
+    func update(name: String, fraction: Double, waiting: Int) {
+        #if canImport(ActivityKit)
+        // Switch off, or an older system: nothing to do.
+        guard wanted else { return }
+        if #available(macOS 27.3, *) {
+            // The card for this moment.
+            let card = LiveActivityRules.progress(name: name, fraction: fraction, waiting: waiting)
+            // Start one activity per run, once.
+            if current == nil {
+                // A refused start is not tried again in this run.
+                if triedToStart { return }
+                // Remember the attempt.
+                triedToStart = true
+                // The user can switch Live Activities off in System Settings; then there is nothing to show.
+                guard ActivityAuthorizationInfo().areActivitiesEnabled else { return note("Live Activities are off in System Settings; not shown.") }
+                // Try to start the activity.
+                do {
+                    // Ask the system for the activity with the first card.
+                    let made = try Activity<MeedyaMuxerActivityAttributes>.request(
+                        attributes: MeedyaMuxerActivityAttributes(runName: "MeedyaMuxer"),
+                        content: ActivityContent(state: card, staleDate: nil), pushType: nil)
+                    // Keep the activity so later cards can update it.
+                    current = made
+                    // The first card counts as sent.
+                    _ = throttle.shouldSend(percent: card.percent, final: false, now: Date())
+                // The system refused: log it and carry on.
+                } catch {
+                    // Only a log line; the job is never touched.
+                    note("could not start: \(error.localizedDescription)")
+                }
+                return
+            }
+            // Later cards: only when the whole percent changed and at least a second has passed.
+            guard throttle.shouldSend(percent: card.percent, final: false, now: Date()) else { return }
+            // Too big a card would be refused by the system; names are already shortened, so this is a safety net.
+            guard LiveActivityRules.encodedSize(card) <= LiveActivityRules.sizeLimit else { return }
+            // Find the running activity.
+            if let running = current as? Activity<MeedyaMuxerActivityAttributes> {
+                // Send without waiting; a failure is the system's to report.
+                Task { await running.update(ActivityContent(state: card, staleDate: nil)) }
+            }
+        }
+        #endif
+    }
+
+    /// Called when a queue run ends: sends the final card and lets the system remove it after a few seconds.
+    func finish() {
+        // The next run starts fresh.
+        triedToStart = false
+        // The next card counts as the first.
+        throttle.reset()
+        #if canImport(ActivityKit)
+        if #available(macOS 27.3, *) {
+            // Take the activity out of this object first, so it is ended only once.
+            let running = current as? Activity<MeedyaMuxerActivityAttributes>
+            // Forget the activity held in memory.
+            current = nil
+            // Nothing was started, so nothing to end.
+            guard let running else { return }
+            // The final card reads 100 percent and "Done".
+            let last = LiveActivityRules.progress(name: running.content.state.title, fraction: 1, waiting: 0, finished: true)
+            // Keep the card on screen for five seconds, then the system removes it.
+            Task { await running.end(ActivityContent(state: last, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(5))) }
+        }
+        #endif
+    }
+
+    /// Called at launch: ends any activity an earlier run of the app (for example one that crashed) left on screen.
+    func endLeftovers() {
+        #if canImport(ActivityKit)
+        // Only systems that have Live Activities; this runs even when the switch is off now, so a leftover never stays.
+        guard LiveActivityRules.systemSupportsIt else { return }
+        if #available(macOS 27.3, *) {
+            // Run the ending away from the main thread.
+            Task.detached {
+                // Each leftover is ended at once.
+                for old in Activity<MeedyaMuxerActivityAttributes>.activities { await old.end(nil, dismissalPolicy: .immediate) }
+            }
+        }
+        #endif
+    }
+
+    /// Called when the app quits: ends the activity and waits up to one second, because the app cannot wait longer.
+    func endAllNow() {
+        #if canImport(ActivityKit)
+        // Older systems have no Live Activities.
+        guard LiveActivityRules.systemSupportsIt else { return }
+        if #available(macOS 27.3, *) {
+            // Forget the activity held in memory.
+            current = nil
+            // The semaphore lets the quit wait briefly for the system to confirm; it never waits more than a second.
+            let done = DispatchSemaphore(value: 0)
+            // Run the ending away from the main thread.
+            Task.detached {
+                // End every activity of this app.
+                for old in Activity<MeedyaMuxerActivityAttributes>.activities { await old.end(nil, dismissalPolicy: .immediate) }
+                // Tell the waiting quit that the ending is done.
+                done.signal()
+            }
+            // Wait at most one second.
+            _ = done.wait(timeout: .now() + 1)
+        }
+        #endif
+    }
+}

@@ -339,6 +339,20 @@ if [[ -e "$app/Contents/MacOS/ImagePrepare" ]]; then
     # `fail` stops the run with the given message when the helper is missing or not executable.
     [[ -x "$inside/Contents/MacOS/ImagePrepare" ]] || fail "ImagePrepare is missing"
 fi
+# The Live Activity add-on (D-440, D-441) is optional. When the packaged app has it, the copy in the DMG must have it too, with the
+# same version and build number as the app (A18); when the app has none, nothing is asked.
+live_appex="Contents/PlugIns/MeedyaMuxerLiveActivity.appex"
+if [[ -e "$app/$live_appex" ]]; then
+    # The add-on must be in the image.
+    [[ -d "$inside/$live_appex" ]] || fail "the Live Activity add-on is missing"
+    # Its version and build number, read from its own Info.plist inside the DMG.
+    live_version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$inside/$live_appex/Contents/Info.plist" 2>/dev/null || true)
+    # The add-on's build number.
+    live_build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$inside/$live_appex/Contents/Info.plist" 2>/dev/null || true)
+    # Both must equal the app's.
+    [[ "$live_version" == "$version" && "$live_build" == "$build" ]] \
+        || fail "the Live Activity add-on's version differs from the app (add-on: $live_version build $live_build)"
+fi
 # Gatekeeper verdict line for the app inside, for the record.
 inside_spctl=""
 # Apple-side checks of the inner app; skipped in test mode.
@@ -347,6 +361,10 @@ if [[ "$skip" == false ]]; then
     /usr/bin/codesign --verify --deep --strict "$inside" || fail "codesign --verify --deep --strict failed"
     # The app inside must still carry its ticket.
     /usr/bin/xcrun stapler validate "$inside" >/dev/null || fail "the app inside is not stapled"
+    # The Live Activity add-on, when present, must be signed validly (it was signed before the app, so the app's seal covers it).
+    if [[ -e "$app/$live_appex" ]]; then
+        /usr/bin/codesign --verify --strict "$inside/$live_appex" || fail "the Live Activity add-on is not signed validly"
+    fi
     # Gatekeeper's assessment of the app as an executable.
     inside_assessment=$(/usr/sbin/spctl --assess --type execute -vv "$inside" 2>&1 || true)
     # Show the app's assessment.

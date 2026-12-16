@@ -261,6 +261,8 @@ private struct GeneralSettings: View {
     @AppStorage(AwakeKeeper.key) private var keepAwake = true
     // Permission to stop a running Time Machine backup when a job saves to the Time Machine drive (D-342); off by default.
     @AppStorage(TimeMachineRules.settingKey) private var stopTimeMachine = false
+    // Whether the running job's progress is shown as a Live Activity in the menu bar (D-440, D-441); off by default.
+    @AppStorage(LiveActivityRules.settingKey) private var showLiveActivity = false
     // Whether more than one copy of the app may be open (D-325); off by default.
     @AppStorage(InstanceSlots.settingKey) private var allowMoreCopies = false
     // How many copies are open, read when the page appears.
@@ -355,6 +357,17 @@ private struct GeneralSettings: View {
                 SettingNote(summary: "\(openCopies) copies are open now. They stay open until you quit them; new copies "
                             + "will not open.")
             }
+            // Progress in the menu bar as a Live Activity (D-440, D-441): macOS 27.3 and later only, off by default.
+            Toggle("Show progress in the menu bar (Live Activity)", isOn: $showLiveActivity)
+                // Greyed out below macOS 27.3, where the system has no Live Activities for Mac apps.
+                .disabled(!LiveActivityRules.systemSupportsIt)
+                .help("Shows the running job's name, its percent and how many more jobs are waiting in the menu bar. Needs Live Activities to be allowed in System Settings. Off by default.")
+            SettingNote(summary: LiveActivityRules.systemSupportsIt
+                        ? "Off by default. Needs Live Activities to be allowed for MeedyaMuxer in System Settings."
+                        : LiveActivityRules.needsNewerSystemText + ". The Dock icon badge still shows progress.",
+                        detail: "While a queue runs, the menu bar (and the Dynamic Island on a MacBook Pro with a touchscreen) shows the running "
+                        + "job's name, the percent done and \"N more waiting\" when other jobs are queued. It disappears a few seconds after "
+                        + "the run ends. If Live Activities are switched off in System Settings, nothing is shown and the job is not affected.")
             // Badges on the Properties tab: on unless switched off (D-335).
             Toggle("Show format badges on the Properties tab", isOn: $showBadges)
                 .help("The small labels such as HDR10, 5.1 or SDH after the summary line and beside section headings. On by default.")
@@ -7186,6 +7199,8 @@ final class Workflow: ObservableObject {
             waiting: progress.includesWaitingJobs ? pendingJobs.map(jobSize) : [])
         // Show the percentage on the Dock icon (formatted as a whole-number percent).
         NSApplication.shared.dockTile.badgeLabel = progressValue.formatted(.percent.precision(.fractionLength(0)))
+        // Show the same progress as a Live Activity in the menu bar, when that is switched on and the Mac supports it (D-440).
+        LiveActivityBridge.shared.update(name: activeJob?.name ?? "MeedyaMuxer", fraction: progressValue, waiting: waiting)
         // Do not overwrite the "Stopping" text.
         if let job = activeJob, !stopping {
             // "n of m · name" for a queue, or a simple line.
@@ -8817,6 +8832,8 @@ final class Workflow: ObservableObject {
             let count = queueProgress?.completed ?? 0
             // Remove the Dock tile badge now the run is over.
             NSApplication.shared.dockTile.badgeLabel = nil
+            // End the Live Activity too, with a final "Done" card (D-440).
+            LiveActivityBridge.shared.finish()
             // Queue run summary.
             if includesWaiting {
                 // Build the final text from counts of done, failed and held-for-review jobs.
@@ -9709,6 +9726,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if ThisCopy.steppingAside { return ThisCopy.handOver() }
                 if ThisCopy.seesToInstall { InstallAlerts.atLaunch() }
                 // Bring back the waiting queue of last time, waiting and never started (D-315).
+                // End any Live Activity a crashed earlier run left on screen (D-440).
+                LiveActivityBridge.shared.endLeftovers()
                 Workflow.shared.restoreSavedQueue()
                 // Look for temporary files an earlier run may have left behind.
                 // Another copy's running job owns files that would look left over (D-326).
@@ -9749,6 +9768,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ThisCopy.steppingAside { return }
         // The waiting queue is written once more, so nothing added a moment ago is lost (D-315).
         Workflow.shared.saveQueueNow()
+        // End the Live Activity so nothing stays in the menu bar after quitting (D-440).
+        LiveActivityBridge.shared.endAllNow()
         // Release any "keep awake" holds taken during a job.
         AwakeKeeper.shared.releaseAll()
         // Stop listening for shutdown.
