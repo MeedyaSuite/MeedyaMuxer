@@ -1,24 +1,28 @@
 # Handoff
 
 Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 15 December 2026. Nothing below is published, tagged, merged or in a pull request.
+read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 16 December 2026.
 
 ## Where the work is
 
-Branch chain (each built on the one before; all pushed): `b86-int` (071825e, build 86 plus the Prince of Egypt remux fixes D-418 to D-427) then `b86-tools` (d9afe9b, pinned tool fetch, public build refuses FDK AAC, exact HDR chapter pictures with bundled zscale, D-428, #583) then `b86-fixes` (399a9c2, small review fixes #584/#581/#579). Newest: `b87-dv` (39f490f: D-430 FFmpeg link, D-431 dovi_tool offered once per queue, D-432) then `b87-ffmpeg` (b467888, the head: D-433/D-434, bundled LGPL ffmpeg/ffprobe in the standard app with an automatic choice, Opus-checked twice, last text fix not re-checked). Public LGPL FFmpeg 9.1 product: FFmpeg-complete `plus-ffmpeg-fdk` 782095d, archive in Build Infrastructure/Staging/FFmpeg-complete-public/20261215T195807Z/ (not published). Issue #590.
+Release in progress: version 0.36.0, build 87 (A18: counts up). The owner approved publishing it as an ALPHA PRE-RELEASE once the full suite and Opus reviews pass (D-435). Steps: (1) fast-forward `wip` to `b87-ffmpeg`; (2) PR `wip` into `alpha`, merge; (3) `./BuildApp.command --release` from the merged `alpha` commit with the tool folders below, DMG notarised and stapled; (4) `tools/publish_release.zsh` (dry run first), tag `v0.36.0-build87-alpha`; notes say plainly: Dolby Vision profile 7 was tried only on synthetic files, the app was not tried on a Mac without Homebrew FFmpeg, windows were not clicked through by the assistant. Never publish the Plus copy (D-333).
 
-## Not verified
+Branch `b87-ffmpeg` (head: see `git log`) holds everything: chapter and IAMF work, 7 to 8.1 conversion (D-429, D-431, D-437, D-438), the app's own LGPL FFmpeg and the automatic choice (D-432 to D-434), the private Plus FFmpeg pair (D-436), the FFmpeg source offer link (D-430). Full suite on the final head: 4,061 tests, 19 skipped, none failed.
 
-The notarised test pair in `build/test/` is version 0.36.0 build 87, built from `b87-ffmpeg` (d5f3e8e plus later test fixes): standard app has our own LGPL ffmpeg/ffprobe, the analysis helper (reused from the earlier build, with its notices) and dovi_tool; Plus also has the OLD ffmpeg-fdk (not yet swapped for the new FFmpeg-complete FDK build). Notarised, stapled, accepted. Checked: full suite on the head before the last fixes (4010 tests; 11 failures all from the new Swift file and one test stub, fixed and re-run); IAMF tests (95) with the new FFmpeg and the real decoder; the chooser inside the built app; real profile 5, 8.1 and 20 files give the right plain refusals. NOT checked: any window (Settings picker, players, Dolby Vision screens); a real profile 7 file (none in _ENCODES, so the 7 to 8.1 job ran only on synthetic files); IAMF inside a movie MP4 as a whole job with the new FFmpeg; a clean-Mac run.
+Release inputs (built outside the repository, in the assistant's scratch folder, may be gone after a restart): public LGPL FFmpeg 9.1 archive from FFmpeg-complete (`Build Infrastructure/Staging/FFmpeg-complete-public/20261215T195807Z/`, sha256 626de8be…86bb59c); private FDK pair from `Build Infrastructure/Staging/FFmpeg-complete-plus/20261215T144548Z/ffmpeg-fdk-9.1-macos-arm64` (bin/ + notices/); the analysis helper and its notices from the earlier build in `.claude/worktrees/b86int/build/release/MeedyaMuxer.app/`. Environment names: `MEEDYA_FFMPEG_LGPL_BUILD`, `MEEDYA_FDK_BUILD` (folder with ffmpeg-fdk, ffprobe-fdk, "FDK Licenses"), `MEEDYA_ANALYSIS_HELPER_BUILD`, `MEEDYA_ANALYSIS_HELPER_NOTICES`.
+
+## What was checked, and not
+
+Checked: notarised test pair 0.36.0 build 87 in `build/test/` (normal and Plus; Apple accepted, stapled, Gatekeeper "Notarized Developer ID"); Plus holds the new FFmpeg 9.1 FDK pair, normal holds none; chooser run inside both apps; 7 to 8.1 on synthetic profile 7 files (MKV and MP4, MEL and FEL, damaged data, cancel, name clash, missing tool); IAMF tests with the new FFmpeg and the real decoder.
+Not checked: any window (Settings "FFmpeg to use", players, Dolby Vision screens); a real profile 7 disc rip (none exists on this Mac); a Mac with no Homebrew FFmpeg; Intel and macOS 13.
 
 ## Waiting on the owner
 
-- Try the test pair; approve rebuilding the pair from the head of `b87-ffmpeg`; decide the build number for this work (A18: counts up, now shows 86).
-- Decisions: GitHub setting "Allow Actions to create and approve pull requests" or a GitHub App for MeedyaSuite-tools and FFmpeg-complete; approve creating private repo `MeedyaSuite/MeedyaSuite-tools-private`; every merge, PR to `alpha` and release.
-- Sibling branches (not in this repo): MeedyaSuite-tools `tools-grouped-updates` (7bcef1a) and `tools-notices-and-new-tools` (96177d7); FFmpeg-complete `plus-ffmpeg-fdk` (505a029). The Plus FFmpeg 9.1 candidate built and passed its check on this Mac (staging folder, private, never published). Trackers: MeedyaSuite-tools #32 to #38, FFmpeg-complete #10, MeedyaMuxer #583 and #589.
+- Try the test pair in `build/test/` and report on the screens.
+- Decisions: GitHub setting "Allow Actions to create and approve pull requests" or a GitHub App for MeedyaSuite-tools and FFmpeg-complete; approve creating private repo `MeedyaSuite/MeedyaSuite-tools-private`; any move beyond alpha.
 
 ## Next
 
-Rebuild and try the test pair; Opus review of `b86-fixes`; wire `BuildApp.command` and `make_test_build.zsh` to `tools/fetch_tools.zsh` once real pins exist (#583); real-file Dolby Vision checks (#582); build 87 per-language IAMF (#580). Next free decision number: D-430.
+Minor follow-ups are issues: #590 (FFmpeg choice minor points), #583 (wire `tools/fetch_tools.zsh` once real pins exist; dovi_tool pin is a placeholder), #582 real-file Dolby Vision checks, #580 per-language IAMF. Strip temp build paths from the public SOURCE-OFFER.txt before any publication of the bundled FFmpeg (D-403). Next free decision number: D-439.
 
 Agent worktrees under `.claude/worktrees/` are left in place; do not delete or prune without the owner's approval.
