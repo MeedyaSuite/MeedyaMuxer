@@ -1,0 +1,11 @@
+# D-457 · A picture subtitle track marked for the deaf and hard of hearing (SDH) that is read into text goes into an MP4 or MOV as a text track keeping its SDH role, not only as a sidecar file
+
+**Date:** 2026-12-16
+**Status:** in force
+
+**Question:** A picture subtitle track (DVB, PGS or VobSub) can be marked as being for the deaf and hard of hearing (SDH: it also describes sounds and music). When the output is MP4 or MOV and the picture track is read into text, should the text track be made for an SDH track, or should an SDH track stay a sidecar file only? (Raised while building D-456: the real BBC recording's DVB track is an SDH track, and the job log said "Keeping bitmap track N and its OCR draft as sidecars to retain the SDH role.")
+**Answer:** The text track is made for an SDH picture track like any other, and it keeps the SDH role. The picture original is still kept beside the output. An SDH picture track is not also turned into CEA closed captions, so the job matches what the inspection already promises. This applies to every picture format (PGS, VobSub and DVB), by D-456 and D-044 (keep every flag and piece of information wherever the output can hold it).
+**Rules out:** keeping an SDH picture track only as a sidecar when the output could hold a text track with the same role; dropping the SDH flag when making the text track; making CEA captions from an SDH picture track.
+**Where:** `src/engine/remux_helper.py` (`run_native_job`, the picture-subtitle step, and the CEA loop in `remux`); `src/engine/caption_tracks.py` (`sdh_picture_track`, `cea_plan`); tests in `tests/test_b91_dvb.py` and `tests/test_cea_plan.py`; branch `b91-dvb`; issue #601. Measured on 16 December 2026 with a 10-minute cut of a real broadcast recording: the role is kept through the hearing-impaired flag (MP4) and Apple's two SDH markers (MOV). Not played in QuickTime Player, on an Apple TV or on an iPhone.
+**Supersedes:** none of the register's decisions. It replaces an older rule that was never recorded in the register: the "retain the SDH role" sidecar-only branch added in commit 4807775.
+**Refines:** [D-456](456-dvb-subtitles-are-kept-as-they-are-where-the-output-container-can-hold-them-and-otherwise-converted-with-colour-kept.md) and [D-044](044-retain-every-flag-and-metadata.md).
