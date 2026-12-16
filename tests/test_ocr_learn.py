@@ -190,3 +190,30 @@ class CollectTests(unittest.TestCase):
         # A three-letter word swap is not recorded as a pair.
         result = collect.compare_cue(['xx cat zz'], ['xx dog zz'])
         self.assertFalse(any(len(k[0]) == 3 for k in result[0]))
+
+
+# Protects the version lookup: it must read app_build= / app_version= from BuildApp.command (the real form), and still the
+# old literal Info.plist form. A failure means OCR examples would be filed with no version.
+class VersionLookupTests(unittest.TestCase):
+    # Runs the lookup against a stand-in script text by pointing the tool's ROOT at a scratch folder.
+    def lookup(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'BuildApp.command').write_text(text)
+            old = collect.ROOT
+            collect.ROOT = Path(tmp)
+            try:
+                return collect.app_version_and_build()
+            finally:
+                collect.ROOT = old
+
+    def test_new_form(self):
+        self.assertEqual(self.lookup('app_build=89\napp_version=0.37.0\n'), ('0.37.0', 89))
+
+    def test_old_form(self):
+        self.assertEqual(self.lookup('<key>CFBundleVersion</key><string>71</string>\n'
+                                     '<key>CFBundleShortVersionString</key><string>0.23.0</string>\n'), ('0.23.0', 71))
+
+    def test_real_script(self):
+        version, build = collect.app_version_and_build()
+        self.assertIsNotNone(version)
+        self.assertIsInstance(build, int)

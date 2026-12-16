@@ -2,7 +2,7 @@
 // and no change to a list while it is being saved. Nothing is launched, played or read from disk.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// What it protects: the chapter editor's per-tab state in src/ChapterSession.swift and src/ChapterEditorModel.swift (written
+// What it protects: the chapter editor's per-tab state in src/apple/ChapterEditor.swift (written
 // there as ChapterSession and ChapterEditorModel). Undo must never cross from one tab to another or touch a closed tab (that
 // would change or crash on freed memory); a tab locked for a save must not change; a hung helper must be stoppable; and the
 // folders of extracted chapter pictures must be cleaned up without ever removing one a tab is using.

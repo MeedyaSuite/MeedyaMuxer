@@ -1,27 +1,36 @@
-# Handoff
-
-Current state only, overwritten each time; about one screen. Written for any model or tool picking the project up cold:
-read [plans/resume-guide.md](plans/resume-guide.md) next. Last refreshed 16 December 2026.
+# Handoff (current state only; overwritten, not appended)
 
 ## Where the work is
+- Published: build 88 (v0.36.1-build88-alpha, from alpha commit a4482ac).
+- Branch `b89` (0.37.0, build 89) is NOT published. By D-444 the owner tries the notarised test pair first. The pair is
+  `MeedyaMuxer.app` and `MeedyaMuxerPlus.app` in the main checkout's `build/test/`, built from commit e9e2f65, both
+  notarised and stapled. A release needs a fresh, explicit owner approval; D-435 and D-439 do not cover it.
+- `b89` holds: the folder split `src/apple` + `src/engine` (D-440); the Live Activity (D-441, D-443; switch off by default;
+  never seen on real hardware, the owner will check on a macOS 27.3 Mac); the Dolby Vision 7 to 8.1 fix for files with PGS
+  tracks (D-442); the local FDK path fix. Branches `b89-pgs` and `b89-la` are merged into `b89`.
+- Branch `b90-sing` (sing-along text track from animated PGS, with our own subtitle writer: D-445, D-446, D-448, D-449;
+  issues #598, #601, #602) is IN PROGRESS and not in build 89. D-447 is reserved for that branch's own record.
+- Fixed on `b89` after the final review: `tools/publish_release.zsh` and `tools/ocr_learn/collect.py` now read
+  `app_build=` / `app_version=` from `BuildApp.command` (old literal form still accepted); tests cover the real file.
 
-Build 88 (0.36.1) is published as an alpha pre-release from `alpha` at `a4482ac` (D-439, D-435). Build numbers count up (A18); the next is 89.
-
-Branch `b89` holds build 89 (D-440): (1) the folder split of `src/` into `src/apple/` and `src/engine/` (commit `0dbe4ff`, no behaviour change; map in `docs/LAYOUT.md`); (2) the Live Activity for macOS 27.3 and later (D-441): add-on `Contents/PlugIns/MeedyaMuxerLiveActivity.appex`, files `src/apple/LiveActivity*.swift`, Settings switch "Show progress in the menu bar (Live Activity)" (off by default), checks in `tests/test_live_activity.py` and `tests/live_activity_state_check.swift`. The version in `BuildApp.command` (`app_build`, `app_version`) is now 89 / 0.37.0. Branch `b89` is pushed; not merged, no PR, no tag. Not yet reviewed (Opus review and the full test suite still to run).
-
-## What was checked, and not
-
-Checked for the Live Activity: the rules by a Swift check program; the app and the add-on compile against the macOS 27.3 SDK (the installed Xcode); ActivityKit is weakly linked in the app (`otool -L`); the add-on signs ad hoc with its sandbox file; targeted tests (live activity, guide coverage, user guide, DMG, notarisation, comment coverage).
-Not checked: anything that needs macOS 27.3 on a real Mac (this Mac runs 27.2.1): whether the card appears, Developer ID and unsandboxed-app behaviour, update limits, looks, the eight-hour cut-off, the add-on's entry point loading; a real launch on macOS 13; a signed and notarised build with the add-on inside; the full 60-minute suite on b89.
-
-## Waiting on the owner
-
-- A Mac on macOS 27.3 to try the Live Activity; the switch stays off by default until then (D-441).
-- Try the build 87 test pair in `build/test/` (earlier report on the screens still open).
-- Decisions: GitHub setting "Allow Actions to create and approve pull requests" or a GitHub App for MeedyaSuite-tools and FFmpeg-complete; approve creating private repo `MeedyaSuite/MeedyaSuite-tools-private`; any move beyond alpha.
+## Checked and not checked
+- Full suite on `b89`: 4093 tests, 1 failure (the known x265 one, #603, which fails on alpha too).
+- Checked: a real Profile 7 FEL 60 s cut converted to 8.1 and inspected (details in D-442).
+- NOT checked: any window by hand; the Live Activity on a real 27.3 Mac; a real macOS 13 launch; a full-length film;
+  MP4/MOV outputs of the 8.1 route with PGS.
 
 ## Next
+1. The owner tries the test pair and approves or not.
+2. Then: PR `b89` into alpha, merge, `./BuildApp.command --release` in a worktree on the merged alpha commit,
+   `tools/publish_release.zsh`. Publish only the DMG and its `.sha256` (A17); the Plus build is never published (D-333).
 
-Opus review of `b89`, the full suite, then (with owner approval) the build 89 release steps as in D-435. Minor follow-ups are issues: #590 (FFmpeg choice minor points), #583 (wire `tools/fetch_tools.zsh` once real pins exist), #582, #580. Next free decision number: D-442.
+## Open issues to know
+#591, #595-#603, #582, #583, #590, #15, #602. (#594 was done by D-440.) Minor leftovers are collected on #599.
 
-Agent worktrees under `.claude/worktrees/` are left in place; do not delete or prune without the owner's approval.
+## Waiting on the owner
+- Release approval for build 89.
+- Where MeedyaSuite-core lives (to copy the subtitle-writer note across, D-449).
+- The GitHub Actions / pull request setting for MeedyaSuite-tools and FFmpeg-complete.
+- Creating the private repository MeedyaSuite-tools-private.
+- The Advanced Security trial.
+- Merging security PRs #572-#575 (they list the old `src/` paths, so expect conflicts after the split).
