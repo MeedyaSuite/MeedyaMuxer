@@ -365,7 +365,7 @@ private struct GeneralSettings: View {
             SettingNote(summary: LiveActivityRules.systemSupportsIt
                         ? "Off by default. Needs Live Activities to be allowed for MeedyaMuxer in System Settings."
                         : LiveActivityRules.needsNewerSystemText + ". The Dock icon badge still shows progress.",
-                        detail: "While a queue runs, the menu bar (and the Dynamic Island on a MacBook Pro with a touchscreen) shows the running "
+                        detail: "While a queue runs, the menu bar (and, we expect, the Dynamic Island on a Mac that has one) shows the running "
                         + "job's name, the percent done and \"N more waiting\" when other jobs are queued. It disappears a few seconds after "
                         + "the run ends. If Live Activities are switched off in System Settings, nothing is shown and the job is not affected.")
             // Badges on the Properties tab: on unless switched off (D-335).
@@ -7222,7 +7222,9 @@ final class Workflow: ObservableObject {
         // Show the percentage on the Dock icon (formatted as a whole-number percent).
         NSApplication.shared.dockTile.badgeLabel = progressValue.formatted(.percent.precision(.fractionLength(0)))
         // Show the same progress as a Live Activity in the menu bar, when that is switched on and the Mac supports it (D-440).
-        LiveActivityBridge.shared.update(name: activeJob?.name ?? "MeedyaMuxer", fraction: progressValue, waiting: waiting)
+        // Only while a job is running: between jobs the bar counts the job that just ended (a failed one as fully done) and has no
+        // job name, and neither belongs on the card (#599).
+        if let job = activeJob { LiveActivityBridge.shared.update(name: job.name, fraction: progressValue, waiting: waiting) }
         // Do not overwrite the "Stopping" text.
         if let job = activeJob, !stopping {
             // "n of m · name" for a queue, or a simple line.
@@ -8854,8 +8856,6 @@ final class Workflow: ObservableObject {
             let count = queueProgress?.completed ?? 0
             // Remove the Dock tile badge now the run is over.
             NSApplication.shared.dockTile.badgeLabel = nil
-            // End the Live Activity too, with a final "Done" card (D-440).
-            LiveActivityBridge.shared.finish()
             // Queue run summary.
             if includesWaiting {
                 // Build the final text from counts of done, failed and held-for-review jobs.
@@ -8902,6 +8902,10 @@ final class Workflow: ObservableObject {
             }
             // Summary value handed to finishQueue.
             let finished = QueueOutcome(processed: count, failures: failures, reviews: reviews, stopped: stopped || stopRequested)
+            // End the Live Activity with a last card that says how the run ended (D-440, #599). The counts are the ones the finish
+            // action uses; "stopped" follows the status line above, where a single job that finished despite Stop counts as finished.
+            LiveActivityBridge.shared.finish(succeeded: finished.succeeded, failures: finished.failures, reviews: finished.reviews,
+                                             stopped: includesWaiting ? finished.stopped : stopped)
             // Clear stop flags.
             clearStop()
             // Remove the progress model.

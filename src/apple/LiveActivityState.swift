@@ -20,6 +20,9 @@ struct LiveActivityProgress: Codable, Hashable {
     var waiting: Int
     /// True for the last card, sent when the run is over.
     var finished: Bool
+    /// What the last card says instead of the percent: "Done", "Stopped", "Failed", "2 failed" or "Needs review" (#599).
+    /// nil while the run is under way.
+    var endText: String? = nil
 }
 
 /// The rules: text, rounding, size and the send throttle.
@@ -76,10 +79,37 @@ enum LiveActivityRules {
     }
 
     /// The card for the running job: the shortened name, whole percent and the waiting count (never negative).
-    static func progress(name: String, fraction: Double, waiting: Int, finished: Bool = false) -> LiveActivityProgress {
-        // The final card always reads 100 percent.
-        LiveActivityProgress(title: title(name), percent: finished ? 100 : wholePercent(fraction),
-                             waiting: max(0, waiting), finished: finished)
+    static func progress(name: String, fraction: Double, waiting: Int) -> LiveActivityProgress {
+        // A running card is never marked finished; the last card comes from `finalCard`.
+        LiveActivityProgress(title: title(name), percent: wholePercent(fraction), waiting: max(0, waiting), finished: false)
+    }
+
+    /// What the last card says about how the run ended, from the same counts the app's queue summary and finish action use
+    /// (`QueueOutcome`, D-152). A stop comes first, then failures, then jobs held for review. nil means nothing ran at all, so
+    /// there is nothing truthful to show.
+    static func endText(succeeded: Int, failures: Int, reviews: Int, stopped: Bool) -> String? {
+        // The person stopped the run, whatever happened before that.
+        if stopped { return "Stopped" }
+        // Some jobs failed: give the count only when others succeeded, otherwise the one word says it.
+        if failures > 0 { return succeeded > 0 ? "\(failures) failed" : "Failed" }
+        // Nothing failed, but a job stopped for details the person has to look at and saved nothing.
+        if reviews > 0 { return "Needs review" }
+        // Everything that ran was saved.
+        if succeeded > 0 { return "Done" }
+        // No job ran.
+        return nil
+    }
+
+    /// The last card of a run, or nil when nothing ran. Only a run that ended "Done" reads 100 percent; a stopped or failed
+    /// run keeps the percent it had reached (#599).
+    static func finalCard(name: String, lastPercent: Int, succeeded: Int, failures: Int, reviews: Int,
+                          stopped: Bool) -> LiveActivityProgress? {
+        // What the card says, if anything.
+        guard let text = endText(succeeded: succeeded, failures: failures, reviews: reviews, stopped: stopped) else { return nil }
+        // Keep the percent in range; only "Done" is shown as complete.
+        let percent = text == "Done" ? 100 : min(100, max(0, lastPercent))
+        // Nothing waits on a last card.
+        return LiveActivityProgress(title: title(name), percent: percent, waiting: 0, finished: true, endText: text)
     }
 
     /// The size, in bytes, of the card's data once encoded as JSON; the system's limit is `sizeLimit`.
@@ -89,33 +119,45 @@ enum LiveActivityRules {
     }
 }
 
-/// Decides when an update may go out: the first and the final always; others only when the whole percent changed and at
-/// least `minimumGap` seconds have passed since the last send.
+/// What the throttle says about one card.
+enum LiveActivitySendDecision: Equatable {
+    /// Send it now.
+    case send
+    /// It says something new, but it is too soon: ask again after this many seconds.
+    case wait(TimeInterval)
+    /// It says nothing new.
+    case nothing
+}
+
+/// Decides when a running card may go out: the first always; later ones when anything on the card changed (the job's name,
+/// the whole percent or the waiting count, #599) and at least `minimumGap` seconds have passed since the last send. A change
+/// inside that second is answered with `wait`, so the caller can send it at the next allowed moment instead of losing it.
+/// The last card of a run does not pass through here: it always goes out.
 struct LiveActivityThrottle {
-    /// The percent last sent, or nil before the first send.
-    private(set) var lastPercent: Int?
+    /// The card last sent, or nil before the first send.
+    private(set) var lastSent: LiveActivityProgress?
     /// When the last send happened.
     private(set) var lastTime: Date?
 
-    /// Asks whether to send this card now; when the answer is yes the send is recorded.
-    mutating func shouldSend(percent: Int, final: Bool, now: Date) -> Bool {
-        // The final card always goes out.
-        if final { record(percent, now); return true }
+    /// Asks what to do with this card now; when the answer is `send` the send is recorded.
+    mutating func decide(_ card: LiveActivityProgress, now: Date) -> LiveActivitySendDecision {
         // The first card always goes out.
-        guard let lastPercent, let lastTime else { record(percent, now); return true }
-        // No change in the whole percent: nothing to say.
-        if percent == lastPercent { return false }
-        // Too soon after the last send: wait for the next change.
-        if now.timeIntervalSince(lastTime) < LiveActivityRules.minimumGap { return false }
+        guard let lastSent, let lastTime else { record(card, now); return .send }
+        // Nothing on the card changed: nothing to say.
+        if card == lastSent { return .nothing }
+        // How long ago the last send was; a clock that was set back counts as no time at all.
+        let elapsed = max(0, now.timeIntervalSince(lastTime))
+        // Too soon after the last send: say how long is left.
+        if elapsed < LiveActivityRules.minimumGap { return .wait(LiveActivityRules.minimumGap - elapsed) }
         // A real change after enough time.
-        record(percent, now)
+        record(card, now)
         // Send it.
-        return true
+        return .send
     }
 
     /// Forgets the last send, so the next card is treated as the first (a new run).
-    mutating func reset() { lastPercent = nil; lastTime = nil }
+    mutating func reset() { lastSent = nil; lastTime = nil }
 
     /// Remembers what was sent and when.
-    private mutating func record(_ percent: Int, _ now: Date) { lastPercent = percent; lastTime = now }
+    private mutating func record(_ card: LiveActivityProgress, _ now: Date) { lastSent = card; lastTime = now }
 }

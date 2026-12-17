@@ -25,6 +25,11 @@ final class LiveActivityBridge {
     private var triedToStart = false
     /// The send throttle for this run.
     private var throttle = LiveActivityThrottle()
+    /// The newest running card of this run, sent or not: a held-back change is sent from here, and the last card takes its
+    /// name and percent from here.
+    private var latest: LiveActivityProgress?
+    /// The timer that sends a change which arrived inside the one-second gap, or nil when nothing is held back.
+    private var pending: Task<Void, Never>?
 
     /// Whether to show an activity at all: the Settings switch is on and the system is new enough.
     private var wanted: Bool {
@@ -44,6 +49,8 @@ final class LiveActivityBridge {
         if #available(macOS 27.3, *) {
             // The card for this moment.
             let card = LiveActivityRules.progress(name: name, fraction: fraction, waiting: waiting)
+            // Remember it, whether or not it can be sent now.
+            latest = card
             // Start one activity per run, once.
             if current == nil {
                 // A refused start is not tried again in this run.
@@ -61,7 +68,7 @@ final class LiveActivityBridge {
                     // Keep the activity so later cards can update it.
                     current = made
                     // The first card counts as sent.
-                    _ = throttle.shouldSend(percent: card.percent, final: false, now: Date())
+                    _ = throttle.decide(card, now: Date())
                 // The system refused: log it and carry on.
                 } catch {
                     // Only a log line; the job is never touched.
@@ -69,12 +76,41 @@ final class LiveActivityBridge {
                 }
                 return
             }
-            // Later cards: only when the whole percent changed and at least a second has passed.
-            guard throttle.shouldSend(percent: card.percent, final: false, now: Date()) else { return }
-            // Too big a card would be refused by the system; names are already shortened, so this is a safety net.
-            guard LiveActivityRules.encodedSize(card) <= LiveActivityRules.sizeLimit else { return }
-            // Find the running activity.
-            if let running = current as? Activity<MeedyaMuxerActivityAttributes> {
+            // Later cards go through the throttle.
+            sendLatest()
+        }
+        #endif
+    }
+
+    /// Sends the newest card if it says something new and a second has passed. If it is too soon, one timer is set to look
+    /// again at the next allowed moment, so a change is not lost when no further progress arrives for a while (#599).
+    private func sendLatest() {
+        #if MEEDYA_LIVE_ACTIVITY
+        if #available(macOS 27.3, *) {
+            // Nothing to send without an activity and a card.
+            guard let running = current as? Activity<MeedyaMuxerActivityAttributes>, let card = latest else { return }
+            // Ask the pure rules.
+            switch throttle.decide(card, now: Date()) {
+            // The card on screen already says this.
+            case .nothing:
+                return
+            // Too soon: one timer is enough, because it reads `latest` when it fires.
+            case .wait(let seconds):
+                if pending != nil { return }
+                pending = Task { @MainActor [weak self] in
+                    // Sleep out the rest of the gap.
+                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                    // The run ended or the app is quitting: nothing more to send.
+                    guard let self, !Task.isCancelled else { return }
+                    // This timer is used up.
+                    self.pending = nil
+                    // Look again with the newest card.
+                    self.sendLatest()
+                }
+            // Allowed now.
+            case .send:
+                // Too big a card would be refused by the system; names are already shortened, so this is a safety net.
+                guard LiveActivityRules.encodedSize(card) <= LiveActivityRules.sizeLimit else { return }
                 // Send without waiting; a failure is the system's to report.
                 Task { await running.update(ActivityContent(state: card, staleDate: nil)) }
             }
@@ -82,12 +118,19 @@ final class LiveActivityBridge {
         #endif
     }
 
-    /// Called when a queue run ends: sends the final card and lets the system remove it after a few seconds.
-    func finish() {
+    /// Called when a queue run ends, with the same counts the app's own summary uses: sends the last card ("Done", "Stopped",
+    /// "Failed", ...) and lets the system remove it after a few seconds. A run in which nothing ran is removed at once.
+    func finish(succeeded: Int, failures: Int, reviews: Int, stopped: Bool) {
         // The next run starts fresh.
         triedToStart = false
         // The next card counts as the first.
         throttle.reset()
+        // A held-back change must not arrive after the last card.
+        pending?.cancel()
+        pending = nil
+        // The newest card gives the last card its name and percent.
+        let seen = latest
+        latest = nil
         #if MEEDYA_LIVE_ACTIVITY
         if #available(macOS 27.3, *) {
             // Take the activity out of this object first, so it is ended only once.
@@ -96,8 +139,14 @@ final class LiveActivityBridge {
             current = nil
             // Nothing was started, so nothing to end.
             guard let running else { return }
-            // The final card reads 100 percent and "Done".
-            let last = LiveActivityRules.progress(name: running.content.state.title, fraction: 1, waiting: 0, finished: true)
+            // No job ran: take the activity away without claiming anything.
+            guard let last = LiveActivityRules.finalCard(name: seen?.title ?? running.content.state.title,
+                                                         lastPercent: seen?.percent ?? running.content.state.percent,
+                                                         succeeded: succeeded, failures: failures, reviews: reviews,
+                                                         stopped: stopped) else {
+                Task { await running.end(nil, dismissalPolicy: .immediate) }
+                return
+            }
             // Keep the card on screen for five seconds, then the system removes it.
             Task { await running.end(ActivityContent(state: last, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(5))) }
         }
@@ -125,6 +174,12 @@ final class LiveActivityBridge {
         // Older systems have no Live Activities.
         guard LiveActivityRules.systemSupportsIt else { return }
         if #available(macOS 27.3, *) {
+            // A held-back change is no longer wanted.
+            pending?.cancel()
+            pending = nil
+            latest = nil
+            // No activity of this app exists (the usual case, and always with the switch off): the quit does not wait at all.
+            if current == nil && Activity<MeedyaMuxerActivityAttributes>.activities.isEmpty { return }
             // Forget the activity held in memory.
             current = nil
             // The semaphore lets the quit wait briefly for the system to confirm; it never waits more than a second.

@@ -741,6 +741,9 @@ if [[ "$live_activity_included" == true ]]; then
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
     <key>CFBundleDisplayName</key><string>MeedyaMuxer Live Activity</string>
     <key>CFBundleName</key><string>MeedyaMuxerLiveActivity</string>
     <key>CFBundleIdentifier</key><string>com.MeedyaSuite.MeedyaMuxer.LiveActivity</string>

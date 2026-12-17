@@ -10,6 +10,12 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
+/// The short text for the small places: the percent while the run is under way, and how it ended on the last card.
+private func liveActivityShortText(_ card: LiveActivityProgress) -> String {
+    // A last card says how the run ended; a percent there could read as still running.
+    card.finished ? (card.endText ?? "Done") : "\(card.percent)%"
+}
+
 /// The bar and the numbers shared by every presentation.
 @available(macOS 27.3, *)
 private struct LiveActivityProgressLine: View {
@@ -28,7 +34,7 @@ private struct LiveActivityProgressLine: View {
             // The percent, then the waiting count when there is one.
             HStack {
                 // Digits of equal width stop the text jiggling as numbers change.
-                Text(card.finished ? "Done" : "\(card.percent)%").monospacedDigit()
+                Text(liveActivityShortText(card)).monospacedDigit()
                 // "N more waiting" only while a run still has jobs behind this one.
                 if let more = LiveActivityRules.waitingText(card.waiting), !card.finished {
                     // Push the waiting text to the far side.
@@ -59,7 +65,7 @@ struct MeedyaMuxerActivityWidget: Widget {
                 // The job name on the leading side.
                 DynamicIslandExpandedRegion(.leading) { Text(context.state.title).lineLimit(1) }
                 // The percent on the trailing side.
-                DynamicIslandExpandedRegion(.trailing) { Text("\(context.state.percent)%").monospacedDigit() }
+                DynamicIslandExpandedRegion(.trailing) { Text(liveActivityShortText(context.state)).monospacedDigit() }
                 // The whole card along the bottom.
                 DynamicIslandExpandedRegion(.bottom) { LiveActivityProgressLine(card: context.state) }
             } compactLeading: {
@@ -68,12 +74,17 @@ struct MeedyaMuxerActivityWidget: Widget {
                 Image(systemName: "film")
             } compactTrailing: {
                 // Compact, trailing side: the percent.
-                // The percent with its sign.
-                Text("\(context.state.percent)%").monospacedDigit()
+                // The percent with its sign, or how the run ended.
+                Text(liveActivityShortText(context.state)).monospacedDigit()
             } minimal: {
                 // Minimal (another app's activity is also showing): the percent only.
-                // Just the number, because space is tight.
-                Text("\(context.state.percent)").monospacedDigit()
+                // Just the number, because space is tight; a symbol once the run has ended.
+                if context.state.finished {
+                    Image(systemName: (context.state.endText ?? "Done") == "Done" ? "checkmark"
+                          : context.state.endText == "Stopped" ? "stop.fill" : "exclamationmark")
+                } else {
+                    Text("\(context.state.percent)").monospacedDigit()
+                }
             }
         }
     }

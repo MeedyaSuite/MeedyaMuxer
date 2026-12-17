@@ -317,6 +317,10 @@ class LiveActivitySource(unittest.TestCase):
         self.assertEqual(BUILD.count('<key>CFBundleShortVersionString</key><string>$app_version</string>'), 2)
         # No App Group.
         self.assertNotIn('application-groups', BUILD)
+        # The three keys every bundle is expected to carry (#599).
+        self.assertEqual(info['CFBundleInfoDictionaryVersion'], '6.0')
+        self.assertEqual(info['CFBundleSupportedPlatforms'], ['MacOSX'])
+        self.assertEqual(info['CFBundleDevelopmentRegion'], 'en')
 
     # Scenario: the add-on is sandboxed and asks for nothing else.
     def test_the_add_on_entitlements_hold_only_the_sandbox(self):
@@ -359,10 +363,60 @@ class LiveActivitySource(unittest.TestCase):
     # Scenario: the app calls the bridge from the progress refresh, at the end of a run, at launch and on quit.
     def test_the_app_is_wired_to_the_bridge(self):
         # Go through each item.
-        for call in ('LiveActivityBridge.shared.update(', 'LiveActivityBridge.shared.finish()',
+        for call in ('LiveActivityBridge.shared.update(', 'LiveActivityBridge.shared.finish(',
                      'LiveActivityBridge.shared.endLeftovers()', 'LiveActivityBridge.shared.endAllNow()'):
             # Check one promise.
             self.assertEqual(APP.count(call), 1, call)
+
+    # Scenario: the last card is told how the run ended, from the same QueueOutcome the finish action uses, and it is sent after
+    # that outcome has been worked out (#599). Before, finish() took nothing and always said Done at 100 percent.
+    def test_the_end_of_a_run_passes_the_real_outcome(self):
+        # Where the outcome is made and where the last card is asked for.
+        made_at = APP.index('let finished = QueueOutcome(processed: count')
+        call_at = APP.index('LiveActivityBridge.shared.finish(')
+        # The call comes after the outcome, and before the stop flags are cleared.
+        self.assertLess(made_at, call_at)
+        self.assertLess(call_at, APP.index('clearStop()', made_at))
+        # It hands over the outcome's own counts.
+        call = APP[call_at:call_at + 300]
+        for part in ('succeeded: finished.succeeded', 'failures: finished.failures', 'reviews: finished.reviews',
+                     'stopped: includesWaiting ? finished.stopped : stopped'):
+            self.assertIn(part, call, part)
+        # The bridge builds the last card with the pure rule, and no longer forces a full bar.
+        self.assertIn('LiveActivityRules.finalCard(', BRIDGE)
+        self.assertNotIn('fraction: 1', BRIDGE)
+
+    # Scenario: no card is sent between jobs, when the bar already counts a failed job as done and there is no job name.
+    def test_no_card_is_sent_between_jobs(self):
+        self.assertIn('if let job = activeJob { LiveActivityBridge.shared.update(name: job.name', APP)
+
+    # Scenario: a change inside the one-second gap is kept and sent by a timer, and the timer is cancelled when the run ends or the app quits.
+    def test_a_held_back_change_is_sent_later(self):
+        self.assertIn('case .wait(let seconds):', BRIDGE)
+        self.assertIn('self.sendLatest()', BRIDGE)
+        # Once in finish, once on quit.
+        self.assertEqual(BRIDGE.count('pending?.cancel()'), 2)
+
+    # Scenario: quitting with no activity on the system does not wait for anything.
+    def test_quit_does_not_wait_without_an_activity(self):
+        body = BRIDGE[BRIDGE.index('func endAllNow()'):]
+        check = 'if current == nil && Activity<MeedyaMuxerActivityAttributes>.activities.isEmpty { return }'
+        self.assertLess(body.index(check), body.index('DispatchSemaphore'))
+
+    # Scenario: the add-on never assumes a finished run was a successful one: the only "Done" words are fallbacks for a missing endText.
+    def test_the_widget_draws_how_the_run_ended(self):
+        self.assertNotIn('card.finished ? "Done"', WIDGET)
+        self.assertIn('card.finished ? (card.endText ?? "Done")', WIDGET)
+
+    # Scenario: the guide's General list names the settings in the order the Settings window shows them.
+    def test_the_guide_lists_the_general_settings_in_window_order(self):
+        guide = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
+        line = [x for x in guide.splitlines() if x.startswith('- **General**:')][0]
+        names = ['Keep the Mac awake while processing', 'Stop a running Time Machine backup', 'When all queued jobs finish',
+                 'Also if some jobs failed', 'Allow more than one copy', 'Show progress in the menu bar (Live Activity)',
+                 'Show format badges', 'Long lines in the Properties text views', 'where the app is kept']
+        places = [line.index(name) for name in names]
+        self.assertEqual(places, sorted(places))
 
     # Scenario: the Settings switch exists, is off by default, is greyed out on an older system, and says why.
     def test_the_settings_switch(self):
