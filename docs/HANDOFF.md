@@ -27,7 +27,8 @@
 - Set `MEEDYA_FDK_BUILD`: the script's default, `build/tool-builds/fdk`, is an older FFmpeg with no `ffprobe-fdk`.
 
 ## Next
-1. Opus review of 49858d4, then a new notarised test pair; the owner tries it, including the Live Activity switch.
+1. Opus review of 49858d4 passed (small findings on #599). The new notarised test pair is blocked (below); a signed,
+   NOT NOTARISED build of 25b2457 is in this worktree at `build/MeedyaMuxer.app`. Once unblocked, run `tools/make_test_build.zsh`.
 2. On approval: PR `b90-sing` into alpha, merge, release build on the merged commit, `tools/publish_release.zsh` (A17;
    the Plus build is never published, D-333). Then security PR #573 (D-455).
 
@@ -35,6 +36,7 @@
 #591, #595 to #617.
 
 ## Waiting on the owner
+- The notarisation profile MWBMPartners-Notary is gone from the keychain since the macOS 27.3 update; the owner re-adds it (A16).
 - Release approval for build 90.
 - The GitHub Actions / pull request setting for MeedyaSuite-tools and FFmpeg-complete.
 - Creating the private repository MeedyaSuite-tools-private. The Advanced Security trial.
