@@ -2,46 +2,40 @@
 
 ## Where the work is
 - Published so far: build 88 (v0.36.1-build88-alpha, from alpha commit a4482ac).
-- Branch `b90-sing` is build 90 = version 0.38.0 (set in `BuildApp.command`: `app_build=90`, `app_version=0.38.0`). It holds
-  build 89's work, the sing-along work and the DVB-Sub work, all merged. Build 89 is skipped and was never published
-  (D-458, D-459). Build 90 is NOT published: by D-444 and D-453 it waits for the owner to try the notarised test pair
-  (`MeedyaMuxer.app` and `MeedyaMuxerPlus.app` in the main checkout's `build/test/`) and give a fresh, explicit approval.
-- What is new since build 88:
-  - the source split into `src/apple` and `src/engine` (D-440; no change to the built app);
-  - the Live Activity add-on for macOS 27.3 and later (D-441, D-443; off by default);
-  - the Dolby Vision Profile 7 to 8.1 fix for files with PGS tracks (D-442);
-  - the sing-along text track from animated PGS, colours kept, brighten setting on by default (D-445 to D-452);
-  - our own self-contained subtitle writer;
-  - DVB-Sub handling (D-456, D-457): kept as-is in MKV; coloured text in MP4/MOV; the SDH role kept; colour changes
-    inside a line; a one-programme `.ts` with DVB now gets the full workflow.
+- Branch `b90-sing` is build 90 = version 0.38.0. It holds build 89's work (source split D-440, Live Activity D-441/D-443,
+  Dolby Vision 7 to 8.1 fix D-442), the sing-along text track (D-445 to D-452), our own subtitle writer and DVB-Sub
+  handling (D-456, D-457). Build 89 is skipped and was never published (D-458, D-459).
+- Newest code commit: 49858d4, the Live Activity finishing work (#599, D-460): the last card says Stopped or Failed, and
+  a new job name or waiting count refreshes the card. NOT reviewed yet, and NOT in the existing test pair in the main
+  checkout's `build/test/`, which was built before it.
+- Build 90 is NOT published: it waits for the owner to try a notarised test pair and give a fresh, explicit approval
+  (D-444, D-453).
 
 ## Checked and not checked
-- Checked on this head: the decision register check prints OK; guide tests green; `zsh -n` on `BuildApp.command`; every
-  engine and tools `.py` parses; the 51-file Swift app list type-checks against the 27.3 SDK with and without
-  `-D MEEDYA_LIVE_ACTIVITY`; `src/apple/pgs_ocr.swift` type-checks; `tests/test_publish_release.py` and `tests/test_dmg.py`.
-- The FULL suite for build 90 is still to be run. The two fixes from the Opus review are now in (commit e69f8b8: the
-  first MP4/MOV picture description carries the first part's own shape; commit a5e4a67: a sing-along track beside another
-  subtitle track saves, the check allowing only FFmpeg's empty end markers). Both were run for real and have unit tests in
-  `tests/test_b90_fixes.py` (9 tests, green); the picture-shape and sing-along test files were re-run and are green.
-  Neither fix has been reviewed yet.
-- Known failure: `test_hidden_pictures.OpenGopTests` (#603; fails on alpha too).
-- NOT checked: the Live Activity on a real macOS 27.3 Mac (this machine runs 27.2); QuickTime Player, Apple TV and
-  iPhone playback of the text tracks; standard-definition DVB; a multi-programme `.ts` with DVB (still plain-copied);
-  a full-length film; VobSub; any window by hand.
+- Full suite on 49858d4 (17 December, macOS 27.3): 4,170 tests, 19 skipped, 3 failures, none from this branch's work:
+  `test_hidden_pictures.OpenGopTests` (#603), and two `test_ocr_step2.ReaderTests` (#617: macOS 27.3's text recogniser
+  reads "Hello world" as "Hello word"; the same two fail on build 88's source).
+- NOT checked: the Live Activity on a screen (this Mac now runs macOS 27.3, but the app was not launched); QuickTime
+  Player, Apple TV and iPhone playback of the text tracks; standard-definition DVB; a multi-programme `.ts` with DVB; a
+  full-length film; VobSub; any window by hand.
+
+## For the next test build
+- The inputs a macOS update had cleared from scratch are back, in the main checkout's git-ignored
+  `build/tool-builds/b90-inputs-20261217/`. Export before `tools/make_test_build.zsh` (with D = that folder, absolute):
+  `MEEDYA_FFMPEG_LGPL_BUILD=$D/ffmpeg-lgpl-9.1-macos-arm64`, `MEEDYA_FDK_BUILD=$D/fdk-new`,
+  `MEEDYA_ANALYSIS_HELPER_BUILD=$D/meedya-analysis-block`, `MEEDYA_ANALYSIS_HELPER_NOTICES=$D/helper-notices`.
+- Set `MEEDYA_FDK_BUILD`: the script's default, `build/tool-builds/fdk`, is an older FFmpeg with no `ffprobe-fdk`.
 
 ## Next
-1. The owner tries the test pair and approves or not.
-2. Then: PR `b90-sing` into alpha, merge, `./BuildApp.command --release` in a worktree on the merged alpha commit,
-   `tools/publish_release.zsh`. Publish only the DMG and its `.sha256` (A17); the Plus build is never published (D-333).
-3. Security PR #573 (alpha): after build 90 is on `alpha`, close it and recreate it on the new folder layout (its Bandit
-   baseline lists old `src/` paths), watch its checks, merge it (D-455). #572, #574 and #575 are already merged.
+1. Opus review of 49858d4, then a new notarised test pair; the owner tries it, including the Live Activity switch.
+2. On approval: PR `b90-sing` into alpha, merge, release build on the merged commit, `tools/publish_release.zsh` (A17;
+   the Plus build is never published, D-333). Then security PR #573 (D-455).
 
 ## Open issues to read
-#591, #595 to #614.
+#591, #595 to #617.
 
 ## Waiting on the owner
 - Release approval for build 90.
 - The GitHub Actions / pull request setting for MeedyaSuite-tools and FFmpeg-complete.
-- Creating the private repository MeedyaSuite-tools-private.
-- The Advanced Security trial.
+- Creating the private repository MeedyaSuite-tools-private. The Advanced Security trial.
 - DVB and VobSub sample files are welcome.
