@@ -472,6 +472,8 @@ class Plan:
         self.attachment_skipped = attachment_skipped or []
         # The private folder holding the extracted attached files (removed by close()).
         self.attachment_folder = attachment_folder
+        # The source entry's display section (spec 13.6), already shifted for a trim, to carry into the output's entry; None for none.
+        self.display = None
 
     def close(self):
         """Remove the working folder this plan made. Safe to call twice; never touches a folder the app made."""
@@ -586,6 +588,8 @@ class Plan:
         result = writer.write_entry(destination.parent, destination.name, identity, content, assets,
                                     generator=generator or {'app': 'MeedyaMuxer'}, extension={'version': 1},
                                     limits=limits or reader.DEFAULT_LIMITS)
+        # The source's black-bar notes go into the output's entry when the output's picture is the one they describe (spec 13.6).
+        display_sentence = self._carry_display(destination, movie, identity)
         # The sentence.
         name = Path(result.path).name
         # How many pictures were kept.
@@ -612,8 +616,38 @@ class Plan:
         if len(result.omitted) - len(attached_omitted) > 0:
             # Say so.
             parts.append(f'{len(result.omitted) - len(attached_omitted)} item(s) were left out because of the size limits; the file lists them.')
+        # The black-bar notes.
+        if display_sentence:
+            # Say what happened to them.
+            parts.append(display_sentence)
         # Join.
         return ' '.join(parts)
+
+    # Puts the source's display section (self.display) into the output's entry. Inputs: the output path, its probe and its identity.
+    # Output: a plain sentence for the log, or '' when there is nothing to say. Never raises: a refusal becomes a sentence.
+    def _carry_display(self, destination, movie, identity):
+        # Nothing to carry.
+        if not self.display:
+            # Silent.
+            return ''
+        # Only for an output with the same picture size as the notes describe.
+        import display_section
+        # The output's picture size.
+        size = display_section.stored_size(movie)
+        # A picture-changing job: the notes would not match, so they are not carried.
+        if size is None or display_section._stored_of(self.display) != size:
+            # Silent: nothing was kept, nothing was lost.
+            return ''
+        # Write the one key.
+        try:
+            # Changes only the display key of the entry just written.
+            writer.set_display_section(destination.parent, destination.name, identity, self.display, can_replace=display_section.can_replace)
+        # Refused in plain words.
+        except writer.WriteRefused as refused:
+            # Say so.
+            return f'The black-bar notes were not carried over: {refused.message}'
+        # Carried.
+        return 'The black-bar notes from the original are kept in the .meedyameta file too.'
 
     def _attached(self, destination, limits):
         """(assets, attachment records, loss records, omitted records) for the MKV's attached files this output cannot hold (D-371).

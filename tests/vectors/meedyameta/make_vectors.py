@@ -383,6 +383,17 @@ def build():
     # Register the limits case: the largest allowed numbers still read as valid.
     case('valid', 'v10-limits-edge', edges, 'valid', schema_valid=True,
          note='Largest allowed integers (2^53 - 1) and the largest UID (2^64 - 1); optional members left out.')
+    # v11: an entry with the shared display section (spec 13.6): one confirmed detected run and one AFD signal.
+    display = {'version': 1, 'video': 1, 'stored': {'width': 1920, 'height': 1080}, 'runs': [
+        {'start': 0, 'end': 95_000_000_000, 'crop': {'left': 0, 'top': 138, 'right': 0, 'bottom': 138},
+         'source': 'detected', 'confirmed': True, 'confidence': 96},
+        {'start': 0, 'end': 7_215_000_000_000, 'source': 'afd', 'code': 4, 'confirmed': False, 'confidence': 100}]}
+    # The entry with the section under its own key, beside the app's key.
+    shown = entry('00000000000000000000000000000001', media('Clip.mkv', 'matroska', 1000, 2_000_000_000, b'clip'),
+                  extensions={'com.meedyasuite.display': display})
+    # Register the case: an ordinary valid file; the section is read by display_section, not by the file-level reader.
+    case('valid', 'v11-display-section', document([shown]), 'valid', schema_valid=True,
+         note='An entry with the readable display section of spec 13.6: a confirmed detected run and an AFD signal.')
 
     # Hostile files: a reader must refuse the whole file, each with a reason code.
     # Hostile files: refused whole --------------------------------------------------------------------------------

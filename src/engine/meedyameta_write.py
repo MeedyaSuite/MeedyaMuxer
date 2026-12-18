@@ -1307,7 +1307,8 @@ def set_analysis_block(folder, media_file_name, identity, block, *, can_replace=
         # One try.
         try:
             # Do the work.
-            return _attempt_block(destination, identity, block, can_replace, limits, dict(generator or {'app': 'MeedyaMuxer'}), now)
+            return _attempt_extension(destination, identity, reader.ANALYSIS_EXTENSION, {'version': 1, 'block': block}, can_replace, limits,
+                                      dict(generator or {'app': 'MeedyaMuxer'}), now, 'block-kept', ANALYSIS_KEPT_TEXT)
         # The old file changed between reading and replacing: read it again.
         except _Changed as changed:
             # Remember why.
@@ -1316,8 +1317,19 @@ def set_analysis_block(folder, media_file_name, identity, block, *, can_replace=
     raise WriteRefused('changed-meanwhile', 'The .meedyameta file was changed by another program while it was being updated, so it was left as it is. Nothing was changed.') from last
 
 
-def _attempt_block(destination, identity, block, can_replace, limits, generator, now):
-    """One try of set_analysis_block (see there)."""
+# The plain-English reason given when a chapter-analysis block this version cannot read is kept (set_analysis_block).
+ANALYSIS_KEPT_TEXT = 'A summary this version cannot read is already kept in the entry, so it was left as it is. Nothing was changed.'
+# The plain-English reason given when a display section this version cannot read is kept (set_display_section).
+DISPLAY_KEPT_TEXT = 'A picture-area section this version cannot read is already kept in the entry, so it was left as it is. Nothing was changed.'
+
+
+def _attempt_extension(destination, identity, key, record, can_replace, limits, generator, now, kept_reason, kept_text):
+    """One try of changing exactly one extension key of one entry (set_analysis_block and set_display_section use it).
+
+    key: the extension key to set. record: the whole record to put under it. can_replace: says whether a record already under the
+    key may be replaced (None means never). kept_reason / kept_text: the reason code and plain words when it may not.
+    After the temporary file is written and read back strictly, the record in it is compared with `record`; a difference raises
+    WriteRefused('verify-failed') before anything is replaced."""
     # Never above the ceilings, never below the floors.
     limits = reader.clamp_limits({name: getattr(limits, name) for name in reader.Limits.__slots__})
     # There must be a manifest already: this call never creates one.
@@ -1357,17 +1369,17 @@ def _attempt_block(destination, identity, block, can_replace, limits, generator,
         # An extensions member that is not an object cannot be added to.
         if extensions is not None and not isinstance(extensions, dict):
             # Keep it.
-            raise WriteRefused('block-kept', 'The entry has an extensions member this version does not understand, so it was left as it is. Nothing was changed.')
-        # A block already there: only replaced when the caller says this version may.
-        existing = extensions.get(reader.ANALYSIS_EXTENSION) if extensions else None
+            raise WriteRefused(kept_reason, 'The entry has an extensions member this version does not understand, so it was left as it is. Nothing was changed.')
+        # A record already there: only replaced when the caller says this version may.
+        existing = extensions.get(key) if extensions else None
         # Ask the caller.
         if existing is not None and (can_replace is None or not can_replace(existing)):
             # Keep it.
-            raise WriteRefused('block-kept', 'A summary this version cannot read is already kept in the entry, so it was left as it is. Nothing was changed.')
+            raise WriteRefused(kept_reason, kept_text)
         # The new record under the key; a replaced key keeps its place among the extensions, a new one goes last.
         extensions = dict(extensions or {})
         # Set the one key.
-        extensions[reader.ANALYSIS_EXTENSION] = {'version': 1, 'block': block}
+        extensions[key] = record
         # Put them back (an entry that had none gets the member at its end, where spec 6.1 lists it).
         entry['extensions'] = extensions
         # The time stamp.
@@ -1402,6 +1414,8 @@ def _attempt_block(destination, identity, block, can_replace, limits, generator,
                 raise WriteRefused('file-limit', 'The .meedyameta file would be larger than the limit in Settings, so it was not written. Nothing was changed.')
             # Read it back with the strict reader before it is put in place.
             _verify(temp, {}, pool)
+            # The record in the new file is exactly the one meant; if not, nothing is saved.
+            _verify_extension(temp, entry['entryId'], key, record)
             # Is the old file still the one that was read? (size and SHA-256, spec 17.5)
             _check_unchanged(destination, old)
             # Keep the old permissions.
@@ -1425,3 +1439,56 @@ def _attempt_block(destination, identity, block, can_replace, limits, generator,
     finally:
         # Close it.
         old.close()
+
+
+def _verify_extension(temp, entry_id, key, record):
+    """Read the temporary file back strictly and check that the entry `entry_id` holds exactly `record` under `key`.
+
+    Raises WriteRefused('verify-failed') when the entry is missing or the record differs, so nothing is replaced."""
+    # Open it the way every reader will.
+    try:
+        # Parse strictly.
+        manifest = reader.open_manifest(temp)
+    # Not readable: report as a failed check.
+    except reader.MetaRefused as refused:
+        # Plain words.
+        raise WriteRefused('verify-failed', f'The new .meedyameta file could not be read back ({refused.reason}), so it was not written. Nothing was changed.') from None
+    # Always close it.
+    with manifest:
+        # The entry that was written.
+        found = next((e for e in manifest.entries if isinstance(e, dict) and e.get('entryId') == entry_id), None)
+        # Its extensions.
+        extensions = found.get('extensions') if found else None
+        # Compare with what was meant.
+        if not isinstance(extensions, dict) or extensions.get(key) != record:
+            # Differs: keep nothing.
+            raise WriteRefused('verify-failed', 'The saved note did not match what was meant when it was read back, so it was not written. Nothing was changed.')
+    # Fine.
+    return True
+
+
+def set_display_section(folder, media_file_name, identity, record, *, can_replace=None, limits=reader.DEFAULT_LIMITS, generator=None,
+                        now=None, attempts=ATTEMPTS):
+    """Put the display section (spec 13.6) into the entry of one media file, changing nothing else.
+
+    As set_analysis_block, but the key is `com.meedyasuite.display` and `record` is the whole readable record (see display_section.make).
+    A record this version cannot read is kept: WriteRefused('display-kept'). After writing, the record is read back and compared
+    with `record`; a difference raises WriteRefused('verify-failed') and the old file stays as it was.
+    Other refusals and the result are as for set_analysis_block."""
+    # The manifest's name and place.
+    destination = Path(folder) / reader.manifest_name(media_file_name)
+    # Try again when the file changes under us (spec 17.5).
+    last = None
+    # Bounded retries.
+    for _ in range(max(1, attempts)):
+        # One try.
+        try:
+            # Do the work.
+            return _attempt_extension(destination, identity, reader.DISPLAY_EXTENSION, record, can_replace, limits,
+                                      dict(generator or {'app': 'MeedyaMuxer'}), now, 'display-kept', DISPLAY_KEPT_TEXT)
+        # The old file changed between reading and replacing: read it again.
+        except _Changed as changed:
+            # Remember why.
+            last = changed
+    # Still changing: stop and say so.
+    raise WriteRefused('changed-meanwhile', 'The .meedyameta file was changed by another program while it was being updated, so it was left as it is. Nothing was changed.') from last

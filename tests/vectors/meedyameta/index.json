@@ -79,6 +79,13 @@
       "note": "Largest allowed integers (2^53 - 1) and the largest UID (2^64 - 1); optional members left out."
     },
     {
+      "file": "valid/v11-display-section.meedyameta",
+      "outcome": "valid",
+      "reason": null,
+      "schemaValid": true,
+      "note": "An entry with the readable display section of spec 13.6: a confirmed detected run and an AFD signal."
+    },
+    {
       "file": "hostile/h01-empty.meedyameta",
       "outcome": "refuse-file",
       "reason": "bad-json",

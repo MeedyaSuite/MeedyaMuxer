@@ -114,6 +114,8 @@ import chapter_save
 import chapter_sound
 # meedyameta_sidecar: keeps what a saved file cannot hold (MKV chapter pictures) in a .meedyameta file beside it, and reads one safely (#410, D-249, D-256).
 import meedyameta_sidecar
+# display_section: checks and carries the readable black-bar and picture-area notes of a .meedyameta entry (spec 13.6, D-463).
+import display_section
 # catalog_lookup: the rules for looking a film or episode up in the online catalogs.
 import catalog_lookup
 # music_catalog: looks a music recording up in the online music catalogs so its tags can be offered.
@@ -23001,6 +23003,10 @@ def run_native_job(job, batch=False):
                              'FFmpeg writes that box again from the sound; check that the new file still shows the label.')
         # An optional trim (D-154): the one section is cut into a staged file first, and the rest of the job is the
         # ordinary remux of that file. A job with no trim, or a blank Start and End, takes none of these steps.
+        # The original source and its probe, kept for carrying black-bar notes after a trim replaces them.
+        display_source, display_movie = source, movie
+        # No trim moves the notes unless the cut below sets these.
+        display_offset, display_length = None, None
         # No cut yet.
         cut = None
         # Where the chapter pictures come from: the source itself unless a trim cuts a copy first.
@@ -23023,6 +23029,8 @@ def run_native_job(job, batch=False):
             cut_seen, cut_until = float(cut['sections'][0]['seen']), cut['sections'][0].get('until')
             # The end on the new file's timeline, or None when the cut runs to the end of the source.
             picture_source = [(0, None if cut_until is None else float(cut_until) - cut_seen, source, -cut_seen)]
+            # The trim start and length on the new file's timeline, for carrying black-bar notes (nanoseconds).
+            display_offset, display_length = int(round(cut_seen * 1e9)), None if cut_until is None else int(round((float(cut_until) - cut_seen) * 1e9))
             # From here on the staged file is the source.
             source, movie = staged, staged_movie
             # Back to the normal stage name.
@@ -23582,6 +23590,9 @@ def run_native_job(job, batch=False):
             if sidecar_plan is not None:
                 # ExitStack.callback runs close() last-in-first-out at conversion.close().
                 conversion.callback(sidecar_plan.close)
+                # The original's black-bar notes (spec 13.6) follow the picture into the output: whole, or moved for a trim.
+                sidecar_plan.display = display_section.carried(
+                    display_source, display_movie, display_offset, display_length)
             # When a library package is requested.
             if package:
                 # Stage.

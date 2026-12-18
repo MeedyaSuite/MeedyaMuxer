@@ -55,9 +55,38 @@
       "type": "object",
       "maxProperties": 256,
       "propertyNames": {"type": "string", "maxLength": 256, "pattern": "^[a-z0-9-]+(\\.[A-Za-z0-9-]+)+$"},
+      "properties": {
+        "com.meedyasuite.display": {"$ref": "#/$defs/displaySection"}
+      },
       "additionalProperties": {
         "type": "object",
         "properties": {"version": {"$ref": "#/$defs/count"}}
+      }
+    },
+    "displaySection": {
+      "type": "object",
+      "properties": {
+        "version": {"$ref": "#/$defs/count"},
+        "video": {"$ref": "#/$defs/count"},
+        "stored": {
+          "type": "object",
+          "properties": {"width": {"$ref": "#/$defs/count"}, "height": {"$ref": "#/$defs/count"}}
+        },
+        "runs": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "object",
+            "properties": {
+              "start": {"$ref": "#/$defs/ns"},
+              "end": {"$ref": "#/$defs/ns"},
+              "source": {"type": "string", "maxLength": 64},
+              "code": {"type": "integer", "minimum": 0, "maximum": 15},
+              "confirmed": {"type": "boolean"},
+              "confidence": {"type": "integer", "minimum": 0, "maximum": 100}
+            }
+          }
+        }
       }
     },
     "localName": {
