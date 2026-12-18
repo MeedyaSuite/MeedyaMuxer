@@ -61,6 +61,7 @@ class GuideCoverageTests(unittest.TestCase):
         sheets = [
             'Suggest Chapters',        # the Suggest Chapters sheet (chapter editor)
             'Remove Black Bars',       # the black-bar sheet on a chapter picture
+            'Black Bars in This Video',  # the sheet that finds black-bar stretches of a whole video (#618)
             'Time Machine backs up to the drive this job saves to',  # the Time Machine dialog (D-342)
             'Some chapter details would not be kept',                # the chapter details box (D-347)
             'Trim',                    # the trim player (Command-T)

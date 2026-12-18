@@ -44,6 +44,7 @@ ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).
 SHEETS = {
     'ChapterEditorView': 'chapterEditor',
     'BlackBarsSheet': 'blackBars',
+    'BlackBarsInVideoSheet': 'blackBarsInVideo',
     'ChapterBulkSheet': 'chapterBulk',
     'EditionFilterSheet': 'editionFilter',
     'SuggestChaptersSheet': 'suggestChapters',

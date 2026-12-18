@@ -11220,6 +11220,8 @@ struct MacRemuxHelperApp: App {
     @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
     // The Settings switch for the badges on the Properties tab; on unless switched off.
     @AppStorage(PropertiesSettings.badgesKey) private var showBadges = true
+    // The video the Black Bars in This Video sheet is open for, or nil while it is closed (#618).
+    @State private var blackBarsOpening: BlackBarsInVideoOpening?
     // Tracks whether macOS lets the app control System Events (needed for Sleep, Restart, Shut down).
     @ObservedObject private var automation = AutomationModel.shared
     // Connects the AppKit AppDelegate (quit handling, open-file events) to this SwiftUI app.
@@ -12748,6 +12750,15 @@ struct MacRemuxHelperApp: App {
                     // Re-runs the measurements even if results exist.
                     Button("Measure Again") { workflow.analyseProperties(source, again: true) }
                 }
+                // For a file with a video track: find the stretches in black bars and review them before anything is saved (#618).
+                if let source = workflow.propertiesSource, workflow.propertiesModel?.sections.contains(where: { $0.kind == "video" }) == true {
+                    // Opens the review sheet, which reads the video itself; never saves on its own (D-133).
+                    Button("Find Black Bars…") { blackBarsOpening = BlackBarsInVideoOpening(source: source) }
+                        // Not while a measurement or a read is running, which use the same file.
+                        .disabled(workflow.analysing || workflow.readingProperties)
+                        // Tooltip.
+                        .help("Look for stretches of the video with black bars, such as a letterboxed intro, and review them before saving. The video is not changed.")
+                }
             }
             // Show the toggles as checkboxes.
             .toggleStyle(.checkbox)
@@ -12830,6 +12841,21 @@ struct MacRemuxHelperApp: App {
         }
         // Adds blank space around this block so it does not touch the window edge.
         .padding(16)
+        // The Black Bars in This Video sheet, shown while the opening is set; the sheet closes itself through the closure.
+        .sheet(item: $blackBarsOpening) { opening in
+            // Needs the helper script inside the app; without it the sheet says so in the Run Log's words.
+            if let script = Bundle.main.url(forResource: "remux_helper", withExtension: "py") {
+                BlackBarsInVideoSheet(source: opening.source, script: script) { blackBarsOpening = nil }
+                    // Guide button.
+                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Properties").padding(6) }
+            } else {
+                // A build without the helper cannot look for bars.
+                VStack(spacing: 12) {
+                    Text("The helper program is missing from this copy of the app, so black bars cannot be looked for.")
+                    Button("Done") { blackBarsOpening = nil }.keyboardShortcut(.defaultAction)
+                }.padding(20)
+            }
+        }
     }
 
     // Handles Command-F in the Properties tab: in grouped mode posts a notification that focuses the search field (NotificationCenter is a broadcast; the field listens for propertiesFocusSearch); in raw mode opens the text view's find bar.

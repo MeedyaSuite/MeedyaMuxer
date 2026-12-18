@@ -2,8 +2,8 @@
 
 ## Where the work is
 - Branch `b91-crop` (from `b90-sing` at 6d63830) builds issue #618: black-bar and crop hints. Plan:
-  `docs/plans/build91-crop-hints.md` (eight stages). Stages 1 to 4 are done and pushed to `origin b91-crop`. NONE of it is reviewed yet. Stage 4 is 45a8ae8; before it c06df25 fixed the
-  time origin of stage 3 runs (file start, not the video track's start). Stage 5 (review sheet in Swift) has not been started.
+  `docs/plans/build91-crop-hints.md` (eight stages). Stages 1 to 5 are done and pushed to `origin b91-crop`. NONE of it is reviewed yet. Stage 4 is 45a8ae8; before it c06df25 fixed the
+  time origin of stage 3 runs (file start, not the video track's start). Stage 5 (review sheet) is on the branch after it; stage 6 (writers) has not been started.
 - Stage 1 (b890ae7): D-462 (the owner's "1-4" read as reading, detecting, confirming and three narrow writes into a new
   copy; supersedes D-461 in part) and D-463 (shape of `com.meedyasuite.display`); spec `docs/specs/meedyameta.md` 13.6.
 - Stage 2 (7f61b07): `src/engine/display_section.py`, `set_display_section` in `meedyameta_write.py` (with a read-back
@@ -20,17 +20,24 @@
   the `BuildApp.command` copy list (the first two were missing, so a built app would not have started the worker).
 - Picture pass cost of cropdetect on a 100 s 1280x720 clip: 2.07 s without, 2.05 s with (three runs each, within noise).
 
+- Stage 5 (D-464): worker command `--save-black-bars` (`letterbox.save_black_bars_job`, writes ticked stretches as confirmed `detected`
+  runs through `display_section.save`); Swift `src/apple/BlackBarsInVideoSheet.swift` (sheet **Black Bars in This Video**, progress and Stop
+  inside the sheet, tick boxes unticked, **Keep as It Is** default, only **Save Ticked Stretches** writes); the **Find Black Bars…** button
+  is in the Properties row in `MacRemuxHelperApp.swift` (the Properties view file draws no controls), shown when the file has a video section.
+  Guide: "Finding black bars" under Black bars and picture area. Sheet added to the resizable-sheet inventory and guide coverage lists.
+
 ## Checked and not checked
 - Passed: `test_display_section` (22), `test_display_signals` (20), the meedyameta, chapter_summary, properties, picture_bars,
   guide and trim tests, the decision register check and the vector check. Swift type-checks with and without
   `-D MEEDYA_LIVE_ACTIVITY`. The full suite was NOT run (it takes over an hour).
 - Stage 4: `test_letterbox` (14), `test_chapter_signals` (35), chapter_summary, suggest and display tests pass. Not checked: the refine phase prints no progress lines; any real film; the Swift side.
+- Stage 5: `test_letterbox` (17, 3 new), `test_black_bars_sheet` (5, source-level), guide, build list, resizable sheets, picture bars, properties view, chapter editor/suggest/stream, live activity tests pass; Swift type-checks with and without the Live Activity flag. THE SHEET HAS NOT BEEN SEEN ON SCREEN (app not launched); no click-through, VoiceOver or real film. Row picture sizes and layout unverified.
 - Synthetic clips only. NOT checked: any real film, the app on screen (it was not launched), Level 5 inside an MP4 (the clip
   made here had no Dolby Vision record there), joins (they write no sidecar, so nothing is carried), any television or player.
 
 ## Next
 1. Opus review of stages 1 to 3, then the full suite once.
-2. Stage 5 onward (review sheet, then the three writers) as the plan says; each writer can be dropped alone.
+2. Stage 6 onward (the three writers) as the plan says; each writer can be dropped alone.
 3. File the tracker issues the plan names (MeedyaSuite-core notes; keep unconfirmed detections in the analysis block).
 
 ## Waiting on the owner
