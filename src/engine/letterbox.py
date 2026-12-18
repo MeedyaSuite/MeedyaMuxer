@@ -529,8 +529,36 @@ def refine(path, stream, run, stored, tools, folder, source=None):
     box = {'x': inward['left'], 'y': inward['top'], 'w': stored_w - inward['left'] - inward['right'],
            'h': stored_h - inward['top'] - inward['bottom']}
     # The stretch with its measurements.
-    return dict(run, crop=box, bars=inward, text=offer['text'], before=pictures[middle], after=after,
+    return dict(run, crop=box, bars=inward, text=_stored_text(inward, offer['text']), before=pictures[middle], after=after,
                 pictureSize={'width': width, 'height': height})
+
+
+# The sentence for a stretch in the video's STORED pixels (the number the person is told is the number that is saved). Input: the bars in
+# stored pixels (left, top, right, bottom) and the sentence made from the picture that was looked at, which is kept when no side has bars.
+# Output: for example "Black bars found above and below (67 pixels each)." No side effects. (#620: on a 4K video the looked-at picture is
+# smaller than the stored one, so its own numbers were smaller than the ones saved.)
+def _stored_text(bars, fallback):
+    # Which pairs of sides have bars.
+    vertical, horizontal = bool(bars['top'] or bars['bottom']), bool(bars['left'] or bars['right'])
+    # Nothing: keep the sentence as it was.
+    if not vertical and not horizontal:
+        # Unchanged.
+        return fallback
+    # Where the bars are.
+    where = 'above and below' if vertical and not horizontal else 'on both sides' if horizontal and not vertical else 'all round'
+    # The sizes, in the same words the picture sentence uses.
+    sizes = []
+    # Above and below.
+    if vertical:
+        # Two sizes or one.
+        sizes.append(f'{bars["top"]} pixels above and {bars["bottom"]} below' if bars['top'] != bars['bottom'] else f'{bars["top"]} pixels each')
+    # Left and right.
+    if horizontal:
+        # Two sizes or one.
+        sizes.append(f'{bars["left"]} pixels on the left and {bars["right"]} on the right' if bars['left'] != bars['right']
+                     else f'{bars["left"]} pixels each')
+    # The sentence.
+    return f'Black bars found {where} ({"; ".join(sizes)}).'
 
 
 # The start of the file in whole nanoseconds (what ffmpeg -ss is measured from; 0 when the file states none), so that stretch times

@@ -268,6 +268,24 @@ class Detection(unittest.TestCase):
                     # Only the two review pictures are left in the folder.
                     self.assertEqual(len(list(pictures.iterdir())), 2)
 
+    # Scenario (#620): on a 3840 by 2160 video the sentence names the bars in STORED pixels (the numbers that are saved), not the pixels of
+    # the smaller picture that was looked at.
+    def test_the_sentence_names_stored_pixels_on_4k(self):
+        path = self.folder / 'uhd.mp4'
+        graph = ('[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p[v]')
+        done = subprocess.run([FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=3840x1608:r=8:d=3,pad=3840:2160:0:276:black',
+                               '-f', 'lavfi', '-i', 'testsrc2=s=3840x2160:r=8:d=3', '-filter_complex', graph, '-map', '[v]', '-c:v', 'libx264',
+                               '-preset', 'ultrafast', '-g', '8', str(path)], capture_output=True, text=True, timeout=600)
+        if done.returncode:
+            self.skipTest('no 4K h264 encoder')
+        result = self.find(path)
+        self.assertEqual(len(result['runs']), 1, result)
+        run = result['runs'][0]
+        # Whatever size the picture looked at had, the numbers are the stored ones.
+        self.assertEqual(run['bars']['top'], run['bars']['bottom'])
+        self.assertIn(f'({run["bars"]["top"]} pixels each)', run['text'])
+        self.assertGreater(run['bars']['top'], 200)
+
     # Scenario (#618 review): a letterboxed film with a dark scene in the middle is ONE stretch from start to end, crop 96 above and
     # below and nothing on the sides.
     def test_a_letterboxed_film_with_a_dark_scene_is_one_stretch(self):
