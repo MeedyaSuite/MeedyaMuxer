@@ -725,6 +725,35 @@ class Parsing(unittest.TestCase):
             signals.parse_picture_stats(path)
 
 
+    # Scenario (#618 review): the real picture-pass filter text, run on a generated 60-picture clip, prints well under
+    # PICTURE_BYTES_MAX bytes a picture even with the longest picture numbers and times added, still carries the four crop edges, and
+    # the picture text cap covers MAX_FRAMES at that bound, so the picture count is always reached before the text cap. Failure means
+    # a long file (7.8 hours at 60 pictures a second before the fix) would be refused as "printed more than expected".
+    @unittest.skipUnless(fx.AVAILABLE, 'FFmpeg is needed')
+    def test_the_picture_text_is_small_and_the_cap_covers_the_picture_limit(self):
+        folder = Path(tempfile.mkdtemp(prefix='bytes-'))
+        self.addCleanup(shutil.rmtree, folder, True)
+        # The real graph on a generated clip (stream 0), printed text kept in a file.
+        text = folder / 'text'
+        with open(text, 'wb') as out:
+            subprocess.run([fx.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=60:d=1', '-filter_complex',
+                            signals.picture_graph(0), '-map', '[s]', '-fps_mode', 'passthrough', '-f', 'null', '-', '-map', '[g]',
+                            '-f', 'null', '-'], stdout=out, check=True)
+        scene, black, crop = signals.parse_picture_stats(text, with_crop=True)
+        self.assertEqual(len(scene), 60)
+        # The four edges are still there (not the no-measurement marker).
+        self.assertNotIn(signals.NO_CROP, crop)
+        # Bytes a picture, with room added for the longest picture number and time of a file at the picture limit.
+        longest = len('frame:2999999 pts:2999999999 pts_time:99999.999999\n') - len('frame:59 pts:59 pts_time:0.983333\n')
+        per_picture = text.stat().st_size / 60 + longest
+        self.assertLess(per_picture, signals.PICTURE_BYTES_MAX)
+        self.assertLess(per_picture, 220)
+        # No unused cropdetect line is printed.
+        self.assertNotIn(b'cropdetect.limit', text.read_bytes())
+        # The cap covers every allowed picture at the bound, so MAX_FRAMES is reached first.
+        self.assertGreaterEqual(signals.PICTURE_TEXT_CAP, signals.MAX_FRAMES * per_picture)
+
+
 # StopAndStall protects stop and stall handling using a fake FFmpeg that hangs or stops half way: a stall must end the run
 # with a plain message, a stop must be honoured (with a named partial result when something was read), no temporary files
 # may remain, SIGTERM must end both the worker and its program, and progress must never go backwards.

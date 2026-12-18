@@ -89,8 +89,16 @@ MAX_FRAMES = 3_000_000
 MAX_BINS = 36_000_000
 # Largest header text accepted when reading a store: 1,000,000 bytes.
 MAX_HEADER = 1_000_000
-# Text FFmpeg prints is cut here; real output is about 22 bytes a picture, so this is well above any file.
+# Text FFmpeg prints is cut here (the sound pass: about 40 bytes a 10 ms block, so this is well above any real file).
 TEXT_CAP = 512 * 1024 * 1024
+# The most text the picture pass may print for one picture: the real figure is about 190 bytes (a frame line, the scene score, the black
+# share and the four crop edges), measured by a test, so this leaves room for long picture times. #618 review: cropdetect had raised
+# the text from about 92 to about 309 bytes a picture and the old cap was reached at 1.7 million pictures, before MAX_FRAMES.
+PICTURE_BYTES_MAX = 256
+# The picture text cap: derived from MAX_FRAMES so that the picture count is always reached first, never the text size.
+PICTURE_TEXT_CAP = MAX_FRAMES * PICTURE_BYTES_MAX
+# The cropdetect keys the picture pass does not use (it keeps the four edges x1, y1, x2, y2 only); they are deleted before printing.
+CROP_UNUSED = ('w', 'h', 'x', 'y', 'limit')
 # Seconds with no new output after which a run is stopped.
 STALL = 60
 # Folders left by a worker that was killed are removed when they are this old (seconds).
@@ -675,6 +683,7 @@ def picture_graph(index):
     return (f'[0:{int(index)}]scale=-2:min({LOOK_HEIGHT}\\,ih),format=yuv420p,split=2[a][b];'
             f"[a]select='gte(scene,0)',blackframe=amount=0:threshold={BLACK_LEVEL},"
             f'cropdetect=limit={CROP_LIMIT}:round=2:reset=1:skip=0,'
+            + ','.join(f'metadata=mode=delete:key=lavfi.cropdetect.{name}' for name in CROP_UNUSED) + ','
             'metadata=mode=print:file=-[s];'
             '[b]scale=16:9:flags=area,format=gray[g]')
 
@@ -785,7 +794,7 @@ def _start(arguments, stdout, nice=True):
 
 # Read the picture pass text (one block per picture: a 'frame:' line, a scene score line, a black-frame line). Returns two
 # lists, one entry per picture. A size cap and a picture-count cap stop a runaway output. Raises ValueError over either cap.
-def parse_picture_stats(path, cap=TEXT_CAP, with_crop=False):
+def parse_picture_stats(path, cap=PICTURE_TEXT_CAP, with_crop=False):
     """(scene scores, black per cents) from the picture pass text, one entry per picture, read line by line. Anything
     that is not one of the expected kinds of line is ignored; a value that is not a number counts as 0. With `with_crop`
     true a third list comes back: four numbers a picture (x1, y1, x2, y2 of the cropdetect box at the looked-at size),
