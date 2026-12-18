@@ -18,8 +18,9 @@ write that did not read back as meant (the job stops and saves nothing). Every n
 Apple's players ignore these crops and FFmpeg-based players (VLC, mpv, FFmpeg itself) follow them."""
 # Fraction: exact arithmetic for the display size. https://docs.python.org/3/library/fractions.html
 from fractions import Fraction
-# os: the environment variable of the Setting. https://docs.python.org/3/library/os.html
+# hashlib: SHA-256 of the media bytes before the movie box. https://docs.python.org/3/library/hashlib.html
 import hashlib
+# os: the environment variable of the Setting. https://docs.python.org/3/library/os.html
 import os
 # Path: the media file. https://docs.python.org/3/library/pathlib.html
 from pathlib import Path
@@ -369,8 +370,9 @@ def reason_for_source(path, movie, record):
 # Hide the black bars for the whole film in a NEW file. Input: the new file's path, the section record carried from the source (or
 # None), the tools (ffprobe, mkvpropedit) and `report` (a function that takes one line of plain text). Output: the crop that was
 # written, or None when nothing was written (the reason has been reported). Raises RuntimeError when a write did not read back as
-# meant, so the caller stops and saves nothing. Never changes anything but the file it is given.
-def hide_whole_film(output, record, tools, report):
+# meant, so the caller stops and saves nothing. Never changes anything but the file it is given. `output_number` is the video's number in
+# the new file when it differs from the one the notes name (an earlier video track was dropped); None means the notes' own number.
+def hide_whole_film(output, record, tools, report, output_number=None):
     # Probe the new file: it decides the stored size, the length and the video track.
     try:
         # ffprobe's description.
@@ -384,7 +386,7 @@ def hide_whole_film(output, record, tools, report):
     # The picture size and length.
     stored = display_section.stored_size(movie)
     # Which video the section is about.
-    number = record.get('video') if isinstance(record, dict) else 1
+    number = output_number or (record.get('video') if isinstance(record, dict) else 1)
     # Its stream.
     stream, position = _video_at(movie, number)
     # Not there, or no size.

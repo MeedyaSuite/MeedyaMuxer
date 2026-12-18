@@ -9942,7 +9942,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Picture-shape flags (D-467): read every picture back; a difference stops the job and saves nothing.
             if staged_video.get('afd'):
                 # Compare with the plan.
-                afd.check_output(partial, staged_video['afd']['video'], chapter_tools(), staged_video['afd']['codes'])
+                afd.check_output(partial, output_video_number(tracks, written) or staged_video['afd']['video'], chapter_tools(),
+                                 staged_video['afd']['codes'])
                 # Say so.
                 report('Picture-shape flags (AFD) added and read back from the new file. Apple\'s players and most apps ignore them.')
             # Only an HDR conversion has an HDR result to check.
@@ -10185,13 +10186,22 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # (Not for a job that replaces the original: the note about that was already given, and no 'no stretch' line is true there.)
         if display_write.enabled() and not hide_bars_skipped:
             # Writes nothing unless one confirmed stretch covers the whole film; a write that does not read back stops the job.
-            display_write.hide_whole_film(partial, hide_bars_record, chapter_tools(), report)
+            # The video the notes are about, as the new file numbers it (an earlier video track may have been dropped, #620).
+            hidden_from, _ = display_write._video_at(before, hide_bars_record.get('video') if isinstance(hide_bars_record, dict) else 1)
+            # The same stream in the new file.
+            hidden_made = next((written for (original, _, _), written in zip(planned, tracks)
+                                if hidden_from is not None and original['index'] == hidden_from['index']), None)
+            # Written there.
+            display_write.hide_whole_film(partial, hide_bars_record, chapter_tools(), report,
+                                          output_number=output_video_number(tracks, hidden_made) if hidden_made else None)
         # Dolby Vision Level 5 (D-466): the finished file's per-picture data is read back and must be what was planned.
-        for staged_video in hdr_staged.values():
+        for source_index, staged_video in hdr_staged.items():
             # Only a video that got Level 5.
             if staged_video.get('level5'):
+                # Its video in the new file: by the stream it was made from, not by its place in the source (#620).
+                made = next((written for (original, _, _), written in zip(planned, tracks) if original['index'] == source_index), None)
                 # A mismatch stops the job and saves nothing.
-                dv_level5.check_output(partial, staged_video['level5']['video'], dict(chapter_tools(), dovi_tool=hdr_tools['dovi_tool']),
+                dv_level5.check_output(partial, (made and output_video_number(tracks, made)) or staged_video['level5']['video'], dict(chapter_tools(), dovi_tool=hdr_tools['dovi_tool']),
                                        staged_video['level5']['expected'])
                 # Say so.
                 report('Dolby Vision picture-area data (Level 5) added and read back from the new file. Apple\'s players ignore it.')
@@ -20728,6 +20738,22 @@ def stage_afd_video(source, stream, runs, folder, report, update, staged=None, v
 # Adds picture-shape flags to the one video the .meedyameta section is about, when every rule allows, else says why in the Run Log and changes nothing (#618, D-467).
 # Input: source (the file the job reads), destination (the new file), movie (its probe), record (the section carried for this job, or None), hdr_staged (the staged HDR videos by stream index: changed in place), root (a folder that may be created), report.
 # Output: none. A refusal is only reported. RuntimeError (ends "Nothing was saved.") when a write did not check out.
+# The number (from 1, among the real video tracks in file order) that an output stream has, which is how the picture-area read-backs name
+# a video. Input: the output's streams and one of them. Output: the number, or None when it is not a real video there. A video track
+# dropped before it makes the number differ from the source's (#620). No side effects.
+def output_video_number(streams, written):
+    # The real video tracks in file order (cover pictures are not counted).
+    real = [stream for stream in streams if stream.get('codec_type') == 'video' and not (stream.get('disposition') or {}).get('attached_pic')]
+    # Find the one.
+    for position, stream in enumerate(real, 1):
+        # Same stream of the output file.
+        if stream.get('index') == written.get('index'):
+            # Its number.
+            return position
+    # Not a real video track.
+    return None
+
+
 def stage_afd_for_job(source, destination, movie, record, hdr_staged, root, report):
     """Decide, stage and register the AFD video of this job."""
     # Words that start every Run Log line of a refusal.

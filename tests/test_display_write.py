@@ -318,6 +318,25 @@ class Writers(unittest.TestCase):
         self.assertIsNotNone(section)
         self.assertIn('hide_bars_skipped=overwrite', Path(remux_helper.__file__).read_text(encoding='utf-8'))
 
+    # Scenario (#620): when an earlier video track is gone, the crop goes to the video the notes are about, as the new file numbers it
+    # (output_number), and output_video_number finds that number from the output's streams.
+    @NEED_MKV
+    def test_the_video_is_found_by_its_number_in_the_new_file(self):
+        import remux_helper
+        source = self.clip('.mkv')
+        section = self.confirmed(source, run(0, 3 * NS))
+        two = self.folder / 'two.mkv'
+        subprocess.run([FFMPEG, '-v', 'error', '-y', '-i', str(source), '-i', str(source), '-map', '0:v', '-map', '1:v', '-c', 'copy', str(two)], check=True)
+        lines = []
+        crop = dw.hide_whole_film(two, section, TOOLS, lines.append, output_number=2)
+        self.assertEqual(crop, CROP, lines)
+        self.assertEqual(dw._mkv_state(two, 2)['crop'], CROP)
+        self.assertEqual(dw._mkv_state(two, 1)['crop'], dict.fromkeys(CROP, 0))
+        streams = [{'index': 0, 'codec_type': 'video'}, {'index': 1, 'codec_type': 'video', 'disposition': {'attached_pic': 1}},
+                   {'index': 2, 'codec_type': 'audio'}, {'index': 3, 'codec_type': 'video'}]
+        self.assertEqual(remux_helper.output_video_number(streams, streams[3]), 2)
+        self.assertIsNone(remux_helper.output_video_number(streams, streams[1]))
+
     # Scenario: bars that are not whole-film are refused with the plain reason and the new file is untouched.
     @NEED_MKV
     def test_not_whole_film_is_refused_with_the_reason(self):
