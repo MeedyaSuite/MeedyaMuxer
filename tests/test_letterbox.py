@@ -266,5 +266,69 @@ class Detection(unittest.TestCase):
         self.assertTrue(self.find(path)['cached'])
 
 
+# The save command: validation needs nothing; saving uses a generated clip and the engine's display-section writer.
+class Saving(unittest.TestCase):
+    # Each test has its own scratch folder.
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix='letterbox-save-'))
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    # Helper: a ticked stretch as the find command returns it.
+    @staticmethod
+    def stretch(start=0, end=2 * NS, top=96):
+        return {'startNs': start, 'endNs': end, 'bars': bars(top, top), 'confidence': 97}
+
+    # Scenario: wrong jobs are refused in plain words and nothing is written.
+    def test_wrong_jobs_are_refused(self):
+        clip = self.folder / 'x.mkv'
+        clip.write_bytes(b'x')
+        good = {'source': str(clip), 'runs': [self.stretch()], 'tools': TOOLS}
+        for name, job in (('no file', dict(good, source=str(self.folder / 'missing.mkv'))), ('relative', dict(good, source='x.mkv')),
+                          ('nothing ticked', dict(good, runs=[])), ('not a list', dict(good, runs='all')),
+                          ('bad times', dict(good, runs=[self.stretch(5, 5)])),
+                          ('bool time', dict(good, runs=[dict(self.stretch(), startNs=True)])),
+                          ('bad bars', dict(good, runs=[dict(self.stretch(), bars={'top': 1})]))):
+            with self.subTest(name), self.assertRaises(ValueError) as caught:
+                lb.save_black_bars_job(job)
+            self.assertTrue(str(caught.exception).endswith('.'), str(caught.exception))
+        self.assertEqual([item.name for item in self.folder.iterdir()], ['x.mkv'])
+
+    # Scenario: a ticked stretch is saved as a confirmed detected run in the readable section; the video is not changed; saving the
+    # same stretch again replaces it instead of doubling it; a stretch that overlaps no old one is added.
+    @HAVE_TOOLS
+    def test_ticked_stretches_are_saved_and_the_video_is_not_changed(self):
+        import json
+        path = make_clip(self.folder, 'save', [(2, 'letter'), (3, 'full')])
+        if path is None:
+            self.skipTest('no h264 encoder')
+        before = path.read_bytes()
+        answer = lb.save_black_bars_job({'source': str(path), 'runs': [self.stretch()], 'tools': TOOLS})
+        self.assertEqual(answer, {'saved': 1, 'file': 'save.meedyameta'})
+        lb.save_black_bars_job({'source': str(path), 'runs': [self.stretch(), self.stretch(3 * NS, 5 * NS, 40)], 'tools': TOOLS})
+        document = json.loads((self.folder / 'save.meedyameta').read_text(encoding='utf-8'))
+        section = [value for key, value in document['entries'][0]['extensions'].items() if key.endswith('display')][0]
+        self.assertEqual(len(section['runs']), 2)
+        first = section['runs'][0]
+        self.assertEqual((first['start'], first['end'], first['source'], first['confirmed']), (0, 2 * NS, 'detected', True))
+        self.assertEqual(first['crop'], {'left': 0, 'top': 96, 'right': 0, 'bottom': 96})
+        self.assertEqual(path.read_bytes(), before)
+
+    # Scenario: a signal run already in the section (read from the video) is kept when a detected stretch is saved.
+    @HAVE_TOOLS
+    def test_signal_runs_are_kept(self):
+        import json
+        import display_section as ds
+        path = make_clip(self.folder, 'keep', [(2, 'letter'), (3, 'full')])
+        if path is None:
+            self.skipTest('no h264 encoder')
+        signal = {'start': 0, 'end': 5 * NS, 'crop': {'left': 0, 'top': 4, 'right': 0, 'bottom': 4}, 'source': 'mkv-pixelcrop',
+                  'confirmed': False, 'confidence': 100}
+        ds.save(path, [signal], {'mkv-pixelcrop'}, TOOLS)
+        lb.save_black_bars_job({'source': str(path), 'runs': [self.stretch()], 'tools': TOOLS})
+        document = json.loads((self.folder / 'keep.meedyameta').read_text(encoding='utf-8'))
+        section = [value for key, value in document['entries'][0]['extensions'].items() if key.endswith('display')][0]
+        self.assertEqual(sorted(run['source'] for run in section['runs']), ['detected', 'mkv-pixelcrop'])
+
+
 if __name__ == '__main__':
     unittest.main()

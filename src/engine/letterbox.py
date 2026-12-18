@@ -399,3 +399,62 @@ def find_black_bars_job(job):
         notes.append('Stretches that looked like black bars were checked at full size and none held up.')
     # The result.
     return {'runs': measured, 'size': {'width': stored_w, 'height': stored_h}, 'cached': answer['cached'], 'notes': notes}
+
+
+# The worker's `--save-black-bars`: writes the stretches the person ticked into the readable display section of the file's
+# .meedyameta entry (D-461, D-463, D-464). job: {'source': media file, 'runs': [{'startNs','endNs','bars': {'left','top','right','bottom'},
+# 'confidence'}], 'tools' (set by the worker)}. The runs are those `find_black_bars_job` returned, with the times and bars unchanged.
+# Each is saved as confirmed, source `detected`; an older detected run that overlaps is replaced and every other run is kept
+# (display_section.merge). Returns {'saved': count, 'file': the .meedyameta file's name}. The media file is never written. Raises
+# ValueError (one plain sentence, the refusal's own when the writer refused) when the job is wrong or nothing could be saved. Side effects: runs ffprobe; writes or makes the .meedyameta file beside the media file.
+def save_black_bars_job(job):
+    """`--save-black-bars`: save the ticked stretches as confirmed notes; returns {'saved': n, 'file': name}."""
+    # Imported here, with the writing code, as display_section does.
+    import display_section
+    # The media file: an absolute path to a file that exists.
+    source = job.get('source')
+    # Refuse a missing or odd path in plain words.
+    if not isinstance(source, str) or not source or '\x00' in source or not os.path.isabs(source) or not os.path.isfile(source):
+        # Plain sentence.
+        raise ValueError('The video file to save the black bars for was not found.')
+    # The ticked stretches.
+    ticked = job.get('runs')
+    # A list with at least one and not too many.
+    if not isinstance(ticked, list) or not ticked or len(ticked) > MAX_RUNS:
+        # Plain sentence.
+        raise ValueError('No black-bar stretch was ticked to save.')
+    # The runs in the display section's own form.
+    runs = []
+    # Each ticked stretch, checked as untrusted input (D-257).
+    for item in ticked:
+        # An object.
+        if not isinstance(item, dict):
+            # Plain sentence.
+            raise ValueError('A ticked black-bar stretch was not in the expected form.')
+        # The times and the confidence, whole numbers (a bool is not one).
+        start, end, sure = item.get('startNs'), item.get('endNs'), item.get('confidence')
+        # Check them.
+        if not all(isinstance(number, int) and not isinstance(number, bool) for number in (start, end, sure)) or not 0 <= start < end:
+            # Plain sentence.
+            raise ValueError('A ticked black-bar stretch has times that cannot be saved.')
+        # The bars, each side a whole number; display_section checks the size against the picture.
+        bars = item.get('bars')
+        # All four sides.
+        if not isinstance(bars, dict) or any(not isinstance(bars.get(side), int) or isinstance(bars.get(side), bool) for side in SIDES):
+            # Plain sentence.
+            raise ValueError('A ticked black-bar stretch has bars that cannot be saved.')
+        # The run: confirmed by the person, found by the detector.
+        runs.append({'start': start, 'end': end, 'crop': {side: bars[side] for side in SIDES}, 'source': 'detected',
+                     'confirmed': True, 'confidence': min(max(sure, 0), 100)})
+    # Imported here with the writing code.
+    import meedyameta_write
+    # Save. A refusal carries its own plain sentence, which the worker's failure line passes on (a ValueError is what it prints).
+    try:
+        # The writer merges with what the entry already holds.
+        written = display_section.save(source, runs, {'detected'}, job['tools'])
+    # Nothing was saved.
+    except meedyameta_write.WriteRefused as refused:
+        # The refusal's own words.
+        raise ValueError(refused.message) from None
+    # What was done.
+    return {'saved': len(runs), 'file': Path(written.path).name}

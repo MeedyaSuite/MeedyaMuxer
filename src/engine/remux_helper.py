@@ -35477,7 +35477,9 @@ def run_chapter_command(mode, argument):
                    '--chapter-analyse': lambda: chapter_signals.analyse_job(job),
                    '--chapter-suggest': lambda: chapter_suggest.suggest_job(job),
                    # Find the stretches of the video that sit in black bars and measure them; nothing is changed (#618, D-464).
-                   '--find-black-bars': lambda: letterbox.find_black_bars_job(job)}
+                   '--find-black-bars': lambda: letterbox.find_black_bars_job(job),
+                   # Save the stretches the person ticked as confirmed notes in the .meedyameta file; the video is not changed (#618, D-464).
+                   '--save-black-bars': lambda: letterbox.save_black_bars_job(job)}
         # Run the chosen command and keep its result.
         result = runners[mode]()
     # Print the JSON result on the one line the app reads.
@@ -35487,7 +35489,8 @@ def run_chapter_command(mode, argument):
 # The chapter commands the app may send; dispatch() uses this list to choose run_chapter_command.
 CHAPTER_COMMANDS = ('--read-chapters', '--check-chapters', '--import-chapters', '--export-chapters',
                     '--modify-chapters', '--save-chapters', '--language-tags', '--check-language', '--chapter-picture',
-                    '--chapter-bars', '--generate-edition', '--chapter-analyse', '--chapter-suggest', '--find-black-bars')
+                    '--chapter-bars', '--generate-edition', '--chapter-analyse', '--chapter-suggest', '--find-black-bars',
+                    '--save-black-bars')
 
 
 # Replace a file with a copy that has the edited chapters (plan section 6.4). The person has agreed to the original
