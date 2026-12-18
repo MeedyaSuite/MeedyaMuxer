@@ -351,5 +351,46 @@ class ProfileSeven(unittest.TestCase):
         self.assertEqual(jobs, {})
 
 
+class LevelFiveNeverStopsAJob(unittest.TestCase):
+    # A Level-5-only request, for the helper to look at.
+    def request(self):
+        return {3: {'generate': None, 'strip_dolby_vision': False, 'strip_hdr10plus': False, 'to81': False, 'accept_fel': False,
+                    'level5': [(0, 1)], 'level5_video': 1}}
+
+    # Scenario: too little free space for the staging copies drops Level 5 with a plain line, and the job carries on.
+    def test_no_room_drops_level5(self):
+        folder = Path(tempfile.mkdtemp(prefix='l5-room-'))
+        self.addCleanup(shutil.rmtree, folder, True)
+        source = folder / 'film.mkv'
+        source.write_bytes(bytes(1000))
+        ops, lines = self.request(), []
+        free = shutil.disk_usage(folder)._replace(free=1500)
+        with mock.patch('shutil.disk_usage', return_value=free):
+            worker.drop_level5_that_cannot_run(source, folder / 'out.mkv', {}, [], ops, {}, lines.append)
+        self.assertEqual(ops, {})
+        self.assertEqual(len(lines), 1)
+        self.assertIn('Dolby Vision Level 5 was not added', lines[0])
+        self.assertIn('free space', lines[0])
+
+    # Scenario: a request the rewrite would refuse is dropped with the refusal's words; one it accepts stays; room being plentiful.
+    def test_refused_request_is_dropped_and_allowed_one_stays(self):
+        folder = Path(tempfile.mkdtemp(prefix='l5-ok-'))
+        self.addCleanup(shutil.rmtree, folder, True)
+        source = folder / 'film.mkv'
+        source.write_bytes(bytes(1000))
+        planned = [({'index': 3}, None, None)]
+        analysis = {3: {'blocker': None, 'summary': 'x'}}
+        for refuse, expected in ((ValueError('Not allowed here.'), {}), (None, self.request())):
+            ops, lines = self.request(), []
+            with mock.patch.object(worker, 'analyze_movie_hdr', return_value=analysis), \
+                    mock.patch.object(worker, 'is_motion_video', return_value=True), \
+                    mock.patch.object(worker.hdr_metadata, 'validate_ops', side_effect=refuse):
+                worker.drop_level5_that_cannot_run(source, folder / 'out.mkv', {}, planned, ops, {}, lines.append)
+            self.assertEqual(ops, expected)
+            self.assertEqual(bool(lines), refuse is not None)
+            if refuse:
+                self.assertIn('Not allowed here.', lines[0])
+
+
 if __name__ == '__main__':
     unittest.main()

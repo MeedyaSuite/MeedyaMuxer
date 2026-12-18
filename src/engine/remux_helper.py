@@ -7284,6 +7284,79 @@ def reencode_report(source, original, target, size, report):
            + (f' About {size_words(saved)} smaller.' if saved > 0 else ''))
 
 
+# drop_level5_that_cannot_run(source, destination, before, planned, hdr_conversions, hdr_analysis, report): the Level 5 Setting only
+# adds picture-area data and must never stop a job that did not ask for any HDR change (D-466). For every request that is ONLY Level 5,
+# check what the Dolby Vision rewrite would check (the track is in the output, the change is allowed, the free space for staging) and,
+# when one would stop the job, remove the request and say so in the Run Log. Input: the source, destination and probe, the planned
+# streams, the requests (changed in place), the analysis dict (filled in here when it was needed) and `report`. Output: none.
+def drop_level5_that_cannot_run(source, destination, before, planned, hdr_conversions, hdr_analysis, report):
+    # Requests that are only Level 5.
+    only = [i for i, ops in hdr_conversions.items() if ops.get('level5') and not (
+        ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81'))]
+    # None: nothing to check.
+    if not only:
+        # Done.
+        return
+    # Not enough room for the staging copies a rewrite makes ((requests + 2) times the source).
+    try:
+        # The free space beside the destination.
+        short = shutil.disk_usage(destination.parent).free < (len(hdr_conversions) + 2) * source.stat().st_size
+    # Cannot be measured: leave the later check to decide.
+    except OSError:
+        # Not short as far as known.
+        short = False
+    # Short of room: the Setting must not stop the job.
+    if short:
+        # Every Level-5-only request goes.
+        for index in only:
+            # Say why.
+            report('Dolby Vision Level 5 was not added: there is not enough free space beside the new file for the extra copy it needs.')
+            # Gone.
+            del hdr_conversions[index]
+        # Done.
+        return
+    # The same rules the rewrite checks.
+    try:
+        # Analyse once; the caller keeps it.
+        hdr_analysis.update(analyze_movie_hdr(source, before))
+        # The video tracks that will be in the output.
+        planned_video = {stream['index'] for stream, _, _ in planned if is_motion_video(stream)}
+    # Unreadable: no Level 5, no failure.
+    except (OSError, ValueError, RuntimeError, KeyError):
+        # Every Level-5-only request goes.
+        for index in only:
+            # Say why.
+            report('Dolby Vision Level 5 was not added: the video\'s Dolby Vision data could not be checked.')
+            # Gone.
+            del hdr_conversions[index]
+        # Done.
+        return
+    # Each request on its own.
+    for index in only:
+        # Why it cannot run, if it cannot.
+        why = None
+        # Not in the output or not analysed.
+        if index not in planned_video or index not in hdr_analysis:
+            # The reason.
+            why = 'the video track is not in the new file'
+        # Not allowed for this track.
+        else:
+            # Ask the same check the rewrite asks.
+            try:
+                # Raises when not allowed.
+                hdr_metadata.validate_ops(hdr_analysis[index], hdr_conversions[index], hdr_analysis[index]['blocker'])
+            # Refused.
+            except ValueError as error:
+                # Its words.
+                why = str(error)
+        # Cannot run: drop it and carry on.
+        if why:
+            # Say so.
+            report(f'Dolby Vision Level 5 was not added: {why}')
+            # Gone.
+            del hdr_conversions[index]
+
+
 def remux(*arguments, **named):
     # Send the checks' bar values to this remux's own 0..1 scale while it runs.
     with check_steps.scale(named.get('update_progress')):
@@ -7860,10 +7933,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             report('Dolby Vision Level 5 was not added: embedded MKV captions cannot be combined with the Dolby Vision rewrite yet.')
             # Gone.
             del hdr_conversions[index]
+    # Level 5 was added by a Setting, not asked for by itself (D-466): when its own checks or the room for staging would stop the job,
+    # leave it out and carry on with the plain remux.
+    drop_level5_that_cannot_run(source, destination, before, planned, hdr_conversions, hdr_analysis, report)
     # If any HDR conversion is wanted.
     if hdr_conversions:
-        # Analyse the source's HDR video.
-        hdr_analysis = analyze_movie_hdr(source, before)
+        # Analyse the source's HDR video (kept when the check above already did it).
+        hdr_analysis = hdr_analysis or analyze_movie_hdr(source, before)
         # Video tracks that will be in the output.
         planned_video = {stream['index'] for stream, _, _ in planned if is_motion_video(stream)}
         # Check each conversion.
