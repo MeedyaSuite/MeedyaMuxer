@@ -898,6 +898,13 @@ def _track_losses(before, after, tracks, left_out, additions, unpacked):
         if mkv.get(originals[plan.source], 'TrackNumber') not in additions and not mkv.get(copy, 'MaxBlockAdditionID'):
             # Forget that difference.
             changed.discard(('MaxBlockAdditionID',))
+        # FFmpeg 9.1 names each extra-picture-data description ("Dolby Vision configuration") and states the highest extra-data number
+        # itself; a source that said neither has lost nothing (MakeMKV rips, #620). What the source states is still compared.
+        for added in (('MaxBlockAdditionID',), ('BlockAdditionMapping', 'BlockAddIDName')):
+            # Only when the source did not state it.
+            if added not in old:
+                # Added by the copy, nothing lost.
+                changed.discard(added)
         # A converted track has new compressed data, so only identity and the carried-over picture settings are compared.
         if plan.kind == 'converted':
             # Keep a path if it is an identity element or TrackUID, or a carried-over video path, or a colour path the source states (note: "and" binds tighter than "or").
@@ -975,8 +982,29 @@ def _chapter_losses(before, after, renamed):
 
 # _entry(element): the comparable form of one tag entry (thin wrapper around _flat so tag code reads clearly).
 def _entry(element):
-    # Same flattening as for any element.
-    return _flat(element)
+    # Same flattening as for any element, without the plain language code newer MKVToolNix adds next to the three-letter one.
+    return _flat(_without_derived_language(element))
+
+
+# _without_derived_language(element): a copy of a tag entry (and its nested entries) without a TagLanguageBCP47 that is only the plain
+# two- or three-letter form of the TagLanguage beside it (mkvpropedit v104 writes "en" next to "eng" when it puts tags back). A value
+# with a region or script (such as "en-GB") is kept, so a real difference still shows. No side effects.
+def _without_derived_language(element):
+    # Does this entry state a three-letter language itself?
+    has_language = any(mkv.name_of(identity) == 'TagLanguage' for identity, _ in element)
+    # The pairs that stay.
+    kept = []
+    # Each child.
+    for identity, value in element:
+        # A plain BCP 47 code next to a TagLanguage says nothing more.
+        if (has_language and mkv.name_of(identity) == 'TagLanguageBCP47' and isinstance(value, str)
+                and value.isalpha() and len(value) in (2, 3)):
+            # Dropped.
+            continue
+        # Nested entries get the same treatment.
+        kept.append((identity, _without_derived_language(value) if isinstance(value, list) else value))
+    # The copy.
+    return kept
 
 
 # _tag_entries(document): every tag entry of a file with what it is aimed at, as (level, type word, aimed, entry).

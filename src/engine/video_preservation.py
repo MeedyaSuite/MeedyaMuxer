@@ -1004,8 +1004,8 @@ def hevc_configuration_without_completeness(data):
         if offset + 3 > len(data):
             # Cut off before the list header: give no answer.
             return None
-        # Clear the top bit (array_completeness) of the list's first byte.
-        result[offset] &= 0x7f
+        # Clear the top bit (array_completeness) and the reserved bit below it, which FFmpeg also rewrites (MakeMKV rips set it, #620).
+        result[offset] &= 0x3f
         # Number of parameter sets in this list.
         count = int.from_bytes(data[offset + 1:offset + 3], 'big')
         # Move past the 3-byte list header.

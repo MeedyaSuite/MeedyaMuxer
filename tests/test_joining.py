@@ -1309,6 +1309,13 @@ class HevcSetupTests(unittest.TestCase):
         # A different parameter byte must differ.
         self.assertNotEqual(clean(self.setup_data(0)), clean(self.setup_data(0, b'abd')))
 
+    # Scenario (#620): the reserved bit next to the completeness mark (set by MakeMKV, cleared by FFmpeg) does not count either.
+    def test_reserved_bit_does_not_count(self):
+        clean = worker.hevc_setup_without_completeness
+        self.assertEqual(clean(self.setup_data(0x40)), clean(self.setup_data(0)))
+        self.assertEqual(clean(self.setup_data(0xC0)), clean(self.setup_data(0)))
+        self.assertNotEqual(clean(self.setup_data(0x40)), clean(self.setup_data(0, b'abd')))
+
     # Scenario: truncated or empty setup data gives None, which makes the caller compare exact bytes.
     def test_unreadable_setup_data_is_left_to_the_exact_comparison(self):
         # Cut the last byte.

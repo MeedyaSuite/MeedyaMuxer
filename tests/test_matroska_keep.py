@@ -489,6 +489,22 @@ class MatroskaKeepTests(unittest.TestCase):
 # Protects the choice of default sound track in an MKV copy: the best track of the default language and role is
 # marked default and no other flag changes (D-061). Skipped without FFmpeg and MKVToolNix. A failure means the wrong
 # track plays by default, or an unrelated flag is altered.
+class TagLanguageTests(unittest.TestCase):
+    """A plain BCP 47 code that newer mkvpropedit writes next to a three-letter tag language is not a difference (#620)."""
+
+    # Scenario: "en" next to "eng" is dropped when comparing a tag entry; "en-GB" and a lone "en" are kept; nested entries too.
+    def test_derived_language_is_ignored_but_real_differences_show(self):
+        ids = matroska_details.IDS
+        name, lang, bcp, text = ids['TagName'], ids['TagLanguage'], ids['TagLanguageBCP47'], ids['TagString']
+        plain = [(name, 'BPS'), (lang, 'eng'), (text, '1')]
+        derived = plain + [(bcp, 'en')]
+        self.assertEqual(matroska_keep._entry(plain), matroska_keep._entry(derived))
+        self.assertNotEqual(matroska_keep._entry(plain), matroska_keep._entry(plain + [(bcp, 'en-GB')]))
+        self.assertNotEqual(matroska_keep._entry([(name, 'BPS'), (text, '1')]), matroska_keep._entry([(name, 'BPS'), (text, '1'), (bcp, 'en')]))
+        nested = matroska_details.IDS['SimpleTag']
+        self.assertEqual(matroska_keep._entry([(nested, plain)]), matroska_keep._entry([(nested, derived)]))
+
+
 @unittest.skipIf(fixtures.MISSING, 'FFmpeg or MKVToolNix is missing')
 class DefaultSoundTests(unittest.TestCase):
     """An MKV copy marks the best sound track of the default language and role (D-061) and changes no other flag."""
