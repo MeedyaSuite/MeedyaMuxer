@@ -244,6 +244,18 @@ def dolby_vision_clip(folder, top=0, bottom=0, split=None, suffix='.mkv'):
     return path
 
 
+def with_late_video(folder, source, suffix, delay, name=None):
+    """A copy of `source` with a sine tone that starts at 0 and the video delayed by `delay` seconds, so the file starts with the
+    audio and the video track starts later (as a television recording remuxed to MKV does). Returns the new path."""
+    # The file.
+    path = Path(folder) / ((name or Path(source).stem) + suffix)
+    # The video is shifted with -itsoffset; the tone is made by lavfi and covers the whole clip.
+    run(FFMPEG, '-v', 'error', '-y', '-itsoffset', str(delay), '-i', source, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6',
+        '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', path)
+    # The path.
+    return path
+
+
 def copy_as(folder, source, suffix, offset=None, name=None):
     """A stream copy of `source` in another container (for example `.ts`), optionally starting at `offset` seconds. A transport stream
     writes its own access-unit delimiters, as a broadcast recording does. Returns the new path."""

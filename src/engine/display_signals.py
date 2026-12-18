@@ -773,11 +773,13 @@ def level5_runs(ranges, frame_times, stored, end_ns=None, notes=None):
 
 # ----------------------------------------------------------------------------------------------- reading one file
 def _stream_start(path, stream, tools):
-    """The start time of a video track in whole nanoseconds (where its first picture is shown), or None when it is not stated.
+    """The start time of the FILE in whole nanoseconds (what ffmpeg -ss is measured from), or None when it is not stated. It is the
+    file's start, not the video track's: audio that starts before the video moves the file's start, and times are measured from the
+    start of the file (spec 13.6).
 
     Raises nothing for an odd answer; a missing or unreadable start counts as 0 for the caller."""
     # Ask for the one number.
-    done = subprocess.run([tools['ffprobe'], '-v', 'error', '-select_streams', str(stream['index']), '-show_entries', 'stream=start_time',
+    done = subprocess.run([tools['ffprobe'], '-v', 'error', '-show_entries', 'format=start_time',
                            '-of', 'csv=p=0', str(path)], capture_output=True, text=True, timeout=120)
     # A failure or N/A means no offset.
     return _ns(done.stdout.strip().split('\n')[0].split(',')[0]) if not done.returncode and done.stdout.strip() else None

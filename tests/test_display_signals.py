@@ -328,6 +328,32 @@ class Pictures(unittest.TestCase):
                 self.assertEqual(len(times), 100)
                 self.assertLess(min(t for t in times if t is not None), 200_000_000)
 
+    # Scenario: audio starts at 0 and the video track 0.92 s later (a television recording remuxed to MKV). Run starts and picture times are
+    # measured from the start of the FILE, so the first picture is at 0.92 s and the run starts there, not at 0. Failing means every
+    # saved run is pulled early by the gap.
+    def test_times_are_from_the_start_of_the_file_when_audio_starts_first(self):
+        codes = {i: fixtures.afd_sei('h264', 10) for i in range(60)}
+        mp4 = fixtures.clip_with_afd(self.folder, 'h264', codes, name='late')
+        if mp4 is None:
+            self.skipTest('no h264 encoder')
+        for suffix in ('.mkv', '.ts'):
+            with self.subTest(suffix):
+                path = fixtures.with_late_video(self.folder, mp4, suffix, 0.92, name='late-video')
+                stream = sig._main_video(probe(path))
+                # The true time of the first picture, read from the file itself (ffprobe, whole file timeline).
+                shown = subprocess.run([TOOLS['ffprobe'], '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=start_time',
+                                        '-of', 'csv=p=0', str(path)], capture_output=True, text=True).stdout.strip()
+                audio = subprocess.run([TOOLS['ffprobe'], '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=start_time',
+                                        '-of', 'csv=p=0', str(path)], capture_output=True, text=True).stdout.strip()
+                # From the file's start: the video start minus the earliest start of the file (the audio's).
+                expected = round((float(shown) - min(float(shown), float(audio))) * 1e9)
+                self.assertGreater(expected, 700_000_000, (shown, audio))
+                times = [t for t in sig.picture_times(path, stream, TOOLS) if t is not None]
+                self.assertAlmostEqual(min(times), expected, delta=45_000_000)
+                runs = [r for r in sig.read_signals(path, probe(path), TOOLS, 'full')['runs'] if r['source'] == 'afd']
+                self.assertEqual(len(runs), 1, runs)
+                self.assertAlmostEqual(runs[0]['start'], expected, delta=45_000_000)
+
     # Scenario: a malformed message is skipped and counted in a note, a changed code ends a run, and flag-off ends it too.
     def test_malformed_and_changing_messages(self):
         codes = {i: fixtures.afd_sei('h264', 10) for i in range(0, 20)}
