@@ -8522,8 +8522,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 if extension == '.mkv':
                     # Add the reel name to the expected tags for the later check.
                     predicted['tags'] = dict(predicted.get('tags', {}), reel_name=reels[stream['index']])
+            # (A video staged only to add picture-shape flags (AFD) has no HDR conversion, so its details still count, #620.)
+            hdr_converted = stream['index'] in hdr_staged and hdr_staged[stream['index']]['result'] is not None
             # A copied video whose HDR10 details are inside the video only.
-            if codec is None and stream['index'] not in hdr_staged and (found := in_stream_hdr(source, stream)):
+            if codec is None and not hdr_converted and (found := in_stream_hdr(source, stream)):
                 # MKV needs mkvpropedit.
                 if extension == '.mkv' and not mkv_tool_path('mkvpropedit'):
                     # Tell the user the HDR10 details found inside the video cannot be written without mkvpropedit.
@@ -8547,7 +8549,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     found = []
             # A copied (not converted) video whose HDR10 details are only inside the video, and that were not cleared
             # above.
-            if codec is None and stream['index'] not in hdr_staged and found:
+            if codec is None and not hdr_converted and found:
                 # The video states its HDR10 details inside, and the container does not: they are written there too.
                 # Remember the details to write as the file's own after the copy, by plan position.
                 hdr_writes[index] = found

@@ -262,6 +262,28 @@ class Jobs(unittest.TestCase):
         self.assertEqual(self.codes(out)[0], before)
         self.assertTrue(any(afd.REASON_HAS_AFD in line for line in lines), lines)
 
+    # Scenario (#620): HDR10 details that sit only inside the video are still written as the file's own when the video is staged just for AFD.
+    @NEED
+    def test_hdr10_inside_the_video_still_reaches_the_container(self):
+        source = self.scratch / 'hdr10-inside.mp4'
+        done = subprocess.run([FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=3', '-c:v', 'libx265',
+                               '-pix_fmt', 'yuv420p10le', '-x265-params',
+                               'log-level=error:hdr10=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:'
+                               'master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:'
+                               'open-gop=0:keyint=25', '-tag:v', 'hvc1', str(source)], capture_output=True)
+        if done.returncode:
+            self.skipTest('no x265 encoder')
+        section = self.section(source)
+
+        def kinds(path):
+            out = subprocess.run([FFPROBE, '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream_side_data', '-of', 'json', str(path)],
+                                 capture_output=True, text=True, check=True).stdout
+            return sorted(item.get('side_data_type') for item in json.loads(out)['streams'][0].get('side_data_list', []))
+        plain, _ = self.job(source, '.mkv', 'hdr-plain', section, on=False)
+        flagged, lines = self.job(source, '.mkv', 'hdr-afd', section)
+        self.assertTrue(any('Picture-shape flags (AFD) added' in line for line in lines), lines)
+        self.assertEqual(kinds(flagged), kinds(plain))
+
     # Scenario: a read-back that differs saves nothing; the job stops with "Nothing was saved." and no file is left.
     @NEED
     def test_wrong_read_back_saves_nothing(self):
