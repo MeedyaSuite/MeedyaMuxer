@@ -1,0 +1,10 @@
+# D-461 · Confirmed letterbox and crop changes are saved in a readable shared section of the .meedyameta file
+
+**Date:** 2026-12-18
+**Status:** in force
+
+**Question:** When someone confirms that a stretch of a video has black bars that should be hidden when it plays (for example the first 95 seconds), where is that note saved in the `.meedyameta` file: in a readable section any MeedyaSuite app can use, or inside the sealed analysis block only MeedyaMuxer understands? (owner, 18 December 2026, answered in chat from the recommended option; research on [issue #618](https://github.com/MeedyaSuite/MeedyaMuxer/issues/618))
+**Answer:** In a readable, documented section shared by the suite (working name `com.meedyasuite.display`): runs with start and end in whole nanoseconds ([D-262](262-in-a-meedyameta-file-every-uid-is-a-decimal-string-and-every-time-is-a-whole-number-of-nanoseconds.md)), a crop box in stored pixels, a confidence and a source. Detections that have not been confirmed may stay in the analysis block ([D-348](348-chapter-analysis-is-kept-in-the-meedyameta-file-as-an-opaque-payload-that-only-meedyasuite-products-read.md)). The video file itself is not changed. A crop is only ever suggested after a before-and-after view, never applied automatically ([D-133](133-black-bars-are-removed-only-when-the-person-asks-after-a-before-and-after-view-and-never-automatically.md)).
+**Rules out:** keeping confirmed crop hints only in the sealed analysis block; changing the video's own data to follow a letterbox change (Apple stopped decoding a change made inside the video data alone, [D-087](087-one-sample-description-per-picture-shape-in-mp4-and-mov.md)).
+**Where:** nothing built yet. The first step (detect only, show read-only) is in issue #618; the specification belongs in MeedyaSuite-specs and the shared logic in MeedyaSuite-core ([D-307](307-encoding-decoding-and-conversion-logic-is-built-once-in-meedyasuite-core-where-possible-and-the-apps-use-that-one-implementation.md)).
+**Supersedes:** none.
