@@ -821,8 +821,9 @@ private struct PictureLimitSettings: View {
             // Says what is noted, how it is read and that it is off by default.
             SettingNote(summary: "Off by default. Notes any crop or picture-area signals found in the saved video, naming where each came from.",
                         detail: "When the app writes a .meedyameta file, it also notes any crop or picture-area signals found in the video (AFD, "
-                        + "Dolby Vision Level 5, MP4 clean aperture, MKV crop), naming where each came from. Reading them takes one extra pass "
-                        + "over the video for AFD and Dolby Vision. Off by default. Many players ignore these signals, and the video itself is not changed.")
+                        + "Dolby Vision Level 5, MP4 clean aperture, MKV crop), naming where each came from. Reading them takes two extra passes "
+                        + "over the video (three with Dolby Vision) and can take a while on a large file on a network drive; a step that takes "
+                        + "longer than 10 minutes is stopped and nothing is noted. Off by default. Many players ignore these signals, and the video itself is not changed.")
             // Whole-film crop switch.
             Toggle("Hide the black bars for the whole film", isOn: $hideBars)
             // Says what is written, what plays it and the limits.

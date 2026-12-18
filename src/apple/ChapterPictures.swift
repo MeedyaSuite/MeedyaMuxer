@@ -372,7 +372,7 @@ enum SingAlongTextSetting {
 }
 
 /// "Copy picture-area signals into the .meedyameta file" (Settings, Pictures; D-463, #618). Off unless switched on, because reading AFD
-/// and Dolby Vision Level 5 takes one extra pass over the saved video. Passed to the worker as MEEDYA_KEEP_DISPLAY_SIGNALS ("1" on, "0" off).
+/// and Dolby Vision Level 5 takes two extra passes over the saved video (three with Dolby Vision). Passed to the worker as MEEDYA_KEEP_DISPLAY_SIGNALS ("1" on, "0" off).
 enum DisplaySignalsSetting {
     // The UserDefaults key.
     static let key = "copyDisplaySignals"
