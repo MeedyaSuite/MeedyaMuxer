@@ -242,3 +242,16 @@ def dolby_vision_clip(folder, top=0, bottom=0, split=None, suffix='.mkv'):
     run(FFMPEG, '-v', 'error', '-y', '-i', mkv, '-c', 'copy', '-tag:v', 'hvc1', path)
     # The path.
     return path
+
+
+def copy_as(folder, source, suffix, offset=None, name=None):
+    """A stream copy of `source` in another container (for example `.ts`), optionally starting at `offset` seconds. A transport stream
+    writes its own access-unit delimiters, as a broadcast recording does. Returns the new path."""
+    # The file.
+    path = Path(folder) / ((name or Path(source).stem) + suffix)
+    # Extra options: a start offset moves every time stamp.
+    extra = ['-output_ts_offset', str(offset)] if offset else []
+    # Copy the video only.
+    run(FFMPEG, '-v', 'error', '-y', '-i', source, '-map', '0:v:0', '-c', 'copy', *extra, path)
+    # The path.
+    return path

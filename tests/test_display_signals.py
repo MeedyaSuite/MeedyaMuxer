@@ -302,6 +302,32 @@ class Pictures(unittest.TestCase):
                 self.assertFalse(result['sampled'])
                 ds.make(1, (640, 360), result['runs'])
 
+    # Scenario: a stream that already has access-unit delimiters (a transport stream, and anything made from one) is not counted twice:
+    # 100 pictures, one AFD run over the first 60, in TS, MKV and MP4 alike; and a stream that starts at 3001 s is measured from 0.
+    def test_streams_with_their_own_delimiters(self):
+        codes = {i: fixtures.afd_sei('h264', 10) for i in range(60)}
+        mp4 = fixtures.clip_with_afd(self.folder, 'h264', codes, name='six')
+        if mp4 is None:
+            self.skipTest('no h264 encoder')
+        # 100 pictures in 4 seconds. The transport stream starts at 3001.32 s.
+        ts = fixtures.copy_as(self.folder, mp4, '.ts', offset=3001.32, name='six-late')
+        mkv = fixtures.copy_as(self.folder, ts, '.mkv', name='six-from-ts')
+        back = fixtures.copy_as(self.folder, ts, '.mp4', name='six-from-ts')
+        for path in (ts, mkv, back, mp4):
+            with self.subTest(path.suffix):
+                movie = probe(path)
+                stream = sig._main_video(movie)
+                entries, pictures, skipped = sig.afd_scan(path, stream, TOOLS)
+                self.assertEqual((pictures, len(entries), skipped), (100, 60, 0))
+                runs = [r for r in sig.read_signals(path, movie, TOOLS, 'full')['runs'] if r['source'] == 'afd']
+                self.assertEqual(len(runs), 1, runs)
+                # From the start of the file, not from 3001 seconds; 60 of 100 pictures at 25 a second end near 2.4 seconds.
+                self.assertLess(runs[0]['start'], 200_000_000, runs[0])
+                self.assertTrue(2_200_000_000 <= runs[0]['end'] <= 2_600_000_000, runs[0])
+                times = sig.picture_times(path, stream, TOOLS)
+                self.assertEqual(len(times), 100)
+                self.assertLess(min(t for t in times if t is not None), 200_000_000)
+
     # Scenario: a malformed message is skipped and counted in a note, a changed code ends a run, and flag-off ends it too.
     def test_malformed_and_changing_messages(self):
         codes = {i: fixtures.afd_sei('h264', 10) for i in range(0, 20)}

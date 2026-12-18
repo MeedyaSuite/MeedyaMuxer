@@ -427,8 +427,10 @@ def afd_scan(path, stream, tools, limit=None, start=None):
     if limit:
         # Stop after this many.
         command += ['-frames:v', str(limit)]
-    # The filters: Annex B, one delimiter per picture, then only the delimiters and SEI units.
-    command += ['-bsf:v', f'{codec}_mp4toannexb,{codec}_metadata=aud=insert,filter_units=pass_types={keep}', '-f', codec, '-']
+    # The filters: Annex B, then any delimiters the stream already has are removed and exactly one is put in front of every picture (a
+    # stream from broadcast TV has its own, and keeping both would count each picture twice), then only the delimiters and SEI units.
+    command += ['-bsf:v', f'{codec}_mp4toannexb,{codec}_metadata=aud=remove,{codec}_metadata=aud=insert,filter_units=pass_types={keep}',
+                '-f', codec, '-']
     # What was found.
     entries, skipped, pictures = {}, 0, 0
     # The error text goes to a file so a full pipe never blocks.
@@ -770,16 +772,29 @@ def level5_runs(ranges, frame_times, stored, end_ns=None, notes=None):
 
 
 # ----------------------------------------------------------------------------------------------- reading one file
+def _stream_start(path, stream, tools):
+    """The start time of a video track in whole nanoseconds (where its first picture is shown), or None when it is not stated.
+
+    Raises nothing for an odd answer; a missing or unreadable start counts as 0 for the caller."""
+    # Ask for the one number.
+    done = subprocess.run([tools['ffprobe'], '-v', 'error', '-select_streams', str(stream['index']), '-show_entries', 'stream=start_time',
+                           '-of', 'csv=p=0', str(path)], capture_output=True, text=True, timeout=120)
+    # A failure or N/A means no offset.
+    return _ns(done.stdout.strip().split('\n')[0].split(',')[0]) if not done.returncode and done.stdout.strip() else None
+
+
 def picture_times(path, stream, tools, limit=None, start=None):
     """The presentation time in nanoseconds of each picture of a video track, in the order the pictures are stored (decode order).
 
     limit / start: as for `afd_scan`. An unknown time is None. Raises RuntimeError when ffprobe fails."""
+    # Times are measured from the start of the file (spec 13.6), so a stream that begins at 3001 s still starts at 0.
+    origin = _stream_start(path, stream, tools)
     # Packets, one per picture.
     command = [tools['ffprobe'], '-v', 'error', '-select_streams', str(stream['index']), '-show_entries', 'packet=pts_time', '-of', 'csv=p=0']
     # A bounded window.
     if limit or start:
         # From a time, N packets.
-        command += ['-read_intervals', (f'{start:.3f}' if start else '') + (f'%+#{limit}' if limit else '%')]
+        command += ['-read_intervals', (f'{start + (origin or 0) / 1e9:.3f}' if start else '') + (f'%+#{limit}' if limit else '%')]
     # The file.
     command.append(str(path))
     # Run it.
@@ -790,6 +805,8 @@ def picture_times(path, stream, tools, limit=None, start=None):
         raise RuntimeError('ffprobe could not list the pictures: ' + done.stderr.strip()[:200])
     # One time per line (a trailing comma may appear with extra columns).
     times = [_ns(line.split(',')[0]) for line in done.stdout.splitlines() if line.strip()]
+    # From the start of the file.
+    times = [None if t is None else max(0, t - (origin or 0)) for t in times]
     # The window's limit.
     return times[:limit] if limit else times
 
