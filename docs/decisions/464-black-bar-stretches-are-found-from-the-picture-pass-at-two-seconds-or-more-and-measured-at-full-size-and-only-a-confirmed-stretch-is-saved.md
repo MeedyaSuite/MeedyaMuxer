@@ -8,5 +8,6 @@
 **Rules out:** cropping or saving anything without the before-and-after view; a default of saving; offering a stretch of under 2 seconds; treating one picture's bars as the whole stretch's at full size (the smallest of three is used); detection running without being asked; using `cropdetect` alone as the answer (D-133 measured it wrong on a dark scene with one bright box, which the D-133 rule rejects because under half the picture would remain).
 **Where:** `src/engine/chapter_signals.py` (`picture_graph`, `parse_picture_stats`, store version 2 with the `crop` part, `stream_size`, `look_size`); `src/engine/letterbox.py` (`picture_bars`, `find_runs`, `refine`, `confidence`, `find_black_bars_job`); worker command `--find-black-bars` in `src/engine/remux_helper.py`; tests `tests/test_letterbox.py`, `tests/test_chapter_signals.py`. The review sheet and the saving arrive in stage 5 of `docs/plans/build91-crop-hints.md`.
 **Supersedes:** none.
+**Superseded in part by:** [D-468](468-black-bar-stretches-follow-above-and-below-and-left-and-right-separately-and-are-measured-on-the-brightest-pictures.md) (how stretches are cut and measured).
 
 **Issue:** [#618](https://github.com/MeedyaSuite/MeedyaMuxer/issues/618)

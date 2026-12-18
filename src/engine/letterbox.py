@@ -6,11 +6,15 @@
 How a stretch is found (D-464, applied from D-133 and D-461):
   1. The picture pass (`chapter_signals.py`) keeps, for every picture, the box FFmpeg's cropdetect found at the looked-at size
      (360 pictures high at most). `picture_bars` turns the box into the four black bars.
-  2. `find_runs` joins neighbouring pictures with the same bars into runs. A picture qualifies only when the D-133 rule
-     (`image_rules.bars_offer`) would offer a crop for it. Nearly black pictures (fades, black gaps) are bridged; a run shorter
-     than 2 seconds is dropped, so a flicker or a short title card is never offered.
-  3. `refine` looks at three full-size pictures of each run and takes the SMALLEST bar on each side, so no real picture is
-     ever cropped away, then applies the D-133 rule again at full size.
+  2. `find_runs` follows above/below and left/right SEPARATELY and puts them together. A picture qualifies when the D-133 rule
+     (`image_rules.bars_offer`) would offer a crop for it on that pair of sides. Above and below: a dark picture (50 per cent black or
+     more) may read wider bars than the real matte, never narrower, so a steady matte stays one stretch through dark scenes. Left and
+     right: every picture must read the same bars, equal on both sides, and a dark picture counts for nothing there (a dark scene's
+     side readings drift or sit still and cannot be told from a pillarbox), so dark sides are never offered. Nearly black pictures (fades, black gaps) are bridged; a stretch shorter than 2 seconds is
+     dropped, so a flicker or a short title card is never offered; neighbouring stretches with the same final crop are one stretch.
+  3. `refine` looks at three full-size pictures of each stretch, the brightest of each third (a dark picture shows more black than the
+     real bars), and takes the SMALLEST bar on each side, so no real picture is cropped away. Side bars that are not steady across the
+     three pictures are dropped. Then the D-133 rule is applied again at full size.
   4. A person confirms in a before-and-after view (stage 5); nothing is cropped or saved without it (D-133).
 
 Times in the result are whole nanoseconds from the start of the FILE (spec 13.6), like chapter times: the container's own start
@@ -38,6 +42,9 @@ MIN_NS = 2 * NS
 GAP_NS = NS // 2
 # A picture with at least this per cent of black pixels neither starts nor ends a run (D-464).
 BLACK_PICTURE = 98
+# A picture with at least this per cent of black pixels is a dark picture: its bar readings may be wider than the real bars (the dark
+# part of the picture is read as bar) but never narrower (#618 review). A real matte alone is about a quarter of a film picture.
+DARK_PICTURE = 50
 # Two sets of bars are "the same" when every side differs by at most this many looked-at pixels.
 TOLERANCE = 2
 # The most stretches kept for one file.
@@ -76,34 +83,70 @@ def _same(first, second):
     return all(abs(first[side] - second[side]) <= TOLERANCE for side in SIDES)
 
 
-# Find the stretches of pictures that sit inside the same black bars. Pure arithmetic over the stored numbers.
-#   times: picture times (ns), in order; bars: picture_bars() output; black: per cent of black pixels of every picture;
-#   look_size: (width, height) the bars were measured at; min_ns: shortest stretch kept; gap_ns: gaps shorter than this
-#   between two stretches of the same box are closed.
-# Returns a list of {'startNs','endNs','first','last','bars'}: `startNs` is the time of the first picture, `endNs` the time of
-# the first picture after the stretch that is neither inside it nor nearly black (or the end of the last picture), `first` and
-# `last` the numbers of the first and last picture that matched, `bars` the first picture's bars (looked-at pixels).
-def find_runs(times, bars, black, look_size, min_ns=MIN_NS, gap_ns=GAP_NS):
-    """The stretches of the video that sit in the same black bars for at least `min_ns` (see the module text)."""
-    # The looked-at size.
+# The sides of each direction: above and below (a letterbox) and left and right (a pillarbox). They are followed separately, so
+# a dark scene that fools the side readings can never cut a steady top and bottom matte into pieces (#618 review).
+AXES = (('top', 'bottom'), ('left', 'right'))
+
+
+# True when this picture is dark enough that its bar readings can only be trusted one way: it may show MORE black than the real
+# bars (the dark part of the picture is read as bar), never less. `black` is the per cent of black pixels of every picture. Pure.
+def _dark(black, number):
+    """Whether picture `number` is a dark picture (DARK_PICTURE per cent black or more)."""
+    # A missing number is not dark.
+    return number < len(black) and black[number] >= DARK_PICTURE
+
+
+# Find the stretches of one direction (above/below or left/right) over the pictures. `keys` are the two sides; `lenient` true for
+# above and below (a dark picture may read wider bars than the matte and still belong), false for left and right (every picture
+# must read the same bars and none may be a dark picture: a real pillarbox is steady, but so can a static dark scene be). Returns runs
+# {'startNs','endNs','first','last','low': {side: smallest bar seen}, 'solid': whether a not-dark picture set the numbers},
+# joined across gaps shorter than `gap_ns` and at least `min_ns` long. Pure.
+def _axis_runs(times, bars, black, look_size, keys, lenient, min_ns, gap_ns):
+    """The stretches that sit inside black bars on one pair of sides (see the comment above)."""
+    # The looked-at size and the length of this direction.
     width, height = look_size
-    # Offers already worked out for a set of bars (many pictures share one).
+    # Offers already worked out for a pair of bars (many pictures share one).
     memo = {}
 
-    # Whether the D-133 rule would offer a crop for these bars (None never does).
+    # Whether the D-133 rule would offer a crop for this picture's bars on this direction alone (None never does). A pillarbox
+    # must also be symmetrical to 4 pixels: a real matte is, a dark scene's drifting reading is not.
     def qualifies(found_bars):
         # No measurement, no offer.
         if found_bars is None:
             # Never qualifies.
             return False
-        # The bars as a hashable key.
-        key = tuple(found_bars[side] for side in SIDES)
-        # Ask the rule once for each distinct set.
+        # The two sides as a key.
+        key = tuple(found_bars[side] for side in keys)
+        # Ask the rule once for each distinct pair.
         if key not in memo:
-            # image_rules.bars_offer is the D-133 rule, reused so a "black bar" means the same everywhere.
-            memo[key] = image_rules.bars_offer(found_bars, width, height) is not None
+            # The other direction is zeroed so only this one is judged.
+            alone = {side: (found_bars[side] if side in keys else 0) for side in SIDES}
+            # A strict direction also needs the two sides equal to 4 pixels.
+            memo[key] = (image_rules.bars_offer(alone, width, height) is not None
+                         and (lenient or abs(key[0] - key[1]) <= 2 * TOLERANCE))
         # The remembered answer.
         return memo[key]
+
+    # Whether the picture belongs to the open run. A dark picture (above/below only) may read wider bars than the matte, never
+    # narrower. Any other picture must read the matte to within TOLERANCE; before a not-dark picture has been seen the run's
+    # numbers may still be too wide, so a narrower reading is accepted then.
+    def inside(found_bars, run, dark):
+        # Every side of this direction.
+        for side in keys:
+            # The reading and the narrowest bar seen so far.
+            value, low = found_bars[side], run['low'][side]
+            # A dark picture: not narrower than the matte.
+            if dark:
+                # Narrower is real picture in the bar.
+                if value < low - TOLERANCE:
+                    # Does not belong.
+                    return False
+            # Any other picture: the same bar to within the tolerance, or narrower while the numbers are not yet solid.
+            elif abs(value - low) > TOLERANCE and not (value < low and not run['solid']):
+                # Does not belong.
+                return False
+        # Belongs.
+        return True
 
     # Runs found so far, and the one being built (None between runs).
     runs, current = [], None
@@ -115,12 +158,23 @@ def find_runs(times, bars, black, look_size, min_ns=MIN_NS, gap_ns=GAP_NS):
             continue
         # This picture's bars.
         found = bars[number] if number < len(bars) else None
-        # Whether it carries bars the rule would offer.
-        good = qualifies(found)
+        # Whether it is a dark picture.
+        dark = _dark(black, number)
+        # Left and right are never judged from a dark picture: its side readings cannot be told from a real pillarbox (a static
+        # dark scene reads steady sides, #618 review), so such a picture counts as no measurement and ends any side run.
+        if dark and not lenient:
+            # No reading.
+            found = None
         # A run is open and this picture is inside it.
-        if current is not None and good and _same(found, current['bars']):
+        if current is not None and found is not None and inside(found, current, dark):
             # Extend the run to this picture.
             current['last'] = number
+            # A not-dark picture makes the narrowest bars solid.
+            if not dark:
+                # Take the narrower bar on each side.
+                current['low'] = {side: min(current['low'][side], found[side]) for side in keys}
+                # The numbers now come from a picture that can be trusted.
+                current['solid'] = True
             # Next picture.
             continue
         # A run is open and this picture is not inside it: the run ends here.
@@ -132,9 +186,10 @@ def find_runs(times, bars, black, look_size, min_ns=MIN_NS, gap_ns=GAP_NS):
             # No run is open now.
             current = None
         # A picture with offerable bars starts a new run.
-        if good:
+        if qualifies(found):
             # The run starts at this picture.
-            current = {'startNs': moment, 'endNs': None, 'first': number, 'last': number, 'bars': dict(found)}
+            current = {'startNs': moment, 'endNs': None, 'first': number, 'last': number,
+                       'low': {side: found[side] for side in keys}, 'solid': not dark}
     # A run still open at the end of the pictures ends one picture length after the last picture.
     if current is not None:
         # The last picture's length, taken from the gap before it (0 when there is only one picture).
@@ -143,21 +198,134 @@ def find_runs(times, bars, black, look_size, min_ns=MIN_NS, gap_ns=GAP_NS):
         current['endNs'] = times[-1] + tail
         # Keep it.
         runs.append(current)
-    # Join runs of the same box that are close together (a flicker of a picture or two between them).
+    # Join runs of the same bars that are close together (a flicker of a picture or two between them).
     joined = []
     # Each run in time order.
     for run in runs:
         # The last joined run.
         before = joined[-1] if joined else None
-        # Same box and a short gap: one run.
-        if before is not None and _same(run['bars'], before['bars']) and run['startNs'] - before['endNs'] < gap_ns:
-            # The joined run reaches the later one's end and last picture.
+        # Same bars and a short gap: one run.
+        if before is not None and all(abs(run['low'][side] - before['low'][side]) <= TOLERANCE for side in keys) \
+                and run['startNs'] - before['endNs'] < gap_ns:
+            # The joined run reaches the later one's end and last picture and keeps the narrower bars.
             before['endNs'], before['last'] = run['endNs'], run['last']
+            # Narrower on each side.
+            before['low'] = {side: min(before['low'][side], run['low'][side]) for side in keys}
         else:
             # A separate run (copied so the caller's list is not changed).
-            joined.append(dict(run))
+            joined.append(dict(run, low=dict(run['low'])))
     # Drop runs shorter than the minimum.
-    kept = [run for run in joined if run['endNs'] - run['startNs'] >= min_ns]
+    return [run for run in joined if run['endNs'] - run['startNs'] >= min_ns]
+
+
+# The three pictures to measure at full size for a stretch: in each third of the stretch's pictures, the picture with the smallest
+# share of black pixels (nearly black ones left out), because a dark picture shows more black than the real bars and a bright one
+# shows the bars as they are. Returns the picture numbers in time order. Pure.
+def _samples(first, last, black):
+    """Up to three picture numbers inside first..last, the brightest of each third."""
+    # The pictures in the stretch.
+    count = last - first + 1
+    # The numbers chosen.
+    chosen = []
+    # Each third.
+    for part in range(3):
+        # Its first and last picture.
+        low, high = first + count * part // 3, first + count * (part + 1) // 3 - 1
+        # A stretch of one or two pictures has empty thirds.
+        if high < low:
+            # Next third.
+            continue
+        # The middle of the third, for ties.
+        middle = (low + high) / 2
+        # Candidates that are not nearly black.
+        candidates = [number for number in range(low, high + 1) if number >= len(black) or black[number] < BLACK_PICTURE]
+        # Nothing usable in this third.
+        if not candidates:
+            # Next third.
+            continue
+        # Least black first; the one nearest the middle on a tie.
+        best = min(candidates, key=lambda number: ((black[number] if number < len(black) else 0), abs(number - middle)))
+        # Once each.
+        if best not in chosen:
+            # Keep it.
+            chosen.append(best)
+    # In time order.
+    return sorted(chosen)
+
+
+# Find the stretches of pictures that sit inside black bars. Pure arithmetic over the stored numbers.
+#   times: picture times (ns), in order; bars: picture_bars() output; black: per cent of black pixels of every picture;
+#   look_size: (width, height) the bars were measured at; min_ns: shortest stretch kept; gap_ns: gaps shorter than this
+#   between two stretches of the same bars are closed.
+# Above/below and left/right are followed separately and then put together: a steady top and bottom matte stays ONE stretch
+# however the side readings drift in dark scenes, and sides are offered only where every picture reads the same sides.
+# Returns a list of {'startNs','endNs','first','last','bars','samples'}: `startNs` is the time of the first picture, `endNs` the
+# time of the first picture after the stretch that is neither inside it nor nearly black (or the end of the last picture), `first`
+# and `last` the numbers of the first and last picture inside it, `bars` the narrowest bar seen on each side (looked-at pixels;
+# 0 where that direction has no bars) and `samples` the picture numbers to measure at full size.
+def find_runs(times, bars, black, look_size, min_ns=MIN_NS, gap_ns=GAP_NS):
+    """The stretches of the video that sit in the same black bars for at least `min_ns` (see the comment above)."""
+    # Each direction on its own: above/below tolerates dark pictures, left/right does not.
+    vertical = _axis_runs(times, bars, black, look_size, AXES[0], True, min_ns, gap_ns)
+    # The sides.
+    horizontal = _axis_runs(times, bars, black, look_size, AXES[1], False, min_ns, gap_ns)
+    # Every time one of the runs starts or ends.
+    cuts = sorted({edge for run in vertical + horizontal for edge in (run['startNs'], run['endNs'])})
+    # The pieces between two cuts, each with the run of each direction that covers it.
+    pieces = []
+    # Each pair of neighbouring cuts.
+    for start, end in zip(cuts, cuts[1:]):
+        # The run of each direction that covers the whole piece (runs are separate, so at most one).
+        up = next((run for run in vertical if run['startNs'] <= start and end <= run['endNs']), None)
+        # The sides.
+        side = next((run for run in horizontal if run['startNs'] <= start and end <= run['endNs']), None)
+        # Nothing here.
+        if up is None and side is None:
+            # Next piece.
+            continue
+        # A piece that has both but is too short to stand alone loses its sides (the matte above and below still holds).
+        if up is not None and side is not None and end - start < min_ns:
+            # Drop the sides.
+            side = None
+        # Keep it.
+        pieces.append({'startNs': start, 'endNs': end, 'up': up, 'side': side})
+    # Put neighbouring pieces together when their final crops are the same (a stretch cut only because the other direction changed).
+    stretches = []
+    # Each piece in time order.
+    for piece in pieces:
+        # Its bars: the narrowest seen above and below, and on the sides (0 where there are none).
+        found = {'top': 0, 'bottom': 0, 'left': 0, 'right': 0}
+        # Above and below.
+        if piece['up'] is not None:
+            # The narrowest bars.
+            found.update(piece['up']['low'])
+        # The sides.
+        if piece['side'] is not None:
+            # The narrowest bars.
+            found.update(piece['side']['low'])
+        # The last stretch kept.
+        before = stretches[-1] if stretches else None
+        # Same final crop and touching (or less than the gap apart): one stretch.
+        if before is not None and _same(found, before['bars']) and piece['startNs'] - before['endNs'] < gap_ns:
+            # It reaches this piece's end and keeps the narrower bars.
+            before['endNs'] = piece['endNs']
+            # Narrower on each side.
+            before['bars'] = {side: min(before['bars'][side], found[side]) for side in SIDES}
+        else:
+            # A new stretch.
+            stretches.append({'startNs': piece['startNs'], 'endNs': piece['endNs'], 'bars': found})
+    # Drop stretches shorter than the minimum.
+    kept = [run for run in stretches if run['endNs'] - run['startNs'] >= min_ns]
+    # The picture numbers of each stretch and its full-size samples.
+    for run in kept:
+        # First picture at or after the start, last picture before the end.
+        run['first'] = bisect_left(times, run['startNs'])
+        # The last picture inside.
+        run['last'] = max(run['first'], bisect_left(times, run['endNs']) - 1)
+        # The pictures to measure at full size.
+        run['samples'] = _samples(run['first'], run['last'], black)
+        # Their times (ns), which is what the full-size check looks up.
+        run['sampleNs'] = [times[number] for number in run['samples']]
     # At most MAX_RUNS: the longest are kept, then put back in time order.
     if len(kept) > MAX_RUNS:
         # Longest first, cut, then by start time.
@@ -166,13 +334,16 @@ def find_runs(times, bars, black, look_size, min_ns=MIN_NS, gap_ns=GAP_NS):
     return kept
 
 
-# How sure a stretch is: the share (0 to 100) of its pictures, nearly black ones left out, whose looked-at bars agree with the
-# stretch's box. `bars` is the per-picture list; `black` (optional) the black per cents. Pure.
+# How sure a stretch is: the share (0 to 100) of its pictures, nearly black ones left out, that SHOW the stretch's bars: the
+# looked-at bars agree with the stretch's on every side the stretch has (a dark picture that reads wider bars does not agree, so a
+# stretch seen mostly in dark scenes is less sure). `bars` is the per-picture list; `black` (optional) the black per cents. Pure.
 def confidence(run, bars, black=None):
     """The share of the run's pictures (0 to 100) whose bars agree with the run's box; 0 when none can be judged."""
+    # The sides the stretch has bars on (the others say nothing).
+    used = [side for side in SIDES if run['bars'][side] > 0]
     # Pictures judged and pictures that agree.
     judged = agreeing = 0
-    # Every picture from the first to the last that matched.
+    # Every picture from the first to the last inside.
     for number in range(run['first'], min(run['last'], len(bars) - 1) + 1):
         # A nearly black picture says nothing about the bars.
         if black is not None and number < len(black) and black[number] >= BLACK_PICTURE:
@@ -180,8 +351,8 @@ def confidence(run, bars, black=None):
             continue
         # One more picture judged.
         judged += 1
-        # It agrees when it has bars and they are the run's.
-        if bars[number] is not None and _same(bars[number], run['bars']):
+        # It agrees when it has bars and each side is the run's.
+        if bars[number] is not None and all(abs(bars[number][side] - run['bars'][side]) <= TOLERANCE for side in used):
             # One more agrees.
             agreeing += 1
     # Whole per cent, rounded.
@@ -210,6 +381,23 @@ def _forget(folder, pictures, keep):
             pass
 
 
+# The reason no picture can be made for a file (chapter_pictures.frame_source) in words about black bars, because the person asked
+# for black bars and not for chapter pictures. Any other reason is passed on as it is. Pure.
+def _bars_reason(reason):
+    """The sentence to show when no full-size picture can be made for the file at all."""
+    # Dolby Vision profile 5: its colours cannot be shown correctly, so the bars cannot be judged.
+    if reason == chapter_pictures.AUTOMATIC_DV5:
+        # Plain sentence.
+        return ('Black bars cannot be looked for in Dolby Vision profile 5 video, because its colours cannot be shown correctly '
+                'without its own processing. Nothing was changed.')
+    # No picture at all.
+    if 'has no pictures' in reason:
+        # Plain sentence.
+        return 'This file has no pictures, so there are no black bars to find.'
+    # Anything else.
+    return reason
+
+
 # Check a stretch at full size. Grabs three full-size pictures (a quarter, half and three quarters of the way through the
 # stretch; exact picture, PNG), measures the bars of each with the picture helper, takes the SMALLEST bar on each side (so no real
 # picture is cropped) and applies the D-133 rule at full size. Returns the stretch with 'crop' and 'bars' in STORED pixels, the
@@ -225,16 +413,17 @@ def refine(path, stream, run, stored, tools, folder, source=None):
     source = source or chapter_pictures.frame_source(path, tools)
     # No picture can be made for this file at all.
     if source['reason']:
-        # Say why, in the reason's own words.
-        raise ValueError(source['reason'])
+        # Say why, in words about black bars.
+        raise ValueError(_bars_reason(source['reason']))
     # The picture times in seconds, the file's own.
     seconds = source['seconds']
-    # Which pictures to take: a quarter, half and three quarters of the way through the stretch, in time.
+    # Which pictures to take: the brightest of each third of the stretch (find_runs chose them), else a quarter, half and three
+    # quarters of the way through, in time.
     wanted = []
-    # The three shares.
-    for share in (1, 2, 3):
-        # The time, whole nanoseconds.
-        moment = run['startNs'] + (run['endNs'] - run['startNs']) * share // 4
+    # The moments to look for.
+    moments = run.get('sampleNs') or [run['startNs'] + (run['endNs'] - run['startNs']) * share // 4 for share in (1, 2, 3)]
+    # Each moment.
+    for moment in moments:
         # The picture at or just after that time (half a millisecond of slack), never past the last.
         number = min(bisect_left(seconds, moment / NS - 0.0005), len(seconds) - 1)
         # Remember it once.
@@ -277,6 +466,12 @@ def refine(path, stream, run, stored, tools, folder, source=None):
             raise ValueError('The pictures taken for the check were not all the same size.')
         # The smallest bar on each side across the pictures: never crop real picture.
         smallest = {side: min(int(item[0].get(side) or 0) for item in measured) for side in SIDES}
+        # Left and right bars are kept only when every picture shows them about equally (a real pillarbox is steady; a dark picture's
+        # side readings drift, #618 review): otherwise they are not offered and only the bars above and below can be.
+        # The spread of each side across the pictures, against a hundredth of the width (at least 6 pixels).
+        if any(max(int(item[0].get(side) or 0) for item in measured) - smallest[side] > max(6, width // 100) for side in ('left', 'right')):
+            # Unsteady: no side bars.
+            smallest.update({'left': 0, 'right': 0})
         # The D-133 rule at full size.
         offer = image_rules.bars_offer(smallest, width, height)
         # Nothing to offer any more: the stretch is dropped, and its pictures are not kept.

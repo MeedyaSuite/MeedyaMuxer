@@ -52,7 +52,8 @@ def make_clip(folder, name, segments, rate=24, codec='libx264', offset=None, suf
              'letter': 'testsrc2=s=1280x528:r={r}:d={d},pad=1280:720:0:96:black',
              'pillar': 'testsrc2=s=960x720:r={r}:d={d},pad=1280:720:160:0:black',
              'darkbox': 'color=c=#080808:s=1280x720:r={r}:d={d},drawbox=x=540:y=310:w=200:h=100:color=white:t=fill',
-             'dark': 'color=c=#303030:s=1280x720:r={r}:d={d},noise=alls=40:allf=t'}
+             'dark': 'color=c=#303030:s=1280x720:r={r}:d={d},noise=alls=40:allf=t',
+             'darkletter': 'color=c=#303030:s=1280x528:r={r}:d={d},noise=alls=40:allf=t,pad=1280:720:0:96:black'}
     # One lavfi input a segment.
     inputs = []
     # Each segment.
@@ -157,6 +158,52 @@ class Rules(unittest.TestCase):
         self.assertEqual(lb.confidence(runs[0], series, black), 87)
 
 
+    # Scenario (#618 review, the real film): a steady top and bottom matte (48) runs under a dark scene whose side readings drift
+    # (13, 11, 8, 6, then 104..108) and whose top reads 48..52. It stays ONE stretch, with no side bars, 0 gaps.
+    def test_a_steady_matte_under_a_dark_scene_with_drifting_sides_is_one_stretch(self):
+        times, found, black = self.series(12.0)
+        # Seconds 4 to 8 are a dark scene: black 60 per cent, sides drifting, top a little wide.
+        for number in range(100, 200):
+            found[number] = bars(48 + (number % 5), 48, 100 + number % 9, 100 + (number + 3) % 9)
+            black[number] = 60
+        runs = lb.find_runs(times, found, black, LOOK)
+        self.assertEqual(len(runs), 1, runs)
+        self.assertEqual((runs[0]['startNs'], runs[0]['bars']), (0, bars(48, 48)))
+        self.assertGreaterEqual(runs[0]['endNs'], 12 * NS - NS // 25)
+        # The confidence is not a flat 100: the dark pictures that read wider bars do not count as seeing the matte.
+        self.assertLess(lb.confidence(runs[0], found, black), 100)
+
+    # Scenario: sides that stay perfectly still in a dark scene are still never offered (a static dark scene looks like a pillarbox).
+    def test_dark_sides_never_become_a_side_crop(self):
+        times, found, black = self.series(6.0, base=bars(48, 48, 69, 66))
+        black = [60] * len(black)
+        runs = lb.find_runs(times, found, black, LOOK)
+        self.assertEqual([run['bars'] for run in runs], [bars(48, 48)])
+        # The same sides in pictures that are not dark are a pillarbox (all round, with the matte).
+        black = [30] * len(black)
+        self.assertEqual([run['bars'] for run in lb.find_runs(times, found, black, LOOK)], [bars(48, 48, 69, 66)])
+
+    # Scenario: sides that differ (69 and 30) are not a pillarbox even when steady and not dark.
+    def test_unequal_sides_are_not_offered(self):
+        times, found, black = self.series(4.0, base=bars(48, 48, 69, 30))
+        self.assertEqual([run['bars'] for run in lb.find_runs(times, found, black, LOOK)], [bars(48, 48)])
+
+    # Scenario: two neighbouring stretches that end up with the same final crop are one stretch, however they were cut.
+    def test_neighbouring_stretches_with_the_same_crop_are_one(self):
+        # Steady sides 80 for seconds 2 to 4 only: the matte is cut into three pieces by the side run, then put together again
+        # only when the crop is the same, so here three stretches (different crops).
+        times, found, black = self.series(6.0, override=[(50, 99, bars(48, 48, 80, 80))])
+        runs = lb.find_runs(times, found, black, LOOK)
+        self.assertEqual([(r['startNs'], r['endNs'], r['bars']['left']) for r in runs], [(0, 2 * NS, 0), (2 * NS, 4 * NS, 80), (4 * NS, 6 * NS, 0)])
+        # A side run too short to stand alone (1 second) is dropped and the matte is one stretch.
+        times, found, black = self.series(6.0, override=[(50, 74, bars(48, 48, 80, 80))])
+        runs = lb.find_runs(times, found, black, LOOK)
+        self.assertEqual([(r['startNs'], r['endNs'], r['bars']) for r in runs], [(0, 6 * NS, bars(48, 48))])
+        # Two matte runs with a short flicker in between (under half a second) are joined, with the same crop.
+        times, found, black = self.series(6.0, override=[(75, 80, None)])
+        self.assertEqual(len(lb.find_runs(times, found, black, LOOK)), 1)
+
+
 # The size the picture pass looks at must equal what FFmpeg's scale gives.
 @HAVE_TOOLS
 class LookSize(unittest.TestCase):
@@ -220,6 +267,18 @@ class Detection(unittest.TestCase):
                     self.assertTrue((pictures / (run['after']['sha256'] + '.jpg')).is_file())
                     # Only the two review pictures are left in the folder.
                     self.assertEqual(len(list(pictures.iterdir())), 2)
+
+    # Scenario (#618 review): a letterboxed film with a dark scene in the middle is ONE stretch from start to end, crop 96 above and
+    # below and nothing on the sides.
+    def test_a_letterboxed_film_with_a_dark_scene_is_one_stretch(self):
+        path = make_clip(self.folder, 'darkmid', [(3, 'letter'), (3, 'darkletter'), (3, 'letter')])
+        if path is None:
+            self.skipTest('no h264 encoder')
+        runs = self.find(path)['runs']
+        self.assertEqual(len(runs), 1, runs)
+        self.assertEqual(runs[0]['startNs'], 0)
+        self.assertAlmostEqual(runs[0]['endNs'], 9 * NS, delta=NS // 20)
+        self.assertEqual(runs[0]['crop'], {'x': 0, 'y': 96, 'w': 1280, 'h': 528})
 
     # Scenario: a 4:3 picture with pillarbox bars in the middle three seconds is one run from 1 to 4 seconds.
     def test_a_pillarbox_in_the_middle(self):
