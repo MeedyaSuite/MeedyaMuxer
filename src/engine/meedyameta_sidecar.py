@@ -535,7 +535,8 @@ class Plan:
             # Say what was not kept.
             return f'The .meedyameta file was not written: {refused.message}'
         # Anything unexpected about files or values.
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RuntimeError, subprocess.SubprocessError,
+                reader.MetaRefused) as error:
             # A short, plain note; details go to the log through the caller.
             return f'The .meedyameta file could not be written ({error.__class__.__name__}). Nothing else was changed.'
 
@@ -657,6 +658,10 @@ class Plan:
         except writer.WriteRefused as refused:
             # Say so.
             return f'The black-bar notes were not carried over: {refused.message}'
+        # Anything else a damaged note can cause: the media file is saved, so say so in plain words and go on.
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RuntimeError, reader.MetaRefused):
+            # A short note without a path.
+            return 'The black-bar notes were not carried over: they could not be read.'
         # Carried.
         return 'The black-bar notes from the original are kept in the .meedyameta file too.'
 
@@ -693,7 +698,8 @@ class Plan:
             # Say so.
             return f'Picture-area signals were not noted: {refused.message}'
         # Anything unexpected about files or values.
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RuntimeError, subprocess.SubprocessError,
+                reader.MetaRefused):
             # A short note without a path.
             return 'Picture-area signals could not be noted in the .meedyameta file.'
         # Saved.

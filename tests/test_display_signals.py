@@ -495,6 +495,31 @@ class PropertiesAndTheSetting(unittest.TestCase):
         record = ds.existing_record(output, meedyameta_sidecar.identity_of(output, movie))
         self.assertEqual(sorted(r['source'] for r in record['runs']), ['detected', 'mkv-pixelcrop'])
 
+    # Scenario (#620): an IndexError or AttributeError from the signal read, or a MetaRefused from the writer, after the media file is saved
+    # becomes a plain sentence in the log; Plan.finish never raises.
+    def test_finish_never_raises_for_unexpected_errors(self):
+        source = fixtures.mkv_with_crop(self.folder)
+        if source is None:
+            self.skipTest('mkvmerge or libx264 is missing')
+        import meedyameta
+        for error in (IndexError('x'), AttributeError('x'), meedyameta.MetaRefused('bad-json')):
+            output = self.folder / f'boom-{type(error).__name__}.mkv'
+            shutil.copy(source, output)
+            with mock.patch.object(ds, 'existing_record', side_effect=error), mock.patch.object(ds.display_signals if hasattr(ds, 'display_signals') else __import__('display_signals'), 'read_signals', side_effect=error):
+                sentence = self.finish(source, output, '1')
+            with self.subTest(error=type(error).__name__):
+                self.assertIn('Picture-area signals could not be noted', sentence)
+        # The black-bar carry too.
+        import meedyameta_sidecar
+        output = self.folder / 'boom-carry.mkv'
+        shutil.copy(source, output)
+        plan = meedyameta_sidecar.prepare(source, output.suffix, None, 'always', TOOLS)
+        self.addCleanup(plan.close)
+        plan.display = {'version': 1, 'runs': []}
+        with mock.patch.object(ds, 'stored_size', side_effect=AttributeError('x')):
+            sentence = plan.finish(output, lambda target: probe(target), TOOLS)
+        self.assertTrue(sentence)
+
 
 if __name__ == '__main__':
     unittest.main()
