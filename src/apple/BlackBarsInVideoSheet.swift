@@ -455,8 +455,8 @@ struct BlackBarsInVideoSheet: View {
                 if choosing {
                     // Writes only the ticked stretches; greyed out until one is ticked.
                     Button("Save Ticked Stretches") { Task { await model.save() } }.disabled(!model.canSave)
-                    // Keep as It Is is the default button (Return) and Escape too: it saves nothing.
-                    Button("Keep as It Is", action: finish).keyboardShortcut(.defaultAction)
+                    // Keep as It Is is the default button (Return) and Escape too: it saves nothing; it waits while a save is running.
+                    Button("Keep as It Is", action: finish).keyboardShortcut(.defaultAction).disabled(model.phase == .saving)
                 } else if model.phase == .finding {
                     // While reading, closing is the same as stopping.
                     Button("Cancel", action: finish).keyboardShortcut(.cancelAction)
