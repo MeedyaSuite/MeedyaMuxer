@@ -7392,7 +7392,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
-          hide_bars_record=None, afd_record=None, afd_wanted=False):
+          hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -10177,7 +10177,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Verify the details.
             verify_matroska_details(source, partial, matroska_plan, left_out, report, renamed)
         # The Setting "Hide the black bars for the whole film" (D-465): one crop in the new file only, read back, before the index moves.
-        if display_write.enabled():
+        # (Not for a job that replaces the original: the note about that was already given, and no 'no stretch' line is true there.)
+        if display_write.enabled() and not hide_bars_skipped:
             # Writes nothing unless one confirmed stretch covers the whole film; a write that does not read back stops the job.
             display_write.hide_whole_film(partial, hide_bars_record, chapter_tools(), report)
         # Dolby Vision Level 5 (D-466): the finished file's per-picture data is read back and must be what was planned.
@@ -23996,7 +23997,7 @@ def run_native_job(job, batch=False):
                             make_chapter_pictures=job.get('chapterPictures') is not False, picture_source=picture_source,
                             hide_bars_record=display_section.carried(display_source, display_movie, display_offset, display_length)
                             if display_write.enabled() and not overwrite else None,
-                            afd_wanted=afd.enabled() and not overwrite,
+                            afd_wanted=afd.enabled() and not overwrite, hide_bars_skipped=overwrite,
                             afd_record=display_section.carried(display_source, display_movie, display_offset, display_length)
                             if afd.enabled() and not overwrite else None)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.

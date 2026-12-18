@@ -73,7 +73,7 @@ class WholeFilmRule(unittest.TestCase):
     # Scenario: the job code asks only when the Setting is on, and the engine is wired the way the plan says.
     def test_job_is_wired_and_gated(self):
         source = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
-        self.assertIn('if display_write.enabled():\n            # Writes nothing', source)
+        self.assertIn('if display_write.enabled() and not hide_bars_skipped:\n            # Writes nothing', source)
         self.assertIn('hide_bars_record=display_section.carried(', source)
         self.assertIn('if display_write.enabled() and not overwrite else None', source)
         self.assertIn("'hideBars': hide_bars_inspection(path, movie)", source)
@@ -301,6 +301,22 @@ class Writers(unittest.TestCase):
                     self.assertEqual(got, CROP if on == '1' else (None if suffix == '.mp4' else dict.fromkeys(CROP, 0)))
                     self.assertEqual(any('Bars hidden' in line for line in lines), on == '1')
         self.assertEqual(source.read_bytes(), held)
+
+    # Scenario: a job that replaces the original (hide_bars_skipped) with the Setting on prints no "Bars were not hidden" line and writes no
+    # crop, though the file has a confirmed whole-film stretch; the job gate passes the flag for overwrite jobs.
+    @NEED_MKV
+    def test_replace_job_prints_no_false_not_hidden_line(self):
+        import remux_helper
+        source = self.clip('.mp4')
+        section = self.confirmed(source, run(0, 3 * NS))
+        out = self.folder / 'skipped.mkv'
+        lines = []
+        with mock.patch.dict('os.environ', {dw.ENVIRONMENT_KEY: '1'}):
+            remux_helper.remux(source, out, lines.append, hide_bars_record=None, hide_bars_skipped=True)
+        self.assertFalse(any('Bars were not hidden' in line or 'Bars hidden' in line for line in lines), lines)
+        self.assertEqual(dw._mkv_state(out, 1)['crop'], dict.fromkeys(CROP, 0))
+        self.assertIsNotNone(section)
+        self.assertIn('hide_bars_skipped=overwrite', Path(remux_helper.__file__).read_text(encoding='utf-8'))
 
     # Scenario: bars that are not whole-film are refused with the plain reason and the new file is untouched.
     @NEED_MKV
