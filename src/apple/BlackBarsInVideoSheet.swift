@@ -468,6 +468,8 @@ struct BlackBarsInVideoSheet: View {
         }
         .padding(20)
         // The Escape key closes a sheet by itself; the close ends here too (onDisappear below), so nothing is saved and nothing keeps running.
+        // Escape and a click outside do nothing while a save is running, so a save is never cut short by closing the sheet (#620).
+        .interactiveDismissDisabled(model.phase == .saving)
         // Resizable (D-136); the list takes the spare room.
         .resizableSheet(minWidth: 640, minHeight: 480, autosaveName: "blackBarsInVideo")
         // Reads the video when the sheet opens; the task ends when the sheet closes.

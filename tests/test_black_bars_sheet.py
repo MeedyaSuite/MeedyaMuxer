@@ -59,6 +59,10 @@ class SheetContract(unittest.TestCase):
         self.assertIn('Button("Find Black Bars…")', APP)
         self.assertIn('$0.kind == "video"', APP)
 
+    # Scenario (#620): the sheet cannot be closed with Escape or a click outside while a save is running, so a save is never cut short.
+    def test_a_save_cannot_be_dismissed(self):
+        self.assertIn('.interactiveDismissDisabled(model.phase == .saving)', SHEET)
+
     # Scenario: the build copies the sheet in, and the worker knows both commands.
     def test_build_and_worker_know_the_sheet(self):
         self.assertIn('"$apple_src/BlackBarsInVideoSheet.swift"', BUILD)
