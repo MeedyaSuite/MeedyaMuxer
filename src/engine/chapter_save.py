@@ -168,7 +168,7 @@ def run_tool(arguments, allowed=(0,)):
 # time, size and checksum) for every video, audio and subtitle stream, so two files with identical media give the same
 # value even if their containers differ. Raises ValueError if FFmpeg fails. See the docstring for the chapter picture
 # track exclusion. Side effects: runs ffprobe and ffmpeg.
-def packet_digest(path, tools):
+def packet_digest(path, tools, keep_times=False):
     """One digest of every packet (its time, size and bytes) of every picture, sound and subtitle track, in one pass.
     The hidden picture track of chapter pictures (FFmpeg lists it as a picture stream marked timed_thumbnails) is not
     part of the film: it is checked on its own by `verify_pictures`."""
@@ -190,10 +190,11 @@ def packet_digest(path, tools):
     # ('-0:N').
     maps = ['-map', '0:v?', '-map', '0:a?', '-map', '0:s?'] + [part for index in skip for part in ('-map', f'-0:{index}')]
     # Start ffmpeg in copy mode writing framemd5 lines to standard output ('-' means stdout); '-nostdin' stops it reading the
-    # keyboard and the error stream is discarded. '-copyts' keeps the times as stored: without it FFmpeg shifts every time by the
-    # whole file's start, and a copy that gains a hidden picture track starting at 0 would shift the film's times although the
-    # film's own packets are identical (a B-frame MP4 with no edit list was wrongly refused for this).
-    process = subprocess.Popen([tools['ffmpeg'], '-v', 'error', '-nostdin', '-copyts', '-i', str(path), *maps, '-c', 'copy',
+    # keyboard and the error stream is discarded. With keep_times (MP4 and MOV) '-copyts' keeps the times as stored: without it FFmpeg
+    # shifts every time by the whole file's start, and a copy that gains a hidden picture track starting at 0 would shift the film's
+    # times although the film's own packets are identical (a B-frame MP4 with no edit list was wrongly refused for this). The other
+    # routes rewrite the file with FFmpeg, which moves a late start to 0, so they must compare without it.
+    process = subprocess.Popen([tools['ffmpeg'], '-v', 'error', '-nostdin', *(['-copyts'] if keep_times else []), '-i', str(path), *maps, '-c', 'copy',
                                 '-f', 'framemd5', '-'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     # The running hash.
     digest = hashlib.sha256()
@@ -685,7 +686,7 @@ def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=
     # Progress message.
     say('Checking every packet of the copy against the original…')
     # Media packets of the copy against the original.
-    if packet_digest(staged, tools) != packet_digest(source, tools):
+    if packet_digest(staged, tools, True) != packet_digest(source, tools, True):
         # Refuse.
         raise ValueError('The pictures or sound of the copy differ from the original. Nothing was changed.')
     # The verified copy.

@@ -363,6 +363,14 @@ def reason_for_source(movie, record):
     return None
 
 
+# Whether the Setting would actually change this file: the confirmed stretches exist and these flags can describe them. Input: the file's
+# FFprobe description and the picture-area record. Output: True or False. A Setting that is on but has nothing to add must not count as a
+# change, because a change stops a file with edit lists from being copied the ordinary way.
+def would_change(movie, record):
+    # Same rules as the real step, so the two never disagree.
+    return reason_for_source(movie, record) is None
+
+
 # Check a finished file against the plan: one code per picture, in order, equal to the plan, and the same picture count. Input: the file,
 # the video number from 1, the tools (ffmpeg, ffprobe) and the planned codes in stored order. Output: none. Raises RuntimeError (plain
 # English, ends "Nothing was saved.") when the video cannot be found or read, or any picture's code or the count differs.

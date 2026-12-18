@@ -7994,7 +7994,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # applies).
         changes = [words for words, asked in (
             ('converting or adding sound', any(codec for _, codec, _ in planned)),
-            ('HDR conversion', hdr_conversions), ('adding picture-shape flags', afd_wanted), ('adding CEA captions', cea_companions),
+            ('HDR conversion', hdr_conversions), ('adding picture-shape flags', afd_wanted and afd.would_change(before, afd_record)), ('adding CEA captions', cea_companions),
             ('adding subtitles or lyrics', reviewed_subtitles or lyrics or pgs_tracks),
             ('converting subtitles', any(stream.get('codec_name') in {'subrip', 'ass', 'ssa'}
                                          for stream, _, _ in planned)),

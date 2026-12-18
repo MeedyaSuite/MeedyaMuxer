@@ -434,6 +434,20 @@ class HiddenPictureTests(unittest.TestCase):
                     # The same hidden count and stretch count must remain.
                     self.assertEqual(video(output), video(source))
 
+    # Scenario: the Setting "Add picture-shape flags (AFD)" is on but no black-bar stretch was confirmed, so there is nothing to add.
+    # A failure means a switched-on Setting alone makes trimmed or joined MP4/MOV files be refused (it counted as a change).
+    def test_the_afd_setting_with_nothing_to_add_does_not_stop_a_save(self):
+        # Every hiding fixture, to both Apple-family containers.
+        for name, source in self.hiding.items():
+            # Both containers.
+            for extension in ('.mov', '.mp4'):
+                # Report each separately.
+                with self.subTest(source=name, output=extension):
+                    # The Setting is asked for, with no picture-area record at all.
+                    output = self.remux(source, f'afd-{name}{extension}', afd_wanted=True, afd_record=None)
+                    # Same result as with the Setting off.
+                    self.assertEqual(video(output), video(source))
+
     # Scenario: remux the app's own lead-in join (A) to MOV. Failure means AVFoundation shows a different
     # number of pictures than the 218 it shows for the correct result (a regression seen earlier).
     def test_the_apps_own_lead_in_join_shows_218_pictures_after_a_remux(self):

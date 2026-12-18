@@ -444,6 +444,42 @@ class FramesThatCannotBeTaken(unittest.TestCase):
             self.assertEqual(saver.read(src)[0]['editions'][0]['chapters'][0]['names'][0]['name'], 'Renamed')
 
 
+# Skipped without FFmpeg and MKVToolNix.
+@unittest.skipUnless(media.FFMPEG and fx.HAVE_MKV, 'FFmpeg and MKVToolNix are needed')
+# Protects the rule that a chapter save on an Ogg file whose sound starts after zero (an Opus file starting at 10 seconds) is not refused as
+# "changed": the packet check of the Ogg route compares times the way FFmpeg's own rewrite writes them. A failure means such files cannot be saved.
+class OggThatStartsLate(unittest.TestCase):
+    # Scenario: an Opus .ogg whose first packet is at 10 s, two chapters, one renamed and saved.
+    def test_a_late_start_does_not_make_the_save_refuse(self):
+        # A scratch folder for this test only.
+        with tempfile.TemporaryDirectory() as name:
+            # Its path.
+            folder = Path(name)
+            # The test file: 3 seconds of a tone, written with every time moved 10 seconds later.
+            src = folder / 'late.ogg'
+            # Make it.
+            media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3',
+                      '-c:a', 'libopus', '-output_ts_offset', '10', src)
+            # Its first packet really is late.
+            start = float(media.run(fx.TOOLS['ffprobe'], '-v', 'error', '-show_entries', 'format=start_time', '-of', 'csv=p=0', src).decode().strip())
+            # Otherwise the test would prove nothing.
+            self.assertGreater(start, 5)
+            # A separate folder for the Saver.
+            (folder / 'sv').mkdir()
+            # The Saver for it.
+            saver = saving.Saver(folder / 'sv')
+            # Give it two chapters.
+            def add(doc):
+                # One edition with two chapters.
+                doc['editions'] = [{'ordered': False, 'chapters': [
+                    {'start': 0, 'names': [{'name': 'One', 'language': 'en'}]},
+                    {'start': 1_500_000_000, 'names': [{'name': 'Two', 'language': 'en'}]}]}]
+            # Save them; this must not refuse.
+            saver.save(src, add)
+            # The chapters are there.
+            self.assertEqual(len(saver.read(src)[0]['editions'][0]['chapters']), 2)
+
+
 # Skipped without FFmpeg.
 @unittest.skipUnless(media.FFMPEG, 'FFmpeg is needed')
 # Protects #553 item 4: when a JPEG picture is made PNG to match the file's own PNG pictures, the "colours approximate" flag stays on it.
