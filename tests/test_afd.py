@@ -144,7 +144,8 @@ class Writer(unittest.TestCase):
         with mock.patch.dict('os.environ', {afd.ENVIRONMENT_KEY: '1'}):
             self.assertTrue(afd.enabled())
         source = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
-        self.assertIn('afd_wanted=afd.enabled()', source)
+        self.assertIn('afd_wanted=afd.enabled() and not overwrite', source)
+        self.assertIn('if afd.enabled() and not overwrite else None', source)
         self.assertIn("'afd': afd_inspection(path, movie)", source)
         self.assertIn('afd.check_output(partial', source)
         self.assertIn('afd.py', (ROOT / 'BuildApp.command').read_text(encoding='utf-8'))

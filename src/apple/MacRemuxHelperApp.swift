@@ -1919,6 +1919,8 @@ struct HideBarsInfo: Decodable {
     let ok: Bool
     // The plain-English reason when it cannot (absent when ok).
     let reason: String?
+    // The video track the change is about, as people count it (the first video is track 1); absent from an older worker.
+    let track: Int?
 }
 
 /// Decodes the worker’s safe options and blockers for a source file.
@@ -4225,20 +4227,30 @@ final class Workflow: ObservableObject {
             // Say it.
             choices.append(phrase)
         }
+        // A job that replaces the original makes no new copy, so the three picture changes below are not made (D-465 to D-467).
+        let replacesOriginal = trimRange(source) == nil && !selected.reencodesSound(for: info) && selected.overwrite && info.container == selected.format
+        // What the row says in that case.
+        let onlyOnCopy = "not added: this job replaces the original, and these changes are only made on a new copy"
         // The whole-film crop (D-465): shown only while the Setting is on, for the containers that can hold it.
         if ["MKV", "MP4", "MOV"].contains(selected.format), let hide = info.hideBars?.value {
+            if replacesOriginal { choices.append("Bars " + onlyOnCopy) } else {
             // Either what will happen, or why not, in plain words.
             choices.append(hide.ok ? "Bars hidden (whole film)" : "Bars not hidden: " + (hide.reason ?? "not possible for this file"))
+            }
         }
         // Dolby Vision Level 5 (D-466): shown only while the Setting is on. A profile 7 video says what to choose, because the 8.1 change is chosen per file.
         if ["MKV", "MP4", "MOV"].contains(selected.format), let level5 = info.dvLevel5?.value {
+            if replacesOriginal { choices.append("DV Level 5 " + onlyOnCopy) } else {
             // Either what will happen, or why not, in plain words.
-            choices.append(level5.ok ? "DV Level 5 (track 1)" : "DV Level 5 not added: " + (level5.reason ?? "not possible for this file"))
+            choices.append(level5.ok ? "DV Level 5 (track \(level5.track ?? 1))" : "DV Level 5 not added: " + (level5.reason ?? "not possible for this file"))
+            }
         }
         // Picture-shape flags (D-467): shown only while the Setting is on.
         if ["MKV", "MP4", "MOV"].contains(selected.format), let flags = info.afd?.value {
+            if replacesOriginal { choices.append("AFD flags " + onlyOnCopy) } else {
             // Either what will happen, or why not, in plain words.
-            choices.append(flags.ok ? "AFD flags (track 1)" : "AFD flags not added: " + (flags.reason ?? "not possible for this file"))
+            choices.append(flags.ok ? "AFD flags (track \(flags.track ?? 1))" : "AFD flags not added: " + (flags.reason ?? "not possible for this file"))
+            }
         }
         // A trim always makes a new file.
         if trimRange(source) != nil {

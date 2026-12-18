@@ -158,7 +158,9 @@ class Rules(unittest.TestCase):
     # Scenario: the job and the queue row are wired, gated by the Setting, and the new module is copied into the app.
     def test_job_is_wired_and_gated(self):
         source = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
-        self.assertIn('if dv_level5.enabled():', source)
+        self.assertIn('if dv_level5.enabled() and not overwrite:', source)
+        self.assertIn('REPLACES_ORIGINAL_NOTE', source)
+        self.assertEqual(worker.REPLACES_ORIGINAL_NOTE, 'Not added: this job replaces the original file, and these changes are only made on a new copy.')
         self.assertIn("'dvLevel5': dv_level5_inspection(path, movie)", source)
         self.assertIn('dv_level5.check_output(partial', source)
         self.assertIn('dv_level5.py', (ROOT / 'BuildApp.command').read_text(encoding='utf-8'))

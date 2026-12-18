@@ -75,6 +75,7 @@ class WholeFilmRule(unittest.TestCase):
         source = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
         self.assertIn('if display_write.enabled():\n            # Writes nothing', source)
         self.assertIn('hide_bars_record=display_section.carried(', source)
+        self.assertIn('if display_write.enabled() and not overwrite else None', source)
         self.assertIn("'hideBars': hide_bars_inspection(path, movie)", source)
         build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
         self.assertIn('display_write.py', build)

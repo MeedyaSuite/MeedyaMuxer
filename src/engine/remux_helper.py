@@ -122,6 +122,8 @@ import afd
 import dv_level5
 # display_write: the opt-in whole-film crop written into the new file only (#618, D-465).
 import display_write
+# What the Run Log says when a job that replaces the original skips the three picture Settings.
+REPLACES_ORIGINAL_NOTE = 'Not added: this job replaces the original file, and these changes are only made on a new copy.'
 # display_signals: reads the file's own picture-area signals and its start time (spec 13.6).
 import display_signals
 # display_section: checks and carries the readable black-bar and picture-area notes of a .meedyameta entry (spec 13.6, D-463).
@@ -23622,8 +23624,12 @@ def run_native_job(job, batch=False):
             if hdr_metadata.ops_active(ops):
                 # Store.
                 hdr_ops[stream_index] = ops
+        # The three picture Settings only ever make a new copy (D-465, D-466, D-467): a job that replaces the original leaves them out.
+        if overwrite and (display_write.enabled() or dv_level5.enabled() or afd.enabled()):
+            # Say so, once.
+            progress(REPLACES_ORIGINAL_NOTE)
         # The Setting "Add Dolby Vision picture-area data (Level 5)" (D-466): added only where every rule allows, else the reason is reported.
-        if dv_level5.enabled():
+        if dv_level5.enabled() and not overwrite:
             # The notes of the original, moved for a trim.
             level5_record = display_section.carried(display_source, display_movie, display_offset, display_length)
             # Add or extend the request for the video that has Dolby Vision.
@@ -23989,10 +23995,10 @@ def run_native_job(job, batch=False):
                             # Pictures for chapters without one, unless the job says no (a missing value is on, D-370).
                             make_chapter_pictures=job.get('chapterPictures') is not False, picture_source=picture_source,
                             hide_bars_record=display_section.carried(display_source, display_movie, display_offset, display_length)
-                            if display_write.enabled() else None,
-                            afd_wanted=afd.enabled(),
+                            if display_write.enabled() and not overwrite else None,
+                            afd_wanted=afd.enabled() and not overwrite,
                             afd_record=display_section.carried(display_source, display_movie, display_offset, display_length)
-                            if afd.enabled() else None)
+                            if afd.enabled() and not overwrite else None)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
@@ -35814,13 +35820,15 @@ def dv_level5_inspection(path, movie):
         import meedyameta_sidecar
         record = display_section.existing_record(path, meedyameta_sidecar.identity_of(path, movie))
         # The reason, or None for "can be added".
+        # The video the note is about, as people count it (the first video is track 1).
+        track = record.get('video') if isinstance(record, dict) and isinstance(record.get('video'), int) else 1
         reason = dv_level5.reason_for_source(movie, record, bool(find_hdr_tools(('dovi_tool',)).get('dovi_tool')))
     # Unreadable.
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         # Silent.
         return None
     # The answer.
-    return {'ok': True} if reason is None else {'ok': False, 'reason': reason}
+    return {'ok': True, 'track': track} if reason is None else {'ok': False, 'reason': reason}
 
 
 # What the Setting "Add picture-shape flags (AFD)" would do for this file, for the queue row (#618, D-467). Input: the file's path (or None) and
@@ -35840,13 +35848,15 @@ def afd_inspection(path, movie):
         import meedyameta_sidecar
         record = display_section.existing_record(path, meedyameta_sidecar.identity_of(path, movie))
         # The reason, or None for "can be added".
+        # The video the note is about, as people count it (the first video is track 1).
+        track = record.get('video') if isinstance(record, dict) and isinstance(record.get('video'), int) else 1
         reason = afd.reason_for_source(movie, record)
     # Unreadable.
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         # Silent.
         return None
     # The answer.
-    return {'ok': True} if reason is None else {'ok': False, 'reason': reason}
+    return {'ok': True, 'track': track} if reason is None else {'ok': False, 'reason': reason}
 
 
 # What the Setting "Hide the black bars for the whole film" would do for this file, for the queue row (#618, D-465). Input: the file's
