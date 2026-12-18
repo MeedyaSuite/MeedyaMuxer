@@ -24004,14 +24004,18 @@ def run_native_job(job, batch=False):
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
             # setting wants a .meedyameta file (D-249, D-256). A source that cannot be read gives no plan and no pictures.
-            sidecar_plan = meedyameta_sidecar.prepare(source, extension, edited_chapters, meedyameta_sidecar.mode_from_job(job), chapter_tools())
+            # The original's black-bar notes (spec 13.6) follow the picture into the output: whole, or moved for a trim. Notes that
+            # exist are a reason to write the .meedyameta file even when the output needs nothing else kept there (#620).
+            carried_notes = display_section.carried(display_source, display_movie, display_offset, display_length)
+            # The plan.
+            sidecar_plan = meedyameta_sidecar.prepare(source, extension, edited_chapters, meedyameta_sidecar.mode_from_job(job), chapter_tools(),
+                                                      has_display=bool(carried_notes))
             # The plan's private folder is removed when the job ends, whatever happens.
             if sidecar_plan is not None:
                 # ExitStack.callback runs close() last-in-first-out at conversion.close().
                 conversion.callback(sidecar_plan.close)
-                # The original's black-bar notes (spec 13.6) follow the picture into the output: whole, or moved for a trim.
-                sidecar_plan.display = display_section.carried(
-                    display_source, display_movie, display_offset, display_length)
+                # The notes carried.
+                sidecar_plan.display = carried_notes
             # When a library package is requested.
             if package:
                 # Stage.

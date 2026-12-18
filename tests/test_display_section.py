@@ -422,6 +422,16 @@ class CarriedIntoTheOutputsEntry(unittest.TestCase):
         identity = meedyameta_sidecar.identity_of(other, ds._probe(other, self.tools))
         self.assertIsNone(ds.existing_record(other, identity))
 
+    # Scenario (#620): under mode 'needed' an output that needs nothing else kept still gets a plan when the source has notes to carry,
+    # and none when it has no notes; the job passes the flag from the carried record.
+    def test_needed_mode_counts_notes_as_a_reason(self):
+        import meedyameta_sidecar
+        self.assertIsNone(meedyameta_sidecar.prepare(self.source, '.mkv', None, 'needed', self.tools))
+        plan = meedyameta_sidecar.prepare(self.source, '.mkv', None, 'needed', self.tools, has_display=True)
+        self.assertIsNotNone(plan)
+        plan.close()
+        self.assertIn('has_display=bool(carried_notes)', (Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8'))
+
 
 class ABrokenSectionNeverBreaksTheFile(unittest.TestCase):
     """A display section that breaks its own limits is kept as it is and never makes the rest of the file unreadable (spec 13.1, D-253)."""

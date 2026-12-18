@@ -830,11 +830,12 @@ class Plan:
         return assets, pictures, losses, 0
 
 
-def prepare(source, extension, edited, mode, tools):
+def prepare(source, extension, edited, mode, tools, has_display=False):
     """Step 1: decide whether a sidecar is wanted and read the chapter pictures that will go in it.
 
     source: the source file (still present). extension: the output's ending such as '.mkv'. edited: the chapter document the
     person edited (with its `pictureFolder`), or None. mode: 'always', 'needed' or 'ask'. tools: the chapter tools.
+    has_display: True when the source has black-bar notes to carry, which count as something to keep under 'needed' (#620).
     Returns a Plan, or None when nothing is to be written. Never raises: a source whose chapters cannot be read gives no pictures."""
     # 'ask' writes nothing on its own.
     if mode not in ('always', 'needed'):
@@ -885,7 +886,7 @@ def prepare(source, extension, edited, mode, tools):
     # Are there chapter pictures that this output cannot hold?
     pictured = bool(document and chapter_pictures.pictured(document))
     # 'needed': only when something would otherwise be lost.
-    if mode == 'needed' and not ((pictured and extension.lower() in CANNOT_HOLD) or attached or skipped):
+    if mode == 'needed' and not ((pictured and extension.lower() in CANNOT_HOLD) or attached or skipped or has_display):
         # Nothing to keep; remove any folder made.
         if owns:
             # Clean up.
