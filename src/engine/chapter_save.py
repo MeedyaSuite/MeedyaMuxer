@@ -190,8 +190,10 @@ def packet_digest(path, tools):
     # ('-0:N').
     maps = ['-map', '0:v?', '-map', '0:a?', '-map', '0:s?'] + [part for index in skip for part in ('-map', f'-0:{index}')]
     # Start ffmpeg in copy mode writing framemd5 lines to standard output ('-' means stdout); '-nostdin' stops it reading the
-    # keyboard and the error stream is discarded.
-    process = subprocess.Popen([tools['ffmpeg'], '-v', 'error', '-nostdin', '-i', str(path), *maps, '-c', 'copy',
+    # keyboard and the error stream is discarded. '-copyts' keeps the times as stored: without it FFmpeg shifts every time by the
+    # whole file's start, and a copy that gains a hidden picture track starting at 0 would shift the film's times although the
+    # film's own packets are identical (a B-frame MP4 with no edit list was wrongly refused for this).
+    process = subprocess.Popen([tools['ffmpeg'], '-v', 'error', '-nostdin', '-copyts', '-i', str(path), *maps, '-c', 'copy',
                                 '-f', 'framemd5', '-'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     # The running hash.
     digest = hashlib.sha256()

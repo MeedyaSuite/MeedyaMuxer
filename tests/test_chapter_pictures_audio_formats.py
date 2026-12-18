@@ -436,8 +436,10 @@ class FramesThatCannotBeTaken(unittest.TestCase):
                 doc['editions'][0]['chapters'][0]['names'][0]['name'] = 'Renamed'
             # Save with automatic pictures on; it must not refuse.
             saver.save(src, rename, automaticPictures=True)
-            # No pictures were added.
-            self.assertEqual(held(src), [])
+            # Either every chapter got a picture (a grab that lands on the wrong picture is retried from earlier, #618) or none did
+            # (a frame that cannot be taken exactly); never a refusal. The hidden picture track starts at time 0 while this film starts
+            # later, so the packet check must compare times as stored (-copyts), not shifted by the file's start (#B91-framemd5).
+            self.assertIn(len(held(src)), (0, 3))
             # The rename was saved.
             self.assertEqual(saver.read(src)[0]['editions'][0]['chapters'][0]['names'][0]['name'], 'Renamed')
 

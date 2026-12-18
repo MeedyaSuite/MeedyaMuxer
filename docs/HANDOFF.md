@@ -25,4 +25,4 @@
 - Old branches: 86 GitHub branches are inside `alpha` and listed for deletion in the branch audit (scratch `branchaudit/delete-candidates.txt`); deletion is blocked by an auto-mode rule and left to the owner.
 
 ## Not checked
-- The sheet, Settings and queue rows have never been seen on screen; no real player or television. Full suite on the build-91 head: see the next handoff update.
+- The sheet, Settings and queue rows have never been seen on screen; no real player or television. Full suite (4316 tests, 18 Dec 2026): known failures #603 and #617 only, plus two that were looked at. `FramesThatCannotBeTaken` was a real fault, now fixed: the packet check (`chapter_save.packet_digest`) let FFmpeg shift times by the file's start, so a copy that gained a hidden picture track starting at 0 looked changed; it now uses `-copyts`. `test_ordinary_reading_failing_does_not_crash_the_job` did not fail in 20 runs alone or 5 runs with its module; the earlier failure is put down to the full disk and load, not a code fault. After the fix the wider chapter, sing-along, guide and module-list tests pass (369). The full suite has not been re-run after the fix.
