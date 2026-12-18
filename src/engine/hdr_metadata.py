@@ -1387,6 +1387,98 @@ def set_mp4_hdr_boxes(path, items_by_track_id):
         file.truncate()
 
 
+# The clean aperture box (`clap`): which part of the stored picture is shown (#618, stage 6, D-465).
+CLAP_BOX = b'clap'
+
+
+# The 32 bytes of a `clap` box payload for a crop. Input: the stored (width, height) and a crop dict with left, top, right, bottom
+# (whole pixels cut from each side). Output: eight signed 32-bit numbers: shown width over 1, shown height over 1, then the
+# horizontal and vertical offset of the shown part's centre from the picture's centre, each as (left - right) over 2 and
+# (top - bottom) over 2. Raises ValueError when the crop is not inside the picture.
+def clap_payload(size, crop):
+    # The sides as plain numbers.
+    left, top, right, bottom = (crop[side] for side in ('left', 'top', 'right', 'bottom'))
+    # The shown part must exist and lie inside the picture.
+    if min(left, top, right, bottom) < 0 or left + right >= size[0] or top + bottom >= size[1]:
+        # Refuse.
+        raise ValueError('The crop does not fit inside the picture.')
+    # Width and height as numerator over 1; offsets as numerator over 2 (half pixels are exact this way).
+    return struct.pack('>8i', size[0] - left - right, 1, size[1] - top - bottom, 1, left - right, 2, top - bottom, 2)
+
+
+# A new stsd with one `clap` box in its only sample entry, placed before `pasp` when there is one (so `pasp` stays as it was).
+# Input: the stsd payload and the clap payload. Output: the new stsd payload. Raises ValueError for more than one sample
+# entry (a crop would have to be the same for pictures that differ, D-087, D-110), an entry that already has a clap, or a short entry.
+def _stsd_with_clap(stsd, payload):
+    # The entries after the 8 header bytes.
+    entries = list(atoms(stsd[8:]))
+    # Exactly one picture description.
+    if len(entries) != 1:
+        # Refuse.
+        raise ValueError('This video has more than one picture description, so a crop cannot be added.')
+    # Its type and bytes.
+    entry_type, entry = entries[0]
+    # A video entry has 78 fixed bytes before its child boxes.
+    if len(entry) < 78:
+        # Damaged.
+        raise ValueError('Invalid video sample entry.')
+    # The child boxes.
+    children = list(atoms(entry[78:]))
+    # Keep what is already there (D-105).
+    if any(kind == CLAP_BOX for kind, _ in children):
+        # Refuse.
+        raise ValueError('This video already says how to crop its picture.')
+    # Before pasp when it exists, else at the end.
+    place = next((index for index, (kind, _) in enumerate(children) if kind == b'pasp'), len(children))
+    # Insert.
+    children.insert(place, (CLAP_BOX, payload))
+    # Rebuild the table with the original 8 header bytes.
+    return stsd[:8] + encode_boxes([(entry_type, entry[:78] + encode_boxes(children))])
+
+
+# Write one `clap` box into the only picture description of the named video tracks of a final MP4/MOV, in place (#618, D-465).
+# Input: the path and {track id: (stored (width, height), crop dict)}. The movie box must be last in the file so it can grow, as for
+# `set_mp4_hdr_boxes`; only that box is rewritten, every other byte stays. Raises ValueError otherwise, when a track is not found, or
+# for the refusals of `_stsd_with_clap`. Nothing is written when any track is refused.
+def set_mp4_clap(path, crops_by_track_id):
+    # Open for reading and writing in binary mode; the moov box is rewritten in place.
+    with Path(path).open('r+b') as file:
+        # Find the moov box.
+        offset, at_end, movie = mp4_movie_index(file)
+        # A moov box in the middle of the file cannot grow without moving the media data.
+        if not at_end:
+            # Refuse.
+            raise ValueError('A crop needs the movie index at the end of the file.')
+        # The payload for each requested track.
+        pending = {track_id: clap_payload(size, crop) for track_id, (size, crop) in crops_by_track_id.items()}
+        # Walk the movie's children.
+        for i, (kind, payload) in enumerate(movie):
+            # Only tracks.
+            if kind != b'trak':
+                # Next.
+                continue
+            # The track id.
+            track_id, _ = mp4_track_header(list(atoms(payload)))
+            # Not asked for.
+            if track_id not in pending:
+                # Next.
+                continue
+            # Take its payload.
+            clap = pending.pop(track_id)
+            # Replace the track with a copy whose stsd holds the clap.
+            movie[i] = kind, _edit_path(payload, (b'mdia', b'minf', b'stbl', b'stsd'), lambda data, clap=clap: _stsd_with_clap(data, clap))
+        # A requested track was not found.
+        if pending:
+            # Refuse before anything is written.
+            raise ValueError('Could not find the video track to crop.')
+        # Back to where the moov box started.
+        file.seek(offset)
+        # Write the new moov box.
+        file.write(box(b'moov', encode_boxes(movie)))
+        # Cut any old bytes left after it.
+        file.truncate()
+
+
 def read_video_track(path):
     # Read the layout of the video track in a stream-copied MP4: sample sizes, chunk offsets, sample-to-chunk runs,
     # the sample entry and the ftyp box. Raises ValueError for unsupported layouts.

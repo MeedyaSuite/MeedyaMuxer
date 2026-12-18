@@ -382,6 +382,17 @@ enum DisplaySignalsSetting {
     static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
 }
 
+/// "Hide the black bars for the whole film" (Settings, Pictures; D-465, #618). Off unless switched on. Writes one crop into the NEW file
+/// only, when one confirmed black-bar stretch covers the whole film. Passed to the worker as MEEDYA_HIDE_BARS_WHOLE_FILM ("1" on, "0" off).
+enum HideBarsSetting {
+    // The UserDefaults key.
+    static let key = "hideBarsWholeFilm"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_HIDE_BARS_WHOLE_FILM"
+    // Whether the step is on; a missing setting counts as off.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
+}
+
 // Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in
 // ChapterEditor.swift. This part holds the picture actions: set, remove, take a frame, choose a file, find bars.
 /// Picture actions of a chapter session: set, remove, take a frame, choose a file and find black bars.

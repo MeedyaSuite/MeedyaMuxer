@@ -778,6 +778,8 @@ private struct PictureLimitSettings: View {
     @AppStorage(PictureSettings.locationKey) private var location = false
     // Whether to note picture-area signals (AFD, Dolby Vision Level 5, MP4 clean aperture, MKV crop) in the .meedyameta file; off by default.
     @AppStorage(DisplaySignalsSetting.key) private var displaySignals = false
+    // Whether to write a whole-film crop into the new file when one confirmed stretch covers the whole film; off by default.
+    @AppStorage(HideBarsSetting.key) private var hideBars = false
 
     var body: some View {
         // Shared settings-page wrapper with the Pictures title.
@@ -817,6 +819,14 @@ private struct PictureLimitSettings: View {
                         detail: "When the app writes a .meedyameta file, it also notes any crop or picture-area signals found in the video (AFD, "
                         + "Dolby Vision Level 5, MP4 clean aperture, MKV crop), naming where each came from. Reading them takes one extra pass "
                         + "over the video for AFD and Dolby Vision. Off by default. Many players ignore these signals, and the video itself is not changed.")
+            // Whole-film crop switch.
+            Toggle("Hide the black bars for the whole film", isOn: $hideBars)
+            // Says what is written, what plays it and the limits.
+            SettingNote(summary: "Off by default. Notes in the new file which part of the picture to show. The picture is not changed.",
+                        detail: "Notes in the new file which part of the picture to show. The picture is not changed, and the original is never touched. "
+                        + "Players built on FFmpeg (such as VLC and mpv) follow it; Apple's players ignore it. Only when the same bars run from "
+                        + "start to end, you confirmed them with Find Black Bars… in Properties, the video has no crop of its own, and an MP4 or "
+                        + "MOV has one picture shape. The new file is read back, and nothing is saved if it does not say what was meant.")
         }
     }
 }
@@ -1882,6 +1892,14 @@ private struct ProgrammeChoice: Decodable, Identifiable {
     var id: Int { number }
 }
 
+/// The worker's answer about hiding the black bars for the whole film: `ok`, or the plain reason it cannot be done.
+struct HideBarsInfo: Decodable {
+    // True when a crop may be written into the new file.
+    let ok: Bool
+    // The plain-English reason when it cannot (absent when ok).
+    let reason: String?
+}
+
 /// Decodes the worker’s safe options and blockers for a source file.
 private struct QueueInspection: Decodable {
     // Capability words from the worker, such as "companion-flac" or "tool-dovi_tool".
@@ -1902,6 +1920,9 @@ private struct QueueInspection: Decodable {
     let leftOut: [String: [String]]?
     /// Formats that macOS writes as a complete copy, for files with Apple spatial audio.
     let appleCopy: [String]?
+    /// What "Hide the black bars for the whole film" would do for this file (D-465): present only while the Setting is on and the
+    /// file has video. Absent from an older worker.
+    let hideBars: Lenient<HideBarsInfo>?
 
     /// Formats written as a plain copy of the tracks.
     let plainFormats: [String]?
@@ -4176,6 +4197,11 @@ final class Workflow: ObservableObject {
                                                                     format: selected.format, fileName: "").send) {
             // Say it.
             choices.append(phrase)
+        }
+        // The whole-film crop (D-465): shown only while the Setting is on, for the containers that can hold it.
+        if ["MKV", "MP4", "MOV"].contains(selected.format), let hide = info.hideBars?.value {
+            // Either what will happen, or why not, in plain words.
+            choices.append(hide.ok ? "Bars hidden (whole film)" : "Bars not hidden: " + (hide.reason ?? "not possible for this file"))
         }
         // A trim always makes a new file.
         if trimRange(source) != nil {
@@ -8969,6 +8995,8 @@ final class Workflow: ObservableObject {
         environment[SingAlongTextSetting.environmentKey] = SingAlongTextSetting.isOn ? "1" : "0"
         // Whether to note the picture-area signals of the finished video in its .meedyameta file (D-463): "1" on, "0" off.
         environment[DisplaySignalsSetting.environmentKey] = DisplaySignalsSetting.isOn ? "1" : "0"
+        // Whether to hide the black bars for the whole film in the new file (D-465): "1" on, "0" off.
+        environment[HideBarsSetting.environmentKey] = HideBarsSetting.isOn ? "1" : "0"
         // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
         // The two IAMF choices from Settings, Audio (D-309).

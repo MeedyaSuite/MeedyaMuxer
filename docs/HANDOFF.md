@@ -2,8 +2,8 @@
 
 ## Where the work is
 - Branch `b91-crop` (from `b90-sing` at 6d63830) builds issue #618: black-bar and crop hints. Plan:
-  `docs/plans/build91-crop-hints.md` (eight stages). Stages 1 to 5 are done and pushed to `origin b91-crop`. NONE of it is reviewed yet. Stage 4 is 45a8ae8; before it c06df25 fixed the
-  time origin of stage 3 runs (file start, not the video track's start). Stage 5 (review sheet) is on the branch after it; stage 6 (writers) has not been started.
+  `docs/plans/build91-crop-hints.md` (eight stages). Stages 1 to 6 are done and pushed to `origin b91-crop`. NONE of it is reviewed yet. Stage 4 is 45a8ae8; before it c06df25 fixed the
+  time origin of stage 3 runs (file start, not the video track's start). Stage 5 (review sheet) is on the branch after it; stage 6 (whole-film crop, D-465) is after that; stages 7 and 8 have not been started.
 - Stage 1 (b890ae7): D-462 (the owner's "1-4" read as reading, detecting, confirming and three narrow writes into a new
   copy; supersedes D-461 in part) and D-463 (shape of `com.meedyasuite.display`); spec `docs/specs/meedyameta.md` 13.6.
 - Stage 2 (7f61b07): `src/engine/display_section.py`, `set_display_section` in `meedyameta_write.py` (with a read-back
@@ -26,7 +26,14 @@
   is in the Properties row in `MacRemuxHelperApp.swift` (the Properties view file draws no controls), shown when the file has a video section.
   Guide: "Finding black bars" under Black bars and picture area. Sheet added to the resizable-sheet inventory and guide coverage lists.
 
+- Stage 6 (D-465): Setting **Hide the black bars for the whole film** (Pictures, off; `MEEDYA_HIDE_BARS_WHOLE_FILM`), engine `src/engine/display_write.py`
+  (`whole_film_crop`, `write_mkv_crop` via mkvpropedit with display size kept, `write_mp4_crop` via `hdr_metadata.set_mp4_clap`), run inside `_remux`
+  before the fast-start step on the temporary new file; queue row text from the inspection member `hideBars`. Read-back differs = job stops, nothing saved.
+  Added to the `BuildApp.command` copy list. One Setting only: no per-file or Batch Defaults switch (plan deviation).
+
 ## Checked and not checked
+- Stage 6: `test_display_write` (17, incl. real `remux` runs with the Setting off and on, MKV and MP4), display_section, display_signals, letterbox, guide
+  coverage, user guide, build list, black bars sheet, option rules, live activity, main window layout tests pass; Swift type-checks both ways. THE SETTING AND QUEUE ROW HAVE NOT BEEN SEEN ON SCREEN. Not tested: real films, Apple or any player, `tools/applecheck.swift` decode of the cropped MP4, a moov-first output (refused with a Run Log line), a package job, the full suite.
 - Passed: `test_display_section` (22), `test_display_signals` (20), the meedyameta, chapter_summary, properties, picture_bars,
   guide and trim tests, the decision register check and the vector check. Swift type-checks with and without
   `-D MEEDYA_LIVE_ACTIVITY`. The full suite was NOT run (it takes over an hour).

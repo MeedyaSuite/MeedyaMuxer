@@ -116,6 +116,8 @@ import chapter_save
 import chapter_sound
 # meedyameta_sidecar: keeps what a saved file cannot hold (MKV chapter pictures) in a .meedyameta file beside it, and reads one safely (#410, D-249, D-256).
 import meedyameta_sidecar
+# display_write: the opt-in whole-film crop written into the new file only (#618, D-465).
+import display_write
 # display_section: checks and carries the readable black-bar and picture-area notes of a .meedyameta entry (spec 13.6, D-463).
 import display_section
 # catalog_lookup: the rules for looking a film or episode up in the online catalogs.
@@ -7308,7 +7310,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
-          audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None):
+          audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
+          hide_bars_record=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -10066,6 +10069,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if matroska_copy:
             # Verify the details.
             verify_matroska_details(source, partial, matroska_plan, left_out, report, renamed)
+        # The Setting "Hide the black bars for the whole film" (D-465): one crop in the new file only, read back, before the index moves.
+        if display_write.enabled():
+            # Writes nothing unless one confirmed stretch covers the whole film; a write that does not read back stops the job.
+            display_write.hide_whole_film(partial, hide_bars_record, chapter_tools(), report)
         # Headphone-processed sound is marked on the copy (D-318). Before the index moves, which an MP4 tag needs.
         tag_headphone_processed(before, [track for track, _, _ in planned if track['codec_type'] == 'audio'], partial, report)
         # Last of all the edits to the file: the index goes to the front, with a reserve (D-116).
@@ -21576,7 +21583,7 @@ def queue_inspection(movie, path=None):
     capabilities.update(extra_capabilities)
     return {'capabilities': sorted(capabilities), 'iamfPlan': iamf, 'formatErrors': errors, 'alacSourceGroups': groups,
             'companionPlans': plans, 'ceaPlans': cea_plans, 'aacPlan': aac_plan,
-            'leftOut': left_out,
+            'leftOut': left_out, 'hideBars': hide_bars_inspection(path, movie),
             # Replacing the original is offered only for the video containers it can really replace.
             # Note shown with the file.
             'copyNote': ('This recording has Apple spatial audio, 3D video with two views or timed data, so every track is copied as it is.'
@@ -23582,7 +23589,9 @@ def run_native_job(job, batch=False):
                             package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes,
                             iamf_in_movie=iamf_in_movie,
                             # Pictures for chapters without one, unless the job says no (a missing value is on, D-370).
-                            make_chapter_pictures=job.get('chapterPictures') is not False, picture_source=picture_source)
+                            make_chapter_pictures=job.get('chapterPictures') is not False, picture_source=picture_source,
+                            hide_bars_record=display_section.carried(display_source, display_movie, display_offset, display_length)
+                            if display_write.enabled() else None)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
@@ -35384,6 +35393,33 @@ def chapter_tools():
     tools['ffmpeg_bundled'] = bundled_ffmpeg_path()
     # Hand the tools mapping to the caller.
     return tools
+
+
+# What the Setting "Hide the black bars for the whole film" would do for this file, for the queue row (#618, D-465). Input: the file's
+# path (or None) and its probe. Output: None when the Setting is off or the file has no video; otherwise {'ok': True} or
+# {'ok': False, 'reason': plain text}. Never raises.
+def hide_bars_inspection(path, movie):
+    # Off, or no file to look at.
+    if not display_write.enabled() or path is None:
+        # Nothing to say.
+        return None
+    # Any trouble is "nothing to say".
+    try:
+        # Needs a video.
+        if display_section.stored_size(movie) is None:
+            # Audio only.
+            return None
+        # The confirmed notes of the file's entry.
+        import meedyameta_sidecar
+        record = display_section.existing_record(path, meedyameta_sidecar.identity_of(path, movie))
+        # The reason, or None for "can be written".
+        reason = display_write.reason_for_source(path, movie, record)
+    # Unreadable.
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        # Silent.
+        return None
+    # The answer.
+    return {'ok': True} if reason is None else {'ok': False, 'reason': reason}
 
 
 # Answer the app's --check-language question for one typed language tag. Input: the tag as text (or anything else, which counts as empty). Output: a dict for the app, with 'valid' and either the details or a 'reason'. No side effects (D-123).
