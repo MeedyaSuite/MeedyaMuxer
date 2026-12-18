@@ -423,6 +423,50 @@ class CarriedIntoTheOutputsEntry(unittest.TestCase):
         self.assertIsNone(ds.existing_record(other, identity))
 
 
+class ABrokenSectionNeverBreaksTheFile(unittest.TestCase):
+    """A display section that breaks its own limits is kept as it is and never makes the rest of the file unreadable (spec 13.1, D-253)."""
+
+    # Scenario: five mutations of the shared vector. Each file still opens, its items are fine, the section is byte-for-value as written,
+    # display_section treats it as unusable or partly usable, and a later write of another key succeeds and keeps the section.
+    def test_mutated_sections_leave_the_file_readable(self):
+        def v2_confidence(r): r.update(version=2); r['runs'][0]['confidence'] = 1000
+        def v1_confidence(r): r['runs'][0]['confidence'] = 101
+        def long_source(r): r['runs'][0]['source'] = 'x' * 65
+        def v2_runs_object(r): r.update(version=2, runs={'a': 1})
+        def v2_stored_list(r): r.update(version=2, stored=[1920, 1080])
+        for name, edit in (('v2 confidence 1000', v2_confidence), ('v1 confidence 101', v1_confidence), ('65-character source', long_source),
+                           ('v2 runs as an object', v2_runs_object), ('v2 stored as a list', v2_stored_list)):
+            with self.subTest(name):
+                folder = Path(tempfile.mkdtemp(prefix='display-mutate-'))
+                self.addCleanup(shutil.rmtree, folder, True)
+                document = json.loads(VECTOR.read_text(encoding='utf-8'))
+                section = document['entries'][0]['extensions'][reader.DISPLAY_EXTENSION]
+                edit(section)
+                identity = document['entries'][0]['media']
+                target = folder / reader.manifest_name(identity['fileName'])
+                target.write_text(json.dumps(document), encoding='utf-8')
+                # The file opens and has no bad item.
+                with reader.open_manifest(target) as manifest:
+                    self.assertIsNone(manifest.read_only)
+                    self.assertEqual(manifest.item_report(), [])
+                    self.assertEqual(manifest.entries[0]['extensions'][reader.DISPLAY_EXTENSION], section)
+                # The section is not used (or its bad run is), and is never replaced by a writer.
+                self.assertEqual(ds.parse(section, SIZE)[0] if not ds.can_replace(section) else [], [])
+                # Another key can still be written, and the section stays exactly as it was.
+                writer.set_analysis_block(folder, identity['fileName'], identity, 'QUJD')
+                with reader.open_manifest(target) as after:
+                    extensions = after.entries[0]['extensions']
+                    self.assertEqual(extensions[reader.DISPLAY_EXTENSION], section)
+                    self.assertEqual(extensions[reader.ANALYSIS_EXTENSION]['block'], 'QUJD')
+                # A display write is refused only when the section cannot be read, and then changes nothing.
+                if not ds.can_replace(section):
+                    before = target.read_bytes()
+                    with self.assertRaises(writer.WriteRefused) as caught:
+                        writer.set_display_section(folder, identity['fileName'], identity, good_record(), can_replace=ds.can_replace)
+                    self.assertEqual(caught.exception.reason, 'display-kept')
+                    self.assertEqual(before, target.read_bytes())
+
+
 class TheSharedVector(unittest.TestCase):
     # Scenario: the shared valid vector is read by the strict reader and holds the section under its key.
     def test_the_file_reader_accepts_the_vector(self):
