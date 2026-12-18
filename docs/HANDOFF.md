@@ -10,6 +10,9 @@
   check, reason `verify-failed`), carrying the section into the output's entry for a remux or trim, vector v11.
 - Stage 3: `src/engine/display_signals.py` (MKV crop, MP4 clap, AFD, Dolby Vision Level 5), six Properties rows, the
   Setting "Copy picture-area signals into the .meedyameta file" (Settings, Pictures; off by default).
+- After the Opus review two serious faults were fixed: the schema no longer checks the display section (a bad one is kept and
+  the file stays readable), and AFD counting no longer doubles pictures in streams that have their own delimiters (TS, and files
+  made from one); picture times now start from the file's start. Each is its own commit on `b91-crop`.
 - Build 90 (`b90-sing`) is still unpublished and waits for the owner (D-444, D-453); see that branch's handoff.
 
 ## Checked and not checked
