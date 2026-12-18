@@ -16,14 +16,19 @@ The setting (job field `sidecar`): 'always' = for every saved file (the decided 
 field the worker uses 'needed', so no file appears that nobody asked for and nothing can be switched off.
 
 A sidecar failure never fails the save: the output is already in place. The note says plainly what was not kept.
-Everything read from a manifest is shown only through `meedyameta.escape_text` (D-216). No network, no program is run
-except what chapter_files already runs to read the finished file."""
+Everything read from a manifest is shown only through `meedyameta.escape_text` (D-216). No network. The only programs run are
+what chapter_files already runs to read the finished file and, when "Copy picture-area signals into the .meedyameta file" is on,
+what display_signals runs to read the picture-area signals (FFmpeg and dovi_tool)."""
 # codecs gives the strict incremental UTF-8 decoder that tells a text attachment from a binary one.
 import codecs
 # re recognises the statistics tags a muxer writes by itself, which are not the person's metadata.
 import re
+# os reads the Setting the app passes to the worker.
+import os
 # shutil removes the private working folder.
 import shutil
+# subprocess: the errors the tools of display_signals can raise.
+import subprocess
 # tempfile makes the private working folder.
 import tempfile
 # Path builds paths.
@@ -620,6 +625,12 @@ class Plan:
         if display_sentence:
             # Say what happened to them.
             parts.append(display_sentence)
+        # The picture-area signals of the finished file, when the Setting asks for them (spec 13.6, D-463).
+        signals_sentence = self._keep_display_signals(destination, movie, identity, tools)
+        # Say what happened.
+        if signals_sentence:
+            # Add it.
+            parts.append(signals_sentence)
         # Join.
         return ' '.join(parts)
 
@@ -648,6 +659,46 @@ class Plan:
             return f'The black-bar notes were not carried over: {refused.message}'
         # Carried.
         return 'The black-bar notes from the original are kept in the .meedyameta file too.'
+
+    # Notes the picture-area signals found in the finished output (AFD, Dolby Vision Level 5, MP4 clap, MKV crop) in its display section,
+    # when "Copy picture-area signals into the .meedyameta file" is on (MEEDYA_KEEP_DISPLAY_SIGNALS=1). Inputs: the output path, its probe,
+    # its identity and the tools. Output: a plain sentence for the log, or '' for nothing to say. Never raises. The output is read
+    # after it was written and checked; signals are never read from the source.
+    def _keep_display_signals(self, destination, movie, identity, tools):
+        # Off unless the worker was told otherwise.
+        if os.environ.get('MEEDYA_KEEP_DISPLAY_SIGNALS') != '1':
+            # Silent.
+            return ''
+        # Any trouble becomes a sentence; the media file is already saved.
+        try:
+            # Imported here: only this step needs them.
+            import display_section
+            import display_signals
+            # Read every picture (job time, not a sample).
+            found = display_signals.read_signals(destination, movie, tools, 'full')
+            # A read that did not finish is not saved: half a picture of the file is worse than none.
+            if found['sampled']:
+                # Say why.
+                return 'Picture-area signals were not noted in the .meedyameta file because they could not be read completely.'
+            # Is there a section already (it may hold older signals to replace)?
+            existing = display_section.existing_record(destination, identity)
+            # Nothing found and nothing to replace.
+            if not found['runs'] and existing is None:
+                # Silent.
+                return ''
+            # Replace the signal runs only; confirmed stretches and unknown members stay.
+            display_section.save(destination, found['runs'], display_section.SIGNAL_SOURCES, tools, movie)
+        # The writer refused in plain words.
+        except writer.WriteRefused as refused:
+            # Say so.
+            return f'Picture-area signals were not noted: {refused.message}'
+        # Anything unexpected about files or values.
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+            # A short note without a path.
+            return 'Picture-area signals could not be noted in the .meedyameta file.'
+        # Saved.
+        return f'Noted {len(found["runs"])} picture-area signal(s) from the video in the .meedyameta file.' if found['runs'] else \
+            'Cleared the picture-area signals in the .meedyameta file (the video carries none).'
 
     def _attached(self, destination, limits):
         """(assets, attachment records, loss records, omitted records) for the MKV's attached files this output cannot hold (D-371).

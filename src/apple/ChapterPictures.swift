@@ -371,6 +371,17 @@ enum SingAlongTextSetting {
     static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
 }
 
+/// "Copy picture-area signals into the .meedyameta file" (Settings, Pictures; D-463, #618). Off unless switched on, because reading AFD
+/// and Dolby Vision Level 5 takes one extra pass over the saved video. Passed to the worker as MEEDYA_KEEP_DISPLAY_SIGNALS ("1" on, "0" off).
+enum DisplaySignalsSetting {
+    // The UserDefaults key.
+    static let key = "copyDisplaySignals"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_KEEP_DISPLAY_SIGNALS"
+    // Whether the step is on; a missing setting counts as off.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
+}
+
 // Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in
 // ChapterEditor.swift. This part holds the picture actions: set, remove, take a frame, choose a file, find bars.
 /// Picture actions of a chapter session: set, remove, take a frame, choose a file and find black bars.

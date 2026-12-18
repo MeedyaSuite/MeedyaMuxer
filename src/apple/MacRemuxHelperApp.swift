@@ -776,6 +776,8 @@ private struct PictureLimitSettings: View {
     @AppStorage(PictureSettings.barsKey) private var bars = true
     // Whether to keep GPS location in a picture; off by default for privacy.
     @AppStorage(PictureSettings.locationKey) private var location = false
+    // Whether to note picture-area signals (AFD, Dolby Vision Level 5, MP4 clean aperture, MKV crop) in the .meedyameta file; off by default.
+    @AppStorage(DisplaySignalsSetting.key) private var displaySignals = false
 
     var body: some View {
         // Shared settings-page wrapper with the Pictures title.
@@ -808,6 +810,13 @@ private struct PictureLimitSettings: View {
             SettingNote(summary: "Off by default. A picture normally loses its location (GPS) and the camera's serial number.",
                         detail: "Off by default. A picture you choose normally loses its location (GPS) and the camera's serial number, and "
                         + "nothing else in it changes. A picture that has to be converted never keeps them.")
+            // Picture-area signals switch.
+            Toggle("Copy picture-area signals into the .meedyameta file", isOn: $displaySignals)
+            // Says what is noted, how it is read and that it is off by default.
+            SettingNote(summary: "Off by default. Notes any crop or picture-area signals found in the saved video, naming where each came from.",
+                        detail: "When the app writes a .meedyameta file, it also notes any crop or picture-area signals found in the video (AFD, "
+                        + "Dolby Vision Level 5, MP4 clean aperture, MKV crop), naming where each came from. Reading them takes one extra pass "
+                        + "over the video for AFD and Dolby Vision. Off by default. Many players ignore these signals, and the video itself is not changed.")
         }
     }
 }
@@ -8958,6 +8967,8 @@ final class Workflow: ObservableObject {
         // The sing-along text switches (D-447): brighten the colours, and make the text for MKV files.
         environment[SingAlongBrightenSetting.environmentKey] = SingAlongBrightenSetting.isOn ? "1" : "0"
         environment[SingAlongTextSetting.environmentKey] = SingAlongTextSetting.isOn ? "1" : "0"
+        // Whether to note the picture-area signals of the finished video in its .meedyameta file (D-463): "1" on, "0" off.
+        environment[DisplaySignalsSetting.environmentKey] = DisplaySignalsSetting.isOn ? "1" : "0"
         // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
         // The two IAMF choices from Settings, Audio (D-309).

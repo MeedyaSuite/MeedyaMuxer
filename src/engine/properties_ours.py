@@ -234,6 +234,68 @@ def caption_facts(worker, path, movie):
                         if kinds(s) == 'video' and not (s.get('disposition') or {}).get('attached_pic')}}
 
 
+# The picture-area facts: crop and shape signals the file carries, and the black-bar notes beside it.
+def display_facts(worker, path, movie):
+    """Rows for the Video section about the picture area, per main video stream: {'streams': {index text: {fact id: text}}}.
+
+    Reads the container's crop (MKV PixelCrop, MP4 clap) and, from a sample of the pictures, AFD codes and Dolby Vision Level 5
+    (display_signals.read_signals in `sampled` mode), and counts the confirmed stretches kept in the .meedyameta file (spec 13.6).
+    Nothing is written. The caller limits the time this may take."""
+    # Lazy imports: only a video file needs them.
+    import display_section
+    import display_signals
+    import meedyameta_sidecar
+    # The one stream these rows belong to.
+    stream = display_signals._main_video(movie)
+    # No video.
+    if stream is None:
+        # Nothing.
+        return {}
+    # The tools it needs.
+    tools = {'ffmpeg': worker.tool('ffmpeg'), 'ffprobe': worker.tool('ffprobe')}
+    # The signals.
+    result = display_signals.read_signals(path, movie, tools, 'sampled')
+    # The rows from the runs.
+    facts = display_signals.describe(result['runs'], result['sampled'], display_section.stored_size(movie))
+    # Notes: the missing-program words are the Level 5 row; others are listed together.
+    others = []
+    # Each note.
+    for note in result['notes']:
+        # The program is missing.
+        if note.startswith('Dolby Vision picture area not read'):
+            # The row says so in plain words.
+            facts['video.dolby_vision_level5'] = 'Not read: the dovi_tool program was not found.'
+        # Anything else.
+        else:
+            # Keep it.
+            others.append(note)
+    # The others in one row.
+    if others:
+        # Joined.
+        facts['video.picture_area_notes'] = '; '.join(others)
+    # The confirmed stretches kept beside the file.
+    try:
+        # The record in this file's entry, if any.
+        record = display_section.existing_record(path, meedyameta_sidecar.identity_of(path, movie))
+        # Only readable, confirmed runs count.
+        confirmed = [run for run in display_section.parse(record)[0] if run['confirmed']] if record else []
+    # Never let a sidecar problem hide the other rows.
+    except (OSError, ValueError, KeyError, TypeError):
+        # None known.
+        confirmed = []
+    # Something is kept.
+    if confirmed:
+        # The first stretch's times.
+        first = confirmed[0]
+        # One stretch or several.
+        count = f'{len(confirmed)} confirmed stretch' + ('' if len(confirmed) == 1 else 'es')
+        # The text.
+        facts['video.display_notes'] = f'{count} ({display_signals._clock(first["start"])} to {display_signals._clock(first["end"])}' + (
+            ', and more' if len(confirmed) > 1 else '') + ')'
+    # Under the stream's index.
+    return {'streams': {str(stream['index']): facts}} if facts else {}
+
+
 # Reads Matroska language and flags through mkvmerge.
 def matroska_facts(run_tool, mkvmerge, path, movie):
     """Matroska language tags (IETF, with regions) and flags, which FFprobe shows only as old codes.
@@ -457,7 +519,9 @@ def mp4_entry_signals(entry):
     # Lazy import: library_metadata is large, so it is only loaded when an MP4 is being read.
     import library_metadata as boxes
     # The result, with nothing found yet.
-    found = {'st3d': None, 'vexu': None, 'stri': None, 'layered': False, 'dolby': [], 'compat': [], 'crop': None}
+    found = {'st3d': None, 'vexu': None, 'stri': None, 'layered': False, 'dolby': [], 'compat': [], 'crop': None,
+             # The clean aperture as pixels cut from each side (None when absent or unusable), and the stored size of the entry.
+             'crop_box': None, 'size': struct.unpack_from('>HH', entry, 24) if len(entry) >= 28 else None}
     # A video sample entry has 78 bytes of fixed fields before its child boxes.
     for kind, data in boxes.atoms(entry[78:]):
         # st3d: 4 bytes of version and flags, then one byte holding the stereo mode.
@@ -504,8 +568,46 @@ def mp4_entry_signals(entry):
             if width_d and height_d:
                 # Shown size in pixels.
                 found['crop'] = (round(width_n / width_d), round(height_n / height_d))
+                # The full box gives the pixels cut from each side, rounded down so the crop is never larger than the box says.
+                found['crop_box'] = clap_box(data, found['size']) if len(data) >= 32 else None
     # The collected signals for this sample entry.
     return found
+
+
+# The pixels a clean aperture box cuts from each side. Input: the box payload (32 bytes: width, height, horizontal and vertical offset,
+# each a signed numerator and denominator) and the entry's stored (width, height). Output: {left, top, right, bottom} in whole pixels
+# rounded down, or None when a denominator is zero, the size is unknown or the box lies outside the picture. No side effects.
+def clap_box(data, size):
+    # Needs the stored size.
+    if not size:
+        # Unknown.
+        return None
+    # Eight signed 32-bit numbers.
+    wn, wd, hn, hd, xn, xd, yn, yd = struct.unpack_from('>iiiiiiii', data)
+    # No zero denominators.
+    if not (wd and hd and xd and yd):
+        # Unusable.
+        return None
+    # Exact fractions.
+    from fractions import Fraction
+    # The shown width and height, and where its centre sits against the picture's centre.
+    width, height = Fraction(wn, wd), Fraction(hn, hd)
+    # Offsets of the aperture centre.
+    across, down = Fraction(xn, xd), Fraction(yn, yd)
+    # The sides cut: half of what is left, moved by the offset.
+    left = (Fraction(size[0]) - width) / 2 + across
+    # The top.
+    top = (Fraction(size[1]) - height) / 2 + down
+    # The right and bottom are what remains.
+    right = Fraction(size[0]) - width - left
+    # The bottom.
+    bottom = Fraction(size[1]) - height - top
+    # Any negative side means the box lies outside the picture.
+    if min(left, top, right, bottom) < 0:
+        # Unusable.
+        return None
+    # Whole pixels, rounded down.
+    return {'left': int(left), 'top': int(top), 'right': int(right), 'bottom': int(bottom)}
 
 
 # Reads every video track of an MP4 or MOV for stereo signals, and finds the parallax-coverage track.
@@ -1034,6 +1136,8 @@ def make_checks(worker, run_tool, path, movie, mediainfo=None):
         checks.append(('HDR', lambda: hdr_facts(worker, path, movie), 15))
         # The caption scan reads packets, so 20 seconds.
         checks.append(('caption', lambda: caption_facts(worker, path, movie), 20))
+        # Crop and picture-area signals (D-462): the container's own, then a sample of the pictures; 20 seconds.
+        checks.append(('picture area', lambda: display_facts(worker, path, movie), 20))
     # The second-eye sampling is its own check with its own clock (60 s, or 300 s for a network or cloud file, D-298).
     if video and any(multi_view_track(t, suffix) for t in streams_of(movie)):
         # Where the file is decides the limit and the notice.

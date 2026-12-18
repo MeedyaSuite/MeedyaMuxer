@@ -1096,6 +1096,13 @@ VIDEO_FACTS = [
     # The Dolby Vision profile as the file's own configuration box states it (profile 20 is the two-view profile).
     ('video.dolby_vision_profile', 'Dolby Vision profile (from the file)', 'Colour and HDR', S, 'text', 'only', None, None),
     ('video.dolby_vision_compat', 'Dolby Vision compatibility ID (from the file)', 'Colour and HDR', S, 'text', 'only', None, None),
+    # Crop and picture-area signals the file carries, and the black-bar notes kept beside it (D-462, spec 13.6); our own check only.
+    ('video.crop_mkv', 'Picture area (MKV crop)', 'Picture shape', S, 'text', 'only', None, None),
+    ('video.crop_mp4', 'Picture area (MP4 clean aperture)', 'Picture shape', S, 'text', 'only', None, None),
+    ('video.afd', 'Picture-shape flag (AFD)', 'Picture shape', S, 'text', 'only', None, None),
+    ('video.dolby_vision_level5', 'Dolby Vision picture area (Level 5)', 'Picture shape', S, 'text', 'only', None, None),
+    ('video.picture_area_notes', 'Picture-area notes', 'Picture shape', E, 'text', 'only', None, None),
+    ('video.display_notes', 'Black-bar notes in the .meedyameta file', 'Picture shape', S, 'text', 'only', None, None),
     ('video.captions', 'Captions inside the picture', 'Captions inside the picture', S, 'text', 'only', None, None),
     # Codec ID as the container names it (for example 'hvc1').
     ('video.codec_id', 'Codec ID', 'Coding', S, 'text', 'codec', None, 'CodecID'),
