@@ -782,6 +782,8 @@ private struct PictureLimitSettings: View {
     @AppStorage(HideBarsSetting.key) private var hideBars = false
     // Whether to add Dolby Vision Level 5 picture-area data to video that already has Dolby Vision; off by default.
     @AppStorage(DolbyVisionLevel5Setting.key) private var dolbyVisionLevel5 = false
+    // Whether to add picture-shape flags (AFD) to H.264 and HEVC video; off by default.
+    @AppStorage(PictureShapeFlagsSetting.key) private var pictureShapeFlags = false
 
     var body: some View {
         // Shared settings-page wrapper with the Pictures title.
@@ -838,6 +840,14 @@ private struct PictureLimitSettings: View {
                         + "not re-encoded, the original is never touched, and the new file is read back (nothing is saved if it differs). Apple's players "
                         + "ignore it, and few players use it. Dolby Vision 7 needs Change Dolby Vision 7 to 8.1 in the same run; a video that already says "
                         + "where its picture is keeps that.")
+            // Picture-shape flags (AFD) switch.
+            Toggle("Add picture-shape flags (AFD)", isOn: $pictureShapeFlags)
+            // Says what is written, what uses it and the limits.
+            SettingNote(summary: "Off by default. For H.264 and HEVC video. Some televisions and broadcast equipment use it to fit the picture.",
+                        detail: "Writes an Active Format Description into the new file's video for each black-bar stretch you confirmed with Find Black Bars… "
+                        + "in Properties (every other picture is marked as the whole frame). Some televisions and broadcast equipment use it to fit the "
+                        + "picture; Apple's players and most apps ignore it. The picture is not re-encoded, the original is never touched, and the new "
+                        + "file is read back (nothing is saved if it differs). A video that already carries these flags keeps them.")
         }
     }
 }
@@ -1937,6 +1947,9 @@ private struct QueueInspection: Decodable {
     /// What "Add Dolby Vision picture-area data (Level 5)" would do for this file (D-466): present only while the Setting is on and the file
     /// has video. Same shape as `hideBars`. Absent from an older worker.
     let dvLevel5: Lenient<HideBarsInfo>?
+    /// What "Add picture-shape flags (AFD)" would do for this file (D-467): present only while the Setting is on and the file has video.
+    /// Same shape as `hideBars`. Absent from an older worker.
+    let afd: Lenient<HideBarsInfo>?
 
     /// Formats written as a plain copy of the tracks.
     let plainFormats: [String]?
@@ -4221,6 +4234,11 @@ final class Workflow: ObservableObject {
         if ["MKV", "MP4", "MOV"].contains(selected.format), let level5 = info.dvLevel5?.value {
             // Either what will happen, or why not, in plain words.
             choices.append(level5.ok ? "DV Level 5 (track 1)" : "DV Level 5 not added: " + (level5.reason ?? "not possible for this file"))
+        }
+        // Picture-shape flags (D-467): shown only while the Setting is on.
+        if ["MKV", "MP4", "MOV"].contains(selected.format), let flags = info.afd?.value {
+            // Either what will happen, or why not, in plain words.
+            choices.append(flags.ok ? "AFD flags (track 1)" : "AFD flags not added: " + (flags.reason ?? "not possible for this file"))
         }
         // A trim always makes a new file.
         if trimRange(source) != nil {
@@ -9018,6 +9036,8 @@ final class Workflow: ObservableObject {
         environment[HideBarsSetting.environmentKey] = HideBarsSetting.isOn ? "1" : "0"
         // Whether to add Dolby Vision Level 5 picture-area data to video that already has Dolby Vision (D-466): "1" on, "0" off.
         environment[DolbyVisionLevel5Setting.environmentKey] = DolbyVisionLevel5Setting.isOn ? "1" : "0"
+        // Whether to add picture-shape flags (AFD) to H.264 and HEVC video (D-467): "1" on, "0" off.
+        environment[PictureShapeFlagsSetting.environmentKey] = PictureShapeFlagsSetting.isOn ? "1" : "0"
         // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
         // The two IAMF choices from Settings, Audio (D-309).

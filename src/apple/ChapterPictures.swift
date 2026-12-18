@@ -404,6 +404,17 @@ enum DolbyVisionLevel5Setting {
     static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
 }
 
+/// "Add picture-shape flags (AFD)" (Settings, Pictures; D-467, #618). Off unless switched on. For H.264 and HEVC video; writes the confirmed
+/// black-bar stretches into the NEW file only. Passed to the worker as MEEDYA_AFD ("1" on, "0" off).
+enum PictureShapeFlagsSetting {
+    // The UserDefaults key.
+    static let key = "pictureShapeFlags"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_AFD"
+    // Whether the step is on; a missing setting counts as off.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
+}
+
 // Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in
 // ChapterEditor.swift. This part holds the picture actions: set, remove, take a frame, choose a file, find bars.
 /// Picture actions of a chapter session: set, remove, take a frame, choose a file and find black bars.

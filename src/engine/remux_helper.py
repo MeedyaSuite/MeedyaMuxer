@@ -116,6 +116,8 @@ import chapter_save
 import chapter_sound
 # meedyameta_sidecar: keeps what a saved file cannot hold (MKV chapter pictures) in a .meedyameta file beside it, and reads one safely (#410, D-249, D-256).
 import meedyameta_sidecar
+# afd: the opt-in picture-shape flags (AFD) for H.264 and HEVC video (#618, D-467).
+import afd
 # dv_level5: the opt-in Dolby Vision Level 5 picture area for video that already has Dolby Vision (#618, D-466).
 import dv_level5
 # display_write: the opt-in whole-film crop written into the new file only (#618, D-465).
@@ -7315,7 +7317,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
-          hide_bars_record=None):
+          hide_bars_record=None, afd_record=None, afd_wanted=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -7908,7 +7910,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # applies).
         changes = [words for words, asked in (
             ('converting or adding sound', any(codec for _, codec, _ in planned)),
-            ('HDR conversion', hdr_conversions), ('adding CEA captions', cea_companions),
+            ('HDR conversion', hdr_conversions), ('adding picture-shape flags', afd_wanted), ('adding CEA captions', cea_companions),
             ('adding subtitles or lyrics', reviewed_subtitles or lyrics or pgs_tracks),
             ('converting subtitles', any(stream.get('codec_name') in {'subrip', 'ass', 'ssa'}
                                          for stream, _, _ in planned)),
@@ -8238,6 +8240,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     report_statistics(f'Changing the HDR data of video track {index + 1} ({position + 1} of {len(hdr_conversions)})')
             hdr_staged = stage_hdr_videos(source, hdr_jobs, Path(stage, 'hdr'), hdr_tools, report,
                                           duration=float(before['format'].get('duration') or 0), before_each=announce)
+        # The Setting "Add picture-shape flags (AFD)" (D-467): after any HDR step, on its result. A refusal is reported and the job goes on.
+        if afd_wanted:
+            # Stage, or say why not.
+            stage_afd_for_job(source, destination, before, afd_record, hdr_staged, Path(stage, 'afd'), report)
         # Each staged video becomes a FFmpeg input, in track order.
         for position, index in enumerate(sorted(hdr_staged)):
             # Its FFmpeg input number.
@@ -8684,7 +8690,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # A new title from the video titles list, if any.
             renamed = video_titles.get(stream['index'])
             # A converted HDR video.
-            if stream['index'] in hdr_staged:
+            if stream['index'] in hdr_staged and hdr_staged[stream['index']]['result'] is not None:
                 # Converted video is always named after what it now carries, with format names only.
                 # The HDR format names it now carries.
                 variants = hdr_metadata.title_variants(hdr_staged[stream['index']]['result'])
@@ -9575,7 +9581,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         copied = [(original, written) for (original, codec, _), written in zip(planned, tracks)
                   if codec is None and original['codec_type'] in ({'video'} if sound_placed_later or apple_hevc else {'video', 'audio'})]
         # Tracks whose parameter sets are not compared, because this export rewrites them.
-        rewritten = {original['index'] for original, _ in copied} if remove_added_setup else set(hdr_conversions)
+        rewritten = {original['index'] for original, _ in copied} if remove_added_setup else set(hdr_conversions) | {i for i, s in hdr_staged.items() if s.get('afd')}
         # Ask the user to agree to anything lost that the check names (D-032, D-113).
         agree_to_losses(inventory_check(source, partial, copied, before, actual, skip_units=rewritten), report,
                         INVENTORY_ADVICE, inventory=True)
@@ -9850,6 +9856,16 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             if not same_presentation_times(staged_video['source_times'], packet_times(partial, written['index'])):
                 # Refuse: the conversion changed when the pictures are shown.
                 raise RuntimeError(f'Video track {number} changed video timing.')
+            # Picture-shape flags (D-467): read every picture back; a difference stops the job and saves nothing.
+            if staged_video.get('afd'):
+                # Compare with the plan.
+                afd.check_output(partial, staged_video['afd']['video'], chapter_tools(), staged_video['afd']['codes'])
+                # Say so.
+                report('Picture-shape flags (AFD) added and read back from the new file. Apple\'s players and most apps ignore them.')
+            # Only an HDR conversion has an HDR result to check.
+            if staged_video['result'] is None:
+                # Next track.
+                continue
             # Analyse the written video's HDR signalling from sample frames.
             found = hdr_metadata.analyze_stream(
                 written, sample_video_frames(partial, written['index'], hdr_metadata.HDR_SAMPLE_FRAMES), True)
@@ -20493,6 +20509,195 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
                 'video': ops.get('level5_video', 1)}}
 
 
+# Writes the picture-shape flag (AFD) into every picture of one H.264 or HEVC video, into a video-only MP4 that keeps every sample time (#618, D-467).
+# Input: source (file), stream (ffprobe video stream), codes (one AFD code per picture in stored order, or None to decide from `runs`), runs (the confirmed stretches), folder (new working folder), report, update (progress 0 to 1), staged (the result of the HDR staging when HDR changes were also chosen, else None), video (the video's number from 1).
+# Output: dict like stage_hdr_video's (path, digest, source_times, side_data_list, result, record) plus 'afd' (the planned codes in STORED order and the video number). Errors: afd.Refused (nothing changed; the job goes on without AFD) or RuntimeError ending "Nothing was saved." when the copy changed a picture, a time or any other byte, or a picture is not the old one plus the one flag. Writes files in folder only; the source is only read.
+def stage_afd_video(source, stream, runs, folder, report, update, staged=None, video=1):
+    """Copy the video to a plain MP4 (or take the HDR step's), add one AFD SEI unit to each picture, and prove nothing else changed."""
+    # The working folder (it must not exist yet).
+    folder.mkdir(parents=True)
+    # Stream number and the track number shown to people.
+    index, track = stream['index'], stream['index'] + 1
+    # The codec decides the unit layout.
+    codec = stream.get('codec_name')
+    # Two files: the plain copy and the rewritten result.
+    split, converted = folder / 'split.mp4', folder / 'converted.mp4'
+    # Tools the checks read with.
+    tools = chapter_tools()
+    # The Dolby Vision record the source had (a video that already has Dolby Vision keeps it).
+    source_record = dovi_side_data(stream)
+    # After an HDR step the input is that step's result; otherwise the video is copied out of the source.
+    if staged is not None:
+        # The HDR step's file and its facts.
+        split, source_times, record = Path(staged['path']), staged['source_times'], staged['record']
+        # Nothing to compare with the source here: the HDR step has proved its own result.
+        expected_stream = probe(split)['streams'][0]
+    # Straight from the source.
+    else:
+        # Say what is being done.
+        report(f'Staging video track {track} for picture-shape flags (AFD)…')
+        # A plain copy with every time kept; "-n" never overwrites.
+        run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-copyts', '-i', str(source), *hdr_copy_arguments(index, split))
+        # It must hold exactly one stream.
+        found = probe(split)['streams']
+        # Wrong.
+        if len(found) != 1:
+            # Stop.
+            raise RuntimeError(f'The staging file for video track {track} has {len(found)} streams. Nothing was saved.')
+        # The copy must be the same picture format, size and side data.
+        check_staged_stream(f'staging file for video track {track}', stream, found[0], source_record)
+        # Packet fingerprint and timing of the source and of the copy.
+        source_digest, source_times = stream_packet_digest(source, index), packet_times(source, index)
+        # A video whose packets do not survive the plain copy byte for byte (for example a TS with its own delimiters) is left alone.
+        if source_digest != stream_packet_digest(split, 0):
+            # Nothing is changed: the job goes on without AFD.
+            raise afd.Refused('The video could not be copied unchanged for staging, so picture-shape flags were not added.')
+        # The times must be the same.
+        if not same_presentation_times(source_times, packet_times(split, 0)):
+            # Same.
+            raise afd.Refused('The video\'s time stamps could not be kept in staging, so picture-shape flags were not added.')
+        # The record to keep.
+        record = hdr_metadata.record_from_side_data(source_record) if source_record else None
+        # The staged stream as it is.
+        expected_stream = found[0]
+    # Timing of the staged input, in stored order.
+    split_times = packet_times(split, 0)
+    # Number of pictures.
+    count = len(split_times[1])
+    # The sample table.
+    try:
+        # H.264 is allowed here.
+        layout = hdr_metadata.read_video_track(split, allow_h264=True)
+    # Unsupported layout.
+    except ValueError as error:
+        # Nothing changed.
+        raise afd.Refused(f'The video\'s layout is not one picture-shape flags can be added to ({error}).') from None
+    # The sample table must agree with the packet count.
+    if len(layout['sizes']) != count:
+        # Stop.
+        raise RuntimeError('The staging file packet count does not match its sample table. Nothing was saved.')
+    # Where the file starts, so times are measured the way the stretches were.
+    origin = display_signals._stream_start(source, stream, tools)
+    # The picture times in whole nanoseconds, in stored order.
+    times = dv_level5.times_ns(split_times[0], split_times[1], origin)
+    # One code per picture, and the stretches without a describable shape.
+    codes, skipped = afd.codes_per_picture(times, runs, (stream.get('width'), stream.get('height')), display_signals._sar(stream))
+    # Name each stretch that was left out.
+    for start, end in skipped:
+        # Plain words with times.
+        report(f'Picture-shape flags: the stretch from {display_signals._clock(start)} to {display_signals._clock(end)} has a shape these flags cannot describe, so it was left as the whole frame.')
+    # The progress reporter.
+    update(0.25)
+    # Length-field size.
+    length_size = layout['length_size']
+
+    # Adds the unit to one sample. Input: sample number and bytes. Output: the new bytes. Raises afd.Refused for a picture that already has AFD or has no picture data.
+    def transform(k, sample):
+        # Insert before the first slice.
+        return afd.insert(sample, length_size, codec, codes[k])
+    # Rewrite the MP4 sample by sample.
+    written, digest = hdr_metadata.rewrite_mp4_samples(split, converted, transform, record, lambda value: update(0.25 + 0.5 * value), allow_h264=True)
+    # The count must be unchanged.
+    if written != count:
+        # Stop.
+        raise RuntimeError('The picture-shape rewrite changed the number of video samples. Nothing was saved.')
+    # Probe the result.
+    output = probe(converted)['streams']
+    # One stream.
+    if len(output) != 1:
+        # Stop.
+        raise RuntimeError('The picture-shape file has more than one stream. Nothing was saved.')
+    # Same format, size and side data as the input of this step.
+    check_staged_stream(f'file for video track {track}', expected_stream, output[0], hdr_metadata.record_fields(record) if record is not None else None)
+    # The packets read back must equal what was written.
+    if stream_packet_digest(converted, 0) != digest:
+        # Stop.
+        raise RuntimeError(f'The picture-shape file for video track {track} does not match what was written. Nothing was saved.')
+    # Every time and the packet order must be unchanged.
+    if packet_times(converted, 0)[1] != split_times[1]:
+        # Stop.
+        raise RuntimeError(f'The picture-shape file for video track {track} changed packet timing. Nothing was saved.')
+    # Sample by sample: each is the old one plus the one planned unit.
+    after_layout = hdr_metadata.read_video_track(converted, allow_h264=True)
+    # Walk both files together.
+    for k, (old, new) in enumerate(zip(hdr_metadata.iter_samples(split, layout), hdr_metadata.iter_samples(converted, after_layout))):
+        # The proof.
+        afd.verify_sample(old, new, length_size, codec, codes[k])
+    # Update.
+    update(0.95)
+    # The plain copy is no longer needed (the HDR step's own file is left for its caller).
+    if staged is None:
+        # Delete it.
+        split.unlink()
+    # Say what was done.
+    report(f'Picture-shape flags (AFD) added to {sum(1 for code in codes if code != afd.WHOLE_FRAME)} of {count} pictures (code 8, the whole frame, on the rest).')
+    # Done.
+    update(1.0)
+    # What the later steps need.
+    base = dict(staged) if staged is not None else {'side_data_list': output[0].get('side_data_list', []), 'result': None}
+    # The new file and its facts.
+    base.update({'path': converted, 'digest': digest, 'source_times': source_times, 'record': record, 'afd': {'codes': codes, 'video': video}})
+    # Return.
+    return base
+
+
+# Adds picture-shape flags to the one video the .meedyameta section is about, when every rule allows, else says why in the Run Log and changes nothing (#618, D-467).
+# Input: source (the file the job reads), destination (the new file), movie (its probe), record (the section carried for this job, or None), hdr_staged (the staged HDR videos by stream index: changed in place), root (a folder that may be created), report.
+# Output: none. A refusal is only reported. RuntimeError (ends "Nothing was saved.") when a write did not check out.
+def stage_afd_for_job(source, destination, movie, record, hdr_staged, root, report):
+    """Decide, stage and register the AFD video of this job."""
+    # Words that start every Run Log line of a refusal.
+    lead = 'Picture-shape flags (AFD) were not added: '
+    # Which video the section is about.
+    stream, position = display_write._video_at(movie, record.get('video') if isinstance(record, dict) else 1)
+    # No video at all.
+    if stream is None:
+        # Say so.
+        report(lead + afd.REASON_NONE)
+        # Done.
+        return
+    # The rules from the file and the section.
+    why = afd.reason_for_source(movie, record)
+    # Refused.
+    if why is not None:
+        # Say why.
+        report(lead + why)
+        # Done.
+        return
+    # Stereoscopic or multiview video would lose a view in a plain copy.
+    if stereo_video.stereo_mode(stream) or stereo_video.stereo_data(stream) or stereo_video.is_multiview(stream) or stream.get('disposition', {}).get('dependent'):
+        # Say so.
+        report(lead + 'Stereoscopic and multiview video is not supported.')
+        # Done.
+        return
+    # The runs.
+    runs, _ = afd.confirmed_runs(record, (stream.get('width'), stream.get('height')))
+    # Room for the copy and the rewrite.
+    if shutil.disk_usage(destination.parent).free < 2 * Path(source).stat().st_size:
+        # Say so and carry on without.
+        report(lead + 'there is not enough free space beside the destination for the staging copy.')
+        # Done.
+        return
+    # The HDR step's result for this very video, when there is one.
+    staged = hdr_staged.get(stream['index'])
+    # Stage it.
+    try:
+        # Rewrite.
+        result = stage_afd_video(source, stream, runs, Path(root, f'track-{stream["index"] + 1}'), report, lambda value: None, staged=staged, video=position)
+    # Nothing changed.
+    except (afd.Refused, ValueError) as refused:
+        # Say why.
+        report(lead + str(refused))
+        # The HDR result (if any) stands; the partial folder is thrown away with the staging folder.
+        return
+    # An HDR step's own intermediate file is no longer used.
+    if staged is not None and Path(staged['path']) != Path(result['path']):
+        # Delete it.
+        Path(staged['path']).unlink(missing_ok=True)
+    # Register it where the HDR videos are.
+    hdr_staged[stream['index']] = result
+
+
 # Check bounded video windows for in-band captions during queue inspection.
 # Checks whether a video has captions embedded in its picture data (CEA-608/708) by decoding short windows, so a queue can show it cheaply.
 # Input: path, movie (ffprobe dict). Output: 'embedded-cea' if captions were seen, None if the scan ran and saw none or the file has no video, or 'cea-scan-unavailable' if the scan failed or timed out.
@@ -21694,7 +21899,7 @@ def queue_inspection(movie, path=None):
     capabilities.update(extra_capabilities)
     return {'capabilities': sorted(capabilities), 'iamfPlan': iamf, 'formatErrors': errors, 'alacSourceGroups': groups,
             'companionPlans': plans, 'ceaPlans': cea_plans, 'aacPlan': aac_plan,
-            'leftOut': left_out, 'hideBars': hide_bars_inspection(path, movie), 'dvLevel5': dv_level5_inspection(path, movie),
+            'leftOut': left_out, 'hideBars': hide_bars_inspection(path, movie), 'afd': afd_inspection(path, movie), 'dvLevel5': dv_level5_inspection(path, movie),
             # Replacing the original is offered only for the video containers it can really replace.
             # Note shown with the file.
             'copyNote': ('This recording has Apple spatial audio, 3D video with two views or timed data, so every track is copied as it is.'
@@ -23708,7 +23913,10 @@ def run_native_job(job, batch=False):
                             # Pictures for chapters without one, unless the job says no (a missing value is on, D-370).
                             make_chapter_pictures=job.get('chapterPictures') is not False, picture_source=picture_source,
                             hide_bars_record=display_section.carried(display_source, display_movie, display_offset, display_length)
-                            if display_write.enabled() else None)
+                            if display_write.enabled() else None,
+                            afd_wanted=afd.enabled(),
+                            afd_record=display_section.carried(display_source, display_movie, display_offset, display_length)
+                            if afd.enabled() else None)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
@@ -35531,6 +35739,32 @@ def dv_level5_inspection(path, movie):
         record = display_section.existing_record(path, meedyameta_sidecar.identity_of(path, movie))
         # The reason, or None for "can be added".
         reason = dv_level5.reason_for_source(movie, record, bool(find_hdr_tools(('dovi_tool',)).get('dovi_tool')))
+    # Unreadable.
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        # Silent.
+        return None
+    # The answer.
+    return {'ok': True} if reason is None else {'ok': False, 'reason': reason}
+
+
+# What the Setting "Add picture-shape flags (AFD)" would do for this file, for the queue row (#618, D-467). Input: the file's path (or None) and
+# its probe. Output: None when the Setting is off or the file has no video; otherwise {'ok': True} or {'ok': False, 'reason': plain text}. Never raises.
+def afd_inspection(path, movie):
+    # Off, or no file to look at.
+    if not afd.enabled() or path is None:
+        # Nothing to say.
+        return None
+    # Any trouble is "nothing to say".
+    try:
+        # Needs a video.
+        if display_section.stored_size(movie) is None:
+            # Audio only.
+            return None
+        # The confirmed notes of the file's entry.
+        import meedyameta_sidecar
+        record = display_section.existing_record(path, meedyameta_sidecar.identity_of(path, movie))
+        # The reason, or None for "can be added".
+        reason = afd.reason_for_source(movie, record)
     # Unreadable.
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         # Silent.

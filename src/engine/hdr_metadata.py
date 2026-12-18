@@ -1495,7 +1495,7 @@ def set_mp4_clap(path, crops_by_track_id):
         file.truncate()
 
 
-def read_video_track(path):
+def read_video_track(path, allow_h264=False):
     # Read the layout of the video track in a stream-copied MP4: sample sizes, chunk offsets, sample-to-chunk runs,
     # the sample entry and the ftyp box. Raises ValueError for unsupported layouts.
     """Describe the single video track of a stream-copied MP4 (sample sizes, chunks, entry)."""
@@ -1529,18 +1529,19 @@ def read_video_track(path):
     table = _sample_table(video[0])
     # The sample entries; stsd has 8 bytes of version, flags and count before them.
     entries = list(atoms(table[b'stsd'][8:]))
-    # Exactly one HEVC entry (hvc1 or hev1) is supported.
-    if len(entries) != 1 or entries[0][0] not in (b'hvc1', b'hev1'):
+    # Exactly one HEVC entry (hvc1 or hev1) is supported; H.264 (avc1 or avc3) only when asked for (picture-shape flags, D-467).
+    allowed = (b'hvc1', b'hev1') + ((b'avc1', b'avc3') if allow_h264 else ())
+    if len(entries) != 1 or entries[0][0] not in allowed:
         # Stop: other sample entry types are not handled.
         raise ValueError('Unsupported sample entry. Only a single hvc1 or hev1 entry is supported.')
     # Take the entry type and its bytes.
     entry_type, entry = entries[0]
-    # The hvcC box holds the HEVC decoder configuration; it follows the 78 fixed bytes of the entry.
-    config = next((data for kind, data in atoms(entry[78:]) if kind == b'hvcC'), None)
-    # It must exist and hold at least 22 bytes so byte 21 can be read.
-    if config is None or len(config) < 22:
-        # Stop: without the hvcC box the NAL length size is unknown.
-        raise ValueError('The HEVC sample entry has no decoder configuration.')
+    # The hvcC (HEVC) or avcC (H.264) box holds the decoder configuration; it follows the 78 fixed bytes of the entry.
+    config = next((data for kind, data in atoms(entry[78:]) if kind == (b'avcC' if entry_type in (b'avc1', b'avc3') else b'hvcC')), None)
+    # It must exist and hold at least 22 bytes (HEVC) or 5 (H.264) so the length size can be read.
+    if config is None or len(config) < (5 if entry_type in (b'avc1', b'avc3') else 22):
+        # Stop: without the box the NAL length size is unknown.
+        raise ValueError('The sample entry has no decoder configuration.')
     # A compact size table (stz2) is not supported; only stsz is.
     if b'stsz' not in table:
         # Stop: the compact size table is not handled.
@@ -1576,7 +1577,7 @@ def read_video_track(path):
         # Stop: the sample data cannot be located.
         raise ValueError('The video track has no chunk offsets.')
     # Return the layout; the NAL length size is in the low 2 bits of byte 21 of the hvcC record, plus one.
-    return {'entry_type': entry_type, 'entry': entry, 'length_size': (config[21] & 3) + 1,
+    return {'entry_type': entry_type, 'entry': entry, 'length_size': ((config[4] if entry_type in (b'avc1', b'avc3') else config[21]) & 3) + 1,
             'sizes': sizes, 'chunk_offsets': offsets, 'stsc': runs, 'ftyp': ftyp}
 
 
@@ -1618,7 +1619,7 @@ def iter_samples(path, layout):
         raise ValueError('The chunk table describes fewer samples than the size table.')
 
 
-def rewrite_mp4_samples(source, destination, transform, record, progress=None):
+def rewrite_mp4_samples(source, destination, transform, record, progress=None, allow_h264=False):
     # Copy a one-track MP4 to destination, replacing each sample with the result of transform(k, sample). record is
     # the new Dolby Vision record (or None to remove it). progress(fraction) is called now and then. Returns (sample
     # count, combined sha256 hex). Writes the destination file.
@@ -1631,7 +1632,7 @@ def rewrite_mp4_samples(source, destination, transform, record, progress=None):
     timing tables stay untouched. Returns (sample count, combined sha256 hex).
     """
     # Read the layout of the source (raises if it is not a one-video-track MP4).
-    layout = read_video_track(source)
+    layout = read_video_track(source, allow_h264)
     # Open the source briefly to read the movie box again.
     with Path(source).open('rb') as file:
         # Read the moov box children again for rewriting later.
