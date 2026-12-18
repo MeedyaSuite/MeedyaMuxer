@@ -2,20 +2,23 @@
 
 ## Where the work is
 - Branch `b91-crop` (from `b90-sing`) builds issue #618 (black-bar and crop hints, plan `docs/plans/build91-crop-hints.md`). Stages 1 to 8 are built
-  and pushed; decisions D-462 to D-468. Build 90 (`b90-sing`) is unpublished and waits for the owner (D-444, D-453).
+  and pushed; decisions D-462 to D-471. Build 90 (`b90-sing`) is unpublished and waits for the owner (D-444, D-453).
 - The Settings (Pictures, all off by default): copy picture-area signals into `.meedyameta`; **Hide the black bars for the whole film** (D-465,
   `display_write.py`); **Add Dolby Vision picture-area data (Level 5)** (D-466, `dv_level5.py`); **Add picture-shape flags (AFD)** (D-467, `afd.py`).
   The sheet **Black Bars in This Video** (`BlackBarsInVideoSheet.swift`) saves confirmed stretches.
-- Opus review of stages 5 to 8: the serious findings are fixed on this branch (fix pass, not yet re-reviewed):
-  1. `write_mp4_crop` no longer holds the media data in memory (1 MiB-block SHA-256 of the bytes before the movie box; test with a 50 MB block, peak < 8 MB).
-  2. The Level 5 Setting never stops a job: `drop_level5_that_cannot_run` (remux_helper.py) checks free space and `validate_ops` for Level-5-only requests and drops them with a Run Log line.
-  3. A job that replaces the original skips all three Settings (`REPLACES_ORIGINAL_NOTE`; queue row says "not added: ... only made on a new copy").
-  4. D-471 corrects D-469 (DSF/DFF are covered by D-226 once built; D-469 carries a back-pointer).
-  5. Sheet's **Keep as It Is** is disabled while saving; the queue row names the real video track (`track` in the inspection).
+- Issue #620 (smaller review findings) was worked through on this branch; each item is fixed, judged not a defect, or left with a reason in the
+  last fix report. Fixed: false "Bars were not hidden" line on replace jobs; `Plan.finish` catches more errors; sampled AFD reads pair codes with
+  times from one ffmpeg seek; Level 5 "all" report; notes carried under mode `needed`; read-backs find the video by its number in the new file;
+  AFD-only video keeps container HDR10; Level 5 keeps the track title; sheet sentence in stored pixels; sheet cannot be dismissed mid-save;
+  turned files refused before the pass; wording of the passes/timeout; MKV to MKV of MakeMKV rips (tag language, hvcC reserved bit, names the
+  copy adds). Not yet re-reviewed.
 
 ## Next
-- Opus re-check of the fixes only. Then the owner decides about build 91.
+- Opus re-check of the #620 fixes only. Then the owner decides about build 91.
+- Owner decision open: Matroska "minimum cache" is reported as a loss on every MakeMKV rip (cannot be written; stops batch jobs unless agreed).
 
 ## Checked and not checked
-- Passed: test_display_write (18), test_dv_level5 (19), test_afd (15), display_section, display_signals, letterbox, black_bars_sheet, hdr_metadata, dv81_*, guide, build list, decision check; Swift type-checks both ways.
-- NOT done: the three Settings and the sheet have not been seen on screen; the replace-the-original skip is tested from the source text and the helper, not by running a whole replace job; no real film other than the memory measure in the fix report; full suite not run.
+- Passed after the fixes: test_display_write, test_dv_level5, test_afd, test_display_section, test_display_signals, test_letterbox, test_black_bars_sheet,
+  test_matroska_keep, test_hdr_metadata, guide and build-list checks, decision check; Swift type-checks both ways.
+- NOT done: no screen check of the sheet or Settings; no whole replace-the-original job; no real broadcast, player or television; no job that drops
+  a video track; full suite not run.
