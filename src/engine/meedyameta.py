@@ -80,6 +80,8 @@ MAX_UID = 2 ** 64 - 1
 CHUNK = 1024 * 1024
 # The extension key that holds the chapter-analysis block (spec 13.5, D-388).
 ANALYSIS_EXTENSION = 'com.meedyasuite.analysis'
+# The extension key that holds the readable black-bar and picture-area section (spec 13.6, D-463).
+DISPLAY_EXTENSION = 'com.meedyasuite.display'
 # The longest block text a reader looks at: 256 KiB of block as base64 text is 349,528 characters.
 ANALYSIS_TEXT_LIMIT = 349_528
 # A bare word (number or literal) longer than this is refused without reading the rest of it.

@@ -8,3 +8,4 @@
 **Rules out:** keeping confirmed crop hints only in the sealed analysis block; changing the video's own data to follow a letterbox change (Apple stopped decoding a change made inside the video data alone, [D-087](087-one-sample-description-per-picture-shape-in-mp4-and-mov.md)).
 **Where:** nothing built yet. The first step (detect only, show read-only) is in issue #618; the specification belongs in MeedyaSuite-specs and the shared logic in MeedyaSuite-core ([D-307](307-encoding-decoding-and-conversion-logic-is-built-once-in-meedyasuite-core-where-possible-and-the-apps-use-that-one-implementation.md)).
 **Supersedes:** none.
+**Superseded in part by:** [D-462](462-black-bar-and-crop-hints-are-read-detected-confirmed-and-written-only-on-request-into-a-new-copy.md) (three narrow writes into a new copy are now allowed).
