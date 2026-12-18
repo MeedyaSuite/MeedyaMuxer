@@ -1,25 +1,23 @@
 # Handoff (current state only; overwritten, not appended)
 
 ## Where the work is
-- Branch `b91-crop` (from `b90-sing`) builds issue #618 (black-bar and crop hints, plan `docs/plans/build91-crop-hints.md`). Stages 1 to 8 are built
-  and pushed; decisions D-462 to D-471. Build 90 (`b90-sing`) is unpublished and waits for the owner (D-444, D-453).
-- The Settings (Pictures, all off by default): copy picture-area signals into `.meedyameta`; **Hide the black bars for the whole film** (D-465,
-  `display_write.py`); **Add Dolby Vision picture-area data (Level 5)** (D-466, `dv_level5.py`); **Add picture-shape flags (AFD)** (D-467, `afd.py`).
-  The sheet **Black Bars in This Video** (`BlackBarsInVideoSheet.swift`) saves confirmed stretches.
-- Issue #620 (smaller review findings) was worked through on this branch; each item is fixed, judged not a defect, or left with a reason in the
-  last fix report. Fixed: false "Bars were not hidden" line on replace jobs; `Plan.finish` catches more errors; sampled AFD reads pair codes with
-  times from one ffmpeg seek; Level 5 "all" report; notes carried under mode `needed`; read-backs find the video by its number in the new file;
-  AFD-only video keeps container HDR10; Level 5 keeps the track title; sheet sentence in stored pixels; sheet cannot be dismissed mid-save;
-  turned files refused before the pass; wording of the passes/timeout; MKV to MKV of MakeMKV rips (tag language, hvcC reserved bit, names the
-  copy adds). Not yet re-reviewed.
+- Branch `b91-crop` (from `b90-sing`) builds issue #618 (black-bar and crop hints, plan `docs/plans/build91-crop-hints.md`). Stages 1 to 8 are built,
+  pushed, and Opus-reviewed in pieces (stages 4 to 8 and the #620 fix pass: no serious problem left). Decisions D-462 to D-473.
+- Settings (Pictures, all off by default): copy picture-area signals into `.meedyameta`; **Hide the black bars for the whole film** (D-465, `display_write.py`);
+  **Add Dolby Vision picture-area data (Level 5)** (D-466, `dv_level5.py`); **Add picture-shape flags (AFD)** (D-467, `afd.py`). The sheet **Black Bars in
+  This Video** (`BlackBarsInVideoSheet.swift`) saves confirmed stretches. D-472: the Matroska minimum-cache setting is dropped without asking (reviewed, clean).
+- Build 90 (`b90-sing`, 0.38.0) is unpublished: it waits for the notarisation profile to be re-added by the owner, then the owner's try-out and approval (D-444, D-453, D-458).
+  `b91-dvb` is already inside `b90-sing`; `b91-fix` is inside this branch. Nothing from `b90-sing` or this branch is in `alpha` yet.
 
 ## Next
-- Opus re-check of the #620 fixes only. Then the owner decides about build 91.
-- Decided and built (D-472): the Matroska "minimum cache" track setting is dropped without asking and named in the Run Log, whatever its value
-  (`COSMETIC_TRACK`, `quiet_drops` in `matroska_keep.py`; used by `verify_matroska_details`). Not yet reviewed. Other unwritable settings still stop a job.
+1. Owner re-adds the notary profile (`xcrun notarytool store-credentials MWBMPartners-Notary ...`), then a notarised build 90 test pair (inputs are in `build/tool-builds/b90-inputs-20261217/`); owner tries it; on approval: PR `b90-sing` into alpha, release build, publish (A17).
+2. Then the recreated alpha security PR (#573, D-455). Then this branch becomes build 91: `BuildApp.command` here still says build 90 / 0.38.0 and must be set before any build.
+3. Before build 91: full test suite, a screen check of the sheet and Settings, whole-job checks (replace-the-original, a job that drops a video track), real broadcast AFD and a real Dolby Vision 7 to 8.1 plus Level 5 job.
+4. Leftovers: issue #621 (small findings, items left on purpose), #618, #619 (discs, D-469/D-470/D-471).
 
-## Checked and not checked
-- Passed after the fixes: test_display_write, test_dv_level5, test_afd, test_display_section, test_display_signals, test_letterbox, test_black_bars_sheet,
-  test_matroska_keep (now with the minimum-cache tests), test_loss_items, test_lesser_findings, test_hdr_metadata, guide and build-list checks, decision check; Swift type-checks both ways.
-- NOT done: no screen check of the sheet or Settings; no whole replace-the-original job; no real broadcast, player or television; no job that drops
-  a video track; full suite not run.
+## Tracker (18 Dec 2026)
+- Full issue audit applied: 362 open, 246 closed. Old "on main (checks open)" issues were closed as done; the leftover checks are listed on #196. Labels: `status: published (checks open)`, `status: on a branch`.
+- Old branches: 86 GitHub branches are inside `alpha` and listed for deletion in the branch audit (scratch `branchaudit/delete-candidates.txt`); deletion is blocked by an auto-mode rule and left to the owner.
+
+## Not checked
+- The sheet, Settings and queue rows have never been seen on screen; no real player or television; full suite not run on this branch.
