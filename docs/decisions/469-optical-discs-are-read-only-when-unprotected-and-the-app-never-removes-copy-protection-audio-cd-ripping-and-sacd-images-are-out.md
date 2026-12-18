@@ -8,3 +8,4 @@
 **Rules out:** any decryption or protection-removal code, library or instruction in MeedyaMuxer or MeedyaSuite-core; audio CD ripping here; reading SACD ISO images; using an installed FFmpeg or libdvdread (which may be linked to a decryption library) for discs.
 **Where:** nothing built yet; plan and findings are in issue #619.
 **Supersedes:** none.
+**Superseded in part by:** [D-471](471-dsd-files-are-covered-by-d-226-once-it-is-built-until-then-sacd-users-are-told-the-format-is-not-yet-supported.md) (the words "which the app already handles": DSF and DFF files are covered by D-226 once it is built, not yet).
