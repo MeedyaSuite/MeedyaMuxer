@@ -8,3 +8,4 @@
 **Rules out:** publishing 89 on its own; publishing 90 without the owner trying the test pair first; reusing the number 89 for anything else.
 **Where:** `BuildApp.command` (`app_build`, `app_version`); branch `b90-sing`.
 **Supersedes:** none of the files is replaced as a whole; it changes the timing set by [D-444](444-build-89-is-published-only-after-the-owner-has-tried-the-test-builds-and-the-owner-checks-the-live-activity-on-a-27-3-mac.md) (now about build 90) and ends the condition in [D-453](453-build-90-may-be-published-as-an-alpha-pre-release-once-build-89-is-published-and-its-checks-pass.md).
+**Superseded in part by:** [D-474](474-build-90-is-skipped-and-never-published-build-91-carries-the-b90-sing-and-b91-crop-work-and-is-tested-as-one.md) (build 90 is skipped too; the build to test and publish is now build 91).

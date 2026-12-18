@@ -9,3 +9,4 @@
 **Where:** branches `b91-dvb` and `b90-sing`.
 **Supersedes:** none.
 **Refines:** [D-458](458-build-89-is-skipped-and-never-published-build-90-carries-its-work-and-the-sing-along-work-and-is-tested-as-one.md).
+**Superseded in part by:** [D-474](474-build-90-is-skipped-and-never-published-build-91-carries-the-b90-sing-and-b91-crop-work-and-is-tested-as-one.md) (build 90 is skipped too; the build to test and publish is now build 91).
