@@ -1236,9 +1236,38 @@ def differences(source, written, tracks=None, *, left_out=(), renamed=None, info
 
 # Elements neither FFmpeg nor MKVToolNix's header editor can write into a copy.
 # expected_losses() uses this list to warn before a remux that these cannot be kept.
-UNWRITABLE_TRACK = ('ContentEncodings', 'TrackTranslate', 'TrackOperation', 'AttachmentLink', 'MinCache',
+UNWRITABLE_TRACK = ('ContentEncodings', 'TrackTranslate', 'TrackOperation', 'AttachmentLink',
                     'MaxCache', 'CodecDecodeAll', 'TrackOverlay', 'DefaultDecodedFieldDuration',
                     'TrackTimestampScale', 'UncompressedFourCC', 'ChannelPositions')
+
+
+# Track settings that need no approval when a copy does not keep them (D-472). The minimum cache is a deprecated playback hint
+# that players ignore, whatever its value (MakeMKV writes 1; a large value is ignored just the same). The copy cannot write it
+# (neither FFmpeg nor mkvpropedit can), so it is named in the Run Log instead of stopping the job.
+COSMETIC_TRACK = ('MinCache',)
+
+
+# quiet_drops(lost): split a list of loss phrases into (those needing approval, plain sentences for the Run Log).
+# The phrase for a cosmetic track setting is "<word for the element> of track N", exactly as _track_losses writes it.
+def quiet_drops(lost):
+    """(phrases that still need approval, Run Log sentences for the cosmetic ones). Every other phrase is returned unchanged."""
+    # Phrases that need approval, and sentences for the cosmetic ones.
+    needed, notes = [], []
+    # Look at each phrase in turn.
+    for name in lost:
+        # The track number of a cosmetic setting's phrase, or None when the phrase is anything else.
+        number = next((name[len(WORDS[element]) + len(' of track '):] for element in COSMETIC_TRACK
+                       if re.fullmatch(re.escape(WORDS[element]) + r' of track \d+', name)), None)
+        # A cosmetic one: say so in plain words and do not ask.
+        if number is not None:
+            # The sentence the Run Log shows.
+            notes.append(f"The minimum-cache setting (an old playback hint) of track {number} was not kept.")
+        # Anything else is judged as before.
+        else:
+            # Still needs approval.
+            needed.append(name)
+    # Both lists, in the order the phrases came.
+    return needed, notes
 
 
 # The identifiers of the Dolby Vision descriptions (dvcC and dvvC), which FFmpeg copies.

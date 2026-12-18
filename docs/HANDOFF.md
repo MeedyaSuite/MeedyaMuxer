@@ -15,10 +15,11 @@
 
 ## Next
 - Opus re-check of the #620 fixes only. Then the owner decides about build 91.
-- Owner decision open: Matroska "minimum cache" is reported as a loss on every MakeMKV rip (cannot be written; stops batch jobs unless agreed).
+- Decided and built (D-472): the Matroska "minimum cache" track setting is dropped without asking and named in the Run Log, whatever its value
+  (`COSMETIC_TRACK`, `quiet_drops` in `matroska_keep.py`; used by `verify_matroska_details`). Not yet reviewed. Other unwritable settings still stop a job.
 
 ## Checked and not checked
 - Passed after the fixes: test_display_write, test_dv_level5, test_afd, test_display_section, test_display_signals, test_letterbox, test_black_bars_sheet,
-  test_matroska_keep, test_hdr_metadata, guide and build-list checks, decision check; Swift type-checks both ways.
+  test_matroska_keep (now with the minimum-cache tests), test_loss_items, test_lesser_findings, test_hdr_metadata, guide and build-list checks, decision check; Swift type-checks both ways.
 - NOT done: no screen check of the sheet or Settings; no whole replace-the-original job; no real broadcast, player or television; no job that drops
   a video track; full suite not run.

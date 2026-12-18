@@ -3867,6 +3867,12 @@ def verify_matroska_details(source, output, plan, left_out, report, renamed=None
     if lost and not matroska_chapter_tools():
         # ...so the advice says to install it.
         advice = 'Use Set Up Tools to install MKVToolNix, which keeps them.'
+    # The cosmetic settings (the old minimum cache hint, D-472) need no approval; the rest is judged as before.
+    lost, quiet = matroska_keep.quiet_drops(lost)
+    # Say plainly in the Run Log what was not kept.
+    for sentence in quiet:
+        # One line each.
+        report(sentence)
     # Fail unless the person has agreed to each loss.
     agree_to_losses(lost, report, advice)
 

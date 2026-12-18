@@ -10,3 +10,4 @@
 **Supersedes:** D-102 in part (the wording of its answer: the approval of a join is now exactly the ids shown, not a forecast made by the join).
 
 **Issue:** [#217](https://github.com/MeedyaSuite/MacRemuxHelper/issues/217)
+**Superseded in part by:** [D-472](472-the-old-minimum-cache-track-setting-is-dropped-without-asking-and-named-in-the-run-log.md) (the minimum cache track setting is no longer listed or approved; it is named in the Run Log).
