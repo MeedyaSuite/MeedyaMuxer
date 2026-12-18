@@ -6,18 +6,23 @@
 - Settings (Pictures, all off by default): copy picture-area signals into `.meedyameta`; **Hide the black bars for the whole film** (D-465, `display_write.py`);
   **Add Dolby Vision picture-area data (Level 5)** (D-466, `dv_level5.py`); **Add picture-shape flags (AFD)** (D-467, `afd.py`). The sheet **Black Bars in
   This Video** (`BlackBarsInVideoSheet.swift`) saves confirmed stretches. D-472: the Matroska minimum-cache setting is dropped without asking (reviewed, clean).
-- Build 90 (`b90-sing`, 0.38.0) is unpublished: it waits for the notarisation profile to be re-added by the owner, then the owner's try-out and approval (D-444, D-453, D-458).
-  `b91-dvb` is already inside `b90-sing`; `b91-fix` is inside this branch. Nothing from `b90-sing` or this branch is in `alpha` yet.
+- Build 91 = this branch (0.38.0, `app_build=91`, D-474). Build 90 is skipped and never published (89 is skipped too; numbers only count up, A18). Build 91 carries all of
+  `b90-sing` (Live Activity, DVB-Sub, sing-along, the build 89 work; `b91-dvb` is inside it) plus the crop-hints work, tested as one. `b91-fix` is inside this branch.
+  Nothing from `b90-sing` or this branch is in `alpha` yet. Publishing waits for the owner to try the notarised test pair and approve (D-444, D-453, D-458).
 
 ## Next
-1. Owner re-adds the notary profile (`xcrun notarytool store-credentials MWBMPartners-Notary ...`), then a notarised build 90 test pair (inputs are in `build/tool-builds/b90-inputs-20261217/`); owner tries it; on approval: PR `b90-sing` into alpha, release build, publish (A17).
-2. Then the recreated alpha security PR (#573, D-455). Then this branch becomes build 91: `BuildApp.command` here still says build 90 / 0.38.0 and must be set before any build.
-3. Before build 91: full test suite, a screen check of the sheet and Settings, whole-job checks (replace-the-original, a job that drops a video track), real broadcast AFD and a real Dolby Vision 7 to 8.1 plus Level 5 job.
-4. Leftovers: issue #621 (small findings, items left on purpose), #618, #619 (discs, D-469/D-470/D-471).
+1. Owner re-adds the notary profile: `xcrun notarytool store-credentials MWBMPartners-Notary --apple-id <their Apple ID> --team-id Y5XK559SV9` (never typed for them).
+2. Notarised test pair: `tools/make_test_build.zsh` from this worktree, with (M = the MAIN checkout's `build/tool-builds/b90-inputs-20261217`):
+   `MEEDYA_FDK_BUILD=M/fdk-new`, `MEEDYA_FFMPEG_LGPL_BUILD=M/ffmpeg-lgpl-9.1-macos-arm64`, `MEEDYA_ANALYSIS_HELPER_BUILD=M/meedya-analysis-block`,
+   `MEEDYA_ANALYSIS_HELPER_NOTICES=M/helper-notices`. `MEEDYA_MEDIAINFO_BUILD` and `MEEDYA_IAMFDEC_BUILD` default to `mi79` and `iamfdec-out` in the main checkout's
+   `build/tool-builds/`. Result goes to the main checkout's `build/test/` (normal app and private Plus copy). Run `--dry-run` first to check the folders.
+3. Owner tries the pair (Live Activity on a 27.3 Mac, the sheet and Settings, replace-the-original, a job that drops a video track, real broadcast AFD, a real Dolby Vision 7 to 8.1 plus Level 5 job).
+4. On approval: PR `b91-crop` into alpha, release build, publish (A17). Then the recreated alpha security PR (#573, D-455).
+5. Leftovers: issue #621 (small findings, items left on purpose), #618, #619 (discs, D-469/D-470/D-471).
 
 ## Tracker (18 Dec 2026)
 - Full issue audit applied: 362 open, 246 closed. Old "on main (checks open)" issues were closed as done; the leftover checks are listed on #196. Labels: `status: published (checks open)`, `status: on a branch`.
 - Old branches: 86 GitHub branches are inside `alpha` and listed for deletion in the branch audit (scratch `branchaudit/delete-candidates.txt`); deletion is blocked by an auto-mode rule and left to the owner.
 
 ## Not checked
-- The sheet, Settings and queue rows have never been seen on screen; no real player or television; full suite not run on this branch.
+- The sheet, Settings and queue rows have never been seen on screen; no real player or television. Full suite on the build-91 head: see the next handoff update.
