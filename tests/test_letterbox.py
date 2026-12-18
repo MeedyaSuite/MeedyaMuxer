@@ -286,6 +286,21 @@ class Detection(unittest.TestCase):
         self.assertIn(f'({run["bars"]["top"]} pixels each)', run['text'])
         self.assertGreater(run['bars']['top'], 200)
 
+    # Scenario (#620): a file stored turned is refused before the picture pass starts (no cache is made).
+    def test_a_turned_file_is_refused_before_the_pass(self):
+        base = make_clip(self.folder, 'flat', [(2, 'letter'), (1, 'full')])
+        if base is None:
+            self.skipTest('no h264 encoder')
+        turned = self.folder / 'turned.mp4'
+        done = subprocess.run([FFMPEG, '-v', 'error', '-y', '-display_rotation', '90', '-i', str(base), '-c', 'copy', str(turned)],
+                              capture_output=True, text=True)
+        if done.returncode:
+            self.skipTest('this FFmpeg cannot set a rotation')
+        with self.assertRaises(ValueError) as caught:
+            self.find(turned)
+        self.assertIn('stored turned', str(caught.exception))
+        self.assertFalse((self.folder / 'cache').exists())
+
     # Scenario (#618 review): a letterboxed film with a dark scene in the middle is ONE stretch from start to end, crop 96 above and
     # below and nothing on the sides.
     def test_a_letterboxed_film_with_a_dark_scene_is_one_stretch(self):

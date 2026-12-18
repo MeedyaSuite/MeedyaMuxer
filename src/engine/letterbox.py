@@ -586,6 +586,13 @@ def find_black_bars_job(job):
     if not isinstance(folder, str) or not folder or '\x00' in folder or not os.path.isabs(folder):
         # No usable folder.
         raise ValueError('The folder for the pictures to review was not given.')
+    # The video stream and its stored size and rotation, asked before the long picture pass so a turned file is refused at once (#620).
+    index = chapter_signals.chapter_files.probe_summary(job['source'], tools)['videoIndex']
+    stored_w, stored_h, turn = chapter_signals.stream_size(job['source'], tools, index)
+    # A turned picture's bars would be in other pixels than the file stores: not offered.
+    if turn % 360 != 0:
+        # Plain sentence.
+        raise ValueError('The pictures of this file are stored turned, so black bars are not looked for.')
     # Read the file once for the pictures only, with crop numbers (a stored result without them is not used).
     answer = chapter_signals.analyse(dict(job, needCrop=True, picturesOnly=True, readSummary=False, keepSummary=False), tools,
                                     progress=job.get('quiet') is not True)
@@ -601,13 +608,6 @@ def find_black_bars_job(job):
         raise ValueError('The black bars of this file could not be measured, so none can be found.')
     # The looked-at size.
     look = (found.header['lookWidth'], found.header['lookHeight'])
-    # The video stream and its stored size and rotation.
-    index = chapter_signals.chapter_files.probe_summary(job['source'], tools)['videoIndex']
-    stored_w, stored_h, turn = chapter_signals.stream_size(job['source'], tools, index)
-    # A turned picture's bars would be in other pixels than the file stores: not offered.
-    if turn % 360 != 0:
-        # Plain sentence.
-        raise ValueError('The pictures of this file are stored turned, so black bars are not looked for.')
     # The bars of every picture, and the stretches of two seconds or more.
     bars = picture_bars(found.crop, look[0], look[1])
     runs = find_runs(found.times, bars, found.black, look)
