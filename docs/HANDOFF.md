@@ -2,8 +2,8 @@
 
 ## Where the work is
 - Branch `b91-crop` (from `b90-sing` at 6d63830) builds issue #618: black-bar and crop hints. Plan:
-  `docs/plans/build91-crop-hints.md` (eight stages). Stages 1 to 6 are done and pushed to `origin b91-crop`. NONE of it is reviewed yet. Stage 4 is 45a8ae8; before it c06df25 fixed the
-  time origin of stage 3 runs (file start, not the video track's start). Stage 5 (review sheet) is on the branch after it; stage 6 (whole-film crop, D-465) is after that; stages 7 and 8 have not been started.
+  `docs/plans/build91-crop-hints.md` (eight stages). Stages 1 to 7 are done and pushed to `origin b91-crop`. NONE of it is reviewed yet. Stage 4 is 45a8ae8; before it c06df25 fixed the
+  time origin of stage 3 runs (file start, not the video track's start). Stage 5 (review sheet) is on the branch after it; stage 6 (whole-film crop, D-465) is after that; stage 7 (Dolby Vision Level 5, D-466) is after that; stage 8 (AFD) has not been started.
 - Stage 1 (b890ae7): D-462 (the owner's "1-4" read as reading, detecting, confirming and three narrow writes into a new
   copy; supersedes D-461 in part) and D-463 (shape of `com.meedyasuite.display`); spec `docs/specs/meedyameta.md` 13.6.
 - Stage 2 (7f61b07): `src/engine/display_section.py`, `set_display_section` in `meedyameta_write.py` (with a read-back
@@ -31,7 +31,10 @@
   before the fast-start step on the temporary new file; queue row text from the inspection member `hideBars`. Read-back differs = job stops, nothing saved.
   Added to the `BuildApp.command` copy list. One Setting only: no per-file or Batch Defaults switch (plan deviation).
 
+- Stage 7 (D-466): Setting **Add Dolby Vision picture-area data (Level 5)** (Pictures, off; `MEEDYA_DV_LEVEL5`), engine `src/engine/dv_level5.py` (rules, stored-order mapping by picture time, edit, read-back), `edit_rpus_level5` in `remux_helper.py` beside `convert_rpus_to_81` (which now takes an optional `active_area` so profile 7 + Level 5 is ONE editor run), `ops['level5']` in `hdr_metadata.py`, queue row from inspection member `dvLevel5`. The worker adds the request in `run_native_job` (no Swift per-file switch, as D-465). Finished file read back with dovi_tool; mismatch saves nothing. Also fixed `display_signals.level5_runs` (dovi_tool lists pictures in shown order, not stored order).
+
 ## Checked and not checked
+- Stage 7: `test_dv_level5` (17: rules, B-frame mapping, staged edit with other RPU fields unchanged, MKV and MP4 whole jobs, profile 7 with 8.1 in one run, existing Level 5 kept, wrong read-back saves nothing), display_section/signals/write, letterbox, hdr and dv81 tests, option rules, picture metadata, guide, build list pass; Swift type-checks both ways. SWITCH NOT SEEN ON SCREEN; no real Dolby Vision film; no Apple decode check of the MP4; TS is not an output container; trim with Level 5 untested; full suite not run.
 - Stage 6: `test_display_write` (17, incl. real `remux` runs with the Setting off and on, MKV and MP4), display_section, display_signals, letterbox, guide
   coverage, user guide, build list, black bars sheet, option rules, live activity, main window layout tests pass; Swift type-checks both ways. THE SETTING AND QUEUE ROW HAVE NOT BEEN SEEN ON SCREEN. Not tested: real films, Apple or any player, `tools/applecheck.swift` decode of the cropped MP4, a moov-first output (refused with a Run Log line), a package job, the full suite.
 - Passed: `test_display_section` (22), `test_display_signals` (20), the meedyameta, chapter_summary, properties, picture_bars,

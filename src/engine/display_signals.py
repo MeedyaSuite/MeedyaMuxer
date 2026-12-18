@@ -741,9 +741,17 @@ def _level5_ranges(data):
 
 
 def level5_runs(ranges, frame_times, stored, end_ns=None, notes=None):
-    """Runs from Level 5 ranges (see `level5_scan`). A box that breaks the picture rules is left out with a note in `notes`."""
+    """Runs from Level 5 ranges (see `level5_scan`). A box that breaks the picture rules is left out with a note in `notes`.
+
+    dovi_tool lists the pictures of a stream in the order they are SHOWN (it puts them in that order when it extracts them), so with
+    B-frames picture n of a range is the n-th picture in time, not the n-th stored one. `frame_times` may come in either order: when
+    every picture has a time they are sorted here, so a range edge lands on the right pictures (#618, stage 7)."""
     # Times in order.
     ordered = sorted(t for t in frame_times if t is not None)
+    # Every picture has a time: the ranges count pictures in shown order.
+    if len(ordered) == len(frame_times):
+        # Use the shown order.
+        frame_times = ordered
     # The runs.
     runs = []
     # Each range.

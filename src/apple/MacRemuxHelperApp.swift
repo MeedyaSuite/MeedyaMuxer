@@ -780,6 +780,8 @@ private struct PictureLimitSettings: View {
     @AppStorage(DisplaySignalsSetting.key) private var displaySignals = false
     // Whether to write a whole-film crop into the new file when one confirmed stretch covers the whole film; off by default.
     @AppStorage(HideBarsSetting.key) private var hideBars = false
+    // Whether to add Dolby Vision Level 5 picture-area data to video that already has Dolby Vision; off by default.
+    @AppStorage(DolbyVisionLevel5Setting.key) private var dolbyVisionLevel5 = false
 
     var body: some View {
         // Shared settings-page wrapper with the Pictures title.
@@ -827,6 +829,15 @@ private struct PictureLimitSettings: View {
                         + "Players built on FFmpeg (such as VLC and mpv) follow it; Apple's players ignore it. Only when the same bars run from "
                         + "start to end, you confirmed them with Find Black Bars… in Properties, the video has no crop of its own, and an MP4 or "
                         + "MOV has one picture shape. The new file is read back, and nothing is saved if it does not say what was meant.")
+            // Dolby Vision Level 5 switch.
+            Toggle("Add Dolby Vision picture-area data (Level 5)", isOn: $dolbyVisionLevel5)
+            // Says what is written, what plays it and the limits.
+            SettingNote(summary: "Off by default. For video that already has Dolby Vision. Tells Dolby Vision televisions where the picture is.",
+                        detail: "For video that already has Dolby Vision (it is never added just for this). Tells Dolby Vision televisions where the picture is "
+                        + "during each black-bar stretch you confirmed with Find Black Bars… in Properties, so some can fit it to the screen. The picture is "
+                        + "not re-encoded, the original is never touched, and the new file is read back (nothing is saved if it differs). Apple's players "
+                        + "ignore it, and few players use it. Dolby Vision 7 needs Change Dolby Vision 7 to 8.1 in the same run; a video that already says "
+                        + "where its picture is keeps that.")
         }
     }
 }
@@ -1923,6 +1934,9 @@ private struct QueueInspection: Decodable {
     /// What "Hide the black bars for the whole film" would do for this file (D-465): present only while the Setting is on and the
     /// file has video. Absent from an older worker.
     let hideBars: Lenient<HideBarsInfo>?
+    /// What "Add Dolby Vision picture-area data (Level 5)" would do for this file (D-466): present only while the Setting is on and the file
+    /// has video. Same shape as `hideBars`. Absent from an older worker.
+    let dvLevel5: Lenient<HideBarsInfo>?
 
     /// Formats written as a plain copy of the tracks.
     let plainFormats: [String]?
@@ -4202,6 +4216,11 @@ final class Workflow: ObservableObject {
         if ["MKV", "MP4", "MOV"].contains(selected.format), let hide = info.hideBars?.value {
             // Either what will happen, or why not, in plain words.
             choices.append(hide.ok ? "Bars hidden (whole film)" : "Bars not hidden: " + (hide.reason ?? "not possible for this file"))
+        }
+        // Dolby Vision Level 5 (D-466): shown only while the Setting is on. A profile 7 video says what to choose, because the 8.1 change is chosen per file.
+        if ["MKV", "MP4", "MOV"].contains(selected.format), let level5 = info.dvLevel5?.value {
+            // Either what will happen, or why not, in plain words.
+            choices.append(level5.ok ? "DV Level 5 (track 1)" : "DV Level 5 not added: " + (level5.reason ?? "not possible for this file"))
         }
         // A trim always makes a new file.
         if trimRange(source) != nil {
@@ -8997,6 +9016,8 @@ final class Workflow: ObservableObject {
         environment[DisplaySignalsSetting.environmentKey] = DisplaySignalsSetting.isOn ? "1" : "0"
         // Whether to hide the black bars for the whole film in the new file (D-465): "1" on, "0" off.
         environment[HideBarsSetting.environmentKey] = HideBarsSetting.isOn ? "1" : "0"
+        // Whether to add Dolby Vision Level 5 picture-area data to video that already has Dolby Vision (D-466): "1" on, "0" off.
+        environment[DolbyVisionLevel5Setting.environmentKey] = DolbyVisionLevel5Setting.isOn ? "1" : "0"
         // Add the picture settings; the closure keeps the new value if a key repeats.
         environment.merge(PictureSettings.environment) { _, new in new }
         // The two IAMF choices from Settings, Audio (D-309).

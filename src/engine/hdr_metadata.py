@@ -595,7 +595,7 @@ def normalize_ops(item):
 # Return True when at least one HDR change is requested.
 def ops_active(ops):
     # bool() of the 'or' chain: True when any Dolby Vision source is chosen or either strip switch is on.
-    return bool(ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81'))
+    return bool(ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81') or ops.get('level5'))
 
 
 # Require every requested action to be eligible for the inspected stream.
@@ -618,6 +618,17 @@ def validate_ops(analysis, ops, blocker=None):
     if ops['generate'] and ops['strip_dolby_vision']:
         # Reject the combination before looking at individual actions.
         raise ValueError('Generating and removing Dolby Vision cannot be combined.')
+    # Level 5 (#618, D-466) is only added to video that already has Dolby Vision, and not together with adding or removing it.
+    if ops.get('level5'):
+        # Added or removed Dolby Vision in the same run.
+        if ops['generate'] or ops['strip_dolby_vision']:
+            raise ValueError('Level 5 cannot be combined with adding or removing Dolby Vision.')
+        # There must be Dolby Vision already, and profile 7 needs the 8.1 change.
+        profile = (analysis.get('dolby_vision') or {}).get('profile')
+        if 'dolby-vision' not in analysis.get('formats', []):
+            raise ValueError('This video has no Dolby Vision. Level 5 is only added to video that already has it.')
+        if profile == 7 and not ops.get('to81'):
+            raise ValueError('Choose Change Dolby Vision 7 to 8.1 as well, or leave this off.')
     # Changing 7 to 8.1 rewrites Dolby Vision, so it cannot be combined with adding or removing it.
     if ops.get('to81') and (ops['generate'] or ops['strip_dolby_vision']):
         raise ValueError('Changing Dolby Vision 7 to 8.1 cannot be combined with adding or removing Dolby Vision.')
@@ -649,8 +660,8 @@ def required_tools(ops):
     # Dictionary lookup keyed by the generate choice; .get returns an empty set when nothing is generated, because
     # stripping needs no external tool.
     needed = {'hdr10plus': {'hdr10plus_tool', 'dovi_tool'}, 'hdr10': {'dovi_tool'}}.get(ops['generate'], set())
-    # Changing 7 to 8.1 runs dovi_tool's editor.
-    return needed | {'dovi_tool'} if ops.get('to81') else needed
+    # Changing 7 to 8.1 and adding Level 5 both run dovi_tool's editor.
+    return needed | {'dovi_tool'} if (ops.get('to81') or ops.get('level5')) else needed
 
 
 # Describe which formats should remain after the requested operations.
@@ -735,6 +746,9 @@ def describe_ops(ops, analysis=None):
     # Changing 7 to 8.1.
     if ops.get('to81'):
         parts.append('Dolby Vision 7 to 8.1')
+    # Level 5 picture-area data (#618, D-466).
+    if ops.get('level5'):
+        parts.append('Dolby Vision Level 5')
     # Removing Dolby Vision with an analysis gives a more precise sentence that says what stays.
     if ops['strip_dolby_vision'] and analysis is not None:
         # Both removals requested: only the HDR10 base layer stays.
@@ -1033,7 +1047,9 @@ def transform_sample(sample, length_size, ops, rpu=None):
     stats = {'rpu_removed': 0, 'el_removed': 0, 'hdr10plus_removed': 0}
     # Changing 7 to 8.1: the converted RPU replaces the one RPU of the sample in place, and enhancement layer units go.
     to81 = bool(ops.get('to81'))
-    if to81:
+    # An edited RPU replaces the sample's own: for the 7 to 8.1 change and for Level 5 alone (#618, D-466).
+    replace = to81 or bool(ops.get('replace_rpu'))
+    if replace:
         # The converted unit must be given, and the sample must hold exactly one RPU (type 62) to replace.
         if rpu is None:
             raise ValueError('The converted Dolby Vision RPU is missing.')
@@ -1056,7 +1072,7 @@ def transform_sample(sample, length_size, ops, rpu=None):
         if to81 and kind == EL_NAL:
             stats['el_removed'] += 1
             continue
-        if to81 and kind == RPU_NAL:
+        if replace and kind == RPU_NAL:
             stats['rpu_replaced'] += 1
             result.append(rpu)
             continue
@@ -1073,7 +1089,7 @@ def transform_sample(sample, length_size, ops, rpu=None):
         # Keep the unit (possibly edited) in the result.
         result.append(nal)
     # A new RPU was supplied: insert it into this sample.
-    if rpu is not None and not to81:
+    if rpu is not None and not replace:
         # A sample must never end up with two RPUs, which would break Dolby Vision decoding.
         if any(nal_type(nal) == RPU_NAL for nal in result):
             # Stop with a message rather than write a broken stream.

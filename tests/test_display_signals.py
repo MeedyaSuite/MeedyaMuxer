@@ -190,6 +190,13 @@ class Level5Reports(unittest.TestCase):
         self.assertEqual(runs[0]['crop']['top'], 100)
         self.assertEqual(len(notes), 1)
 
+    # Scenario: dovi_tool counts pictures in SHOWN order, so with B-frames (times stored out of order) picture 0-1 are the two earliest.
+    def test_level5_ranges_count_pictures_in_shown_order(self):
+        box = {'left': 0, 'top': 100, 'right': 0, 'bottom': 100}
+        stored = [0, 120_000_000, 40_000_000, 80_000_000]
+        runs = sig.level5_runs([(0, 1, box)], stored, (1920, 1080), 160_000_000)
+        self.assertEqual((runs[0]['start'], runs[0]['end']), (0, 80_000_000))
+
 
 class Clap(unittest.TestCase):
     """The clean aperture box."""

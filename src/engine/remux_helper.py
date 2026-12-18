@@ -116,8 +116,12 @@ import chapter_save
 import chapter_sound
 # meedyameta_sidecar: keeps what a saved file cannot hold (MKV chapter pictures) in a .meedyameta file beside it, and reads one safely (#410, D-249, D-256).
 import meedyameta_sidecar
+# dv_level5: the opt-in Dolby Vision Level 5 picture area for video that already has Dolby Vision (#618, D-466).
+import dv_level5
 # display_write: the opt-in whole-film crop written into the new file only (#618, D-465).
 import display_write
+# display_signals: reads the file's own picture-area signals and its start time (spec 13.6).
+import display_signals
 # display_section: checks and carries the readable black-bar and picture-area notes of a .meedyameta entry (spec 13.6, D-463).
 import display_section
 # catalog_lookup: the rules for looking a film or episode up in the online catalogs.
@@ -7845,6 +7849,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     hdr_conversions = {index: ops for index, ops in (hdr_conversions or {}).items() if hdr_metadata.ops_active(ops)}
     # Results of the HDR analysis and the tools it needs.
     hdr_analysis, hdr_tools = {}, {}
+    # Level 5 alone cannot go beside embedded MKV captions (the HDR staging refuses that): drop it and say so, rather than stop the job.
+    if cea_companions and extension == '.mkv':
+        # Requests that are only Level 5.
+        for index in [i for i, ops in hdr_conversions.items() if ops.get('level5') and not (
+                ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81'))]:
+            # Say why and drop it.
+            report('Dolby Vision Level 5 was not added: embedded MKV captions cannot be combined with the Dolby Vision rewrite yet.')
+            # Gone.
+            del hdr_conversions[index]
     # If any HDR conversion is wanted.
     if hdr_conversions:
         # Analyse the source's HDR video.
@@ -10073,6 +10086,15 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if display_write.enabled():
             # Writes nothing unless one confirmed stretch covers the whole film; a write that does not read back stops the job.
             display_write.hide_whole_film(partial, hide_bars_record, chapter_tools(), report)
+        # Dolby Vision Level 5 (D-466): the finished file's per-picture data is read back and must be what was planned.
+        for staged_video in hdr_staged.values():
+            # Only a video that got Level 5.
+            if staged_video.get('level5'):
+                # A mismatch stops the job and saves nothing.
+                dv_level5.check_output(partial, staged_video['level5']['video'], dict(chapter_tools(), dovi_tool=hdr_tools['dovi_tool']),
+                                       staged_video['level5']['expected'])
+                # Say so.
+                report('Dolby Vision picture-area data (Level 5) added and read back from the new file. Apple\'s players ignore it.')
         # Headphone-processed sound is marked on the copy (D-318). Before the index moves, which an MP4 tag needs.
         tag_headphone_processed(before, [track for track, _, _ in planned if track['codec_type'] == 'audio'], partial, report)
         # Last of all the edits to the file: the index goes to the front, with a reserve (D-116).
@@ -19893,9 +19915,9 @@ FEL_NOT_APPROVED_MESSAGE = ('This video has a full second layer (FEL), but only 
 
 
 # Changes the per-picture Dolby Vision data of the staged copy from profile 7 to 8.1 with `dovi_tool editor` (mode 2).
-# Input: split, layout, count (pictures), ops, analysis, source_record (the source's Dolby Vision record), dovi_tool (path), folder, report.
+# Input: split, layout, count (pictures), ops, analysis, source_record (the source's Dolby Vision record), dovi_tool (path), folder, report, and optionally `active_area` (a Level 5 edit that goes into the same editor run, D-466).
 # Output: (converted RPU units in decode order, Dolby Vision level for the new record). Errors: RuntimeError when the data is not profile 7, the second layer is a FEL that was not approved, the tool fails, or the counts or profile of its output are wrong. Writes rpu.bin, edit.json, rpu81.bin in folder.
-def convert_rpus_to_81(split, layout, count, ops, analysis, source_record, dovi_tool, folder, report):
+def convert_rpus_to_81(split, layout, count, ops, analysis, source_record, dovi_tool, folder, report, active_area=None):
     """Run dovi_tool mode 2 over every picture's RPU and check the result before anything is written."""
     units = collect_rpu_units(split, layout)
     if len(units) != count:
@@ -19912,7 +19934,7 @@ def convert_rpus_to_81(split, layout, count, ops, analysis, source_record, dovi_
         raise RuntimeError(FEL_NOT_APPROVED_MESSAGE)
     report(f'Changing Dolby Vision 7 ({before["el_type"]}) to 8.1…')
     # Mode 2 converts to 8.1 and leaves the picture alone (mode 5 would change more).
-    (folder / 'edit.json').write_text(json.dumps({'mode': 2}), encoding='utf-8')
+    (folder / 'edit.json').write_text(json.dumps(dict({'mode': 2}, **({'active_area': active_area} if active_area else {}))), encoding='utf-8')
     run_dovi_tool_for_81(dovi_tool, 'editor', '-i', str(folder / 'rpu.bin'), '-j', str(folder / 'edit.json'),
         '-o', str(folder / 'rpu81.bin'))
     # One converted unit per picture (this raises on a wrong count or a malformed record).
@@ -19929,6 +19951,71 @@ def convert_rpus_to_81(split, layout, count, ops, analysis, source_record, dovi_
             raise RuntimeError(f'Could not choose a Dolby Vision level for this video, because its frame rate is missing or '
                                f'unreadable. Nothing was saved. ({error})') from error
     return converted, level
+
+
+# Adds Dolby Vision Level 5 (picture area) to the per-picture data of the staged copy with `dovi_tool editor`, alone or in the same run as the 7 to 8.1 change (#618, D-466).
+# Input: split, layout, count (pictures), runs (the confirmed stretches), frame_times (whole nanoseconds of each picture in stored order, None when unknown), dovi_tool (path), folder, report, to81 (also change 7 to 8.1), ops, analysis, source_record (as for convert_rpus_to_81).
+# Output: None when nothing is added (the video already states a picture area, or no picture is inside a stretch; the reason has been reported and nothing changed), else (edited RPU units in stored order, Dolby Vision level for the new record or None, the area expected for each picture in stored order). Errors: RuntimeError ending "Nothing was saved." when the tool fails, the counts or profile are wrong, or the edited data does not read back (`dovi_tool export -d level5`) as planned. Writes rpu.bin, edit.json, rpul5.bin or rpu81.bin and level5 reports in folder.
+def edit_rpus_level5(split, layout, count, runs, frame_times, dovi_tool, folder, report, to81=False, ops=None, analysis=None, source_record=None):
+    """Plan the Level 5 edit from the pictures' times, run dovi_tool once, and prove the result before anything is written."""
+    # One data unit per picture, in stored order.
+    units = collect_rpu_units(split, layout)
+    # The counts must agree.
+    if len(units) != count or len(frame_times) != count:
+        raise RuntimeError('The number of Dolby Vision data units does not match the number of pictures. Nothing was saved.')
+    # The data as dovi_tool reads it.
+    (folder / 'rpu.bin').write_bytes(hdr_metadata.rpu_file_bytes(units))
+    # What the data is, before any change.
+    before = hdr_metadata.parse_rpu_summary(run_dovi_tool_for_81(dovi_tool, 'info', '-i', str(folder / 'rpu.bin'), '--summary'))
+    # Profile 7 only with the 8.1 change (the worker has checked this; this is the guard).
+    if before['profile'] == 7 and not to81:
+        raise RuntimeError(dv_level5.REASON_PROFILE7 + ' Nothing was saved.')
+    # A picture area the video already states is kept (D-105).
+    if any(any(box) for box in dv_level5.offsets_from_report(dv_level5.export_level5(dovi_tool, folder / 'rpu.bin', folder / 'level5-before.json'), count)):
+        # Say why, change nothing.
+        report('Dolby Vision Level 5 was not added: ' + dv_level5.REASON_HAS_L5)
+        # Nothing added.
+        return None
+    # Which stretch each picture is in, and the edit that gives it.
+    try:
+        # By the picture's own time, so reordered (B-frame) pictures land in the right stretch.
+        edit, expected = dv_level5.build_edit(runs, dv_level5.positions(runs, frame_times))
+    # No picture inside a stretch, or a picture without a time.
+    except ValueError as error:
+        # Say why, change nothing.
+        report(f'Dolby Vision Level 5 was not added: {error}')
+        # Nothing added.
+        return None
+    # Say what is being done.
+    report(f'Adding Dolby Vision picture-area data (Level 5) to {sum(1 for box in expected if any(box))} of {count} pictures…')
+    # The 7 to 8.1 change takes the same edit in its own run.
+    if to81:
+        # Converts, checks the profile and the second layer, and writes rpu81.bin.
+        converted, level = convert_rpus_to_81(split, layout, count, ops, analysis, source_record, dovi_tool, folder, report, active_area=edit)
+        # The file to read back.
+        edited = folder / 'rpu81.bin'
+    # Level 5 alone.
+    else:
+        # The edit.
+        (folder / 'edit.json').write_text(json.dumps({'active_area': edit}), encoding='utf-8')
+        # One editor run.
+        run_dovi_tool_for_81(dovi_tool, 'editor', '-i', str(folder / 'rpu.bin'), '-j', str(folder / 'edit.json'), '-o', str(folder / 'rpul5.bin'))
+        # One unit per picture (raises on a wrong count or a malformed record).
+        converted = hdr_metadata.generated_rpu_nals((folder / 'rpul5.bin').read_bytes(), count)
+        # The kind of Dolby Vision must not change.
+        after = hdr_metadata.parse_rpu_summary(run_dovi_tool_for_81(dovi_tool, 'info', '-i', str(folder / 'rpul5.bin'), '--summary'))
+        # Same profile and second layer as before.
+        if after['profile'] != before['profile'] or after['el_type'] != before['el_type']:
+            raise RuntimeError('dovi_tool changed the Dolby Vision profile while adding Level 5. Nothing was saved.')
+        # No level change.
+        level = None
+        # The file to read back.
+        edited = folder / 'rpul5.bin'
+    # Read the edited data back, picture by picture, in stored order: it must be exactly the plan.
+    if dv_level5.offsets_from_report(dv_level5.export_level5(dovi_tool, edited, folder / 'level5-after.json'), count) != expected:
+        raise RuntimeError('The Level 5 picture areas dovi_tool wrote are not the ones that were meant. Nothing was saved.')
+    # Edited units, the level (7 to 8.1 only) and what each picture should carry.
+    return converted, level, expected
 
 
 # Walks two MP4 video tracks sample by sample and proves that only the intended HDR metadata changed.
@@ -19962,6 +20049,9 @@ def verify_converted_samples(split, converted, ops, rpus, ranks, length_size):
             # Changing 7 to 8.1: the one RPU must equal the converted unit for this sample, and no enhancement layer unit may remain.
             if ops.get('to81'):
                 wanted = [rpus[ranks[k]]] if kind == hdr_metadata.RPU_NAL else []
+            # Level 5 alone: the one RPU is the edited unit for this picture, in stored order; nothing else changes.
+            elif kind == hdr_metadata.RPU_NAL and ops.get('level5'):
+                wanted = [rpus[ranks[k]]]
             # When generating Dolby Vision, the only RPU expected is the generated one for this picture (by display order).
             elif kind == hdr_metadata.RPU_NAL and ops['generate']:
                 # Look up the generated RPU through the display-order rank.
@@ -20280,8 +20370,25 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         if found != 'MEL':
             raise RuntimeError('Removing Dolby Vision from this profile 7 video would drop a full or unidentified second layer, '
                                'and that loss was not approved. Nothing was saved.')
+    # Level 5 (#618, D-466): alone, or in the same editor run as the 7 to 8.1 change.
+    level5_expected = None
+    # Asked for.
+    if ops.get('level5'):
+        # Times of the pictures in whole nanoseconds from the start of the file, in stored order.
+        origin = display_signals._stream_start(source, stream, {'ffprobe': tool('ffprobe')})
+        # Make the edit.
+        made = edit_rpus_level5(split, layout, count, ops['level5'], dv_level5.times_ns(source_times[0], source_times[1], origin),
+                                tools['dovi_tool'], folder, report, to81=bool(ops.get('to81')), ops=ops, analysis=analysis, source_record=source_record)
+        # Nothing to add: the rest of the staging carries on without Level 5.
+        if made is None:
+            # Drop the request.
+            ops = dict(ops, level5=None)
+        # Something was written.
+        else:
+            # The edited units, the level (7 to 8.1) and the planned areas.
+            rpus, level, level5_expected = made
     # Only when changing Dolby Vision 7 to 8.1: convert the per-picture data with dovi_tool (#582, D-429).
-    if ops.get('to81'):
+    if ops.get('to81') and level5_expected is None:
         rpus, level = convert_rpus_to_81(split, layout, count, ops, analysis, source_record, tools['dovi_tool'], folder, report)
     # Report 40 percent done.
     update(0.40)
@@ -20303,12 +20410,12 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         record = hdr_metadata.record_from_side_data(source_record) if source_record else None
     # Display-order ranks of each packet (from presentation times), needed because RPUs are generated in display order.
     ranks = hdr_metadata.presentation_ranks([packet[0] for packet in split_times[1]]) if ops['generate'] else []
-    # A converted RPU list is already in decode order, so each sample uses its own number.
-    if ops.get('to81'):
+    # A converted or edited RPU list is already in decode order, so each sample uses its own number.
+    if ops.get('to81') or ops.get('level5'):
         ranks = list(range(count))
     # Which removals to perform on each sample.
     transform_ops = {'strip_dolby_vision': ops['strip_dolby_vision'], 'strip_hdr10plus': ops['strip_hdr10plus'],
-                     'to81': bool(ops.get('to81'))}
+                     'to81': bool(ops.get('to81')), 'replace_rpu': bool(ops.get('level5'))}
     # Counters of what was removed, for the check afterwards.
     totals = {'rpu_removed': 0, 'el_removed': 0, 'hdr10plus_removed': 0}
 
@@ -20330,7 +20437,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
                 raise RuntimeError('Dolby Vision RPU data appears after the sampled frames. Re-inspect the file.')
         # Apply the strip and insert operations, adding the generated RPU for this picture when generating.
         new, stats = hdr_metadata.transform_sample(sample, length_size, transform_ops,
-                                                   rpus[ranks[k]] if ops['generate'] or ops.get('to81') else None)
+                                                   rpus[ranks[k]] if ops['generate'] or ops.get('to81') or ops.get('level5') else None)
         # Add each count to the running totals.
         for key, value in stats.items():
             # Add this sample's count to the running total used for the final report and checks.
@@ -20379,7 +20486,11 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     # Return what the later steps need to publish and to check the result.
     return {'path': converted, 'digest': digest, 'source_times': source_times,
             'side_data_list': output[0].get('side_data_list', []),
-            'result': hdr_metadata.predicted_result(analysis, ops), 'record': record}
+            'result': hdr_metadata.predicted_result(analysis, ops), 'record': record,
+            # What each picture should carry in SHOWN order and which video it is, so the finished file can be checked (D-466).
+            'level5': None if level5_expected is None else {
+                'expected': dv_level5.to_display_order(level5_expected, [packet[0] for packet in split_times[1]]),
+                'video': ops.get('level5_video', 1)}}
 
 
 # Check bounded video windows for in-band captions during queue inspection.
@@ -21583,7 +21694,7 @@ def queue_inspection(movie, path=None):
     capabilities.update(extra_capabilities)
     return {'capabilities': sorted(capabilities), 'iamfPlan': iamf, 'formatErrors': errors, 'alacSourceGroups': groups,
             'companionPlans': plans, 'ceaPlans': cea_plans, 'aacPlan': aac_plan,
-            'leftOut': left_out, 'hideBars': hide_bars_inspection(path, movie),
+            'leftOut': left_out, 'hideBars': hide_bars_inspection(path, movie), 'dvLevel5': dv_level5_inspection(path, movie),
             # Replacing the original is offered only for the video containers it can really replace.
             # Note shown with the file.
             'copyNote': ('This recording has Apple spatial audio, 3D video with two views or timed data, so every track is copied as it is.'
@@ -23230,6 +23341,12 @@ def run_native_job(job, batch=False):
             if hdr_metadata.ops_active(ops):
                 # Store.
                 hdr_ops[stream_index] = ops
+        # The Setting "Add Dolby Vision picture-area data (Level 5)" (D-466): added only where every rule allows, else the reason is reported.
+        if dv_level5.enabled():
+            # The notes of the original, moved for a trim.
+            level5_record = display_section.carried(display_source, display_movie, display_offset, display_length)
+            # Add or extend the request for the video that has Dolby Vision.
+            dv_level5.add_to_job(hdr_ops, movie, level5_record, bool(find_hdr_tools(('dovi_tool',)).get('dovi_tool')), progress)
         # If any HDR changes were requested.
         if hdr_ops:
             # Stage.
@@ -35393,6 +35510,33 @@ def chapter_tools():
     tools['ffmpeg_bundled'] = bundled_ffmpeg_path()
     # Hand the tools mapping to the caller.
     return tools
+
+
+# What the Setting "Add Dolby Vision picture-area data (Level 5)" would do for this file, for the queue row (#618, D-466). Input: the
+# file's path (or None) and its probe. Output: None when the Setting is off or the file has no video; otherwise {'ok': True} or
+# {'ok': False, 'reason': plain text}. A profile 7 video gets the reason that asks for the 8.1 change. Never raises.
+def dv_level5_inspection(path, movie):
+    # Off, or no file to look at.
+    if not dv_level5.enabled() or path is None:
+        # Nothing to say.
+        return None
+    # Any trouble is "nothing to say".
+    try:
+        # Needs a video.
+        if display_section.stored_size(movie) is None:
+            # Audio only.
+            return None
+        # The confirmed notes of the file's entry.
+        import meedyameta_sidecar
+        record = display_section.existing_record(path, meedyameta_sidecar.identity_of(path, movie))
+        # The reason, or None for "can be added".
+        reason = dv_level5.reason_for_source(movie, record, bool(find_hdr_tools(('dovi_tool',)).get('dovi_tool')))
+    # Unreadable.
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        # Silent.
+        return None
+    # The answer.
+    return {'ok': True} if reason is None else {'ok': False, 'reason': reason}
 
 
 # What the Setting "Hide the black bars for the whole film" would do for this file, for the queue row (#618, D-465). Input: the file's

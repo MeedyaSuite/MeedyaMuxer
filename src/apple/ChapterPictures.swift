@@ -393,6 +393,17 @@ enum HideBarsSetting {
     static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
 }
 
+/// "Add Dolby Vision picture-area data (Level 5)" (Settings, Pictures; D-466, #618). Off unless switched on. Only for video that already has
+/// Dolby Vision; writes the confirmed black-bar stretches into the NEW file only. Passed to the worker as MEEDYA_DV_LEVEL5 ("1" on, "0" off).
+enum DolbyVisionLevel5Setting {
+    // The UserDefaults key.
+    static let key = "dolbyVisionLevel5"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_DV_LEVEL5"
+    // Whether the step is on; a missing setting counts as off.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
+}
+
 // Extension (methods added to an existing type) of the chapter editor's session type, ChapterSession, defined in
 // ChapterEditor.swift. This part holds the picture actions: set, remove, take a frame, choose a file, find bars.
 /// Picture actions of a chapter session: set, remove, take a frame, choose a file and find black bars.
