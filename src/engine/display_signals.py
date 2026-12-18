@@ -398,6 +398,14 @@ def _units(pipe):
             return
 
 
+# The input options that begin a read at `start` seconds. Input: seconds (from the start of the file). Output: ffmpeg arguments. Every
+# window read (AFD codes, Level 5, picture times) uses these same options, so all of them cover the very same pictures: ffmpeg with
+# stream copy starts at the first key picture at or after the time, which ffprobe's own -read_intervals does not (#620).
+def _seek_options(start):
+    # -copyts keeps the file's own times, so the times of the pictures match what the full read gives.
+    return ['-ss', f'{start:.3f}', '-copyts']
+
+
 def afd_scan(path, stream, tools, limit=None, start=None):
     """Read the AFD codes of an H.264 or HEVC video track without decoding it.
 
@@ -419,8 +427,8 @@ def afd_scan(path, stream, tools, limit=None, start=None):
     command = [tools['ffmpeg'], '-v', 'error', '-nostdin']
     # A later start.
     if start:
-        # Seek before the input.
-        command += ['-ss', f'{start:.3f}']
+        # Seek before the input, the same way `picture_times` does so the codes and the times cover the same pictures (#620).
+        command += _seek_options(start)
     # The rest of the command.
     command += ['-i', str(path), '-map', f'0:{stream["index"]}', '-c', 'copy']
     # A limit counts pictures.
@@ -623,8 +631,8 @@ def level5_scan(path, stream, dovi_tool, tools, limit=None, start=None):
         command = [tools['ffmpeg'], '-v', 'error', '-nostdin']
         # A later start.
         if start:
-            # Seek before the input.
-            command += ['-ss', f'{start:.3f}']
+            # Seek before the input, the same way `picture_times` does (#620).
+            command += _seek_options(start)
         # The rest.
         command += ['-i', str(path), '-map', f'0:{stream["index"]}', '-c', 'copy', '-bsf:v', 'hevc_mp4toannexb', '-f', 'hevc', '-']
         # A limit in pictures.
@@ -796,29 +804,107 @@ def _stream_start(path, stream, tools):
 def picture_times(path, stream, tools, limit=None, start=None):
     """The presentation time in nanoseconds of each picture of a video track, in the order the pictures are stored (decode order).
 
-    limit / start: as for `afd_scan`. An unknown time is None. Raises RuntimeError when ffprobe fails."""
+    limit / start: as for `afd_scan`. An unknown time is None. A read that begins at `start` lists the packets with ffmpeg (the same
+    program and seek as `afd_scan` and `level5_scan`), so its times belong to the same pictures as their codes. Raises RuntimeError
+    when the program fails or does not finish in time."""
     # Times are measured from the start of the file (spec 13.6), so a stream that begins at 3001 s still starts at 0.
     origin = _stream_start(path, stream, tools)
-    # Packets, one per picture.
-    command = [tools['ffprobe'], '-v', 'error', '-select_streams', str(stream['index']), '-show_entries', 'packet=pts_time', '-of', 'csv=p=0']
-    # A bounded window.
-    if limit or start:
-        # From a time, N packets.
-        command += ['-read_intervals', (f'{start + (origin or 0) / 1e9:.3f}' if start else '') + (f'%+#{limit}' if limit else '%')]
-    # The file.
-    command.append(str(path))
-    # Run it.
-    done = subprocess.run(command, capture_output=True, text=True, timeout=600)
-    # Failure.
-    if done.returncode:
-        # Plain message.
-        raise RuntimeError('ffprobe could not list the pictures: ' + done.stderr.strip()[:200])
-    # One time per line (a trailing comma may appear with extra columns).
-    times = [_ns(line.split(',')[0]) for line in done.stdout.splitlines() if line.strip()]
+    # A window that starts later is listed by ffmpeg, which seeks exactly as the code readers do.
+    if start:
+        # Times arrive as text in the stream's time base.
+        times = _framecrc_times(path, stream, tools, limit, start)
+    else:
+        # Packets, one per picture.
+        command = [tools['ffprobe'], '-v', 'error', '-select_streams', str(stream['index']), '-show_entries', 'packet=pts_time', '-of', 'csv=p=0']
+        # A bounded window.
+        if limit:
+            # The first N packets.
+            command += ['-read_intervals', f'%+#{limit}']
+        # The file.
+        command.append(str(path))
+        # Run it.
+        try:
+            # Bounded, so a stuck network drive does not hang the job.
+            done = subprocess.run(command, capture_output=True, text=True, timeout=PICTURE_LIST_TIMEOUT)
+        # Too slow: say so plainly.
+        except subprocess.TimeoutExpired:
+            # The reader's own words, which the callers turn into a note.
+            raise RuntimeError(TIMEOUT_WORDS) from None
+        # Failure.
+        if done.returncode:
+            # Plain message.
+            raise RuntimeError('ffprobe could not list the pictures: ' + done.stderr.strip()[:200])
+        # One time per line (a trailing comma may appear with extra columns).
+        times = [_ns(line.split(',')[0]) for line in done.stdout.splitlines() if line.strip()]
     # From the start of the file.
     times = [None if t is None else max(0, t - (origin or 0)) for t in times]
     # The window's limit.
     return times[:limit] if limit else times
+
+
+# How long listing the pictures of a file may take, in seconds, and the plain words when it takes longer.
+PICTURE_LIST_TIMEOUT = 600
+TIMEOUT_WORDS = f'listing the pictures took longer than {PICTURE_LIST_TIMEOUT // 60} minutes and was stopped'
+
+
+# The picture times (nanoseconds, file time) of a video track from a window that starts at `start` seconds, listed with ffmpeg's
+# "framecrc" output so the seek is the one `afd_scan` uses. Input: the file, the stream, the tools, a picture limit or None, the start.
+# Output: one time per picture in stored order (None when a time is not stated). Raises RuntimeError when ffmpeg fails or is too slow.
+def _framecrc_times(path, stream, tools, limit, start):
+    # The same input options as the code readers, then the one track copied to the framecrc muxer, which prints one line per packet.
+    command = [tools['ffmpeg'], '-v', 'error', '-nostdin', *_seek_options(start), '-i', str(path), '-map', f'0:{stream["index"]}', '-c', 'copy']
+    # The same picture limit.
+    if limit:
+        # Stop after this many.
+        command += ['-frames:v', str(limit)]
+    # Print to standard output.
+    command += ['-f', 'framecrc', '-']
+    # Run it.
+    try:
+        # Bounded.
+        done = subprocess.run(command, capture_output=True, text=True, timeout=PICTURE_LIST_TIMEOUT)
+    # Too slow.
+    except subprocess.TimeoutExpired:
+        # The reader's own words.
+        raise RuntimeError(TIMEOUT_WORDS) from None
+    # Failure.
+    if done.returncode:
+        # Plain message.
+        raise RuntimeError('ffmpeg could not list the pictures: ' + done.stderr.strip()[:200])
+    # The time base is on a "#tb 0: n/d" line.
+    base = Fraction(1, 90000)
+    # The times.
+    times = []
+    # Each line.
+    for line in done.stdout.splitlines():
+        # The time base line.
+        if line.startswith('#tb'):
+            # Parse "n/d".
+            try:
+                # The ratio.
+                base = Fraction(line.split(':', 1)[1].strip())
+            # An odd line: keep the default.
+            except (ValueError, ZeroDivisionError):
+                # Nothing.
+                pass
+            # Next.
+            continue
+        # Other comments.
+        if line.startswith('#') or not line.strip():
+            # Skip.
+            continue
+        # The columns are: stream, dts, pts, duration, size, crc.
+        columns = [part.strip() for part in line.split(',')]
+        # A short line has no pts.
+        try:
+            # The presentation time in nanoseconds.
+            times.append(int(Fraction(int(columns[2])) * base * 1_000_000_000))
+        # NOPTS or a short line.
+        except (ValueError, IndexError):
+            # Unknown.
+            times.append(None)
+    # One per picture.
+    return times
 
 
 def _has_dolby_vision(stream):
@@ -946,7 +1032,8 @@ def read_signals(path, movie, tools, mode='sampled'):
         # A tool failed or the file is odd.
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
             # Plain note, no path.
-            notes.append(f'Picture-area signals inside the pictures could not be read ({error.__class__.__name__})')
+            notes.append('Picture-area signals inside the pictures could not be read: ' + (TIMEOUT_WORDS if str(error) == TIMEOUT_WORDS
+                                                                                            else error.__class__.__name__))
             # Stop reading.
             sampled = True
             # Done.

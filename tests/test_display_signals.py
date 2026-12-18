@@ -412,6 +412,32 @@ class Pictures(unittest.TestCase):
         self.assertFalse(full['sampled'])
         self.assertEqual([r['code'] for r in full['runs']], [9])
 
+    # Scenario (#620): in a window that starts later, the AFD codes and the picture times cover the same pictures - checked against the
+    # full read on a Matroska and a transport-stream copy of one H.264 clip with a different code on every picture.
+    def test_window_codes_and_times_pair_up(self):
+        base = fixtures.base_clip(self.folder, 'libx264', seconds=30, name='pair-base.mp4')
+        if base is None:
+            self.skipTest('no h264 encoder')
+        shutil.copy(base, self.folder / 'base-libx264.mp4')
+        mp4 = fixtures.clip_with_afd(self.folder, 'h264', {i: fixtures.afd_sei('h264', 2 + (i * 5) % 13) for i in range(750)}, name='pair')
+        for suffix in ('.mkv', '.ts'):
+            path = self.folder / f'pair{suffix}'
+            subprocess.run([fixtures.FFMPEG, '-v', 'error', '-y', '-i', str(mp4), '-c', 'copy', str(path)], check=True)
+            stream = probe(path)['streams'][0]
+            whole_entries, _, _ = sig.afd_scan(path, stream, TOOLS)
+            whole_codes = dict(whole_entries)
+            whole_times = sig.picture_times(path, stream, TOOLS)
+            for start in (5.0, 10.0):
+                with self.subTest(suffix=suffix, start=start):
+                    entries, pictures, _ = sig.afd_scan(path, stream, TOOLS, 100, start)
+                    times = sig.picture_times(path, stream, TOOLS, 100, start)
+                    self.assertEqual(len(times), pictures)
+                    # Where the window begins in the whole file: the picture with the window's first time and code.
+                    first = whole_times.index(times[0])
+                    for number, code in entries:
+                        self.assertEqual(whole_codes[first + number], code)
+                        self.assertEqual(times[number], whole_times[first + number])
+
 
 class _Worker:
     """A stand-in for the worker module: only `tool` is used."""

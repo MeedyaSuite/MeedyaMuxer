@@ -684,7 +684,11 @@ class Plan:
             # A read that did not finish is not saved: half a picture of the file is worse than none.
             if found['sampled']:
                 # Say why.
-                return 'Picture-area signals were not noted in the .meedyameta file because they could not be read completely.'
+                # The reader's own reason when it gave one (for example, that listing the pictures took too long).
+                why = next((note for note in found.get('notes', []) if 'took longer' in note), '')
+                # The plain sentence.
+                return ('Picture-area signals were not noted in the .meedyameta file because they could not be read completely'
+                        + (f' ({why.split(": ", 1)[-1]}).' if why else '.'))
             # Is there a section already (it may hold older signals to replace)?
             existing = display_section.existing_record(destination, identity)
             # Nothing found and nothing to replace.
