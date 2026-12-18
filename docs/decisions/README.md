@@ -465,6 +465,10 @@ machine-detectable:
 | [D-462](462-black-bar-and-crop-hints-are-read-detected-confirmed-and-written-only-on-request-into-a-new-copy.md) | 2026-12-18 | Black-bar and crop hints are read, detected, confirmed and written only on request, into a new copy | in force |
 | [D-463](463-the-shared-display-section-of-a-meedyameta-entry-holds-black-bar-stretches-with-their-source.md) | 2026-12-18 | The shared display section of a .meedyameta entry holds black-bar stretches with their source | in force |
 | [D-464](464-black-bar-stretches-are-found-from-the-picture-pass-at-two-seconds-or-more-and-measured-at-full-size-and-only-a-confirmed-stretch-is-saved.md) | 2026-12-18 | Black-bar stretches are found from the picture pass, at two seconds or more, measured at full size, and only a confirmed stretch is saved | in force |
+<<<<<<< HEAD
 | [D-465](465-a-confirmed-whole-film-black-bar-stretch-can-be-written-as-one-crop-into-the-new-file-only-when-the-setting-is-on.md) | 2026-12-18 | A confirmed whole-film black-bar stretch can be written as one crop into the new file only, when the Setting is on | in force |
 | [D-466](466-dolby-vision-level-5-picture-area-is-added-only-to-video-that-already-has-dolby-vision-from-confirmed-stretches-when-the-setting-is-on.md) | 2026-12-18 | Dolby Vision Level 5 picture area is added only to video that already has Dolby Vision, from confirmed stretches, when the Setting is on | in force |
 | [D-467](467-picture-shape-flags-afd-are-added-to-h264-and-hevc-video-on-every-picture-from-confirmed-stretches-when-the-setting-is-on.md) | 2026-12-18 | Picture-shape flags (AFD) are added to H.264 and HEVC video on every picture, from confirmed stretches, when the Setting is on | in force |
+=======
+| [D-468](468-black-bar-stretches-follow-above-and-below-and-left-and-right-separately-and-are-measured-on-the-brightest-pictures.md) | 2026-12-18 | Black-bar stretches follow above-and-below and left-and-right separately, and are measured on the brightest pictures | in force |
+>>>>>>> b91-fix

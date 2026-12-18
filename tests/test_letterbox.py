@@ -52,7 +52,8 @@ def make_clip(folder, name, segments, rate=24, codec='libx264', offset=None, suf
              'letter': 'testsrc2=s=1280x528:r={r}:d={d},pad=1280:720:0:96:black',
              'pillar': 'testsrc2=s=960x720:r={r}:d={d},pad=1280:720:160:0:black',
              'darkbox': 'color=c=#080808:s=1280x720:r={r}:d={d},drawbox=x=540:y=310:w=200:h=100:color=white:t=fill',
-             'dark': 'color=c=#303030:s=1280x720:r={r}:d={d},noise=alls=40:allf=t'}
+             'dark': 'color=c=#303030:s=1280x720:r={r}:d={d},noise=alls=40:allf=t',
+             'darkletter': 'color=c=#303030:s=1280x528:r={r}:d={d},noise=alls=40:allf=t,pad=1280:720:0:96:black'}
     # One lavfi input a segment.
     inputs = []
     # Each segment.
@@ -157,6 +158,52 @@ class Rules(unittest.TestCase):
         self.assertEqual(lb.confidence(runs[0], series, black), 87)
 
 
+    # Scenario (#618 review, the real film): a steady top and bottom matte (48) runs under a dark scene whose side readings drift
+    # (13, 11, 8, 6, then 104..108) and whose top reads 48..52. It stays ONE stretch, with no side bars, 0 gaps.
+    def test_a_steady_matte_under_a_dark_scene_with_drifting_sides_is_one_stretch(self):
+        times, found, black = self.series(12.0)
+        # Seconds 4 to 8 are a dark scene: black 60 per cent, sides drifting, top a little wide.
+        for number in range(100, 200):
+            found[number] = bars(48 + (number % 5), 48, 100 + number % 9, 100 + (number + 3) % 9)
+            black[number] = 60
+        runs = lb.find_runs(times, found, black, LOOK)
+        self.assertEqual(len(runs), 1, runs)
+        self.assertEqual((runs[0]['startNs'], runs[0]['bars']), (0, bars(48, 48)))
+        self.assertGreaterEqual(runs[0]['endNs'], 12 * NS - NS // 25)
+        # The confidence is not a flat 100: the dark pictures that read wider bars do not count as seeing the matte.
+        self.assertLess(lb.confidence(runs[0], found, black), 100)
+
+    # Scenario: sides that stay perfectly still in a dark scene are still never offered (a static dark scene looks like a pillarbox).
+    def test_dark_sides_never_become_a_side_crop(self):
+        times, found, black = self.series(6.0, base=bars(48, 48, 69, 66))
+        black = [60] * len(black)
+        runs = lb.find_runs(times, found, black, LOOK)
+        self.assertEqual([run['bars'] for run in runs], [bars(48, 48)])
+        # The same sides in pictures that are not dark are a pillarbox (all round, with the matte).
+        black = [30] * len(black)
+        self.assertEqual([run['bars'] for run in lb.find_runs(times, found, black, LOOK)], [bars(48, 48, 69, 66)])
+
+    # Scenario: sides that differ (69 and 30) are not a pillarbox even when steady and not dark.
+    def test_unequal_sides_are_not_offered(self):
+        times, found, black = self.series(4.0, base=bars(48, 48, 69, 30))
+        self.assertEqual([run['bars'] for run in lb.find_runs(times, found, black, LOOK)], [bars(48, 48)])
+
+    # Scenario: two neighbouring stretches that end up with the same final crop are one stretch, however they were cut.
+    def test_neighbouring_stretches_with_the_same_crop_are_one(self):
+        # Steady sides 80 for seconds 2 to 4 only: the matte is cut into three pieces by the side run, then put together again
+        # only when the crop is the same, so here three stretches (different crops).
+        times, found, black = self.series(6.0, override=[(50, 99, bars(48, 48, 80, 80))])
+        runs = lb.find_runs(times, found, black, LOOK)
+        self.assertEqual([(r['startNs'], r['endNs'], r['bars']['left']) for r in runs], [(0, 2 * NS, 0), (2 * NS, 4 * NS, 80), (4 * NS, 6 * NS, 0)])
+        # A side run too short to stand alone (1 second) is dropped and the matte is one stretch.
+        times, found, black = self.series(6.0, override=[(50, 74, bars(48, 48, 80, 80))])
+        runs = lb.find_runs(times, found, black, LOOK)
+        self.assertEqual([(r['startNs'], r['endNs'], r['bars']) for r in runs], [(0, 6 * NS, bars(48, 48))])
+        # Two matte runs with a short flicker in between (under half a second) are joined, with the same crop.
+        times, found, black = self.series(6.0, override=[(75, 80, None)])
+        self.assertEqual(len(lb.find_runs(times, found, black, LOOK)), 1)
+
+
 # The size the picture pass looks at must equal what FFmpeg's scale gives.
 @HAVE_TOOLS
 class LookSize(unittest.TestCase):
@@ -221,6 +268,18 @@ class Detection(unittest.TestCase):
                     # Only the two review pictures are left in the folder.
                     self.assertEqual(len(list(pictures.iterdir())), 2)
 
+    # Scenario (#618 review): a letterboxed film with a dark scene in the middle is ONE stretch from start to end, crop 96 above and
+    # below and nothing on the sides.
+    def test_a_letterboxed_film_with_a_dark_scene_is_one_stretch(self):
+        path = make_clip(self.folder, 'darkmid', [(3, 'letter'), (3, 'darkletter'), (3, 'letter')])
+        if path is None:
+            self.skipTest('no h264 encoder')
+        runs = self.find(path)['runs']
+        self.assertEqual(len(runs), 1, runs)
+        self.assertEqual(runs[0]['startNs'], 0)
+        self.assertAlmostEqual(runs[0]['endNs'], 9 * NS, delta=NS // 20)
+        self.assertEqual(runs[0]['crop'], {'x': 0, 'y': 96, 'w': 1280, 'h': 528})
+
     # Scenario: a 4:3 picture with pillarbox bars in the middle three seconds is one run from 1 to 4 seconds.
     def test_a_pillarbox_in_the_middle(self):
         path = make_clip(self.folder, 'pillar', [(1, 'full'), (3, 'pillar'), (2, 'full')])
@@ -248,6 +307,67 @@ class Detection(unittest.TestCase):
         self.assertEqual(self.find(path)['runs'], [])
         path = make_clip(self.folder, 'flicker', [(2, 'full'), (0.04, 'letter'), (2, 'full')])
         self.assertEqual(self.find(path)['runs'], [])
+
+    # Helper: a letterboxed transport stream of `seconds` seconds, a keyframe every 12 pictures with B-frames, optionally with sound
+    # first and a late start. Returns the path or None without the encoder.
+    def make_ts(self, name, seconds=12, offset=None, audio=False, rate=24):
+        path = self.folder / (name + '.ts')
+        sound = ['-f', 'lavfi', '-i', f'sine=d={seconds}', '-c:a', 'aac'] if audio else []
+        shift = ['-output_ts_offset', str(offset)] if offset else []
+        done = subprocess.run([FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                               f'testsrc2=s=1280x528:r={rate}:d={seconds},pad=1280:720:0:96:black', *sound, '-c:v', 'libx264', '-g', '12',
+                               '-bf', '2', *shift, '-f', 'mpegts', str(path)], capture_output=True, text=True, timeout=300)
+        return None if done.returncode else path
+
+    # Scenario (#618 review): MPEG transport streams (a keyframe every 12 pictures with B-frames; starting at 0, at 3001 seconds, and
+    # with sound first) once failed the whole job because the seek landed after the wanted picture. The job now finds the stretch
+    # and measures it (or, at the least, skips it with a note and never fails the whole job).
+    def test_transport_streams_do_not_fail_the_job(self):
+        for name, options in (('ts-zero', {}), ('ts-late', {'offset': 3001}), ('ts-audio', {'offset': 3001, 'audio': True})):
+            with self.subTest(name):
+                path = self.make_ts(name, **options)
+                if path is None:
+                    self.skipTest('no h264 encoder')
+                result = self.find(path, 'pics-' + name)
+                # Either the stretch is found with the right crop, or it is skipped with a plain note about black bars.
+                if result['runs']:
+                    self.assertEqual(result['runs'][0]['crop'], {'x': 0, 'y': 96, 'w': 1280, 'h': 528})
+                else:
+                    self.assertTrue(any('skipped' in note for note in result['notes']), result)
+                    self.assertFalse(any('Choose an image' in note for note in result['notes']))
+                # With the retry from an earlier keyframe, found is expected.
+                self.assertEqual(len(result['runs']), 1, result)
+
+    # Scenario (#618 review): when the full-size picture of ONE stretch cannot be taken the others are kept, the failed one is
+    # named in the notes without chapter-picture advice; when every stretch fails the sentence is about black bars.
+    def test_a_stretch_that_cannot_be_checked_is_skipped_with_a_note(self):
+        import chapter_pictures
+        path = make_clip(self.folder, 'two', [(3, 'letter'), (3, 'full'), (3, 'letter')])
+        if path is None:
+            self.skipTest('no h264 encoder')
+        original = chapter_pictures._grab_at
+
+        # A grabber that fails for pictures before 3 seconds in the way the real one does for a transport stream.
+        def failing(path_, frame, at, *rest, **more):
+            if at < 3:
+                raise ValueError('Picture 1 (at 1.000 seconds) could not be taken exactly: FFmpeg gave the picture at 1.5 seconds '
+                                 'instead, so none was stored. Choose an image file instead.')
+            return original(path_, frame, at, *rest, **more)
+        chapter_pictures._grab_at = failing
+        self.addCleanup(setattr, chapter_pictures, '_grab_at', original)
+        result = self.find(path)
+        self.assertEqual(len(result['runs']), 1, result)
+        self.assertGreaterEqual(result['runs'][0]['startNs'], 6 * NS - NS // 2)
+        self.assertEqual(len(result['notes']), 1, result)
+        self.assertIn('0:00:00 to 0:00:03', result['notes'][0])
+        self.assertIn('skipped', result['notes'][0])
+        self.assertNotIn('Choose an image', result['notes'][0])
+        # Every stretch failing: a sentence about black bars.
+        chapter_pictures._grab_at = lambda *a, **k: (_ for _ in ()).throw(ValueError('Picture 1 could not be taken.'))
+        with self.assertRaises(ValueError) as caught:
+            self.find(path, 'pics2')
+        self.assertIn('Black bars were found', str(caught.exception))
+        self.assertNotIn('chapter', str(caught.exception).lower())
 
     # Scenario: a file whose time stamps start at 100 seconds (as a recording does) still gives times from the start of the file.
     def test_times_are_from_the_start_of_the_file(self):

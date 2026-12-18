@@ -884,15 +884,16 @@ def grab_frame(path, frame, folder, tools, info=None, kind='jpeg'):
     return _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximate)
 
 
-def _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximate=False):
+def _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximate=False, margin=0.0):
     """Take the picture at `at` seconds (picture number `frame`) with one FFmpeg run per quality tried, check that FFmpeg gave
     exactly that picture, and store it. `start` is the container start time and `tone` the HDR filter chain (empty for normal
     video); both are worked out by the caller; `approximate` marks the stored picture as having approximate colours. Returns the stored picture's description; ValueError when it cannot be taken."""
     # FFmpeg adds the file's own start time to an input seek, and the packet times above include it, so the seek is the
     # picture's time minus that start. -copyts keeps the file's times, and the filter lets through only a picture at or
     # after this time; the first one is then checked against the time asked for, so a wrong picture is never stored.
-    # The seek is the picture's time minus the start, and a little earlier (0.4 ms) so the wanted picture is not skipped.
-    seek = max(at - start - 0.0004, 0.0)
+    # The seek is the picture's time minus the start, and a little earlier (0.4 ms) so the wanted picture is not skipped. `margin` seeks
+    # that many seconds earlier still: the select filter below passes only the wanted picture, so the extra pictures are only decoded.
+    seek = max(at - start - 0.0004 - margin, 0.0)
     # A grabbed frame follows the person's chapter picture size (2160 by default, up to 4320; D-377).
     grab_side = image_rules.side_limit('chapter')
     # Make pixels square: widen by the sample aspect ratio, rounded to an even width, then set the ratio to 1.
@@ -936,6 +937,12 @@ def _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximat
                 shown = re.search(r'pts_time:(-?[0-9.]+)', text)
                 # It must match the time asked for within 0.6 ms, so a neighbouring picture is never stored.
                 if not shown or abs(float(shown.group(1)) - at) > 0.0006:
+                    # A seek can land on the keyframe AFTER the picture (a transport stream with B-frames: the pictures shown just before
+                    # a keyframe come after it in the file, and the seek skips them). Try once more from well before the picture; the
+                    # check above still decides, so a wrong picture is never stored (#618 review).
+                    if not margin:
+                        # One more try, 10 seconds earlier.
+                        return _grab_at(path, frame, at, start, tone, info, folder, tools, kind, approximate, margin=10.0)
                     # Refuse with the times.
                     raise ValueError(f'Picture {frame} (at {at:.3f} seconds) could not be taken exactly: FFmpeg gave the '
                                      f'picture at {shown.group(1) if shown else "an unknown time"} seconds instead, so none '
