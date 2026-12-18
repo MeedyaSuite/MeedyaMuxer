@@ -19,6 +19,7 @@ Apple's players ignore these crops and FFmpeg-based players (VLC, mpv, FFmpeg it
 # Fraction: exact arithmetic for the display size. https://docs.python.org/3/library/fractions.html
 from fractions import Fraction
 # os: the environment variable of the Setting. https://docs.python.org/3/library/os.html
+import hashlib
 import os
 # Path: the media file. https://docs.python.org/3/library/pathlib.html
 from pathlib import Path
@@ -272,8 +273,7 @@ def write_mp4_crop(output, track_id, stored, crop):
         import library_metadata
         offset, _, _ = library_metadata.mp4_movie_index(file)
         # The bytes in front of it.
-        file.seek(0)
-        head = file.read(offset)
+        head = _front_digest(file, offset)
     # Write it.
     try:
         # Only the movie box changes.
@@ -289,9 +289,8 @@ def write_mp4_crop(output, track_id, stored, crop):
         # The bytes in front of the movie box.
         with Path(output).open('rb') as file:
             # The same length.
-            file.seek(0)
             # Compare.
-            unchanged = file.read(offset) == head
+            unchanged = _front_digest(file, offset) == head
     # Unreadable.
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         # Nothing may be kept.
@@ -300,6 +299,31 @@ def write_mp4_crop(output, track_id, stored, crop):
     if len(again) != 1 or again[0].get('crop_box') != crop or again[0].get('size') != tuple(stored) or not unchanged:
         # Differs.
         raise RuntimeError('The crop read back from the new file is not the one that was meant. Nothing was saved.')
+
+
+# _front_digest(file, count): a fingerprint of the first `count` bytes of an open file, read in 1 MiB blocks so a film of any size is
+# checked with a small, fixed amount of memory. Input: a binary file object and a byte count. Output: the SHA-256 digest (bytes).
+def _front_digest(file, count):
+    # The running fingerprint.
+    digest = hashlib.sha256()
+    # From the start.
+    file.seek(0)
+    # Bytes still to read.
+    left = count
+    # One block at a time.
+    while left > 0:
+        # The next block.
+        block = file.read(min(left, 1 << 20))
+        # The file ended early.
+        if not block:
+            # Stop; the fingerprint then differs from a full one.
+            break
+        # Add it.
+        digest.update(block)
+        # Fewer to go.
+        left -= len(block)
+    # The fingerprint.
+    return digest.digest()
 
 
 # Why a crop cannot be written for this SOURCE file, from what can be known before the job runs (used for the queue row and the

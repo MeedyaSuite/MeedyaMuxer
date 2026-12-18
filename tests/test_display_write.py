@@ -191,6 +191,32 @@ class Writers(unittest.TestCase):
         self.assertEqual(source.read_bytes(), held)
         self.assertTrue(lines[-1].startswith('Bars hidden (whole film)'), lines)
 
+    # Scenario: writing a clap never holds the media data in memory. A 50 MB block is put in front of the movie box and the peak of
+    # Python's own allocations while writing must stay far below it (the old code held every byte in front of the movie box).
+    @NEED
+    def test_mp4_clap_write_uses_little_memory(self):
+        import struct
+        import tracemalloc
+        import library_metadata
+        source = self.copy(self.clip('.mp4'), '.mp4')
+        raw = source.read_bytes()
+        with source.open('rb') as file:
+            offset = library_metadata.mp4_movie_index(file)[0]
+        big = 50 * 1024 * 1024
+        padding = struct.pack('>I4s', 8 + big, b'free')
+        source.write_bytes(raw[:offset] + padding + bytes(big) + raw[offset:])
+        del raw
+        tracemalloc.start()
+        try:
+            dw.write_mp4_crop(source, 1, (1280, 720), CROP)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 8 * 1024 * 1024, f'peak {peak} bytes')
+        import properties_ours
+        entries = list(properties_ours.mp4_stereo_tracks(source).values())[0]['entries']
+        self.assertEqual(entries[0]['crop_box'], CROP)
+
     # Scenario: the clap numbers are the plain arithmetic, including odd offsets as halves.
     def test_clap_numbers(self):
         import struct
