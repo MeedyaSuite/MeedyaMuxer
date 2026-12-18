@@ -66,7 +66,7 @@ import job_progress
 
 # Constants. Format and limits of the signal store are fixed here so that readers and writers agree.
 # Raise this whenever what the store holds, or how it is measured, changes: old stores are then simply not found.
-VERSION = 1
+VERSION = 2
 # First bytes of every store file; a file without them is refused as 'not a store'. The 1 in the name is the layout number.
 MAGIC = b'MEEDYASIG1\n'
 # Nanoseconds per second (all stored times are integer nanoseconds).
@@ -374,7 +374,13 @@ def _from_little(data, code):
 # The pieces of a store in order, each with the array type code that holds it ('s' is raw bytes).
 # times: picture times (ns); scene: score scaled to 0..65535; black: per cent 0..100; signature: 144 grey bytes a picture;
 # levels: loudness in tenths of a dB.
-PARTS = (('times', 'q'), ('scene', 'H'), ('black', 'B'), ('signature', 's'), ('levels', 'h'))
+# crop: four unsigned 16-bit numbers a picture, x1 y1 x2 y2 of the picture area cropdetect found, at the looked-at size
+# (`lookWidth` by `lookHeight` in the header); NO_CROP (65535) for a number that was missing or made no sense. Added in version 2.
+PARTS = (('times', 'q'), ('scene', 'H'), ('black', 'B'), ('signature', 's'), ('levels', 'h'), ('crop', 'H'))
+
+
+# The number kept in the crop part where cropdetect gave nothing usable for a picture (a fully black picture, a missing line).
+NO_CROP = 65535
 
 
 # Path of the store for a key; `partial` picks the '.chapsig-partial' suffix used for a stopped run.
@@ -387,12 +393,13 @@ def store_path(folder, key, partial=False):
 # Write a store file. The write goes to a temporary name in the same folder and os.replace() moves it into place, which is
 # atomic on one volume, so readers see the old file or the whole new one. Mode 0o600 (owner only). Side effects: creates and
 # removes a temporary file; raises OSError on a disk error.
-def write_store(path, header, times, scene, black, signature, levels):
+def write_store(path, header, times, scene, black, signature, levels, crop=None):
     """Write a store: a magic line, the header as JSON, then the numbers. Written to a new name and renamed into place,
-    so a reader never meets half a file."""
+    so a reader never meets half a file. `crop` is four numbers a picture (see PARTS); None or empty means none were measured."""
     # Convert each part to bytes (little-endian where numbers are wider than a byte).
     pieces = {'times': _little(array('q', times)), 'scene': _little(array('H', scene)),
-              'black': bytes(array('B', black)), 'signature': bytes(signature), 'levels': _little(array('h', levels))}
+              'black': bytes(array('B', black)), 'signature': bytes(signature), 'levels': _little(array('h', levels)),
+              'crop': _little(array('H', crop or ()))}
     # Add the layout version and the byte size of each piece to the header so a reader can check the lengths.
     header = dict(header, version=VERSION, sizes={name: len(pieces[name]) for name, _ in PARTS})
     # sort_keys=True makes the header text identical for identical data.
@@ -423,14 +430,17 @@ def write_store(path, header, times, scene, black, signature, levels):
 # Plain container for what a store holds. `scene` is 0..1, `black` is per cent, `levels` is dB (silence is -100.0).
 class Signals:
     """What a store holds: `header` (a dict), `times` (picture times, ns), `scene` (0 to 1), `black` (per cent of
-    black pixels), `signature` (144 bytes a picture), `levels` (dB of every 10 ms, -100 for silence)."""
+    black pixels), `signature` (144 bytes a picture), `levels` (dB of every 10 ms, -100 for silence),
+    `crop` (four numbers a picture, x1 y1 x2 y2 at the looked-at size, NO_CROP where unknown; empty when not measured)."""
 
     # Store the six values as attributes; nothing is checked here (read_store does that).
-    def __init__(self, header, times, scene, black, signature, levels):
+    def __init__(self, header, times, scene, black, signature, levels, crop=None):
         # Header, picture times, scene scores and black per cents.
         self.header, self.times, self.scene, self.black = header, times, scene, black
         # Grey signatures and loudness levels.
         self.signature, self.levels = signature, levels
+        # The crop numbers, four a picture, or an empty list.
+        self.crop = list(crop or [])
 
 
 # Read and fully check a store. Raises ValueError (with one plain sentence) for any damage: wrong magic, wrong version, a
@@ -501,12 +511,15 @@ def read_store(path):
     # All per-picture parts must agree in length, and the signature must be 144 bytes a picture. A store rebuilt from the summary in
     # the .meedyameta file (it says so in its header, with the flash distances it kept instead) has no signatures at all.
     from_summary = header.get('fromSummary') is True and isinstance(header.get('flash'), dict)
+    crop = list(_from_little(blobs['crop'], 'H'))
+    # The crop numbers are four a picture, or none at all (a store rebuilt from a summary, which keeps no crop).
     if len(scene) != count or len(black) != count \
-            or len(blobs['signature']) != (0 if from_summary else count * SIGNATURE):
+            or len(blobs['signature']) != (0 if from_summary else count * SIGNATURE) \
+            or len(crop) not in (0, count * 4):
         # The parts disagree in length.
         raise ValueError('The saved analysis results are damaged or from another version.')
     # Return the checked data.
-    return Signals(header, times, scene, black, blobs['signature'], levels)
+    return Signals(header, times, scene, black, blobs['signature'], levels, crop)
 
 
 # Load a store by key: the complete one if present, else a stopped run's partial one. os.utime marks it recently used
@@ -643,9 +656,14 @@ def _seconds(ns):
     return f'{ns // NS}.{ns % NS:09d}'
 
 
+# The darkest level cropdetect still calls picture: D-133's black level (every channel at most 24 of 255). round=2 keeps real
+# edges (the default 16 would hide them); reset=1 measures every picture on its own; skip=0 measures the first pictures too.
+CROP_LIMIT = 24
+
+
 # Build the filter graph for the picture pass. `index` is forced to int so no text from the file can enter the graph.
 # Input scaled to at most 360 high (the backslash-comma keeps the comma inside min() from ending the filter), converted to
-# yuv420p and split in two. Branch 1: scene score plus blackframe measure, printed as metadata text to stdout (file=-).
+# yuv420p and split in two. Branch 1: scene score, blackframe measure and cropdetect box, printed as metadata text to stdout (file=-).
 # Branch 2: a 16 by 9 area-averaged grey picture, the signature. (No FFmpeg filter-documentation link is in
 # docs/code-reference-links.md.)
 def picture_graph(index):
@@ -656,6 +674,7 @@ def picture_graph(index):
     # computes the scene score; blackframe (amount=0) prints the black share of every picture.
     return (f'[0:{int(index)}]scale=-2:min({LOOK_HEIGHT}\\,ih),format=yuv420p,split=2[a][b];'
             f"[a]select='gte(scene,0)',blackframe=amount=0:threshold={BLACK_LEVEL},"
+            f'cropdetect=limit={CROP_LIMIT}:round=2:reset=1:skip=0,'
             'metadata=mode=print:file=-[s];'
             '[b]scale=16:9:flags=area,format=gray[g]')
 
@@ -766,11 +785,15 @@ def _start(arguments, stdout, nice=True):
 
 # Read the picture pass text (one block per picture: a 'frame:' line, a scene score line, a black-frame line). Returns two
 # lists, one entry per picture. A size cap and a picture-count cap stop a runaway output. Raises ValueError over either cap.
-def parse_picture_stats(path, cap=TEXT_CAP):
+def parse_picture_stats(path, cap=TEXT_CAP, with_crop=False):
     """(scene scores, black per cents) from the picture pass text, one entry per picture, read line by line. Anything
-    that is not one of the three expected kinds of line is ignored; a value that is not a number counts as 0."""
+    that is not one of the expected kinds of line is ignored; a value that is not a number counts as 0. With `with_crop`
+    true a third list comes back: four numbers a picture (x1, y1, x2, y2 of the cropdetect box at the looked-at size),
+    NO_CROP where a number is missing, not whole, or the box is empty (x1 after x2, as for a fully black picture)."""
     # Parallel lists: scene scores (0..65535) and black per cents (0..100).
     scene, black = [], []
+    # Four numbers a picture, in the order x1, y1, x2, y2; NO_CROP until a line gives a usable number.
+    crop = []
     # Bytes read so far.
     read = 0
     # Open as bytes and decode each line ourselves, so odd bytes cannot cause a decoding error.
@@ -795,6 +818,8 @@ def parse_picture_stats(path, cap=TEXT_CAP):
                 scene.append(0)
                 # Black percentage until a value line replaces it.
                 black.append(0)
+                # No crop numbers yet for this picture.
+                crop.extend((NO_CROP,) * 4)
             # The score line belongs to the latest picture; `and scene` ignores a stray line before any 'frame:'.
             elif line.startswith('lavfi.scene_score=') and scene:
                 # Take the text after the first '=' and convert to a 16-bit number.
@@ -803,8 +828,40 @@ def parse_picture_stats(path, cap=TEXT_CAP):
             elif line.startswith('lavfi.blackframe.pblack=') and black:
                 # Replace with the black per cent.
                 black[-1] = _percent(line.split('=', 1)[1])
-    # The two lists, one entry per picture.
-    return scene, black
+            # One of the four cropdetect edges of the latest picture.
+            elif line.startswith('lavfi.cropdetect.') and crop:
+                # The name after the prefix and the text of the number.
+                name, _, text = line[len('lavfi.cropdetect.'):].partition('=')
+                # Only the four edges are kept; w, h, x, y and limit are ignored.
+                if name in CROP_NAMES:
+                    # Replace this edge of the latest picture with the checked number.
+                    crop[-4 + CROP_NAMES.index(name)] = _edge(text)
+    # An empty box (the first edge past the second) is no measurement at all.
+    for at in range(0, len(crop), 4):
+        # x1 after x2, or y1 after y2.
+        if crop[at] > crop[at + 2] or crop[at + 1] > crop[at + 3]:
+            # Forget the whole picture's numbers.
+            crop[at:at + 4] = [NO_CROP] * 4
+    # The lists, one entry per picture (four a picture for the crop).
+    return (scene, black, crop) if with_crop else (scene, black)
+
+
+# The four cropdetect edge names in the order the store keeps them.
+CROP_NAMES = ('x1', 'y1', 'x2', 'y2')
+
+
+# Convert text to one stored crop edge: a whole number from 0 to 65534, else NO_CROP. Never raises.
+def _edge(text):
+    """A cropdetect edge as a whole number from 0 to 65534; anything else (not a number, negative, too big) is NO_CROP."""
+    try:
+        # Whole numbers only: '12' works, '12.5' and 'nan' do not.
+        value = int(text)
+    # Not a whole number.
+    except ValueError:
+        # Unusable.
+        return NO_CROP
+    # Inside the range the store can hold, below the NO_CROP marker.
+    return value if 0 <= value < NO_CROP else NO_CROP
 
 
 # Convert text to a 16-bit whole number for a score from 0 to 1 (clamped); unreadable becomes 0.
@@ -943,6 +1000,9 @@ def analyse(job, tools, progress=True):
         raise ValueError('The media tools were not given to the job.')
     # Check the job and unpack its numbers.
     path, folder, start, end, track, threads, stall = check_job(job)
+    # A job for black-bar stretches needs the crop numbers and has no use for the sound: the picture pass alone is run, and only a
+    # store that holds crop numbers answers it (a store rebuilt from a summary has none).
+    need_crop, pictures_only = job.get('needCrop') is True, job.get('picturesOnly') is True
     # Remove stale work folders from earlier killed runs.
     sweep_leftovers(folder)
     # Whole-file facts: duration, picture length, video stream number and whether there is video.
@@ -957,6 +1017,8 @@ def analyse(job, tools, progress=True):
         raise ValueError('That sound track does not exist.')
     # Default to the first sound track when none was asked for.
     chosen = chosen or (sounds[0] if sounds else None)
+    # A pictures-only job looks at no sound.
+    chosen = None if pictures_only else chosen
     # Picture stream number, or None for a sound-only file.
     video_index = info['videoIndex'] if info['hasVideo'] else None
     # No pictures and no sound: nothing to analyse.
@@ -981,6 +1043,8 @@ def analyse(job, tools, progress=True):
     whole = start == 0 and end is None
     # The two switches the app sends: keep a summary after a scan, and read one (follows 'Read .meedyameta files beside media').
     keeping, reading = whole and job.get('keepSummary') is True, whole and job.get('readSummary') is True
+    # A summary has no crop numbers and is made from both passes, so a crop job neither reads nor keeps one.
+    keeping, reading = keeping and not need_crop and not pictures_only, reading and not need_crop
     # The helper that seals and opens the block; a build without it has the feature off.
     helper = chapter_summary.helper_path(tools) if (keeping or reading) else None
     # Say so once when the feature is wanted and cannot work.
@@ -1000,8 +1064,10 @@ def analyse(job, tools, progress=True):
         try:
             # Read and validate the stored result.
             found = read_store(cached)
+            # A crop job is answered only by a store that holds crop numbers for every picture.
+            holds_crop = not need_crop or not found.times or len(found.crop) == 4 * len(found.times)
             # A store rebuilt from a summary answers only the settings inside its floors; others are looked at again.
-            if chapter_summary.uncovered(found.header.get('floors'), in_use) is None:
+            if holds_crop and chapter_summary.uncovered(found.header.get('floors'), in_use) is None:
                 # Mark it recently used.
                 os.utime(cached)
                 # Mark it recently used and answer without running FFmpeg.
@@ -1051,13 +1117,23 @@ def analyse(job, tools, progress=True):
         # True if a stop request ended the picture pass.
         stopped = False
         # Defaults for a sound-only file: empty picture lists. `until_pictures` is how far the pictures cover.
-        times, scene, black, signature, until_pictures = [], [], [], b'', start
+        times, scene, black, signature, crop, until_pictures = [], [], [], b'', [], start
+        # The size the pictures were looked at (the crop numbers are in it); unknown until the picture pass has run.
+        looked = None
         # Only when the file has a picture stream.
         if video_index is not None:
             try:
                 # Run the picture pass; returns the numbers and whether it was stopped.
-                times, scene, black, signature, stopped = _pictures(path, tools, video_index, start, end, threads,
-                                                                   stall, work, progress)
+                times, scene, black, signature, crop, stopped = _pictures(path, tools, video_index, start, end, threads,
+                                                                         stall, work, progress)
+                # The looked-at size; if it cannot be read the crop numbers cannot be placed, so none are kept.
+                try:
+                    # Width and height of the looked-at pictures.
+                    looked = look_size(path, tools, video_index)
+                # No size from ffprobe.
+                except (ValueError, OSError):
+                    # Keep the other numbers, drop the crop.
+                    crop = []
                 # If stopped, the pictures cover up to the last picture read (plus one picture length); else the whole range.
                 until_pictures = (times[-1] + (info['frameNs'] or 0)) if times and stopped else range_end
             # The pictures could not be read.
@@ -1069,7 +1145,7 @@ def analyse(job, tools, progress=True):
                 # Otherwise carry on with sound only, and note why.
                 summary_notes.append(REFUSE_PICTURES)
                 # Forget the pictures completely.
-                video_index, times, scene, black, signature = None, [], [], [], b''
+                video_index, times, scene, black, signature, crop = None, [], [], [], b'', []
         # Sound results, how far they cover, and whether the sound pass was stopped.
         levels, until_sound, sound_stopped = [], start, False
         # Skip the sound pass if the picture pass was already stopped.
@@ -1103,10 +1179,14 @@ def analyse(job, tools, progress=True):
                   'soundRate': chosen['rate'] if chosen else 0, 'soundLanguage': chosen['language'] if chosen else '',
                   'soundTrack': chosen['index'] if chosen else None, 'soundTracks': [s['index'] for s in sounds],
                   'partial': stopped, 'ffmpeg': tool_version(tools)}
+        # Where the crop numbers are measured, so a reader can place them.
+        if looked is not None and crop:
+            # The looked-at width and height.
+            header.update(lookWidth=looked[0], lookHeight=looked[1])
         # A partial result is saved under the '-partial' name, so a complete one is never replaced by it.
         target = store_path(folder, key, stopped)
         # Write the file atomically.
-        write_store(target, header, times, scene, black, signature, levels)
+        write_store(target, header, times, scene, black, signature, levels, crop)
         # Keep the cache within its limits, never removing the new file.
         trim_cache(folder, keep=target)
         # A complete scan of the whole file with every part read: keep a summary in the .meedyameta file when the person asked for that.
@@ -1146,11 +1226,66 @@ def _answer(key, found, cached, partial, notes, log=None):
                         'soundTrack': header.get('soundTrack'), 'soundTracks': header.get('soundTracks', [])}}
 
 
+# The size of a video stream as stored, and its quarter-turn rotation in degrees (0 when none). Returns (width, height, turn),
+# where width and height are the stored ones (not swapped). Raises ValueError when ffprobe gives no usable size. Side effect:
+# runs ffprobe, which only reads.
+def stream_size(path, tools, index):
+    """(width, height, turn) of video stream `index`: the stored size and the rotation in degrees."""
+    # Ask only for the size and any rotation; the stream number is forced to int.
+    data = json.loads(chapter_files._run([tools['ffprobe'], '-v', 'error', '-select_streams', str(int(index)), '-show_entries',
+                                          'stream=width,height:stream_side_data=rotation:stream_tags=rotate', '-of', 'json', str(path)]))
+    # The one stream asked for.
+    streams = data.get('streams') or [{}]
+    # Its own size, only when both are whole positive numbers.
+    width, height = streams[0].get('width'), streams[0].get('height')
+    # A usable size is needed to say where the pictures' edges are.
+    if not all(isinstance(item, int) and not isinstance(item, bool) and 0 < item < 65535 for item in (width, height)):
+        # No size.
+        raise ValueError('The size of the pictures could not be read.')
+    # The rotation, from side data or the old 'rotate' tag (degrees), 0 when absent or not a number.
+    turn = 0
+    # Side data first, then the tag.
+    for source in list(streams[0].get('side_data_list') or []) + [streams[0].get('tags') or {}]:
+        # Either key may hold it.
+        value = source.get('rotation', source.get('rotate')) if isinstance(source, dict) else None
+        # Numbers and numeric text both count.
+        try:
+            # Degrees as a whole number.
+            turn = int(float(value))
+            # The first one found wins.
+            break
+        # Absent or not a number.
+        except (TypeError, ValueError):
+            # Try the next place.
+            continue
+    # The stored size and the turn.
+    return width, height, turn
+
+
+# The size of the pictures the picture pass looks at for a stream: the stored size (swapped for a quarter-turn rotation, which
+# FFmpeg applies first) scaled to at most LOOK_HEIGHT high, the width rounded to a multiple of 2 as scale=-2 does.
+# Returns (width, height). Raises ValueError as stream_size does.
+def look_size(path, tools, index):
+    """(width, height) of the pictures the picture pass looks at for stream `index`."""
+    # Stored size and rotation.
+    width, height, turn = stream_size(path, tools, index)
+    # A quarter turn swaps width and height before scaling.
+    if turn % 180 == 90:
+        # Swap.
+        width, height = height, width
+    # The looked-at height, never more than LOOK_HEIGHT.
+    look_height = min(LOOK_HEIGHT, height)
+    # Width in proportion, rounded to the nearest multiple of 2 (halves round up), at least 2.
+    look_width = max(2, int(look_height * width / height / 2 + 0.5) * 2)
+    # The size.
+    return look_width, look_height
+
+
 # The picture pass. Lists the picture times from the file's own packet stamps first, then has FFmpeg print the scene and black
-# numbers and write the grey signature. Returns (times ns, scene scores, black per cents, signature bytes, stopped). Raises
+# numbers and write the grey signature. Returns (times ns, scene scores, black per cents, signature bytes, crop numbers, stopped). Raises
 # ValueError for an empty list, too many pictures, an FFmpeg failure or a count that does not match the list.
 def _pictures(path, tools, index, start, end, threads, stall, work, progress):
-    """The picture pass. Returns (times in ns, scene scores, black per cents, signature bytes, stopped)."""
+    """The picture pass. Returns (times in ns, scene scores, black per cents, signature bytes, crop numbers (four a picture), stopped)."""
     # Presentation times of every picture of the stream (seconds), from chapter_files.
     all_times = chapter_files.frame_times(path, tools, index)
     # No pictures at all.
@@ -1194,7 +1329,7 @@ def _pictures(path, tools, index, start, end, threads, stall, work, progress):
         # FFmpeg ended with an error.
         raise ValueError('FFmpeg could not read the pictures.')
     # Read the printed numbers.
-    scene, black = parse_picture_stats(stats)
+    scene, black, crop = parse_picture_stats(stats, with_crop=True)
     # The raw signature bytes, if FFmpeg got far enough to create the file.
     signature = raw.read_bytes() if raw.exists() else b''
     # Use only complete pictures present in both outputs.
@@ -1210,10 +1345,10 @@ def _pictures(path, tools, index, start, end, threads, stall, work, progress):
     # A stopped run with nothing read returns an empty, stopped result.
     elif count == 0:
         # Nothing was read before the stop.
-        return [], [], [], b'', True
+        return [], [], [], b'', [], True
     # Cut everything to `count` pictures so the lists have equal length.
     return (ns_times[first:first + count], scene[:count], black[:count], signature[:count * SIGNATURE],
-            state == 'stopped')
+            crop[:count * 4], state == 'stopped')
 
 
 # The sound pass. Returns (levels in tenths of a dB, stopped). Raises ValueError on an FFmpeg failure. Side effect: runs ffmpeg.
