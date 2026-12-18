@@ -1,44 +1,22 @@
 # Handoff (current state only; overwritten, not appended)
 
 ## Where the work is
-- Branch `b91-crop` (from `b90-sing` at 6d63830) builds issue #618: black-bar and crop hints. Plan:
-  `docs/plans/build91-crop-hints.md` (eight stages). Stages 1 to 5 are done and pushed to `origin b91-crop`. NONE of it is reviewed yet. Stage 4 is 45a8ae8; before it c06df25 fixed the
-  time origin of stage 3 runs (file start, not the video track's start). Stage 5 (review sheet) is on the branch after it; stage 6 (writers) has not been started.
-- Stage 1 (b890ae7): D-462 (the owner's "1-4" read as reading, detecting, confirming and three narrow writes into a new
-  copy; supersedes D-461 in part) and D-463 (shape of `com.meedyasuite.display`); spec `docs/specs/meedyameta.md` 13.6.
-- Stage 2 (7f61b07): `src/engine/display_section.py`, `set_display_section` in `meedyameta_write.py` (with a read-back
-  check, reason `verify-failed`), carrying the section into the output's entry for a remux or trim, vector v11.
-- Stage 3: `src/engine/display_signals.py` (MKV crop, MP4 clap, AFD, Dolby Vision Level 5), six Properties rows, the
-  Setting "Copy picture-area signals into the .meedyameta file" (Settings, Pictures; off by default).
-- After the Opus review two serious faults were fixed: the schema no longer checks the display section (a bad one is kept and
-  the file stays readable), and AFD counting no longer doubles pictures in streams that have their own delimiters (TS, and files
-  made from one); picture times now start from the file's start. Each is its own commit on `b91-crop`.
-- Build 90 (`b90-sing`) is still unpublished and waits for the owner (D-444, D-453); see that branch's handoff.
-
-- Stage 4 (D-464): `cropdetect` in the picture pass (signal store version 2, so old stores and old kept summaries are not found),
-  `src/engine/letterbox.py`, worker command `--find-black-bars`. Added `display_section.py`, `display_signals.py` and `letterbox.py` to
-  the `BuildApp.command` copy list (the first two were missing, so a built app would not have started the worker).
-- Picture pass cost of cropdetect on a 100 s 1280x720 clip: 2.07 s without, 2.05 s with (three runs each, within noise).
-
-- Stage 5 (D-464): worker command `--save-black-bars` (`letterbox.save_black_bars_job`, writes ticked stretches as confirmed `detected`
-  runs through `display_section.save`); Swift `src/apple/BlackBarsInVideoSheet.swift` (sheet **Black Bars in This Video**, progress and Stop
-  inside the sheet, tick boxes unticked, **Keep as It Is** default, only **Save Ticked Stretches** writes); the **Find Black Bars…** button
-  is in the Properties row in `MacRemuxHelperApp.swift` (the Properties view file draws no controls), shown when the file has a video section.
-  Guide: "Finding black bars" under Black bars and picture area. Sheet added to the resizable-sheet inventory and guide coverage lists.
+- Branch `b91-fix` (from `b91-crop` 38b6073) holds three fixes to black-bar detection (#618) after the Opus review. It is meant to be merged into
+  `b91-crop` (another builder works there on stage 6, so `docs/HANDOFF.md` and `docs/decisions/README.md` will need a hand merge; this file is
+  only this branch's note). NONE of it is reviewed.
+- Fix 1 (D-468, `src/engine/letterbox.py`): above/below and left/right are followed separately; dark pictures (50% black or more) may read wider
+  bars, never narrower; side bars only when every picture reads the same, equal sides, and never from dark pictures; neighbouring stretches with the
+  same crop merge; the full-size check uses the brightest picture of each third; `confidence` counts only pictures that show the bars.
+- Fix 2 (`src/engine/chapter_signals.py`): the picture pass deletes the five unused cropdetect keys (about 184 bytes a picture, was about 303), and the
+  picture text cap is `MAX_FRAMES * 256` (`PICTURE_TEXT_CAP`), so the picture count is always reached first.
+- Fix 3 (`chapter_pictures._grab_at`, `letterbox.find_black_bars_job`): a grab that lands on the wrong picture is retried once from 10 s earlier (this
+  makes MPEG-TS work); a stretch whose full-size picture still cannot be taken is skipped with a note ("The stretch from … was skipped: …"); if every
+  stretch fails the job says so in words about black bars; the Dolby Vision profile 5 refusal also says black bars.
 
 ## Checked and not checked
-- Passed: `test_display_section` (22), `test_display_signals` (20), the meedyameta, chapter_summary, properties, picture_bars,
-  guide and trim tests, the decision register check and the vector check. Swift type-checks with and without
-  `-D MEEDYA_LIVE_ACTIVITY`. The full suite was NOT run (it takes over an hour).
-- Stage 4: `test_letterbox` (14), `test_chapter_signals` (35), chapter_summary, suggest and display tests pass. Not checked: the refine phase prints no progress lines; any real film; the Swift side.
-- Stage 5: `test_letterbox` (17, 3 new), `test_black_bars_sheet` (5, source-level), guide, build list, resizable sheets, picture bars, properties view, chapter editor/suggest/stream, live activity tests pass; Swift type-checks with and without the Live Activity flag. THE SHEET HAS NOT BEEN SEEN ON SCREEN (app not launched); no click-through, VoiceOver or real film. Row picture sizes and layout unverified.
-- Synthetic clips only. NOT checked: any real film, the app on screen (it was not launched), Level 5 inside an MP4 (the clip
-  made here had no Dolby Vision record there), joins (they write no sidecar, so nothing is carried), any television or player.
-
-## Next
-1. Opus review of stages 1 to 3, then the full suite once.
-2. Stage 6 onward (the three writers) as the plan says; each writer can be dropped alone.
-3. File the tracker issues the plan names (MeedyaSuite-core notes; keep unconfirmed detections in the analysis block).
-
-## Waiting on the owner
-- Nothing new for this branch. Release approval for build 90 and the notary profile are as on `b90-sing`.
+- Passed: `test_letterbox` (24), `test_chapter_signals` (36), `test_chapter_summary`, `test_chapter_suggest`, `test_chapter_suggest_commands`,
+  `test_chapter_pictures_grab` (17; one test rewritten), hardening, kept, formats, outputs, `test_display_section`, `test_display_signals`,
+  `test_black_bars_sheet`, `test_build_module_list`, `test_guide_coverage`, `test_user_guide`, the decision check. No full suite, no app launch.
+- Real film (Wicked t78, 261 s): before 12 stretches (about 30 s uncovered, one cutting real picture on the sides); after ONE stretch 1.0 to 260.9 s,
+  crop top 138 bottom 138, no sides, confidence 92. Job time 35 s before, 22 s after (first run, includes the picture pass).
+- Not checked: a real MPEG-TS film, a real film with a true pillarbox in dark scenes, the sheet on screen.

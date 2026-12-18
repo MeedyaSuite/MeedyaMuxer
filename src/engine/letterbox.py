@@ -398,6 +398,27 @@ def _bars_reason(reason):
     return reason
 
 
+# A time from the start of the file as h:mm:ss for a note. Pure.
+def _clock(ns):
+    """Whole seconds of `ns` as h:mm:ss."""
+    # Whole seconds.
+    seconds = ns // NS
+    # Hours, minutes, seconds.
+    return f'{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}'
+
+
+# A failure sentence from the picture grabber without its advice about chapter pictures ("Choose an image file instead."), which
+# means nothing for black bars. Pure.
+def _plain(text):
+    """The sentence without its chapter-picture advice."""
+    # The advice sentences the grabber ends with.
+    for advice in (' Choose an image file instead.', ' Choose an image file for each chapter instead.', ' Nothing was changed.'):
+        # Cut it off.
+        text = text.replace(advice, '')
+    # Nothing is changed by a black-bar check.
+    return text.strip()
+
+
 # Check a stretch at full size. Grabs three full-size pictures (a quarter, half and three quarters of the way through the
 # stretch; exact picture, PNG), measures the bars of each with the picture helper, takes the SMALLEST bar on each side (so no real
 # picture is cropped) and applies the D-133 rule at full size. Returns the stretch with 'crop' and 'bars' in STORED pixels, the
@@ -567,6 +588,12 @@ def find_black_bars_job(job):
     # The file's facts, read once for every stretch, and the start of the file for the time origin.
     source = chapter_pictures.frame_source(job['source'], tools) if runs else None
     origin = file_start_ns(job['source'], tools) if runs else 0
+    # No picture can be made for this file at all (Dolby Vision profile 5, no pictures): say so in words about black bars.
+    if source is not None and source['reason']:
+        # Plain sentence.
+        raise ValueError(_bars_reason(source['reason']))
+    # Stretches that could not be checked at full size, with the plain reason each time.
+    skipped = []
     # The measured stretches.
     measured = []
     # Each stretch is checked at full size.
@@ -575,8 +602,22 @@ def find_black_bars_job(job):
         if chapter_signals.stop_requested.is_set():
             # Nothing half measured is shown.
             raise chapter_signals.Stopped('Stopped at your request.')
-        # Measure it; None when it no longer qualifies.
-        done = refine(job['source'], index, run, (stored_w, stored_h), tools, folder, source)
+        # Measure it; None when it no longer qualifies. A stretch whose full-size pictures cannot be taken (a transport stream whose
+        # seek lands on the wrong picture, a picture the helper refuses) is skipped and said so; the others are kept.
+        try:
+            # The full-size check.
+            done = refine(job['source'], index, run, (stored_w, stored_h), tools, folder, source)
+        # A stop is not a failure of one stretch.
+        except chapter_signals.Stopped:
+            # It ends the job.
+            raise
+        # Only this stretch fails.
+        except ValueError as failed:
+            # Which stretch, in the file's own times, and why, in the reason's own words without its chapter-picture advice.
+            skipped.append(f'The stretch from {_clock(max(0, run["startNs"] - origin))} to {_clock(max(0, run["endNs"] - origin))} was '
+                           f'skipped: {_plain(str(failed))}')
+            # Next stretch.
+            continue
         # Dropped at full size.
         if done is None:
             # Next stretch.
@@ -588,6 +629,13 @@ def find_black_bars_job(job):
         # Keep the stretch, with only the fields the app needs (the looked-at numbers stay out).
         measured.append({key: done[key] for key in ('startNs', 'endNs', 'crop', 'bars', 'confidence', 'text', 'before', 'after',
                                                     'pictureSize')})
+    # Every stretch failed to be checked: nothing can be offered, and the sentence is about black bars.
+    if runs and skipped and not measured and len(skipped) == len(runs):
+        # The first reason says why.
+        raise ValueError('Black bars were found in this video, but no full-size picture could be taken to check them, so none are '
+                         f'offered. {skipped[0]} Nothing was changed.')
+    # The skipped stretches are told to the person.
+    notes.extend(skipped)
     # Tell the person when stretches were found but none held up at full size.
     if runs and not measured:
         # A plain note.

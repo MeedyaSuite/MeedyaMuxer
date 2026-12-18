@@ -308,6 +308,67 @@ class Detection(unittest.TestCase):
         path = make_clip(self.folder, 'flicker', [(2, 'full'), (0.04, 'letter'), (2, 'full')])
         self.assertEqual(self.find(path)['runs'], [])
 
+    # Helper: a letterboxed transport stream of `seconds` seconds, a keyframe every 12 pictures with B-frames, optionally with sound
+    # first and a late start. Returns the path or None without the encoder.
+    def make_ts(self, name, seconds=12, offset=None, audio=False, rate=24):
+        path = self.folder / (name + '.ts')
+        sound = ['-f', 'lavfi', '-i', f'sine=d={seconds}', '-c:a', 'aac'] if audio else []
+        shift = ['-output_ts_offset', str(offset)] if offset else []
+        done = subprocess.run([FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                               f'testsrc2=s=1280x528:r={rate}:d={seconds},pad=1280:720:0:96:black', *sound, '-c:v', 'libx264', '-g', '12',
+                               '-bf', '2', *shift, '-f', 'mpegts', str(path)], capture_output=True, text=True, timeout=300)
+        return None if done.returncode else path
+
+    # Scenario (#618 review): MPEG transport streams (a keyframe every 12 pictures with B-frames; starting at 0, at 3001 seconds, and
+    # with sound first) once failed the whole job because the seek landed after the wanted picture. The job now finds the stretch
+    # and measures it (or, at the least, skips it with a note and never fails the whole job).
+    def test_transport_streams_do_not_fail_the_job(self):
+        for name, options in (('ts-zero', {}), ('ts-late', {'offset': 3001}), ('ts-audio', {'offset': 3001, 'audio': True})):
+            with self.subTest(name):
+                path = self.make_ts(name, **options)
+                if path is None:
+                    self.skipTest('no h264 encoder')
+                result = self.find(path, 'pics-' + name)
+                # Either the stretch is found with the right crop, or it is skipped with a plain note about black bars.
+                if result['runs']:
+                    self.assertEqual(result['runs'][0]['crop'], {'x': 0, 'y': 96, 'w': 1280, 'h': 528})
+                else:
+                    self.assertTrue(any('skipped' in note for note in result['notes']), result)
+                    self.assertFalse(any('Choose an image' in note for note in result['notes']))
+                # With the retry from an earlier keyframe, found is expected.
+                self.assertEqual(len(result['runs']), 1, result)
+
+    # Scenario (#618 review): when the full-size picture of ONE stretch cannot be taken the others are kept, the failed one is
+    # named in the notes without chapter-picture advice; when every stretch fails the sentence is about black bars.
+    def test_a_stretch_that_cannot_be_checked_is_skipped_with_a_note(self):
+        import chapter_pictures
+        path = make_clip(self.folder, 'two', [(3, 'letter'), (3, 'full'), (3, 'letter')])
+        if path is None:
+            self.skipTest('no h264 encoder')
+        original = chapter_pictures._grab_at
+
+        # A grabber that fails for pictures before 3 seconds in the way the real one does for a transport stream.
+        def failing(path_, frame, at, *rest, **more):
+            if at < 3:
+                raise ValueError('Picture 1 (at 1.000 seconds) could not be taken exactly: FFmpeg gave the picture at 1.5 seconds '
+                                 'instead, so none was stored. Choose an image file instead.')
+            return original(path_, frame, at, *rest, **more)
+        chapter_pictures._grab_at = failing
+        self.addCleanup(setattr, chapter_pictures, '_grab_at', original)
+        result = self.find(path)
+        self.assertEqual(len(result['runs']), 1, result)
+        self.assertGreaterEqual(result['runs'][0]['startNs'], 6 * NS - NS // 2)
+        self.assertEqual(len(result['notes']), 1, result)
+        self.assertIn('0:00:00 to 0:00:03', result['notes'][0])
+        self.assertIn('skipped', result['notes'][0])
+        self.assertNotIn('Choose an image', result['notes'][0])
+        # Every stretch failing: a sentence about black bars.
+        chapter_pictures._grab_at = lambda *a, **k: (_ for _ in ()).throw(ValueError('Picture 1 could not be taken.'))
+        with self.assertRaises(ValueError) as caught:
+            self.find(path, 'pics2')
+        self.assertIn('Black bars were found', str(caught.exception))
+        self.assertNotIn('chapter', str(caught.exception).lower())
+
     # Scenario: a file whose time stamps start at 100 seconds (as a recording does) still gives times from the start of the file.
     def test_times_are_from_the_start_of_the_file(self):
         path = make_clip(self.folder, 'late', [(2, 'letter'), (3, 'full')], offset=100, suffix='.mkv')
