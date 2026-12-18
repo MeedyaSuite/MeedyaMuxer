@@ -271,6 +271,18 @@ class WholeEdit(unittest.TestCase):
                 self.assertEqual(source.read_bytes(), held)
                 out.unlink()
 
+    # Scenario (#620): Level 5 alone changes no HDR format, so the video track keeps the title it had (it is not renamed after the HDR formats).
+    def test_level5_keeps_the_source_title(self):
+        source = self.scratch / 'titled.mkv'
+        subprocess.run([worker.FFMPEG if hasattr(worker, 'FFMPEG') else 'ffmpeg', '-v', 'error', '-y', '-i', str(self.clip), '-map', '0', '-c', 'copy',
+                        '-metadata:s:v:0', 'title=My Film', str(source)], check=True)
+        movie = worker.probe(source)
+        index = next(s['index'] for s in movie['streams'] if s['codec_type'] == 'video')
+        out = self.scratch / 'titled-out.mkv'
+        worker.remux(source, out, lambda _: None, hdr_conversions={index: self.ops()})
+        tags = next(s for s in worker.probe(out)['streams'] if s['codec_type'] == 'video').get('tags', {})
+        self.assertEqual(tags.get('title'), 'My Film')
+
     # Scenario: without the request nothing is added (the switch off means no request is made).
     def test_no_request_writes_nothing(self):
         out = self.scratch / 'plain.mkv'

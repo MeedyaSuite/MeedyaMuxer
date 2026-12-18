@@ -8767,8 +8767,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 command.extend((f'-metadata:s:{index}', f'source_creation_time={source_tags["creation_time"]}'))
             # A new title from the video titles list, if any.
             renamed = video_titles.get(stream['index'])
+            # The request for this video, and whether it is only Dolby Vision Level 5 (which changes no HDR format, so the title stays).
+            request = (hdr_conversions or {}).get(stream['index']) or {}
+            # Only Level 5: the source's own title (or the automatic one) is kept (#620).
+            only_level5 = bool(request.get('level5')) and not (request.get('generate') or request.get('strip_dolby_vision')
+                                                               or request.get('strip_hdr10plus') or request.get('to81'))
             # A converted HDR video.
-            if stream['index'] in hdr_staged and hdr_staged[stream['index']]['result'] is not None:
+            if stream['index'] in hdr_staged and hdr_staged[stream['index']]['result'] is not None and not only_level5:
                 # Converted video is always named after what it now carries, with format names only.
                 # The HDR format names it now carries.
                 variants = hdr_metadata.title_variants(hdr_staged[stream['index']]['result'])
@@ -20752,9 +20757,9 @@ def stage_afd_for_job(source, destination, movie, record, hdr_staged, root, repo
     # The runs.
     runs, _ = afd.confirmed_runs(record, (stream.get('width'), stream.get('height')))
     # Room for the copy and the rewrite.
-    if shutil.disk_usage(destination.parent).free < 2 * Path(source).stat().st_size:
-        # Say so and carry on without.
-        report(lead + 'there is not enough free space beside the destination for the staging copy.')
+    if shutil.disk_usage(Path(root).parent).free < 2 * Path(source).stat().st_size:
+        # Say so and carry on without. The copies are made in the staging folder, so that is the disk measured (#620).
+        report(lead + 'there is not enough free space for the staging copy.')
         # Done.
         return
     # The HDR step's result for this very video, when there is one.
