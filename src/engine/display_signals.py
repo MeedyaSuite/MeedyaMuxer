@@ -1063,7 +1063,9 @@ def describe(runs, sampled, stored=None):
         # The crop in words.
         crop = run.get('crop') or {}
         # Pixels cut.
-        whole = run['source'] in ('mkv-pixelcrop', 'mp4-clap') and run['start'] == 0 and not sampled
+        # A container crop comes from the file's header, not from the pictures, so it covers the whole film even when the pictures were only
+        # sampled (#620).
+        whole = run['source'] in ('mkv-pixelcrop', 'mp4-clap') and run['start'] == 0
         # 'cut' reads naturally for a container crop; Level 5 names the area only.
         verb = 'cut ' if run['source'] in ('mkv-pixelcrop', 'mp4-clap') else ''
         # Each pair of sides.

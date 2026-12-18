@@ -234,11 +234,11 @@ class Wording(unittest.TestCase):
                 {'start': 0, 'end': 5_712_000_000_000, 'crop': {'left': 0, 'top': 140, 'right': 0, 'bottom': 140}, 'source': 'dolby-vision-level5', 'confirmed': False, 'confidence': 100},
                 {'start': 0, 'end': 7_200_000_000_000, 'code': 10, 'source': 'afd', 'confirmed': False, 'confidence': 100}]
         facts = sig.describe(runs, True, (1920, 1080))
-        self.assertEqual(facts['video.crop_mkv'], '138 pixels cut above and below, whole film'.replace('whole film', 'from 0:00:00 to 0:00:04'))
+        self.assertEqual(facts['video.crop_mkv'], '138 pixels cut above and below, whole film')
         self.assertEqual(facts['video.crop_mp4'], 'shows 1920 by 804 of 1920 by 1080')
         self.assertEqual(facts['video.dolby_vision_level5'], '140 pixels above and below, from 0:00:00 to 1:35:12, on the sampled pictures')
         self.assertEqual(facts['video.afd'], '16:9 picture centred (code 10), from 0:00:00 to 2:00:00, on the sampled pictures')
-        # A full read says whole film for the container crop.
+        # A container crop is whole film whether or not the pictures were sampled (#620).
         self.assertEqual(sig.describe(runs[:1], False)['video.crop_mkv'], '138 pixels cut above and below, whole film')
 
     # Scenario: _ns reads decimal seconds without floats and refuses anything odd.
