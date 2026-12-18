@@ -155,6 +155,12 @@ class Level5Reports(unittest.TestCase):
         # All-zero everywhere: no range.
         data['active_area']['edits'] = {'all': 1}
         self.assertEqual(sig._level5_ranges(data)[0], [])
+        # A bare "all" with a real area covers every picture, not picture 0 alone (#620): counted, and as runs over 5 pictures.
+        data['active_area']['edits'] = {'all': 0}
+        self.assertEqual(sig._level5_ranges(data, 96)[0], [(0, 95, {'left': 0, 'top': 96, 'right': 0, 'bottom': 96})])
+        bare = sig._level5_ranges(data)[0]
+        runs = sig.level5_runs(bare, [0, 40, 80, 120, 160], (1920, 1080), end_ns=200)
+        self.assertEqual([(r['start'], r['end']) for r in runs], [(0, 200)])
         # A single picture and "all".
         data['active_area']['edits'] = {'3': 0}
         self.assertEqual(sig._level5_ranges(data)[0], [(3, 3, {'left': 0, 'top': 96, 'right': 0, 'bottom': 96})])

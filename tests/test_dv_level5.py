@@ -154,6 +154,9 @@ class Rules(unittest.TestCase):
             dv.offsets_from_report({'active_area': {'presets': [{'id': 0, 'left': 0, 'right': 0, 'top': 4, 'bottom': 4}], 'edits': {'0-9': 0}}}, 3)
         good = {'active_area': {'presets': [{'id': 0, 'left': 0, 'right': 0, 'top': 4, 'bottom': 4}], 'edits': {'1-2': 0}}}
         self.assertEqual(dv.offsets_from_report(good, 3), [(0, 0, 0, 0), (0, 4, 0, 4), (0, 4, 0, 4)])
+        # A bare "all" covers every picture (#620).
+        every = {'active_area': {'presets': [{'id': 0, 'left': 0, 'right': 0, 'top': 4, 'bottom': 4}], 'edits': {'all': 0}}}
+        self.assertEqual(dv.offsets_from_report(every, 3), [(0, 4, 0, 4)] * 3)
 
     # Scenario: the job and the queue row are wired, gated by the Setting, and the new module is copied into the app.
     def test_job_is_wired_and_gated(self):

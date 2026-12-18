@@ -352,7 +352,7 @@ def offsets_from_report(data, count):
     # Preset boxes and the picture ranges, every number checked.
     try:
         # Non-empty ranges, every number checked.
-        ranges, _ = display_signals._level5_ranges(data)
+        ranges, _ = display_signals._level5_ranges(data, count)
     # A wrong value.
     except (RuntimeError, KeyError, TypeError) as error:
         # Plain message.

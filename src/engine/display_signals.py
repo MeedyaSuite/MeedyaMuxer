@@ -685,8 +685,11 @@ def level5_scan(path, stream, dovi_tool, tools, limit=None, start=None):
         return _level5_ranges(data)
 
 
-def _level5_ranges(data):
-    """(ranges, pictures) from dovi_tool's Level 5 report, with every number range-checked. Raises RuntimeError on a wrong shape."""
+def _level5_ranges(data, count=None):
+    """(ranges, pictures) from dovi_tool's Level 5 report, with every number range-checked. Raises RuntimeError on a wrong shape.
+
+    count: how many pictures the video has, when known. A report that is only the key "all" covers every picture: its last picture is
+    count - 1, or, when the count is not known, a bound far past the end that `level5_runs` cuts back to the real last picture (#620)."""
     # The block.
     area = data.get('active_area') if isinstance(data, dict) else None
     # Wrong shape.
@@ -743,7 +746,9 @@ def _level5_ranges(data):
     # In picture order.
     ranges.sort(key=lambda item: item[0])
     # An "all" range ends at the last picture of the others, or is the one range.
-    ranges = [(first, last if last is not None else max(pictures - 1, 0), crop) for first, last, crop in ranges]
+    # (A bare "all": the whole video, counted or bounded.)
+    ranges = [(first, last if last is not None else (max(pictures - 1, 0) if pictures > 1 else (count - 1 if count else MAX_PICTURES)), crop)
+              for first, last, crop in ranges]
     # Only stretches that cut something.
     return [(first, last, crop) for first, last, crop in ranges if any(crop.values())], pictures
 
@@ -774,8 +779,8 @@ def level5_runs(ranges, frame_times, stored, end_ns=None, notes=None):
                 notes.append(f'Dolby Vision picture area (Level 5): {why}, so it was not used')
             # Skip.
             continue
-        # Its times.
-        span = _span(first, last, frame_times, ordered, end_ns)
+        # Its times; a range that runs past the last picture (a bare "all") ends at the last picture.
+        span = _span(first, min(last, len(frame_times) - 1), frame_times, ordered, end_ns)
         # Unknown.
         if span is None:
             # Skip.
