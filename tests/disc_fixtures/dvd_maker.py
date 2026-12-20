@@ -73,6 +73,10 @@ CHAINS = {
 TITLES = {1: ([1], TITLE_SEQUENTIAL, 3), 2: ([2], TITLE_SEQUENTIAL, 3), 3: ([3], TITLE_NOT_SEQUENTIAL, 3),
           4: ([4, 5], TITLE_NOT_SEQUENTIAL, 3)}
 
+# Optional override of each title's chapters: title number -> list of (chain number, program number). None means "every program
+# of every chain the title lists" (the normal disc). The episodes variant below sets it.
+TITLE_CHAPTERS = None
+
 
 # Turn a number of seconds into the 4 bytes of DVD playing time (BCD hours, minutes, seconds, frames with 25 fps flag).
 # Input: whole seconds. Output: 4 bytes. No side effects.
@@ -334,7 +338,7 @@ def _build_vts_ifo(cells, seconds, vob_sectors, nav_sectors):
     owner = {}
     for title, (chain_numbers, _type, _angles) in TITLES.items():
         for index, chain_number in enumerate(chain_numbers):
-            owner[chain_number] = (title, index == 0)
+            owner.setdefault(chain_number, (title, index == 0))
     table_header = 8 + 8 * len(pgcs)
     offsets = []
     blob = b""
@@ -356,6 +360,8 @@ def _build_vts_ifo(cells, seconds, vob_sectors, nav_sectors):
         chapters = []
         for chain_number in TITLES[title][0]:
             chapters += [(chain_number, p + 1) for p in range(len(CHAINS[chain_number][1]))]
+        if TITLE_CHAPTERS:
+            chapters = list(TITLE_CHAPTERS[title])
         ptt_entries.append(chapters)
     ptt_head = 8 + 4 * len(ptt_entries)
     ptt_offsets = []
@@ -409,7 +415,7 @@ def _build_vmg_ifo():
     # The title set starts right after the manager set (the IFO and its BUP copy, VMG_SECTORS in all).
     for title in sorted(TITLES):
         chain_numbers, type_byte, angles = TITLES[title]
-        chapters = sum(len(CHAINS[c][1]) for c in chain_numbers)
+        chapters = len(TITLE_CHAPTERS[title]) if TITLE_CHAPTERS else sum(len(CHAINS[c][1]) for c in chain_numbers)
         # Type, angle count, chapter count, parental mask, title set 1, title number in set, start sector of the set.
         entries += struct.pack(">BBHHBBI", type_byte, angles, chapters, 0, 1, title, VMG_SECTORS)
     tt = struct.pack(">HHI", len(TITLES), 0, 7 + len(entries)) + entries
@@ -466,3 +472,19 @@ def make_iso(folder, iso_path, volume="MEEDYATEST"):
     subprocess.run(["/usr/bin/hdiutil", "makehybrid", "-iso", "-udf", "-default-volume-name", volume, "-o", base, folder],
                    check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     return base + ".iso"
+
+
+# Make a small "TV episodes" disc: ONE chain (cells 1 to 5, programs starting at cells 1, 2 and 5) and TWO titles inside it.
+# Title 1 starts at programme 1 (cell 1); title 2 starts at programme 3 (cell 5), as discs with several episodes in one chain do.
+# Input: the folder to fill and seconds per clip. Output: the folder. Side effects: writes the disc (test only).
+def build_episodes_dvd(folder, seconds=1):
+    """Write the one-chain, two-title disc and return its path."""
+    global CHAINS, TITLES, TITLE_CHAPTERS
+    saved = (CHAINS, TITLES, TITLE_CHAPTERS)
+    CHAINS = {1: ([1, 2, 3, 4, 5], [1, 2, 5], False, 0)}
+    TITLES = {1: ([1], TITLE_SEQUENTIAL, 3), 2: ([1], TITLE_SEQUENTIAL, 3)}
+    TITLE_CHAPTERS = {1: [(1, 1), (1, 2), (1, 3)], 2: [(1, 3)]}
+    try:
+        return build_dvd(folder, seconds)
+    finally:
+        CHAINS, TITLES, TITLE_CHAPTERS = saved

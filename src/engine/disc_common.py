@@ -43,15 +43,25 @@ def list_folder(path):
         raise DiscError("The disc's file list %s." % READ_ERROR_TEXT)
 
 
+# A size in plain words.
+# Input: bytes. Output: text such as "3 MiB", "5 KiB" or "90 bytes". No side effects.
+def size_text(count):
+    """Human-readable size."""
+    if count >= 1024 * 1024:
+        return "%d MiB" % (count // (1024 * 1024))
+    return "%d KiB" % (count // 1024) if count >= 1024 else "%d bytes" % count
+
+
 # Read a small disc file whole, refusing files over the size cap.
 # Input: path and a short name for messages. Output: bytes. Raises DiscError for a read error or an oversized file.
-def read_capped(path, label, limit=MAX_INFO_BYTES):
-    """The file's bytes, at most `limit` of them."""
+def read_capped(path, label, limit=None):
+    """The file's bytes, at most `limit` of them (MAX_INFO_BYTES when not given)."""
+    limit = MAX_INFO_BYTES if limit is None else limit
     try:
         size = os.path.getsize(path)
         if size > limit:
-            raise DiscError("%s is %d MiB, far bigger than a disc information file should be (the limit is %d MiB), so it was not read."
-                            % (label, size // (1024 * 1024), limit // (1024 * 1024)))
+            raise DiscError("%s is %s, far bigger than a disc information file should be (the limit is %s), so it was not read."
+                            % (label, size_text(size), size_text(limit)))
         with open(path, "rb") as handle:
             return handle.read(limit + 1)
     except OSError:

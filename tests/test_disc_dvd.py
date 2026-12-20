@@ -527,5 +527,160 @@ class ImageTests(unittest.TestCase):
             subprocess.run(["/usr/bin/hdiutil", "detach", mount], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
+# Patch one byte of the title table in both copies of the manager file (the file and its backup) of a disc folder.
+# Input: disc folder, title number (1-based), offset inside that title's 12-byte entry, new byte value. Side effects: edits the copy.
+def _patch_title_entry(folder, title, offset, value):
+    """Change one byte of one title-table entry."""
+    for name in ("VIDEO_TS.IFO", "VIDEO_TS.BUP"):
+        path = os.path.join(folder, "VIDEO_TS", name)
+        with open(path, "rb") as handle:
+            data = bytearray(handle.read())
+        data[2048 + 8 + (title - 1) * 12 + offset] = value
+        with open(path, "wb") as handle:
+            handle.write(bytes(data))
+
+
+@unittest.skipUnless(clips.ffmpeg_available(), "FFmpeg not found")
+class ReviewFixTests(unittest.TestCase):
+    """Fixes from the Opus review of stages 2 and 3."""
+
+    def test_episodes_start_at_their_own_programme(self):
+        """One chain, two titles: title 2 starts at its first chapter's cell (5), is not a duplicate, and shares that scene."""
+        folder = tempfile.mkdtemp(prefix="discdvd-ep-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        dvd_maker.build_episodes_dvd(folder, SECONDS)
+        info = disc_dvd.describe_disc(folder)
+        by_id = {v["id"]: v for v in info["versions"]}
+        one, two = by_id["title01"], by_id["title02"]
+        self.assertEqual([i["cell_index"] for i in one["items"]], [1, 2, 5])
+        self.assertEqual([i["cell_index"] for i in two["items"]], [5])
+        self.assertEqual(two["duration_seconds"], 1.0)
+        self.assertEqual([c["start_seconds"] for c in two["chapters"]], [0.0])
+        self.assertEqual([c["start_seconds"] for c in one["chapters"]], [0.0, 1.0, 2.0])
+        self.assertIsNone(two["duplicate_of"])
+        share = next(s for s in two["shares"] if s["with"] == "title01")
+        self.assertEqual(share["same_items"], [(0, 2)])
+        self.assertEqual(share["different_here"], [])
+        disc = disc_dvd.DvdDisc(folder)
+        self.assertEqual([seg["cell_index"] for seg in disc.angle_runs(2, 1)], [5])
+        self.assertEqual([seg["cell_index"] for seg in disc.angle_runs(1, 1)], [1, 2, 5])
+
+    def test_angle_items_list_every_angle_cell(self):
+        """The angle block's item names all three cells in clips, angle 1 first; angle_blocks is kept."""
+        folder = _fresh(self)
+        info = disc_dvd.describe_disc(folder)
+        one = {v["id"]: v for v in info["versions"]}["title01"]
+        self.assertEqual(one["items"][1]["clips"], ["vts01-vob1-cell2", "vts01-vob1-cell3", "vts01-vob1-cell4"])
+        self.assertEqual(one["items"][1]["angles"], 3)
+        self.assertEqual(len(one["angle_blocks"]), 1)
+
+    def test_shares_shape_has_the_shared_keys(self):
+        """Every shares entry has the keys both readers use."""
+        info = disc_dvd.describe_disc(_fresh(self))
+        for version in info["versions"]:
+            for share in version["shares"]:
+                self.assertEqual(sorted(share), ["different_here", "same_items", "shared_clips", "shared_seconds", "with"])
+            self.assertIn("may_choose_reasons", version)
+            self.assertIn("warnings", version)
+        self.assertIn("warnings", info)
+        self.assertEqual(info["cell_address_shape"], "one-per-cell")
+
+    def test_title_type_bits_for_buttons_and_jumps_flag_may_choose(self):
+        """Type byte bit 3 (buttons) and bit 2 (jump, link or call) each add a reason and mark the title."""
+        for bit, words in ((0x08, "buttons"), (0x04, "jump, link or call")):
+            folder = _fresh(self)
+            _patch_title_entry(folder, 1, 0, bit)
+            info = disc_dvd.describe_disc(folder)
+            one = {v["id"]: v for v in info["versions"]}["title01"]
+            self.assertTrue(one["may_choose_scenes"])
+            self.assertTrue(any(words in r for r in one["may_choose_reasons"]), one["may_choose_reasons"])
+
+    def test_title_naming_title_set_zero_or_a_missing_set_is_skipped(self):
+        """Title 2 naming set 0 and title 3 naming set 7 are skipped with notes; titles 1 and 4 are still listed."""
+        folder = _fresh(self)
+        _patch_title_entry(folder, 2, 6, 0)
+        _patch_title_entry(folder, 3, 6, 7)
+        info = disc_dvd.describe_disc(folder)
+        self.assertTrue(info["readable"])
+        self.assertEqual(sorted(v["id"] for v in info["versions"]), ["title01", "title04"])
+        self.assertTrue(any("Title 2" in n and "skipped" in n for n in info["notes"]))
+        self.assertTrue(any("Title 3" in n and "skipped" in n for n in info["notes"]))
+
+    def test_no_flag_byte_pack_gives_a_warning(self):
+        """When the protection sample finds no pack with a flags byte, the verdict warns and says so in the listing."""
+        folder = _fresh(self)
+        with mock.patch.object(disc_dvd, "has_flags_byte", lambda sector: False):
+            info = disc_dvd.describe_disc(folder)
+        self.assertFalse(info["protection"]["protected"])
+        self.assertTrue(any("No readable data was found" in w for w in info["warnings"]))
+        self.assertEqual(disc_dvd.describe_disc(folder)["warnings"], [])
+
+    def test_angle_runs_refuses_a_protected_disc_before_reading_navigation_packs(self):
+        """A scrambled copy: angle_runs raises DiscProtected and parse_nav is never called."""
+        folder = _fresh(self)
+        protected_looking.mark_dvd_scrambled(folder)
+        disc = disc_dvd.DvdDisc(folder)
+        with mock.patch.object(disc_dvd, "parse_nav", side_effect=AssertionError("navigation pack read")):
+            with self.assertRaises(disc_dvd.DiscProtected):
+                disc.angle_runs(1, 1)
+            with self.assertRaises(disc_dvd.DiscProtected):
+                disc.walk_cell(1, disc.vts[1]["chains"][1]["cells"][1], 1)
+
+    def test_read_runs_refuses_a_title_set_the_check_never_sampled(self):
+        """Reading runs of a title set that was not sampled is refused."""
+        disc = disc_dvd.DvdDisc(_fresh(self))
+        self.assertFalse(disc.check_protection()["protected"])
+        with self.assertRaises(disc_dvd.DiscProtected):
+            list(disc.read_runs(9, [(0, 0)]))
+        self.assertTrue(list(disc.read_runs(1, [(0, 0)])))
+
+    def test_addresses_are_sign_bit_plus_size(self):
+        """Backward addresses use the top bit and the rest as size; 0x7FFFFFFF is none; forward is unchanged."""
+        folder = _fresh(self)
+        with open(os.path.join(folder, "VIDEO_TS", "VTS_01_1.VOB"), "rb") as handle:
+            vob = handle.read()
+        sector = next(vob[i:i + 2048] for i in range(0, len(vob), 2048) if disc_dvd.is_nav_pack(vob[i:i + 2048]))
+        for raw, wanted in ((0x80000005, -5), (0x7FFFFFFF, 0), (0x00000010, 16), (0xFFFFFFFF, 0), (0x80000000, 0)):
+            patched = bytearray(sector)
+            struct.pack_into(">I", patched, 0x407 + 0x26, raw)
+            struct.pack_into(">I", patched, 0x407 + 0xB4, raw)
+            nav = disc_dvd.parse_nav(bytes(patched))
+            self.assertEqual(nav["next_ilvu"], wanted, hex(raw))
+            self.assertEqual(nav["angles"][0][0], wanted, hex(raw))
+
+    def test_listing_errors_are_plain_disc_errors(self):
+        """A folder that cannot be listed gives the disc error with the protection wording, not an OSError."""
+        folder = _fresh(self)
+        real = os.listdir
+
+        def failing(path="."):
+            """Fail for the VIDEO_TS folder only."""
+            if str(path).endswith("VIDEO_TS"):
+                raise OSError("input/output error")
+            return real(path)
+        with mock.patch("os.listdir", failing):
+            with self.assertRaises(disc_dvd.DiscError) as raised:
+                disc_dvd.DvdDisc(folder)
+        self.assertIn("could not be read; this often means copy protection", str(raised.exception))
+
+    def test_one_error_class_for_both_readers(self):
+        """Both readers raise the one class in disc_common, under their own old names."""
+        import disc_bluray
+        import disc_common
+        self.assertIs(disc_dvd.DiscError, disc_common.DiscError)
+        self.assertIs(disc_dvd.DiscFormatError, disc_common.DiscError)
+        self.assertTrue(issubclass(disc_bluray.DiscFormatError, disc_common.DiscError))
+        self.assertTrue(issubclass(disc_dvd.DiscProtected, disc_common.DiscError))
+
+    def test_oversized_information_file_is_refused_plainly(self):
+        """A file over the limit is not read, and the message says so."""
+        import disc_common
+        folder = _fresh(self)
+        with mock.patch.object(disc_common, "MAX_INFO_BYTES", 100):
+            with self.assertRaises(disc_dvd.DiscError) as raised:
+                disc_dvd.DvdDisc(folder)
+        self.assertIn("far bigger", str(raised.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

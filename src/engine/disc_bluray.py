@@ -703,7 +703,7 @@ def describe_disc(path):
     try:
         index = parse_index(_read_small(_child(bdmv, "index.bdmv"), "The disc index"))
         movie = parse_movie_objects(_read_small(_child(bdmv, "MovieObject.bdmv"), "The disc's movie objects"))
-    except DiscFormatError as problem:
+    except DiscError as problem:
         result["errors"].append(str(problem))
         result["readable"] = False
         return result
@@ -734,7 +734,7 @@ def describe_disc(path):
     for name in names:
         try:
             parsed[name] = parse_mpls(_read_small(os.path.join(playlist_dir, name), "The playlist " + name), name)
-        except DiscFormatError as problem:
+        except DiscError as problem:
             result["errors"].append("%s Playlist %s was skipped." % (problem, name))
     uhd = False
     for name, playlist in parsed.items():
@@ -785,7 +785,7 @@ def _describe_playlist(name, playlist, clip_dir, stream_dir, clip_cache, result)
                 path = _child(clip_dir, clip + ".clpi") if clip_dir else None
                 try:
                     info = parse_clpi(_read_small(path, "Clip information " + clip + ".clpi"), clip + ".clpi") if path else None
-                except DiscFormatError as problem:
+                except DiscError as problem:
                     result["errors"].append(str(problem))
                 clip_cache[clip] = info
             if clip_cache[clip] is None:

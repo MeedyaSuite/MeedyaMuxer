@@ -53,9 +53,10 @@ and subtitles. Menus, disc programs and interactive choices cannot be turned int
 
 - **A title is not always one program chain.** `VIDEO_TS.IFO` holds the title table (TT_SRPT, 12-byte entries: title
   type, number of angles, number of chapters, parental mask, title set number, title number within the set, start sector;
-  source: dvd.sourceforge.net "dvdinfo/ifo_vmg.html"). Bit 0 of the title type is **0 for "one sequential PGC" and 1 for
-  "not one sequential (random, shuffle, stills, loops, or more than one pgc)"**; the same byte records where jump, link
-  and call commands are used (button, pre/post, cell). Each title set's `VTS_nn_0.IFO` has a chapter table
+  source: dvd.sourceforge.net "dvdinfo/ifo_vmg.html"). Bit 6 of the title type is **0 for "one sequential PGC" and 1 for
+  "not one sequential (random, shuffle, stills, loops, or more than one pgc)"**; bit 0 is "title or time play prohibited"
+  (not a chain flag); the same byte records where jump, link and call commands are used (bit 3 buttons shown during the
+  film, bit 2 title domain; the reader flags both). Each title set's `VTS_nn_0.IFO` has a chapter table
   (VTS_PTT_SRPT): one 4-byte entry per chapter, a **PGC number and a programme number** (the page gives the 4-byte entry;
   the 2+2 split is libdvdread's `ptt_info_t`, to be cross-checked with test tools, D-479).
 - So the reader builds a title from its chapter table: the PGCs it names, in order, each from the named programme. When a
@@ -63,8 +64,8 @@ and subtitles. Menus, disc programs and interactive choices cannot be turned int
   "dvdinfo/pgc.html"), the reader follows that link. A PGC is an ordered list of **cells** (pieces), each with a start and
   end sector. Two versions of a film are usually two titles or PGCs that list partly the same cells (seamless branching).
 - **"May choose scenes" rule** (used for listing and for the stage 5 Run Log line): a title is marked when its title type
-  bit 0 is 1, when its jump/link/call bits say commands are used, when any of its PGCs has pre-, post- or cell commands
-  (command table counts at the PGC's command-table offset 0xE4), or when its playback mode (0xA3) is random or shuffle.
+  bit 6 is 1, when its jump/link/call bits (bits 3 and 2) say commands are used, when any of its PGCs has pre-, post- or cell commands
+  (command table counts at the PGC's command-table offset 0xE4), or when its playback mode (0xA2; still time is 0xA3) is random or shuffle.
 - Each cell has a **Cell Playback Information** entry. Its first byte says (source: dvd.sourceforge.net "dvdinfo/pgc.html"):
   bits 7-6 the cell's place in an angle block (normal, first, middle, last), bits 5-4 whether it is in an **angle block**,
   bit 3 seamless playback, bit 2 **interleaved**, bit 1 **time-stamp break** (STC discontinuity), bit 0 seamless angle
@@ -202,6 +203,8 @@ github.com/MWBMPartners/MeedyaSuite-core, D-454):
   links and command counts, cell playback and position tables, cell address table, audio, subtitle and palette details).
 - `dvd_cells.py`: turns a PGC plus a chosen angle into the exact list of sector runs to read, following the ILVU
   pointers in the navigation packs, and marks every time-stamp break.
+- **Built shape (20 December 2026):** `disc_bluray.describe_disc` and `disc_dvd.describe_disc` return the same top-level keys and the same per-version `shares` shape (`with`, `same_items` (all matching pairs), `shared_clips`, `shared_seconds`, `different_here`), plus `may_choose_reasons`, `warnings` and `cell_address_shape` (null for Blu-ray); the shared comparison lives in `disc_common.compare_versions`.
+- **Built error class:** both readers raise `disc_common.DiscError` (`DiscFormatError` and `DiscProtected` are subclasses or aliases), with plain-English text, and read errors worded "could not be read; this often means copy protection".
 - `disc_paths.py`: the "what can be saved" model: one row per distinct title or playlist path per angle, the shared-scene
   comparison between versions, duplicate grouping, and the fingerprints for D-470.
 

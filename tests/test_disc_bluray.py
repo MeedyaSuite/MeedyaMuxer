@@ -7,6 +7,7 @@ The disc is made at test time by tests/disc_fixtures (needs FFmpeg; skipped with
 on our own generated disc and is skipped when bd_list_titles is not installed (decision D-479)."""
 # os and shutil handle throw-away folders; re reads bd_list_titles output; struct builds damaged and extra files.
 import os
+import plistlib
 import re
 import shutil
 import struct
@@ -16,6 +17,7 @@ import unittest
 from unittest import mock
 
 import disc_bluray
+import disc_common
 from disc_fixtures import bluray_maker, clips, protected_looking
 
 # Where Homebrew installs libbluray's lister on this Mac.
@@ -424,6 +426,208 @@ class MountedImageTests(unittest.TestCase):
         except disc_bluray.DiscFormatError as problem:
             self.skipTest("could not mount the ISO here: %s" % problem)
         self.assertFalse(os.path.exists(os.path.join(mount, "BDMV")))
+
+
+# Put extra sub-path blocks (each given as its raw bytes after the 4-byte length) into a playlist file.
+# Input: playlist bytes and a list of block bodies. Output: new playlist bytes. No side effects.
+def _with_sub_paths(data, bodies):
+    """The playlist with `bodies` appended as sub-paths and the counts and addresses fixed."""
+    list_start, mark_start = struct.unpack_from(">II", data, 8)
+    subs = b"".join(struct.pack(">I", len(b)) + b for b in bodies)
+    play_list = bytearray(data[list_start:mark_start])
+    struct.pack_into(">H", play_list, 8, len(bodies))
+    struct.pack_into(">I", play_list, 0, len(play_list) - 4 + len(subs))
+    out = bytearray(data[:list_start]) + play_list + subs + data[mark_start:]
+    struct.pack_into(">I", out, 12, list_start + len(play_list) + len(subs))
+    return bytes(out)
+
+
+# A fake hdiutil: records every call and answers from a script.
+# Input: a function (arguments -> (code, output bytes, error text)). Output: (the patcher, the list of recorded argument lists).
+def _fake_hdiutil(answer):
+    """Patch disc_bluray._hdiutil."""
+    calls = []
+
+    def fake(arguments, timeout=120):
+        """Record and answer."""
+        calls.append(list(arguments))
+        return answer(arguments)
+    return mock.patch.object(disc_bluray, "_hdiutil", fake), calls
+
+
+# The plist hdiutil prints on a good attach.
+def _attach_plist(mount=True):
+    """A device with, optionally, a volume mounted at /Volumes/FAKE."""
+    entities = [{"dev-entry": "/dev/disk9"}, {"dev-entry": "/dev/disk9s1"}]
+    if mount:
+        entities[1]["mount-point"] = "/Volumes/FAKE"
+    return plistlib.dumps({"system-entities": entities})
+
+
+@unittest.skipUnless(clips.ffmpeg_available(), "FFmpeg not found")
+class ReviewFixTests(unittest.TestCase):
+    """Fixes from the Opus review of stages 2 and 3."""
+
+    def test_damaged_first_sub_path_is_a_damaged_playlist(self):
+        """An empty or cut-short sub-path block gives a plain format error (it used to crash with UnboundLocalError)."""
+        data = bluray_maker.build_mpls([([1], 1)], 2)
+        for body in (b"", b"\x00", b"\x00\x04\x00\x00\x00\x01", b"\x00\x04\x00\x00\x00\x01\x00\x20" + bytes(3)):
+            with self.assertRaises(disc_bluray.DiscFormatError, msg=repr(body)):
+                disc_bluray.parse_mpls(_with_sub_paths(data, [body]))
+        # A good first sub-path followed by a damaged one does not borrow the first one's kind.
+        good = bytes([0, 4]) + b"\x00\x00" + bytes([0, 0])
+        with self.assertRaises(disc_bluray.DiscFormatError):
+            disc_bluray.parse_mpls(_with_sub_paths(data, [good, b"\x00"]))
+        self.assertEqual(disc_bluray.parse_mpls(_with_sub_paths(data, [good]))["sub_paths"][0]["kind"], 4)
+
+    def test_a_50_byte_playlist_does_not_crash_the_listing(self):
+        """A tiny damaged playlist is skipped and named; the others are still listed."""
+        folder = _fresh(self)
+        data = bluray_maker.build_mpls([([1], 1)], 2)
+        broken = _with_sub_paths(data, [b""])[:50]
+        with open(os.path.join(folder, "BDMV", "PLAYLIST", "00005.mpls"), "wb") as handle:
+            handle.write(broken)
+        with open(os.path.join(folder, "BDMV", "PLAYLIST", "00006.mpls"), "wb") as handle:
+            handle.write(_with_sub_paths(data, [b""]))
+        info = disc_bluray.describe_disc(folder)
+        self.assertEqual(sorted(v["id"] for v in info["versions"]), ["00000", "00001", "00002"])
+        self.assertTrue(any("00005.mpls" in e for e in info["errors"]))
+        self.assertTrue(any("00006.mpls" in e for e in info["errors"]))
+
+    def test_mount_without_a_volume_detaches_and_says_so(self):
+        """An attach with no mount point is detached and raises a plain error."""
+        def answer(arguments):
+            """Attach works but has no volume; detach works."""
+            return (0, _attach_plist(False), "") if arguments[0] == "attach" else (0, b"", "")
+        patcher, calls = _fake_hdiutil(answer)
+        with patcher:
+            with self.assertRaises(disc_bluray.DiscFormatError) as raised:
+                with disc_bluray.mounted_image("/x.iso"):
+                    self.fail("should not be mounted")
+        self.assertIn("no readable volume", str(raised.exception))
+        self.assertIn(["detach", "/dev/disk9"], calls)
+
+    def test_attach_timeout_looks_for_the_image_and_detaches_it(self):
+        """A time-out finds the image in `hdiutil info` and lets it go."""
+        info_plist = plistlib.dumps({"images": [{"image-path": "/x.iso", "system-entities": [{"dev-entry": "/dev/disk7"}]}]})
+
+        def answer(arguments):
+            """Attach times out; info lists the image; detach works."""
+            if arguments[0] == "attach":
+                return None, b"", "timed out"
+            return (0, info_plist, "") if arguments[0] == "info" else (0, b"", "")
+        patcher, calls = _fake_hdiutil(answer)
+        with patcher:
+            with self.assertRaises(disc_bluray.DiscFormatError) as raised:
+                with disc_bluray.mounted_image("/x.iso"):
+                    self.fail("should not be mounted")
+        self.assertIn("too long", str(raised.exception))
+        self.assertIn(["detach", "/dev/disk7"], calls)
+
+    def test_failed_detach_is_retried_with_force(self):
+        """The first detach fails, the forced one works; the block's value is the mount point."""
+        state = {"detaches": 0}
+
+        def answer(arguments):
+            """Plain detach fails once."""
+            if arguments[0] == "attach":
+                return 0, _attach_plist(True), ""
+            state["detaches"] += 1
+            return (1, b"", "busy") if "-force" not in arguments else (0, b"", "")
+        patcher, calls = _fake_hdiutil(answer)
+        with patcher:
+            with disc_bluray.mounted_image("/x.iso") as mount:
+                self.assertEqual(mount, "/Volumes/FAKE")
+        self.assertEqual(calls[-2:], [["detach", "/dev/disk9"], ["detach", "-force", "/dev/disk9"]])
+
+    def test_detach_that_never_works_is_reported(self):
+        """If even the forced detach fails, the person is told to eject it themselves."""
+        def answer(arguments):
+            """Attach works, every detach fails."""
+            return (0, _attach_plist(True), "") if arguments[0] == "attach" else (1, b"", "busy")
+        patcher, _calls = _fake_hdiutil(answer)
+        with patcher:
+            with self.assertRaises(disc_bluray.DiscFormatError) as raised:
+                with disc_bluray.mounted_image("/x.iso"):
+                    pass
+        self.assertIn("eject it yourself", str(raised.exception))
+
+    def test_error_inside_the_block_still_detaches(self):
+        """An exception in the with-block detaches and propagates unchanged."""
+        def answer(arguments):
+            """Attach and detach work."""
+            return (0, _attach_plist(True), "") if arguments[0] == "attach" else (0, b"", "")
+        patcher, calls = _fake_hdiutil(answer)
+        with patcher:
+            with self.assertRaises(ValueError):
+                with disc_bluray.mounted_image("/x.iso"):
+                    raise ValueError("boom")
+        self.assertEqual(calls[-1], ["detach", "/dev/disk9"])
+
+    def test_attach_failure_gives_the_plain_reason(self):
+        """A failed attach shows hdiutil's own words in a plain sentence."""
+        patcher, _calls = _fake_hdiutil(lambda arguments: (1, b"", "no mountable file systems"))
+        with patcher:
+            with self.assertRaises(disc_bluray.DiscFormatError) as raised:
+                with disc_bluray.mounted_image("/x.iso"):
+                    pass
+        self.assertIn("no mountable file systems", str(raised.exception))
+
+    def test_shares_shape_and_new_keys(self):
+        """The theatrical cut shares 6 seconds with the director's cut and differs in its last scene; new keys are present."""
+        info = disc_bluray.describe_disc(_fresh(self))
+        one = {v["id"]: v for v in info["versions"]}["00000"]
+        share = one["shares"][0]
+        self.assertEqual(sorted(share), ["different_here", "same_items", "shared_clips", "shared_seconds", "with"])
+        self.assertEqual(share["shared_seconds"], 6.0)
+        self.assertEqual(share["different_here"], [{"clip": "00006", "start_seconds": 6.0, "seconds": 2.0}])
+        self.assertEqual(share["same_items"], [(0, 0), (1, 1), (2, 2)])
+        self.assertEqual(one["may_choose_reasons"], [])
+        self.assertEqual(one["warnings"], [])
+        self.assertEqual(info["warnings"], [])
+        self.assertIsNone(info["cell_address_shape"])
+
+    def test_every_matching_pair_is_listed(self):
+        """When two items of one version equal one item of another, both pairs are in same_items."""
+        versions = [{"id": "a", "duration_seconds": 4.0, "duplicate_of": None, "shares": [],
+                     "items": [{"clips": ["x"], "duration_seconds": 2.0, "start_seconds": 0.0},
+                               {"clips": ["x"], "duration_seconds": 2.0, "start_seconds": 2.0}]},
+                    {"id": "b", "duration_seconds": 2.0, "duplicate_of": None, "shares": [],
+                     "items": [{"clips": ["x"], "duration_seconds": 2.0, "start_seconds": 0.0}]}]
+        keys = {"a": [("x",), ("x",)], "b": [("x",)]}
+        disc_common.compare_versions(versions, keys, {"a": 1, "b": 2})
+        self.assertEqual(versions[0]["shares"][0]["same_items"], [(0, 0), (1, 0)])
+        self.assertEqual(versions[0]["shares"][0]["shared_clips"], ["x"])
+
+    def test_comparison_is_capped_with_a_note(self):
+        """More distinct versions than the cap: only the longest are compared and a note says so."""
+        versions = [{"id": "v%d" % n, "duration_seconds": float(n), "duplicate_of": None, "shares": [],
+                     "items": [{"clips": ["c%d" % n], "duration_seconds": 1.0, "start_seconds": 0.0}]} for n in range(1, 8)]
+        keys = {v["id"]: [(v["items"][0]["clips"][0],)] for v in versions}
+        note = disc_common.compare_versions(versions, keys, {v["id"]: v["id"] for v in versions}, cap=3)
+        self.assertIn("3 longest", note)
+
+    def test_playlist_folder_that_cannot_be_listed_is_a_plain_error(self):
+        """A listing error becomes the disc error with the copy-protection wording."""
+        folder = _fresh(self)
+        real = os.listdir
+
+        def failing(path="."):
+            """Fail for the PLAYLIST folder only."""
+            if str(path).endswith("PLAYLIST"):
+                raise OSError("input/output error")
+            return real(path)
+        with mock.patch("os.listdir", failing):
+            with self.assertRaises(disc_common.DiscError) as raised:
+                disc_bluray.describe_disc(folder)
+        self.assertIn("could not be read; this often means copy protection", str(raised.exception))
+
+    def test_oversized_playlist_is_refused_plainly(self):
+        """A playlist over the size limit is skipped with a plain sentence."""
+        folder = _fresh(self)
+        with mock.patch.object(disc_common, "MAX_INFO_BYTES", 100):
+            info = disc_bluray.describe_disc(folder)
+        self.assertTrue(any("far bigger" in e for e in info["errors"]))
 
 
 if __name__ == "__main__":
