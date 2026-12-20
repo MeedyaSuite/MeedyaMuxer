@@ -666,8 +666,9 @@ def join_target_gate(track, settings, target):
     """May this probed audio `track` (with the frame `settings` read from it, {} when unknown) be turned into `target`
     (a key of JOIN_TARGET_CARRIES) so joined clips match? Returns {'allowed': bool, 'reasons': [plain sentences, empty
     when allowed], 'losses': [{heading, effect}] the person must agree to when allowed}. Spatial sound, a layout or rate
-    the encoder cannot hold, and any unique feature the target cannot carry refuse it (D-485, D-486); night-mode values
-    and the second round of compression are listed losses, never refusals. Sample rate is never changed here."""
+    the encoder cannot hold, and any unique feature a lossy target cannot carry refuse it (D-485, D-486). Labels an
+    uncompressed target (PCM, FLAC) cannot carry, night-mode values and the second round of compression are listed
+    losses, never refusals (D-489). Sample rate is never changed here."""
     entry = JOIN_TARGET_CARRIES.get(target)
     if entry is None:
         return {'allowed': False, 'reasons': [f'{target} is not a format a join can convert audio to.'], 'losses': []}
@@ -685,16 +686,25 @@ def join_target_gate(track, settings, target):
     rate = int(track.get('sample_rate') or 0)
     if entry['rates'] is not None and rate not in entry['rates']:
         reasons.append(f'{name} cannot be made at {rate} Hz, and a join never changes the sample rate.')
+    label_losses = []
+    feature_headings = {'dialnorm': 'Dialogue level', 'surround_mark': 'Dolby Surround mark', 'headphone_mark': 'Headphone mark',
+                        'surround_ex': 'Surround EX / DTS-ES mark', 'downmix': 'Downmix levels',
+                        'details': 'Service type, mixing level, room type or copyright mark'}
     for feature, description in unique_features(settings).items():
         carries = entry['carries'][feature]
         if carries is True:
             continue
         if carries == 'default' and feature == 'dialnorm' and settings.get('dialnorm', -31) == -31:
             continue
+        if not entry['lossy']:
+            # Uncompressed targets keep the sound exactly, so a label they cannot hold is a listed loss, never a refusal (D-489).
+            label_losses.append({'heading': feature_headings[feature],
+                                 'effect': f'{name} cannot hold this track\'s {description}, so it is not kept.'})
+            continue
         reasons.append(f'{name} cannot keep this track\'s {description}, so this track is not converted to it.')
     if reasons:
         return {'allowed': False, 'reasons': reasons, 'losses': []}
-    losses = []
+    losses = list(label_losses)
     if entry['lossy'] and str(track.get('codec_name', '')) not in _LOSSLESS_SOURCES and not str(
             track.get('codec_name', '')).startswith('pcm'):
         losses.append({'heading': 'Re-encoded', 'effect': 'This is a second round of compression: some sound quality is '

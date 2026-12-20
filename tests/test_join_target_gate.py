@@ -54,13 +54,26 @@ class GateTests(unittest.TestCase):
                 self.assertIn('spatial or object sound', result['reasons'][0])
         self.assertFalse(reencode.join_target_gate(track(codec_name='iamf'), {}, 'flac')['allowed'])
 
-    def test_dialogue_level_blocks_dts_and_lossless_but_not_dolby(self):
+    def test_dialogue_level_blocks_dts_but_is_a_listed_loss_for_uncompressed_targets(self):
         settings = dict(PLAIN, dialnorm=-27)
         self.assertTrue(reencode.join_target_gate(track(), settings, 'ac3')['allowed'])
-        for target in ('dts', 'flac', 'pcm_s16le'):
+        result = reencode.join_target_gate(track(), settings, 'dts')
+        self.assertFalse(result['allowed'])
+        self.assertIn('dialogue level (-27 dB)', result['reasons'][0])
+        for target in ('flac', 'pcm_s16le'):
             result = reencode.join_target_gate(track(), settings, target)
-            self.assertFalse(result['allowed'], target)
-            self.assertIn('dialogue level (-27 dB)', result['reasons'][0])
+            self.assertTrue(result['allowed'], target)
+            self.assertEqual(result['reasons'], [])
+            self.assertIn('Dialogue level', [item['heading'] for item in result['losses']])
+
+    def test_uncompressed_targets_list_every_lost_label_but_still_refuse_spatial(self):
+        settings = dict(PLAIN, dsur_mode=2, surround_mixlev='0.500000', copyright=1)
+        result = reencode.join_target_gate(track(), settings, 'pcm_s24le')
+        self.assertTrue(result['allowed'], result['reasons'])
+        headings = [item['heading'] for item in result['losses']]
+        for heading in ('Dolby Surround mark', 'Downmix levels', 'Service type, mixing level, room type or copyright mark'):
+            self.assertIn(heading, headings)
+        self.assertFalse(reencode.join_target_gate(track(profile='Dolby Atmos'), settings, 'pcm_s24le')['allowed'])
 
     def test_marks_block_dts_but_dolby_keeps_them(self):
         for key, value, words in (('dsur_mode', 2, 'Dolby Surround'), ('dheadphone_mode', 2, 'Headphone'),
