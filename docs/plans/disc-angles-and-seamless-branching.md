@@ -1,6 +1,9 @@
 # Optical discs: multi-angle scenes and seamless branching (research and plan)
 
 Plan written 20 December 2026 by Opus (planning tier, High effort). **Not yet reviewed.** Nothing is built.
+**Owner answers, 20 December 2026:** recorded as D-475 (scene-picking screen in the first disc release; no player for disc
+programs), D-476 (images with no protection marks are read, with a guide note), D-477 (our own test discs, then one real
+unprotected disc before publishing) and D-478 (built inside #619 steps 1 and 2). The plan below is frozen with those answers.
 Branch `b92-disc-angles`, from `b91-crop` at 2587930. Tracker: the issue "Optical discs: multi-angle scenes and seamless
 branching (research and plan)" ([#635](https://github.com/MeedyaSuite/MeedyaMuxer/issues/635)), which links back to [#619](https://github.com/MeedyaSuite/MeedyaMuxer/issues/619).
 Builder: Sonnet at Medium effort, one stage at a time. Reviews: Opus at High effort, then Codex (A6).
@@ -128,8 +131,10 @@ expected for DVD.
 - **Menus, disc programs and Java (BD-J) programs**: "The disc's menus and interactive features are not saved; each
   version and angle is saved as an ordinary video."
 - **Scenes chosen by disc commands** (a DVD title that picks scenes with commands, or a Blu-ray program that builds the
-  order while playing): "This title may choose scenes while it plays. The straight path through it has been saved; other
-  versions, if any, are not shown." (Open question 1.)
+  order while playing): the straight path is saved by default, and the person may tick scenes (cells or play items) in
+  order to build their own path on the scene-picking screen (D-475). The Run Log says: "This title may choose scenes while it
+  plays, using the disc's own programs. The path you chose has been saved; the disc may have other versions." No player for
+  the disc's programs is built (D-475).
 - **Switching angle while watching** an MP4 or MOV: not possible in those formats; each angle is its own file.
 - **Picture-in-picture and secondary video** on Blu-ray (sub-paths in the playlist): left out and named.
 - **Parental lock-outs and random or shuffle play**: not carried; the path a person chooses is saved as it is.
@@ -173,7 +178,7 @@ names such as `Film (Version 2, angle 1).mkv`. The Run Log names what was left o
 
 **`.odm.json` and fingerprints (D-470):** listing already reads every file size, so The DiscDB content hash and
 `matrix256` are computed during listing at no extra cost. The export can list titles, playlists and angles; whether the
-draft `.odm.json` format has fields for angles and versions is **not verified** and is checked in stage 6.
+draft `.odm.json` format has fields for angles and versions is **not verified** and is checked in stage 7.
 
 ## 7. Staged plan
 
@@ -182,14 +187,19 @@ Retry limit: two build attempts per stage before stopping and reporting. Line co
 
 | # | Stage | Tier | Size |
 |---|---|---|---|
-| 0 | Owner answers the open questions; Opus freezes this plan and records the answers as decisions. | Opus | small |
-| 1 | **Test discs we make ourselves** (test-only code, never shipped): tiny Blu-ray folders from tsMuxeR (Apache-2.0) clips plus our own playlist writer that adds multi-angle play items and branching playlists; tiny DVD folders from FFmpeg's `-f dvd` output plus our own IFO writer and an interleaver for angle and branching blocks. Also "protected-looking" copies (an `AACS/Unit_Key_RO.inf` file, set copy bits, set scrambling bits) that hold no real protection, so refusals can be tested. dvdauthor cannot make angles (its control file has no angle element), so it is not enough. | Sonnet | about 800 lines |
+| 0 | Owner answers recorded as D-475 to D-478; plan frozen. | Opus | done |
+| 1 | **Test discs we make ourselves** (test-only code, never shipped): tiny Blu-ray folders from tsMuxeR (Apache-2.0) clips plus our own playlist writer that adds multi-angle play items and branching playlists; tiny DVD folders from FFmpeg's `-f dvd` output plus our own IFO writer and an interleaver for angle and branching blocks. Also "protected-looking" copies (an `AACS/Unit_Key_RO.inf` file, set copy bits, set scrambling bits) that hold no real protection, so refusals can be tested. dvdauthor cannot make angles (its control file has no angle element), so it is not enough. Includes a DVD title whose scenes are chosen by commands, for stage 5. | Sonnet | about 800 lines |
 | 2 | **Blu-ray reading**: `disc_source`, `disc_protection` (Blu-ray part), `bd_playlist`, `disc_paths`; listing with angles, seamless flags, shared scenes and duplicates; refusal messages. | Sonnet | about 1,000 lines |
-| 3 | **DVD reading**: `dvd_ifo`, `dvd_cells`, CSS check, angle blocks and ILVU walking; same listing model. | Sonnet | about 1,400 lines |
+| 3 | **DVD reading**: `dvd_ifo`, `dvd_cells`, CSS check, angle blocks and ILVU walking; same listing model; marks titles that have scene-choosing commands. | Sonnet | about 1,400 lines |
 | 4 | **Saving paths and angles**: Blu-ray route (measure the temporary playlist first, else cut and join), DVD route through D-096 staging and the join engine; chapters, languages, DVD subtitle palettes; Run Log lines for what is left out. | Sonnet | about 1,200 lines |
-| 5 | **Disc sheet and queue** (Swift), output names, the guide page, optional ordered-chapter-set file (MKV, off by default). | Sonnet | about 1,000 lines |
-| 6 | **Fingerprints and `.odm.json` export** with titles, playlists and angles (this is #619 order item 3). | Sonnet | about 300 lines |
-| 7 | **Real-disc check** with an unprotected disc from the owner, then MeedyaSuite-core issue for moving the readers there. | Opus | small |
+| 5 | **Scene picking (D-475)**: engine part `disc_custom_path.py` checks a person's ordered list of scenes (DVD cells or Blu-ray play items: every scene exists, angle cells pick one angle, the picture and sound settings match so the join can be exact, a scene may repeat but not twice in a row as D-035 says for joins) and hands it to the stage 4 route; app part: a scene list on the Disc sheet with a short preview frame and length per scene, tick boxes, drag to reorder, "start from the disc's straight path" and "start from version N", and the Run Log line for disc-chosen scenes. No disc program player. | Sonnet | about 900 lines (engine about 300, Swift about 600) |
+| 6 | **Disc sheet and queue** (Swift), output names, the guide page (including the D-476 note that the person must have the right to use a disc or image), optional ordered-chapter-set file (MKV, off by default). | Sonnet | about 1,000 lines |
+| 7 | **Fingerprints and `.odm.json` export** with titles, playlists and angles (this is #619 order item 3). | Sonnet | about 300 lines |
+| 8 | **Real-disc check (D-477)**: the owner checks at least one real unprotected disc or image with angles or several versions before publishing; then a MeedyaSuite-core issue for moving the readers there. | Opus, owner | small |
+
+**Effect of D-475 on the timeline:** the scene-picking stage adds about 900 lines to about 5,700, roughly one more
+build-and-review round (about a sixth more work). It reuses the stage 2-4 listing model and join route, so it does not
+delay those stages; it comes before the Disc sheet so the sheet is designed once with the scene list in it.
 
 Stages 2-4 are the same work #619 step 1 (Blu-ray) and step 2 (DVD) need anyway. **Angle blocks cannot be left for later
 on DVD**: a reader that ignores them would read every angle's slices one after another and produce a broken picture, so
@@ -207,14 +217,15 @@ angle awareness is part of stage 3 from the start.
 
 ## 9. Risks
 
-1. **No real disc yet.** Everything before stage 7 rests on test discs we built from the specifications as published
+1. **No real disc yet.** Everything before stage 8 rests on test discs we built from the specifications as published
    on the web; real discs bend rules. Same blocker as #180 and #202.
 2. **mkvmerge and our temporary playlist**: #180 found a hand-written playlist was not recognised by mkvmerge 103.0. The
    cut-and-join fallback is planned for that reason.
 3. **DVD sound at seamless joins**: the audio gaps the disc lists must line up with the existing join rules; measured in
    stage 4.
-4. **Scenes chosen by disc commands** stay invisible (open question 1).
-5. **Unprotected ISOs of commercial films** (open question 2).
+4. **Scenes chosen by disc commands** stay invisible to the app; the person can build the path by hand (D-475). A
+   hand-built path can join scenes the disc never meant to join; the stage 5 checks refuse a join that cannot be exact.
+5. **Unprotected ISOs of commercial films**: read like any unprotected disc, with the guide note (D-476).
 6. **Disk space**: nine angles of a long film is nine films. Angle 1 only by default, and the existing join-space check
    (`join_space.py`) runs before saving.
 7. **Speed**: reading a navigation pack per slice in Python 3.9 is sequential reading, expected to be limited by the
@@ -231,21 +242,15 @@ angle awareness is part of stage 3 from the start.
 - A non-seamless join is joined anyway and named in the Run Log, not refused (nothing is lost; refuse only when
   something would be lost).
 
-## 11. Open questions for the owner (each with a recommendation)
+## 11. Owner answers (20 December 2026)
 
-1. **Titles that choose scenes with disc commands.** Some DVDs (and all Blu-rays, through their programs) decide which
-   scenes to play while playing. Options: (a) save the straight path and say other versions may exist; (b) also let the
-   person build their own path by ticking scenes (cells or play items) in order; (c) build a small player for the disc's
-   commands so the app can follow them. **Recommendation: (a) now, (b) later as its own issue; not (c)**, because a
-   command player is large, hard to test without real discs, and close to rebuilding a disc player.
-2. **ISO images with no protection marks.** An ISO of a commercial film made by a tool that removed the protection
-   looks exactly like an unprotected disc; the app cannot tell how it was made. Options: (a) read any image that carries no
-   protection marks, with a line in the guide that the person must have the right to use it; (b) also refuse images whose
-   disc name or fingerprint matches a known commercial release. **Recommendation: (a)**; (b) needs a database lookup that
-   D-470 keeps optional and off, and would refuse people's own legitimate copies.
-3. **Test discs.** Do you have any unprotected disc or ISO with angles or several versions (home-authored, a burned BD-R,
-   a public-domain or independent release)? **Recommendation:** build stages 1-6 on our own test discs, and keep stage 7
-   (a real-disc check) as a condition before the work is published.
-4. **When to build it.** Options: (a) as part of #619 steps 1 and 2, so the disc readers understand angles and versions
-   from the first build; (b) after plain disc listing ships. **Recommendation: (a)**: DVD reading must handle angle blocks
-   anyway, and adding the version comparison later would mean reworking the listing model.
+1. **Titles that choose scenes with disc commands**: the owner chose "also let people tick scenes now" (not the
+   recommended "later"). A scene-picking screen is in the first disc release (stage 5); no player for disc programs is
+   built; the Run Log names disc-chosen scenes. **D-475.**
+2. **Disc images with no protection marks**: read them, with a guide note that the person must have the right to use the
+   disc or image. **D-476.**
+3. **Testing**: our own test discs for the building stages, then the owner checks one real unprotected disc or image
+   before publishing. **D-477.**
+4. **When**: inside #619 steps 1 and 2. **D-478.**
+
+None of these narrows D-469: no decryption or protection bypass of any kind.
