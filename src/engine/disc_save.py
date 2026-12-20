@@ -335,6 +335,10 @@ def _dvd_entry(table, key, ident):
         if not 0x20 <= ident < 0x40:
             return None, False
         number = ident - 0x20
+        # The track whose MAIN number this is wins; padded fields of other tracks only count when nothing else claims it.
+        for entry in table:
+            if number in (entry.get("main_numbers") or []):
+                return entry, True
         for entry in table:
             if "numbers" in entry:
                 if number in entry["numbers"]:
@@ -734,7 +738,7 @@ def listed_but_absent(version, ids):
         for entry in version.get(key) or []:
             if not entry.get("in_chain", True):
                 continue
-            numbers = entry.get("numbers")
+            numbers = entry.get("main_numbers") or entry.get("numbers")
             if numbers is None:
                 numbers = [entry.get("index")]
             wanted = {base + number for number in numbers if number is not None for base in bases}

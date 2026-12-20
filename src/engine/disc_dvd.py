@@ -199,13 +199,24 @@ def audio_numbers(word):
 
 
 # The stream numbers a chain's subtitle control word sends a track as: bit 31 says it is in use; five bits each for 4:3, wide,
-# letterbox and pan-scan pictures (bits 28-24, 20-16, 12-8, 4-0). Input: the 32-bit word. Output: sorted list of the distinct
-# numbers. No side effects.
-def subtitle_numbers(word):
-    """Every distinct physical subtitle number of the track."""
+# letterbox and pan-scan pictures (bits 28-24, 20-16, 12-8, 4-0). A player reads only the field for the title's own picture shape,
+# and discs often pad the unused fields with 0, so the other fields are not trusted: for a 4:3 title only the 4:3 field counts; for a
+# 16:9 title the wide field is the main number and the letterbox and pan-scan fields (when the video allows them) add only
+# non-zero numbers. Input: the 32-bit word, the picture shape ("4:3", "16:9" or None when it cannot be told) and whether letterbox
+# and pan-scan are allowed. Output: (main numbers, all numbers); with no shape every non-zero field joins in, and the first field
+# found is the main one. No side effects.
+def subtitle_numbers(word, shape="16:9", letterbox=True, panscan=True):
+    """(main, all) physical subtitle numbers of the track."""
     if not word & 0x80000000:
-        return []
-    return sorted({(word >> shift) & 0x1F for shift in (24, 16, 8, 0)})
+        return [], []
+    four, wide, box, pan = [(word >> shift) & 0x1F for shift in (24, 16, 8, 0)]
+    if shape == "4:3":
+        return [four], [four]
+    if shape == "16:9":
+        extra = [n for n, allowed in ((box, letterbox), (pan, panscan)) if allowed and n != 0 and n != wide]
+        return [wide], sorted({wide, *extra})
+    found = sorted({n for n in (four, wide, box, pan) if n != 0} | {wide})
+    return [wide], found
 
 
 # Read a title set information file (VTS_nn_0.IFO).
@@ -252,6 +263,7 @@ def parse_vts(data, vts_number=1):
     pal = ((video[0] >> 4) & 3) == 1
     result["video"] = {"codec": "MPEG-2" if (video[0] >> 6) == 1 else "MPEG-1", "standard": "PAL" if pal else "NTSC",
                        "frame_rate": "25" if pal else "29.97", "aspect": "16:9" if ((video[0] >> 2) & 3) == 3 else "4:3",
+                       "aspect_code": (video[0] >> 2) & 3, "letterbox_allowed": not video[0] & 1, "panscan_allowed": not video[0] & 2,
                        "picture": VIDEO_SIZES.get((pal, (video[1] >> 3) & 7), "unknown")}
     result["audio"], result["subtitles"] = [], []
     for index in range(min(_num(data, 0x202, 2, what), 8)):
@@ -654,9 +666,16 @@ class DvdDisc:
         # streams, one for letterbox and one for pan-scan), so a stream found in the video is matched back to its track.
         audio = [dict(a, in_chain=bool(first and first["audio_control"][a["index"]] & 0x8000),
                       numbers=audio_numbers(first["audio_control"][a["index"]]) if first else []) for a in vts["audio"]]
-        subtitles = [dict(s, in_chain=bool(first and first["subtitle_control"][s["index"]] & 0x80000000),
-                          numbers=subtitle_numbers(first["subtitle_control"][s["index"]]) if first else [])
-                     for s in vts["subtitles"]]
+        video_info = vts["video"]
+        shape = video_info["aspect"] if video_info.get("aspect_code") in (0, 3) else None
+        if shape is None:
+            warnings.append("The title set does not say whether its picture is 4:3 or 16:9, so subtitle languages are matched by every "
+                            "stream number the chain lists; check them.")
+        subtitles = []
+        for s in vts["subtitles"]:
+            word = first["subtitle_control"][s["index"]] if first else 0
+            main, every = subtitle_numbers(word, shape, video_info.get("letterbox_allowed", True), video_info.get("panscan_allowed", True))
+            subtitles.append(dict(s, in_chain=bool(first and word & 0x80000000), numbers=every, main_numbers=main))
         return {"title": entry["number"], "playlist": "title%02d" % entry["number"], "id": "title%02d" % entry["number"],
                 "vts": vts_number, "vts_title": entry["vts_title"], "duration_seconds": round(elapsed, 3),
                 "chapters": chapters, "items": items, "chains": chain_numbers, "angle_blocks": blocks,

@@ -110,9 +110,19 @@ class PureHelperTests(unittest.TestCase):
 
     def test_control_words_give_the_stream_numbers(self):
         """Hand-made control words: bit 31 in use; 4:3, wide, letterbox and pan-scan numbers; audio bits 10-8."""
-        # in use, 4:3 = 1, wide = 1, letterbox = 1, pan-scan = 2 (letterbox and pan-scan sent as two streams).
-        self.assertEqual(disc_dvd.subtitle_numbers(0x80000000 | (1 << 24) | (1 << 16) | (1 << 8) | 2), [1, 2])
-        self.assertEqual(disc_dvd.subtitle_numbers(0x01010101), [])
+        def word(four, wide, box, pan, used=True):
+            return (0x80000000 if used else 0) | (four << 24) | (wide << 16) | (box << 8) | pan
+        # 16:9: the wide field is the main number; letterbox and pan-scan add only non-zero numbers; the 4:3 field is ignored.
+        self.assertEqual(disc_dvd.subtitle_numbers(word(9, 1, 1, 2)), ([1], [1, 2]))
+        # Padding zeros do not make a track claim stream 0 (track sent as stream 2, the other fields padded with 0).
+        self.assertEqual(disc_dvd.subtitle_numbers(word(0, 2, 0, 0)), ([2], [2]))
+        # Letterbox and pan-scan switched off by the video: their fields are not read.
+        self.assertEqual(disc_dvd.subtitle_numbers(word(0, 2, 5, 6), "16:9", False, False), ([2], [2]))
+        # 4:3: only the 4:3 field.
+        self.assertEqual(disc_dvd.subtitle_numbers(word(3, 7, 7, 7), "4:3"), ([3], [3]))
+        # Shape unknown: every non-zero field joins in.
+        self.assertEqual(disc_dvd.subtitle_numbers(word(3, 2, 0, 0), None), ([2], [2, 3]))
+        self.assertEqual(disc_dvd.subtitle_numbers(word(1, 1, 1, 1, used=False)), ([], []))
         self.assertEqual(disc_dvd.audio_numbers(0x8000 | (3 << 8)), [3])
         self.assertEqual(disc_dvd.audio_numbers(0x0300), [])
 
@@ -121,7 +131,8 @@ class PureHelperTests(unittest.TestCase):
         French streams are French, and 0x22 is German (the old index rule called 0x21 German)."""
         version = {"audio": [{"index": 0, "codec": "DTS", "language": "en", "numbers": [1]},
                              {"index": 1, "codec": "Dolby Digital", "language": "fr", "numbers": [0]}],
-                   "subtitles": [{"index": 0, "language": "fr", "numbers": [0, 1]}, {"index": 1, "language": "de", "numbers": [2]}]}
+                   "subtitles": [{"index": 0, "language": "fr", "numbers": [0, 1], "main_numbers": [0]},
+                                 {"index": 1, "language": "de", "numbers": [2], "main_numbers": [2]}]}
         probe = [{"codec_type": "audio", "id": "0x89"}, {"codec_type": "audio", "id": "0x80"},
                  {"codec_type": "subtitle", "id": "0x20"}, {"codec_type": "subtitle", "id": "0x21"},
                  {"codec_type": "subtitle", "id": "0x22"}, {"codec_type": "subtitle", "id": "0x23"}]
@@ -194,6 +205,21 @@ class PureHelperTests(unittest.TestCase):
             with self.assertRaises(ValueError) as caught:
                 remux_helper.stage_disc_piece("/x/p.vob", {0x1E0: 0, 0x80: 2048, 0x21: 9_000_000}, "/x/p.mkv")
         self.assertIn("subtitle track", str(caught.exception))
+
+    def test_padded_zero_fields_do_not_steal_stream_zero(self):
+        """Track 0 is sent as stream 2 (fields padded with 0) and track 1 as stream 0: stream 0x20 is track 1's language, 0x22 track 0's."""
+        def word(wide):
+            return 0x80000000 | (wide << 16)
+        main0, all0 = disc_dvd.subtitle_numbers(word(2))
+        main1, all1 = disc_dvd.subtitle_numbers(word(0))
+        version = {"audio": [], "subtitles": [{"index": 0, "language": "fr", "numbers": all0, "main_numbers": main0},
+                                              {"index": 1, "language": "de", "numbers": all1, "main_numbers": main1}]}
+        probe = [{"codec_type": "subtitle", "id": "0x20"}, {"codec_type": "subtitle", "id": "0x22"}]
+        self.assertEqual(disc_save.track_languages(probe, version, "dvd")["subtitle"], ["de", "fr"])
+        # Without the shape fix, track 0 would also claim stream 0; here it is "absent" detection that must still work.
+        absent = disc_save.listed_but_absent(version, {"audio": [], "subtitle": [0x22]})
+        self.assertEqual(len(absent), 1)
+        self.assertIn("de", absent[0])
 
     def test_languages_by_order_when_ids_missing(self):
         """Without ids the order is used, and the notes say so."""
