@@ -201,3 +201,13 @@ An independent Opus review found five serious faults; all are fixed in the engin
 ## 12. Default downmix levels (20 December 2026, D-491)
 
 - FFmpeg's and HandBrake's AC-3 encoders write centre -4.5 dB and surround -6 dB into every 5.1 file (measured). They are encoder defaults, so converting them away (to DTS, PCM or FLAC), or writing them onto a converted track to match such a file, is an agreed loss with id `audio track N: downmix levels (centre -4.5 dB, surround -6 dB) in clip M`. Any other levels (and any downmix preference) are deliberate and still refuse (D-486). Built as `is_default_downmix` and `downmix_difference_is_default` (`src/engine/audio_reencode.py`) and in `join_gate` (`remux_helper.py`); tests `tests/test_join_default_downmix.py`, including a real FFmpeg AC-3 clip joined with a DTS clip.
+
+## 13. Stage 4 as built (20 December 2026, app side)
+
+- Setting `join.audioPreselect` (Settings, Trimming and Joining, "When joined audio must be converted, select first"): `majority` (default, "Match the format of most of the running time"), `flac`, `pcm`. It only chooses which radio is on when the box opens (D-487); the box is always shown. A wanted lossless choice that is not offered falls back to the worker's recommended one. Return approves only the worker's recommended answer.
+- The box (`ConversionPrompt`) shows the worker's options as they come (DTS, Dolby, FLAC, PCM, with their detail lines), a "Not offered:" block made from the worker's `Not offered: ...` lines, tooltips, and VoiceOver labels.
+- Losses: the box is asked first; the one loss list then holds the join's own losses plus the chosen option's `losses` only (`JoinAudioChoice.lossesToAgree`). Before this the app agreed the losses of every offered option. Known limit: a loss that is both the join's own and one option's (same id and clip) would be left out for a different choice and the worker would refuse it plainly; none is known today.
+- Queue: a queued join is checked at add time by the same `checkJoin`, so the agreed ids travel in the saved job; nothing else was needed.
+- NOT built (the worker has no support): per-track "Convert this track to" menu (worker takes one `convertAudioTo`); approximate surround upmix and the matrix mark (D-488, stage 5); the pairing-sheet note (waits for b91-pairing-fit).
+- NOT verified: the GUI was not launched; the box, the Setting row and the loss list were only type-checked and covered by source-contract tests.
+

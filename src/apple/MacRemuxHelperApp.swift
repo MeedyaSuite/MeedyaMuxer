@@ -629,6 +629,8 @@ private struct JoiningSettings: View {
     @AppStorage(JoinLookup.key) private var lookup = false
     // Whether a joined MKV is only partly checked; off by default (D-330).
     @AppStorage(JoinQuickCheck.key) private var quickCheck = false
+    // Which answer is selected first when the audio must be converted to join (D-487); "majority" by default.
+    @AppStorage(JoinAudioChoice.key) private var audioPreselect = "majority"
 
     var body: some View {
         // Shared settings-page wrapper with the Joining title.
@@ -647,6 +649,19 @@ private struct JoiningSettings: View {
                         + "lost or changed elsewhere would not be found. The Run Log says that the file was only partly "
                         + "checked. Where the quick check cannot be made or does not agree, every packet is checked. MP4 and "
                         + "MOV output are always checked in full.")
+            // Which answer the join audio box selects first (D-487); the box is still shown every time.
+            Picker("When joined audio must be converted, select first", selection: Binding(
+                // Read: validate the stored value against the known options.
+                get: { JoinAudioChoice.setting(stored: audioPreselect) },
+                // Write the user's pick.
+                set: { audioPreselect = $0 })) {
+                // One entry per value, titled by JoinAudioChoice.title.
+                ForEach(JoinAudioChoice.all, id: \.self) { Text(JoinAudioChoice.title($0)).tag($0) }
+            }
+            // Says what it does and that the box is still shown.
+            .help("Chooses which answer is already selected in the \"Choose how to join the audio\" box. The box is always shown.")
+            // Plain caption with every term defined.
+            SettingNote(summary: JoinAudioChoice.note, detail: JoinAudioChoice.noteDetail)
             // Start method for MP4/MOV; each tag is the string the worker expects.
             Picker("Exact starts in MP4 and MOV", selection: $mp4) {
                 // Automatic: re-compress the few frames in between where lossless, otherwise hide a lead-in.
@@ -1722,6 +1737,9 @@ private struct JoinCheck: Decodable {
         let detail: String
         // True for the option the worker recommends.
         let recommended: Bool
+        /// The details this choice cannot keep, which the person agrees to (or not) before it is used (D-113, D-486). Absent from an
+        /// older worker, which put them all in the join's own list.
+        let losses: Lenient<[LossItem]>?
     }
 
     /// The suggested track pairing, sent when clips do not hold one obvious partner for every track.
@@ -1811,7 +1829,9 @@ private final class ConversionPrompt: NSObject {
     /// The option whose radio is on; falls back to the first when none is on.
     var selected: JoinCheck.Option { choices[radios.firstIndex { $0.state == .on } ?? 0] }
 
-    init(_ choices: [JoinCheck.Option]) {
+    /// Builds the box. Inputs: the worker's choices, the reasons other choices are not offered (plain sentences, may be empty) and the
+    /// Setting's text that chooses which radio is on first (D-487).
+    init(_ choices: [JoinCheck.Option], notOffered: [String] = [], preselect: String? = nil) {
         // Keep the options.
         self.choices = choices
         // NSObject must be initialised before `self` can be used.
@@ -1839,6 +1859,10 @@ private final class ConversionPrompt: NSObject {
             radio.cell?.wraps = true
             // Fix the width so Auto Layout wraps the text instead of widening the alert.
             radio.widthAnchor.constraint(equalToConstant: width).isActive = true
+            // VoiceOver reads the title, then the summary and detail as the hint; sighted people get the detail as a tooltip.
+            radio.setAccessibilityLabel(choice.title + (choice.recommended ? ", recommended" : ""))
+            radio.setAccessibilityHelp(choice.summary + " " + choice.detail)
+            radio.toolTip = choice.detail
             // Remember the radio so `selected` can find which one is on.
             radios.append(radio)
             // A wrapping, non-editable label with the option's summary and detail.
@@ -1861,15 +1885,33 @@ private final class ConversionPrompt: NSObject {
             // Add its explanation under it.
             stack.addArrangedSubview(indented)
         }
+        // The choices that are not offered, and why, so a missing answer is never a mystery (D-486).
+        if !notOffered.isEmpty {
+            // Heading, small and bold.
+            let heading = NSTextField(labelWithString: "Not offered:")
+            heading.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
+            // One wrapping, grey line per reason.
+            let reasons = NSTextField(wrappingLabelWithString: notOffered.map { "• " + $0 }.joined(separator: "\n"))
+            reasons.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            reasons.textColor = .secondaryLabelColor
+            reasons.preferredMaxLayoutWidth = width
+            reasons.widthAnchor.constraint(equalToConstant: width).isActive = true
+            // VoiceOver says what the block is.
+            reasons.setAccessibilityLabel("Choices that are not offered, and why")
+            stack.addArrangedSubview(heading)
+            stack.addArrangedSubview(reasons)
+        }
         // NSAlert needs an explicit size for an accessory view: use the size the content wants.
         stack.setFrameSize(stack.fittingSize)
-        // Pre-select the first option.
-        radios.first?.state = .on
+        // Switch on the answer the Setting asks for when it is offered, otherwise the recommended one, otherwise the first.
+        let first = JoinAudioChoice.preselectedIndex(references: choices.map(\.reference),
+                                                     recommended: choices.firstIndex { $0.recommended }, setting: preselect)
+        radios[first].state = .on
         // Alert headline.
         alert.messageText = "Choose how to join the audio"
-        // Reassurance: pictures are unchanged and originals are never modified.
+        // Reassurance: pictures are unchanged and originals are never modified; where the pre-selected answer comes from.
         alert.informativeText = "The audio formats differ. Converting them changes no picture, and your original files "
-            + "are not changed."
+            + "are not changed. Which answer is selected first is chosen in Settings, Trimming and Joining."
         // Show the radios inside the alert.
         alert.accessoryView = stack
         // Add the first (default) button, with a blank title that choose() fills in.
@@ -1884,7 +1926,7 @@ private final class ConversionPrompt: NSObject {
     @objc private func choose() {
         // Name the chosen option on the button, so the user sees what will happen.
         action.title = selected.button
-        // Return approves only the least-loss choice.
+        // Return approves only the choice the worker recommends, even when a Setting selected another one first.
         // "\r" is Return: only the least-loss option may be approved by Return.
         action.keyEquivalent = selected.recommended ? "\r" : ""
         // Re-lay out the alert, because the button title length may have changed.
@@ -8184,8 +8226,22 @@ final class Workflow: ObservableObject {
                 // Short status line; details are in the Run Log.
                 return stopJoin("These clips cannot be joined. See the Run Log.")
             }
+            // When the audio differs, the person chooses how to make it match BEFORE the details are listed, so the one list below
+            // holds the join's own losses plus only those of the chosen answer (D-486, D-487). Nothing is converted without this.
+            var chosenAnswer: Int?
+            if !check.ready {
+                // Cancel stops the join.
+                guard let answer = chooseAudioConversion(check.options, differences: check.differences) else { return stopJoin(cancelled) }
+                // The worker converts every other clip's audio to match this reference (a clip number, or a lossless choice).
+                options["convertAudioTo"] = answer.reference
+                // Which of the offered answers it was.
+                chosenAnswer = check.options.firstIndex { $0.reference == answer.reference }
+            }
             // `losses` is the worker's list of details the joined file would not keep (nil from an older worker).
-            if let losses = check.losses?.value {
+            if let everything = check.losses?.value {
+                // The join's own details plus those of the chosen answer: what is shown is exactly what is agreed (D-113).
+                let losses = JoinAudioChoice.lossesToAgree(all: everything, answers: check.options.map { $0.losses?.value ?? [] },
+                                                          chosen: chosenAnswer)
                 // The list is shown before the join starts, and what is shown is exactly what is agreed (D-113).
                 // Track notices that are not details of the clips (an unpaired track) are said in the same dialog.
                 // Notices that say a track is left out (not details of clips) are included in the same dialog.
@@ -8237,13 +8293,6 @@ final class Workflow: ObservableObject {
                 }
                 // Write the changed trims back into the options.
                 options["trims"] = chosen
-            }
-            // Audio differences that can be fixed by converting: ask which clip's audio format to match.
-            if !check.ready {
-                // Cancel stops the join.
-                guard let reference = chooseAudioConversion(check.options) else { return stopJoin(cancelled) }
-                // Index of the chosen reference clip; the worker converts every other clip's audio to match it.
-                options["convertAudioTo"] = reference
             }
             // Stop if the user pressed Stop meanwhile, and make sure the options can be turned into JSON text.
             // (The Stop button belongs to the running job, so a check made beside a queue ignores it.)
@@ -8606,13 +8655,16 @@ final class Workflow: ObservableObject {
     /// Asks how to make clip audio match when it differs. Returns the index of the chosen reference, or nil on cancel.
     /// Nothing is converted without this approval.
     /// Ask how to make the audio match. Nothing is converted without this approval.
-    private func chooseAudioConversion(_ choices: [JoinCheck.Option]) -> Int? {
-        // ConversionPrompt builds the dialog and records the selected option.
-        let prompt = ConversionPrompt(choices)
+    private func chooseAudioConversion(_ choices: [JoinCheck.Option], differences: [String]) -> JoinCheck.Option? {
+        // ConversionPrompt builds the dialog and records the selected option; the Setting chooses which radio is on first and the
+        // worker's "Not offered" lines say why other answers are missing.
+        let prompt = ConversionPrompt(choices, notOffered: JoinAudioChoice.notOffered(from: differences),
+                                      preselect: UserDefaults.standard.string(forKey: JoinAudioChoice.key))
         // Cancel gives nil.
         guard prompt.alert.runModal() == .alertFirstButtonReturn else { return nil }
-        // The selected option's reference index tells the worker which clip's audio format to match.
-        return prompt.selected.reference
+        // The selected option: its reference tells the worker which clip's audio format to match (or which lossless choice), and its
+        // own losses are agreed in the one list that follows.
+        return prompt.selected
     }
 
     /// Runs the one ready input straight away, ahead of the waiting queue. Preconditions: `canRemuxNow` is true
