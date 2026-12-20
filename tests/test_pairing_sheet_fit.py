@@ -26,6 +26,8 @@ class PairingSheetFit(unittest.TestCase):
     def test_table_scrolls_and_columns_shrink(self):
         self.assertIn('scroll.hasHorizontalScroller = true', BODY)
         self.assertIn('scroll.hasVerticalScroller = true', BODY)
+        self.assertIn('scroll.autohidesScrollers = true', BODY)
+        self.assertIn('defer { withExtendedLifetime(tooltipKeepers) {} }', BODY)
         self.assertIn('scroll.documentView = grid', BODY)
         self.assertRegex(BODY, r'min\(max\(spare / CGFloat\(max\(pairing\.clips\.count, 1\)\), 120\), 260\)')
 

@@ -8383,6 +8383,8 @@ final class Workflow: ObservableObject {
         var menus: [[NSPopUpButton]] = []
         // Keeps each popup's tooltip in step with its choice for as long as the dialog lives.
         var tooltipKeepers: [PairingTooltipKeeper] = []
+        // Keep the keepers alive until this function returns, which is after the dialog closes (even on Cancel).
+        defer { withExtendedLifetime(tooltipKeepers) {} }
         // One row per track of the joined file.
         for row in pairing.rows {
             // Row label, e.g. "Audio: English".
@@ -8439,6 +8441,8 @@ final class Workflow: ObservableObject {
         scroll.documentView = grid
         // Allow vertical scrolling.
         scroll.hasVerticalScroller = true
+        // Hide the scroll bars until needed, so an always-shown bar does not take width and force a needless sideways scroll.
+        scroll.autohidesScrollers = true
         // Allow horizontal scrolling.
         scroll.hasHorizontalScroller = true
         // Transparent background so the dialog colour shows through.
@@ -8458,8 +8462,6 @@ final class Workflow: ObservableObject {
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         // Cancel (anything other than the first button) returns nil so the join stops.
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        // The tooltip keepers are needed only while the dialog is open; this line keeps them alive until here.
-        withExtendedLifetime(tooltipKeepers) {}
         // Pair each row with its buttons and read the chosen tags.
         return zip(pairing.rows, menus).map { row, buttons in
             // Result dictionary, in the form the worker's layout option expects.
