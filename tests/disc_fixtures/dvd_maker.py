@@ -26,7 +26,7 @@ import struct
 import subprocess
 
 # The clip maker.
-from . import clips
+from . import clips, spu
 
 # One DVD sector, in bytes.
 SECTOR = 2048
@@ -72,6 +72,10 @@ CHAINS = {
 # The titles: number -> (chain numbers in play order, type byte, angle count).
 TITLES = {1: ([1], TITLE_SEQUENTIAL, 3), 2: ([2], TITLE_SEQUENTIAL, 3), 3: ([3], TITLE_NOT_SEQUENTIAL, 3),
           4: ([4, 5], TITLE_NOT_SEQUENTIAL, 3)}
+
+# Set while build_dvd(rich=True) runs: the disc then also has an English audio track, a French picture-subtitle track (one subtitle
+# in the first scene) and a colour palette in every chain. Off for every other test disc, which stay as they were.
+RICH = False
 
 # Optional override of each title's chapters: title number -> list of (chain number, program number). None means "every program
 # of every chain the title lists" (the normal disc). The episodes variant below sets it.
@@ -192,6 +196,13 @@ def _build_vob(seconds):
     made = {name: _clip_sectors(clips.dvd_clip(colour, seconds, pitch)) for name, (colour, pitch) in SCENES.items()}
     system_header = made["intro"][0]
     pad = _padding_sector()
+    if RICH:
+        # One subtitle in the first scene, shown at the start of the picture (0.6 s on the clip's clock), stamped with the
+        # clock of the pack before it.
+        head, data = made["intro"]
+        data = list(data)
+        data.insert(1, spu.subpicture_pack(data[0][4:10], 54000))
+        made["intro"] = (head, data)
     units = []
 
     # Add the units of a plain cell (one lane, no group, so not interleaved); optionally end with a padding pack.
@@ -296,6 +307,11 @@ def _pgc(number, cells, seconds):
     # Audio stream 0 is on; no sub-pictures.
     struct.pack_into(">H", header, 0x0C, 0x8000)
     struct.pack_into(">H", header, OFF_NEXT_PGC, next_pgc)
+    if RICH:
+        # Sub-picture stream 0 is on, and the 16-entry colour palette (0x00YYCrCb words) starts at 0xA4.
+        struct.pack_into(">I", header, 0x1C, 0x80000000)
+        for index in range(16):
+            struct.pack_into(">I", header, 0xA4 + 4 * index, (min(235, 16 + 14 * index) << 16) | (0x80 + 4 * index) << 8 | (0x80 - 4 * index))
     offset = PGC_HEADER_SIZE
     command_offset = 0
     if commands:
@@ -403,6 +419,11 @@ def _build_vts_ifo(cells, seconds, vob_sectors, nav_sectors):
     head[0x200:0x202] = bytes([0x50, 0x18])
     struct.pack_into(">H", head, 0x202, 1)
     head[0x204:0x20C] = bytes([0x00, 0x01, 0, 0, 0, 0, 0, 0])
+    if RICH:
+        # Audio stream 0: AC-3, language code present, "en"; one picture-subtitle stream (coding 0, language present) "fr".
+        head[0x204:0x20C] = bytes([0x04, 0x01]) + b"en" + bytes(4)
+        struct.pack_into(">H", head, 0x254, 1)
+        head[0x256:0x25C] = bytes([0x01, 0x00]) + b"fr" + bytes(2)
     return bytes(head) + body
 
 
@@ -446,10 +467,24 @@ def _build_vmg_ifo():
 
 
 # Make the whole disc folder.
-# Input: the folder to fill and seconds per clip. Output: the folder path.
+# Input: the folder to fill, seconds per clip and rich (see the function). Output: the folder path.
 # Side effects: writes VIDEO_TS/VIDEO_TS.IFO and .BUP, VTS_01_0.IFO and .BUP, VTS_01_1.VOB, and an empty AUDIO_TS.
-def build_dvd(folder, seconds=1):
-    """Write the tiny multi-angle, multi-version DVD-Video folder and return its path."""
+def build_dvd(folder, seconds=1, rich=False):
+    """Write the tiny multi-angle, multi-version DVD-Video folder and return its path. rich=True adds an English audio language,
+    a French picture-subtitle track with one subtitle and a colour palette (stage 4 tests)."""
+    global RICH
+    saved = RICH
+    RICH = rich
+    try:
+        return _build_dvd(folder, seconds)
+    finally:
+        RICH = saved
+
+
+# The body of build_dvd (see there).
+# Input: the folder and seconds per clip. Output: the folder. Side effects: writes the disc.
+def _build_dvd(folder, seconds):
+    """Write the disc folder."""
     video_ts = os.path.join(folder, "VIDEO_TS")
     os.makedirs(video_ts, exist_ok=True)
     vob, cells, vob_sectors, nav_sectors = _build_vob(seconds)
