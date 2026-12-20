@@ -1,0 +1,182 @@
+# Joining: convert mismatched audio so clips can be joined (plan)
+
+Status: planned, 20 December 2026; point-in-time, not maintained; decisions D-485 to D-488; issue #661. Nothing built. Code read at `origin/b91-crop` (25879305).
+Tracker: MeedyaSuite/MeedyaMuxer#661. Owner answers (20 Dec 2026) are recorded as D-485 (DTS may be created in joins; the matching format is pre-selected, FLAC offered beside it), D-486 (night-mode is an agreed loss, all other unique features block), D-487 (ask each time, plus a Setting whose default is "Match the format of most of the running time"), D-488 (approximate matrix upmix, labelled, matrix mark listed as a loss). Where the text below says the pre-selected choice is lossless FLAC when a clip loses quality, the owner's answer overrides it: the matching format is pre-selected and FLAC is one click away. Model tiers: Opus plans and reviews; Sonnet builds.
+
+## 1. The request and the owner's direction
+
+- Case A: joining three clips. Clips 1 and 2 have Dolby Digital 5.1 (side) at 448 and 384 kbit/s as audio track 1;
+  clip 3, much the longest, has DTS 5.1 (side) at 768 kbit/s. Could clips 1 and 2 be converted to DTS 5.1 to match?
+- Case B: one clip's track is stereo with a mark saying it holds matrixed surround; the longest clip is 5.1. Could
+  the matrix be used to upmix the stereo to 5.1 so the clips can be joined?
+- Owner direction (quoted): "we should do this wherever possible (if the desired destination format is something we
+  can encode to without losing spatial etc (same principles as before))", then "*without losing spatial, matrix or
+  other 'unique' features". So the feature is wanted for ANY mismatched audio track, not only DTS, gated by:
+  a conversion is allowed only when the target keeps every distinctive feature of the source; otherwise it is refused
+  with a plain reason and the join behaves as today.
+
+The gate list (each term in plain words):
+
+| Feature | What it is |
+|---|---|
+| Spatial or object sound | Dolby Atmos (in Dolby Digital Plus "JOC" or TrueHD), DTS:X, IAMF (Eclipsa), Auro-3D: sound with height speakers or movable "objects" on top of the ordinary channels |
+| Matrixed surround | Extra channels folded into fewer channels by a fixed recipe, for a receiver to unfold: Dolby Surround / Pro Logic (surround hidden in stereo), Dolby Digital EX and DTS-ES Matrix (a back-centre channel hidden in the two surround channels). DTS Neo:6 is a receiver mode, not a mark in the file |
+| Headphone or binaural marks | A mark saying the stereo was made for headphones (Dolby Headphone, DTS Headphone:X) |
+| Channel layout and LFE | Which speakers there are (for example 5.1 with side surrounds) and the low-frequency effects (subwoofer) channel |
+| Dialogue level ("dialnorm") | A number in Dolby and DTS sound telling the receiver how loud speech is, so it can play every programme at the same speech loudness |
+| Downmix levels | Numbers telling a player how loud to make the centre and surrounds when folding 5.1 down to stereo |
+| Dynamic range values ("night mode") | Per-moment instructions a receiver can use to squeeze loud and quiet parts closer together |
+| Other special details | Service type (commentary, description), mixing level and room type, copyright marks, and similar |
+
+## 2. What exists today (read from code, not from documents)
+
+The join engine ALREADY converts mismatched audio, with approval (D-002, D-005, D-007, D-008, D-016):
+- `check_join_clips` (src/engine/remux_helper.py) tries every clip as "the one to match", orders them by running
+  time covered (`clips_by_format_coverage`), and offers each workable choice in the "Choose how to join the audio"
+  box (`ConversionPrompt`, src/apple/MacRemuxHelperApp.swift). A lossy-to-lossy choice is labelled "Convert anyway"
+  with "⚠ Some of this audio is already compressed, so converting it lowers its quality again."
+- Targets are only `JOIN_AUDIO_TARGETS` = Dolby Digital (640 kbit/s), Dolby Digital Plus (768), PCM 16/24-bit.
+- `compare_join_clip` produces the sentence the owner saw: "<clip> audio differs, and DTS 5.1(side) cannot be
+  produced." whenever the clip to match is not in that table or has object sound.
+- Dolby targets copy the matched file's Dolby settings (`join_dolby_plan`, `audio_reencode.carried`); what cannot be
+  carried becomes a loss item the person must agree to (D-113). Object sound is never converted (`has_object_audio`).
+- Speaker differences: "Keep speakers" (default, D-016) or "Upmix or downmix", which uses FFmpeg's `surround` filter.
+- For case A today the person gets: "Convert to uncompressed audio (PCM)" (recommended: all clips to 24-bit PCM, no
+  added loss, large) or "Convert anyway: match clip 1" (re-encode the LONG clip's DTS to Dolby Digital 640: worst).
+
+Decisions that bind this work (quoted):
+- D-008: "lossless PCM by default, and also another clip's format. DTS is never created." Rules out: "creating DTS
+  with the experimental encoder." D-009: "DTS 1509 only if DTS were offered". D-327 (oversized re-encode, not joins):
+  "no DTS target (FFmpeg's DTS encoder is experimental)". **The DTS part of the request needs a new decision that
+  supersedes D-008 in part.** The owner's new direction is the reason to ask; it is quoted in the question.
+- D-117 is about FDK AAC only (no FDK install or build flow); it does not mention DTS. D-308 forbids shipping
+  "unlicensed or reverse-engineered code to get round a block". FFmpeg's DTS encoder is FFmpeg's own LGPL code.
+- D-018: spatial sound stays untouched on its own track (not built; issue #47). D-044: every flag is kept or the
+  person is told. D-113: losses listed with value, effect and severity; what is shown is what is approved.
+- D-155 / D-310: DTS-UHD and DTS:X are never rewritten. D-307: conversion logic built once, centrally
+  (MeedyaSuite-core where possible; that repository is not visible to this account, so the portable rules go to
+  MeedyaSuite-specs #9's shared vocabulary until it is).
+
+## 3. Measured facts (20 December 2026, FFmpeg 9.1)
+
+- The shipped LGPL FFmpeg (`build/tool-builds/b90-inputs-20261217/ffmpeg-lgpl-9.1-macos-arm64/bin/ffmpeg-lgpl`,
+  configured `--disable-gpl`) and Homebrew's both contain `dca` (DTS core encoder), marked experimental ("X"): it
+  refuses to run without `-strict -2`. So it is in the public app AND the Plus copy; no extra build is needed.
+  Also present in both: ac3, eac3, flac, alac, aac, aac_at, libopus, opus (experimental), truehd and mlp (experimental).
+- `dca` takes only mono, stereo, quad(side), 5.0(side), 5.1(side); no 5.1 with back surrounds, no 6.1 or 7.1; sample
+  rates up to 48 kHz; 32 to 3840 kbit/s (384 kbit/s refused for 5.1; 768 and 1509 work; ffprobe reports 1509 as 1536).
+- Its frame header is fixed (read in FFmpeg's `libavcodec/dcaenc.c`): dialogue normalisation 0 (no attenuation,
+  which our reader treats as Dolby -31), no embedded downmix, no dynamic range, not DTS-ES, "16-bit source", no CRC.
+  No options other than `dca_adpcm`. So FFmpeg's DTS cannot carry a Dolby dialogue level other than -31, a Surround
+  EX mark, custom downmix levels or night-mode values.
+- Our own DTS reader (`audio_reencode._dts`) already reads the DTS dialogue level and DTS-ES / Lt-Rt marks.
+- Encoder start-up delay: decoded DTS output is 512 samples (10.7 ms at 48 kHz) late against its input; Dolby
+  Digital and Dolby Digital Plus 256 samples (5.3 ms). Measured on raw streams. The join's conversion check compares
+  packet times only, so whether today's Dolby conversions shift sound by 5.3 ms inside a join is NOT VERIFIED.
+- Rough quality (waveform signal-to-noise of a second encode against the decoded Dolby Digital 448 source, noise and
+  tone test signal; NOT a listening test): DTS 768 17.4 dB, DTS 1509 18.2 dB, Dolby Digital 640 20.4 dB,
+  Dolby Digital Plus 768 20.1 dB, FLAC 119 dB (exact). FFmpeg's DTS maker is the weakest of the lossy choices, and
+  buys nothing over the source except matching.
+- Case B: FFmpeg's `surround` filter (LGPL, in the shipped build) is a general upmixer, not a matrix decoder. Test:
+  5.1 tones folded to Dolby-matrix stereo with `aresample matrix_encoding=dolby`, then upmixed: the centre-only tone
+  came out equally in left, centre and right (-36 dB each); the surround-only tone came out only 3 dB louder in the
+  surrounds than in the fronts. A real Pro Logic II decoder steers both far more cleanly.
+- No Dolby Pro Logic / Pro Logic II / IIx / DTS Neo:6 decoder exists in FFmpeg or MKVToolNix. Those decoders are
+  licensed, trademarked products; using them would need a licence (D-308 "blocked: licence or patent" for that part).
+  The basic passive Dolby Surround recipe (centre = L+R, surround = L-R, delayed and filtered) is old published maths
+  that we could write ourselves; whether any patent still applies is NOT VERIFIED.
+- Flags that say "matrixed": Dolby Digital / Plus `dsurmod` = 2 ("Dolby Surround encoded", stereo only) and
+  `dsurexmod` (Surround EX / Pro Logic IIx/IIz, 5.1), `dheadphonmod`; DTS core channel arrangement 4 ("Lt/Rt") and the
+  DTS-ES bit. AAC, MP3, PCM, FLAC and Opus have no such mark; MKV and MP4 have no container field for it. Our code
+  reads all of these (`audio_reencode.read_frame`, `flagged_matrix`).
+- Licence and patents for DTS encoding: FFmpeg's `dca` is LGPL code shipped already. Whether DTS Coherent Acoustics
+  core patents still apply anywhere could not be verified (no authoritative list found). This is a risk for the
+  owner to weigh, not legal advice. It is not a D-308 block on present facts: the encoder exists and its code licence
+  is fine. Other tools: MKVToolNix never re-encodes; HandBrake has no DTS encoder (passthrough only); commercial DTS
+  encoders (DTS-HD Master Audio Suite, Minnetonka SurCode) are paid products.
+
+## 4. Options for case A, ranked against the owner's goal (one joined file, consistent track 1)
+
+1. **Lossless common target (FLAC), offered and pre-selected when any converted clip is lossy.** No added loss for
+   any clip, layout and LFE kept; about half the size of today's PCM choice. Loses Dolby/DTS details (dialogue level,
+   marks), so the gate applies to it as to every target.
+2. **Convert the short clips to the long clip's format (owner's idea: Dolby Digital -> DTS 5.1).** One consistent DTS
+   track; re-encodes only the short running time; a second round of lossy compression on those clips. Allowed only
+   when the gate passes: layout is one `dca` holds, sample rate at most 48 kHz, and the Dolby dialogue level is -31
+   or can be written into the DTS header ourselves (a 4-bit field, frames have no CRC) and checked by decoding; a
+   Surround EX mark only if the DTS-ES bit can be set and verified; downmix levels only if they equal what a DTS
+   player does by default (NOT VERIFIED which that is). Rate 1509 kbit/s per D-009.
+3. Keep today's PCM choice (lossless, large).
+4. Two tracks, each silent where its clip is absent (D-018 style): no loss but no single consistent track; players
+   switch badly. Already a decision, not built (#47).
+5. Re-encode the long clip down to the short clips' format (today's "Convert anyway: match clip 1"): most running
+   time loses quality. Keep it offered but never recommended.
+
+Recommended design: extend the existing "Choose how to join the audio" box rather than invent a new place. For each
+mismatched output track: the "match the format most of the running time uses" choice now also works for DTS (and
+FLAC, later AAC/MP2 per #40, Opus), and a "Lossless FLAC" choice joins PCM. Pre-selected choice: the majority format
+when no clip loses quality (today's rule), otherwise lossless FLAC. Every choice that fails the gate is not shown;
+its reason appears in the differences list. One central table, "what each target carries", drives the gate.
+
+## 5. Case B: matrixed stereo joined to a longer 5.1 clip
+
+- Today this join already works with "Keep speakers" (stereo goes to front left and right, other speakers silent;
+  the matrix sound is untouched but nothing unfolds it) or "Upmix or downmix" (FFmpeg `surround`, approximate). In
+  both, the "Dolby Surround" mark is lost because a 5.1 track cannot carry it; today that is not listed.
+- The mark carries no extra data: it only says the stereo was matrix-encoded. True unfolding needs a Pro Logic II or
+  Neo:6 decoder, which we cannot ship (licence). What we can honestly offer is an approximate upmix (FFmpeg
+  `surround`, or our own passive matrix recipe after research), labelled as invented channels.
+- Recommended: default stays "Keep speakers"; when the stereo carries a matrix mark, the upmix choice is renamed
+  "Approximate surround upmix (not Dolby Pro Logic)" with one line saying the surround channels are estimated, and the
+  lost mark is listed as a loss to agree to. Down-converting the long 5.1 clip to matrix stereo stays not offered as a
+  recommendation (it changes most of the running time).
+
+## 6. How it fits the engine
+
+- Engine (`src/engine/remux_helper.py`): add `dts` and `flac` to `JOIN_AUDIO_TARGETS`; a `join_target_gate(track,
+  target, settings)` returning refusal reasons from the central table (in `src/engine/audio_reencode.py`, ported to
+  core later, D-307); `convert_join_audio` passes `-strict -2 -b 1509k` for DTS, `-c flac` with the source's bit depth
+  (24-bit for decoded lossy), keeps sample rate and exact layout (5.1(side)), trims the encoder start-up delay so the
+  sound stays in sync (DTS 512 samples, verify Dolby 256), and checks sync by decoding and lining up the sound (to
+  1 ms), not only by packet times. DTS header step: write the dialogue level (and DTS-ES bit if approved) into each
+  frame, then read it back with our reader. Loudness is never changed.
+- Run Log wording (example): "Clip 1, audio track 1: Dolby Digital 5.1 448 kbit/s re-encoded to DTS 5.1 1509 kbit/s
+  to match clip 3. This is a second round of lossy compression: some quality is lost for good. Kept: speakers 5.1
+  (side surrounds), dialogue level -27 dB. Not kept (agreed): night-mode values."
+- Swift: `ConversionPrompt` lists the new choices with a one-line quality note; when two or more output tracks differ,
+  one popup per track ("Convert this track to: keep / most of the running time's format / DTS / Dolby Digital /
+  FLAC / PCM") with the rate and speakers shown. The pairing sheet (`choosePairing`, being made to fit on branch
+  b91-pairing-fit) is NOT changed in stage 1; a later optional "will be converted" note per cell goes in after that
+  branch lands, to avoid conflicts.
+- Tests (generated media, FFmpeg can make all of them): tiny AC-3 5.1(side) with dialnorm -27 and -31, AC-3 with
+  Surround EX, DTS 5.1(side) 768, DTS 5.1(back), AC-3 stereo with Dolby Surround mark, Atmos-labelled stand-in; check
+  every gate refusal message, the DTS header values read back, sync to 1 ms, the loss list and Run Log text. Check
+  the result with an independent decoder (libdca-based tool, test-only, already allowed for test discs by the owner;
+  confirm it covers this).
+
+## 7. Stages (Sonnet builds, Opus reviews; retry limit 2 per stage)
+
+| Stage | Work | Effort |
+|---|---|---|
+| 0 | Owner answers; new decisions (supersede D-008 in part); update #38/#40/#47/#211 | Opus, short |
+| 1 | Central "what each target carries" table + gate, with tests | Sonnet, 1 day |
+| 2 | FLAC join target (lossless choice beside PCM) + encoder-delay and decoded-sync check for all lossy targets | Sonnet, 1 day |
+| 3 | DTS join target: `-strict -2`, layouts, 1509 kbit/s, dialogue-level header write and read-back, tests | Sonnet, 1.5 days |
+| 4 | Swift: new choices and per-track target in the conversion box; guide text | Sonnet, 1 day |
+| 5 | Case B: matrix mark detection in the speaker choice, renamed approximate upmix, loss item; passive-recipe research | Sonnet 1 day + Opus research |
+| 6 | Cross-LLM review (Codex), docs, Run Log, guide, changelog | Opus + Sonnet, 0.5 day |
+
+## 8. Risks
+
+- DTS quality from FFmpeg's experimental encoder is basic; it may also have untested faults ("experimental").
+- DTS patents: status not verified (owner's risk call). DTS name used only as the format's name.
+- Encoder start-up delay: if not trimmed, converted clips play 5 to 11 ms late; today's Dolby path needs checking.
+- Mixed DTS rates in one track (768 from clip 3, 1509 converted) are fine in MKV; MP4/MOV hold one description per
+  section and need a test.
+- A strict reading of the gate would refuse every conversion of Dolby sound, because no FFmpeg encoder writes
+  night-mode values (D-006, D-327 measured). That is owner question 2.
+
+## 9. Owner questions (answered 20 December 2026; see D-485 to D-488)
+
+1. DTS creation versus D-008. 2. Which features block a conversion and which become a listed loss. 3. Ask each time
+or a Setting. 4. Matrixed stereo upmix.

@@ -50,7 +50,7 @@ machine-detectable:
 | [D-005](005-convert-towards-the-majority-audio-format.md) | 2026-11-29 | Convert towards the majority audio format and warn before converting lossy audio | in force |
 | [D-006](006-copy-dolby-settings-and-research-range-compression.md) | 2026-11-29 | Keep Dolby settings on converted clips and look for a way to add range compression | in force |
 | [D-007](007-dolby-bit-rates.md) | 2026-11-29 | Converted Dolby Digital uses 640 kb/s and Dolby Digital Plus 768 | in force |
-| [D-008](008-unproducible-formats-default-to-pcm.md) | 2026-11-29 | When the majority format cannot be made, default to PCM and offer other clips | in force |
+| [D-008](008-unproducible-formats-default-to-pcm.md) | 2026-11-29 | When the majority format cannot be made, default to PCM and offer other clips | in force (part superseded by D-485) |
 | [D-009](009-bit-rates-for-other-formats.md) | 2026-11-29 | Other converted formats use the highest practical bit rate | in force |
 | [D-010](010-joins-and-remuxes-keep-chapters.md) | 2026-11-29 | Joins and remuxes keep chapters, and name the stretches without them | in force |
 | [D-011](011-clip-ranges-by-time-or-frame.md) | 2026-11-29 | Clip ranges are chosen by time or frame and default to the whole clip | in force |
@@ -485,3 +485,7 @@ machine-detectable:
 | [D-482](482-a-dvd-track-that-ffmpeg-does-not-list-is-taken-out-by-its-stream-id-and-the-look-ahead-is-never-widened.md) | 2026-12-20 | A DVD track that FFmpeg does not list is taken out by its stream id, and the look-ahead is never widened | in force |
 | [D-483](483-scene-picking-a-scene-is-a-dvd-cell-or-a-blu-ray-play-item-and-every-join-the-disc-does-not-make-is-named.md) | 2026-12-20 | Scene picking: a scene is a DVD cell or a Blu-ray play item, and every join the disc does not make is named | in force |
 | [D-484](484-the-save-from-a-disc-sheet-opens-from-the-file-menu-a-drop-or-open-with-and-adds-ordinary-queue-jobs.md) | 2026-12-20 | The Save from a Disc sheet opens from the File menu, a drop or Open With, and adds ordinary queue jobs | in force |
+| [D-485](485-a-join-may-make-dts-sound-with-ffmpegs-own-experimental-encoder-and-the-matching-format-is-pre-selected.md) | 2026-12-20 | A join may make DTS sound with FFmpeg's own experimental encoder, and the matching format is pre-selected | in force |
+| [D-486](486-night-mode-values-no-usable-encoder-writes-are-an-agreed-loss-and-every-other-unique-feature-blocks-a-join-conversion.md) | 2026-12-20 | Night-mode values no usable encoder writes are an agreed loss, and every other unique feature blocks a join conversion | in force |
+| [D-487](487-the-join-audio-conversion-is-asked-each-time-in-the-join-box-and-a-setting-chooses-the-pre-selected-answer.md) | 2026-12-20 | The join audio conversion is asked each time in the join box, and a Setting chooses the pre-selected answer | in force |
+| [D-488](488-matrix-encoded-stereo-in-a-5-1-join-may-be-upmixed-approximately-labelled-as-such-and-the-lost-matrix-mark-is-a-loss-to-agree.md) | 2026-12-20 | Matrix-encoded stereo in a 5.1 join may be upmixed approximately, labelled as such, and the lost matrix mark is a loss to agree | in force |
