@@ -406,6 +406,27 @@ class BlurayCopyTests(unittest.TestCase):
         self.assertEqual(piece["end_byte"], os.path.getsize(piece["path"]) // 192 * 192)
         self.assertEqual(piece["trim"], {"end": "1.000000"})
 
+    def test_a_marked_first_byte_of_the_unit_a_piece_starts_in_is_found(self):
+        """A piece that starts 3 packets into a 6144-byte unit still checks that unit's own first byte."""
+        folder = _temp(self)
+        source = os.path.join(folder, "clip.m2ts")
+        data = bytearray(bytes([0x47]) * (192 * 64))
+        data[0] = 0x40  # the copy-permission bits of the first unit's first byte
+        with open(source, "wb") as handle:
+            handle.write(data)
+        piece = {"path": source, "prefix": b"", "start_byte": 192 * 3, "end_byte": 192 * 10}
+        with self.assertRaises(disc_common.DiscProtected):
+            disc_save.copy_bluray_piece(piece, os.path.join(folder, "out.m2ts"))
+
+    def test_odd_stream_table_data_gives_no_packets_not_a_crash(self):
+        """Damaged data in the first packets (a table that runs off the end) gives an empty list, not an IndexError."""
+        packet = bytearray(192)
+        packet[4] = 0x47
+        packet[5], packet[6] = 0x40, 0x00
+        packet[7] = 0x30  # adaptation field and payload
+        packet[8] = 0xFF  # an adaptation field length that runs far past the packet
+        self.assertEqual(disc_save._psi_packets(bytes(packet) * 3), [])
+
     def test_copy_mark_is_refused_and_named(self):
         """A copy-permission mark in a unit stops the copy with the protected wording."""
         copy = protected_looking.copy_disc(self.disc, os.path.join(_temp(self), "marked"))

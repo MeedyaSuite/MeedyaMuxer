@@ -451,6 +451,16 @@ def _seconds_text(ticks):
 # Input: the first bytes of the clip. Output: a list of 192-byte packets (empty when none is found).
 def _psi_packets(head):
     """The clip's first PAT packet and the first packet of the program map it names."""
+    try:
+        return _psi_from(head)
+    except IndexError:
+        # Odd or damaged data: no stream table is found, and the caller says so in plain words.
+        return []
+
+
+# The reading part of _psi_packets (it may raise IndexError on damaged data). Input and output as _psi_packets.
+def _psi_from(head):
+    """PAT and PMT source packets."""
     packets = [head[i:i + PACKET] for i in range(0, min(len(head), 200 * PACKET) - PACKET + 1, PACKET)]
     pat = next((p for p in packets if p[4] == 0x47 and (((p[5] & 0x1F) << 8) | p[6]) == 0), None)
     if pat is None:
@@ -523,6 +533,9 @@ def bluray_pieces(root, version_id, angle):
             if not first:
                 head = disc_bluray._read_stream_bytes(m2ts, 0, 200 * PACKET)
                 piece["prefix"] = b"".join(_psi_packets(head))
+                if not piece["prefix"]:
+                    raise DiscError("Play item %d of clip %s starts in the middle of the clip, and the clip's stream table could "
+                                    "not be read, so it cannot be saved exactly." % (number, clip))
             piece["end_byte"] = min(size, stop[1] * PACKET) if stop else size
             origin = start[0]
             if item["in"] > origin and item["in"] - origin > ENTRY_STEP:
@@ -549,6 +562,14 @@ def copy_bluray_piece(piece, destination):
         out.write(piece["prefix"])
         written += len(piece["prefix"])
         position = piece["start_byte"]
+        # A piece that starts inside a 6144-byte unit: that unit's own first byte (before the start) is checked too.
+        if position % UNIT:
+            try:
+                head = disc_bluray._read_stream_bytes(piece["path"], position - position % UNIT, 1)
+            except OSError:
+                raise DiscError("The disc's video %s." % disc_common.READ_ERROR_TEXT)
+            if head and head[0] & 0xC0:
+                raise DiscProtected(PROTECTED_TEXT)
         while position < piece["end_byte"]:
             # Chunks end on unit boundaries so each unit's first byte is looked at once.
             step = min(piece["end_byte"] - position, UNIT * 64 - position % UNIT)
