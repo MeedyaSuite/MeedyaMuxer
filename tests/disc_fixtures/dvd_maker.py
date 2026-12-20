@@ -74,7 +74,7 @@ TITLES = {1: ([1], TITLE_SEQUENTIAL, 3), 2: ([2], TITLE_SEQUENTIAL, 3), 3: ([3],
           4: ([4, 5], TITLE_NOT_SEQUENTIAL, 3)}
 
 # Set while build_dvd(rich=True) runs: the disc then also has an English audio track, a French picture-subtitle track (one subtitle
-# in the first scene) and a colour palette in every chain. Off for every other test disc, which stay as they were.
+# in every scene) and a colour palette in every chain. Off for every other test disc, which stay as they were.
 RICH = False
 
 # Optional override of each title's chapters: title number -> list of (chain number, program number). None means "every program
@@ -197,12 +197,12 @@ def _build_vob(seconds):
     system_header = made["intro"][0]
     pad = _padding_sector()
     if RICH:
-        # One subtitle in the first scene, shown at the start of the picture (0.6 s on the clip's clock), stamped with the
-        # clock of the pack before it.
-        head, data = made["intro"]
-        data = list(data)
-        data.insert(1, spu.subpicture_pack(data[0][4:10], 54000))
-        made["intro"] = (head, data)
+        # One subtitle in every scene, shown at the start of the picture (0.6 s on the clip's clock), stamped with the clock of
+        # the pack before it. Every scene has one because a copied piece only has a subtitle track when it holds a subtitle.
+        for name, (head, data) in list(made.items()):
+            data = list(data)
+            data.insert(1, spu.subpicture_pack(data[0][4:10], 54000))
+            made[name] = (head, data)
     units = []
 
     # Add the units of a plain cell (one lane, no group, so not interleaved); optionally end with a padding pack.

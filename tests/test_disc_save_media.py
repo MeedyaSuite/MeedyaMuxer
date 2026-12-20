@@ -1,0 +1,383 @@
+# Saving a version and angle of a disc as one file: real FFmpeg and MKVToolNix runs on our own tiny test discs (stage 4, D-480).
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Run with: PYTHONPATH=src/engine:tests /usr/bin/python3 -m unittest test_disc_save_media
+
+The discs are made at test time by tests/disc_fixtures (needs FFmpeg, ffprobe and mkvmerge; skipped without them). No real disc,
+no decryption. The output folder is always a different folder from the disc."""
+# hashlib proves nothing in the source changed; io captures what the worker prints; json reads ffprobe and the worker's lines.
+import hashlib
+import io
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+from collections import namedtuple
+from unittest import mock
+
+import disc_common
+import disc_dvd
+import disc_bluray
+import disc_save
+import job_control
+import leftovers
+import remux_helper as worker
+from disc_fixtures import bluray_maker, clips, dvd_maker, protected_looking
+
+TOOLS = clips.ffmpeg_available() and shutil.which("mkvmerge") and shutil.which("ffprobe") and shutil.which("ffmpeg")
+# Colours the fixture clips are made in (FFmpeg's names) as red-green-blue values.
+COLOURS = {"red": (255, 0, 0), "green": (0, 128, 0), "yellow": (255, 255, 0), "orange": (255, 165, 0), "purple": (128, 0, 128)}
+# Three play items that use only part of a clip: playlist 00005 of the Blu-ray test disc.
+PARTIAL = {5: [([2], 1, (1.0, 2.0)), ([2], 1, (0.5, 2.0)), ([3], 1, (0.0, 1.0))]}
+Result = namedtuple("Result", "printed failed destination")
+
+
+# The picture colour of one frame, found by decoding it to a single red-green-blue pixel.
+# Input: file and time in seconds. Output: (r, g, b).
+def colour_at(path, seconds):
+    """The frame's average colour."""
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(seconds), "-i", str(path), "-frames:v", "1", "-vf", "scale=1:1",
+                          "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], stdout=subprocess.PIPE, check=True).stdout
+    return tuple(raw[:3])
+
+
+# Assert a frame is the named colour within a tolerance of 40 on every channel.
+def assert_colour(case, path, seconds, name):
+    """The colour check used by the angle tests."""
+    got = colour_at(path, seconds)
+    want = COLOURS[name]
+    case.assertTrue(all(abs(g - w) <= 40 for g, w in zip(got, want)), "%s at %ss is %s, wanted %s %s" % (os.path.basename(str(path)), seconds, got, name, want))
+
+
+# Streams, chapters and format of a finished file.
+def info(path):
+    """ffprobe JSON with streams, chapters and format."""
+    text = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_chapters", "-show_format", "-of", "json", str(path)],
+                          stdout=subprocess.PIPE, check=True).stdout
+    return json.loads(text)
+
+
+# The length of the picture alone, counted from its frames at 25 a second (the end of a subtitle or a sound can run a little longer).
+def picture_seconds(path):
+    """Video frames divided by 25."""
+    text = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=nb_read_frames",
+                           "-of", "json", str(path)], stdout=subprocess.PIPE, check=True).stdout
+    return int(json.loads(text)["streams"][0]["nb_read_frames"]) / 25.0
+
+
+# A tree fingerprint: path -> (size, mtime, sha256).
+def tree(folder):
+    """Everything under a folder, fingerprinted."""
+    out = {}
+    for base, _dirs, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(base, name)
+            with open(path, "rb") as handle:
+                out[os.path.relpath(path, folder)] = (os.path.getsize(path), os.path.getmtime(path), hashlib.sha256(handle.read()).hexdigest())
+    return out
+
+
+# The images hdiutil still has attached.
+def attached():
+    """Real paths of attached images."""
+    raw = subprocess.run(["/usr/bin/hdiutil", "info", "-plist"], stdout=subprocess.PIPE).stdout
+    return [os.path.realpath(i.get("image-path", "")) for i in plistlib.loads(raw).get("images", [])]
+
+
+@unittest.skipUnless(TOOLS, "FFmpeg and MKVToolNix are needed")
+class DiscSaveMediaTests(unittest.TestCase):
+    """The whole job on our own discs."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Build the discs once, in folders apart from every output folder."""
+        cls.base = tempfile.mkdtemp(prefix="discsave-media-")
+        cls.bd = bluray_maker.build_bluray(os.path.join(cls.base, "Film BD"), 2, PARTIAL)
+        cls.dvd = dvd_maker.build_dvd(os.path.join(cls.base, "Film DVD"), 1, rich=True)
+        cls.iso = dvd_maker.make_iso(cls.dvd, os.path.join(cls.base, "Film DVD.iso"))
+        cls.marked_dvd = protected_looking.copy_disc(cls.dvd, os.path.join(cls.base, "Marked DVD"))
+        protected_looking.mark_dvd_scrambled(cls.marked_dvd)
+        cls.marked_iso = dvd_maker.make_iso(cls.marked_dvd, os.path.join(cls.base, "Marked DVD.iso"))
+
+    @classmethod
+    def tearDownClass(cls):
+        """Remove the discs."""
+        shutil.rmtree(cls.base, True)
+
+    def setUp(self):
+        """A fresh output folder for each test."""
+        self.out = tempfile.mkdtemp(prefix="discsave-out-")
+        self.addCleanup(shutil.rmtree, self.out, True)
+
+    # Run the job through the real entry point with the run log and failure report stubbed, capturing what it prints.
+    def save(self, spec, version, angle=1, name="out.mkv", expect=None, **extra):
+        """Result(printed, failed text or None, destination)."""
+        destination = os.path.join(self.out, name)
+        job = {"source": spec, "kind": "disc", "version": version, "angle": angle, "destination": destination}
+        if expect is not None:
+            job["expect"] = expect
+        job.update(extra)
+        printed, failed = io.StringIO(), None
+        with mock.patch.object(worker, "start_run_log", return_value=(os.path.join(self.out, "log"), None)), \
+                mock.patch.object(worker, "close_run_log"), mock.patch("sys.stdout", printed), \
+                mock.patch.object(worker, "report_failure") as report:
+            try:
+                worker.run_disc_save_job(job)
+            except SystemExit:
+                failed = str(report.call_args.args[1]) if report.call_args else "failed"
+        return Result(printed.getvalue(), failed, destination)
+
+    def no_leftovers(self):
+        """No working folder of any kind remains in the output folder."""
+        self.assertEqual([n for n in os.listdir(self.out) if n.startswith((".meedya", ".chap-"))], [])
+
+    # ---------------- Blu-ray ----------------
+
+    def test_bluray_angles_are_each_a_whole_film(self):
+        """Angles 1, 2 and 3 of playlist 00000: 8 s, four chapters, one picture and one sound track, the angle's own colour."""
+        for angle, colour in ((1, "red"), (2, "green"), (3, "yellow")):
+            result = self.save({"type": "folder", "path": self.bd}, "00000", angle, "film-%d.mkv" % angle)
+            self.assertIsNone(result.failed, result.failed)
+            data = info(result.destination)
+            self.assertAlmostEqual(float(data["format"]["duration"]), 8.0, delta=0.04 + 0.1)
+            self.assertEqual([round(float(c["start_time"])) for c in data["chapters"]], [0, 2, 4, 6])
+            self.assertEqual([s["codec_type"] for s in data["streams"]], ["video", "audio"])
+            self.assertEqual(data["streams"][0]["codec_name"], "h264")
+            self.assertEqual(data["streams"][1]["tags"]["language"], "eng")
+            assert_colour(self, result.destination, 3, colour)
+            assert_colour(self, result.destination, 7, "orange")
+            self.assertIn("MEEDYA_DISC_SAVED=", result.printed)
+        self.no_leftovers()
+
+    def test_bluray_directors_cut_differs_at_the_end_and_names_its_join(self):
+        """Playlist 00001 ends with the purple scene and the Run Log names the join that is not seamless on the disc."""
+        result = self.save({"type": "folder", "path": self.bd}, "00001", 1)
+        self.assertIsNone(result.failed, result.failed)
+        assert_colour(self, result.destination, 7, "purple")
+        self.assertIn("The join at 0:00:06 is not seamless on the disc; it was joined the same way.", result.printed)
+        self.assertIn(disc_save.MENUS_TEXT, result.printed)
+
+    def test_bluray_part_items_trim_only_where_needed(self):
+        """In = 1 s (a cut point) sends no trim to the join; in = 0.5 s sends one; the length is the sum of the parts."""
+        seen = []
+        real = worker.run_join_job
+
+        def spy(job, *args, **named):
+            seen.append(job)
+            return real(job, *args, **named)
+        with mock.patch.object(worker, "run_join_job", spy):
+            result = self.save({"type": "folder", "path": self.bd}, "00005", 1, "part.mp4")
+        self.assertIsNone(result.failed, result.failed)
+        self.assertEqual([t.get("start") for t in seen[0]["trims"]], [None, "0.500000", None])
+        self.assertEqual([t.get("end") for t in seen[0]["trims"]], [None, None, None])
+        # MP4 can start exactly between keyframes: 1 s + 1.5 s + 1 s, within a frame of each cut.
+        self.assertAlmostEqual(float(info(result.destination)["format"]["duration"]), 3.5, delta=0.1)
+
+    def test_bluray_part_item_in_mkv_starts_early_and_says_so(self):
+        """MKV cannot start exactly between keyframes (the join's own rule), so the join starts at the keyframe and the Run Log says so."""
+        result = self.save({"type": "folder", "path": self.bd}, "00005", 1, "part.mkv")
+        self.assertIsNone(result.failed, result.failed)
+        self.assertIn("starts 12 frame(s) early", result.printed)
+
+    def test_bluray_mp4_has_languages(self):
+        """An MP4 save carries the audio language too."""
+        result = self.save({"type": "folder", "path": self.bd}, "00000", 2, "film.mp4")
+        self.assertIsNone(result.failed, result.failed)
+        audio = [s for s in info(result.destination)["streams"] if s["codec_type"] == "audio"][0]
+        self.assertEqual(audio["tags"]["language"], "eng")
+
+    # ---------------- DVD ----------------
+
+    def test_dvd_angles_in_an_iso(self):
+        """Title 1, three angles, from the image: 4 s, four chapters at 0/1/2/3, own colour, the shared end scene."""
+        for angle, colour in ((1, "red"), (2, "green"), (3, "yellow")):
+            result = self.save({"type": "iso", "path": self.iso}, "title01", angle, "dvd-%d.mkv" % angle)
+            self.assertIsNone(result.failed, result.failed)
+            data = info(result.destination)
+            self.assertAlmostEqual(picture_seconds(result.destination), 4.0, delta=0.04)
+            self.assertEqual([round(float(c["start_time"]), 1) for c in data["chapters"]], [0.0, 1.0, 2.0, 3.0])
+            assert_colour(self, result.destination, 1.5, colour)
+            assert_colour(self, result.destination, 3.5, "orange")
+        self.assertNotIn(os.path.realpath(self.iso), attached())
+        self.no_leftovers()
+
+    def test_dvd_directors_cut_chained_and_command_titles(self):
+        """Title 2 ends purple; title 4 (two chains) has three chapters; title 3 says it may choose scenes."""
+        two = self.save({"type": "folder", "path": self.dvd}, "title02", 1, "t2.mkv")
+        self.assertIsNone(two.failed, two.failed)
+        assert_colour(self, two.destination, 3.5, "purple")
+        four = self.save({"type": "folder", "path": self.dvd}, "title04", 1, "t4.mkv")
+        self.assertIsNone(four.failed, four.failed)
+        data = info(four.destination)
+        self.assertAlmostEqual(picture_seconds(four.destination), 4.0, delta=0.04)
+        self.assertEqual(len(data["chapters"]), 3)
+        three = self.save({"type": "folder", "path": self.dvd}, "title03", 1, "t3.mkv")
+        self.assertIsNone(three.failed, three.failed)
+        self.assertIn(disc_save.CHOOSE_TEXT, three.printed)
+
+    def test_dvd_languages_and_subtitle_colours(self):
+        """The audio is English, the picture subtitles French, and the subtitle track holds the disc's palette."""
+        result = self.save({"type": "folder", "path": self.dvd}, "title01", 1)
+        self.assertIsNone(result.failed, result.failed)
+        tracks = json.loads(subprocess.run(["mkvmerge", "-J", result.destination], stdout=subprocess.PIPE, check=True).stdout)["tracks"]
+        audio = [t for t in tracks if t["type"] == "audio"][0]
+        subtitle = [t for t in tracks if t["type"] == "subtitles"][0]
+        self.assertEqual(audio["properties"]["language"], "eng")
+        self.assertEqual(subtitle["properties"]["language"], "fre")
+        words = next(iter(disc_dvd.describe_disc(self.dvd)["versions"][0]["palette"].values()))
+        expected = "palette: " + ", ".join(disc_save.palette_rgb(word) for word in words)
+        self.assertIn(expected.encode("ascii"), bytes.fromhex(subtitle["properties"]["codec_private_data"]))
+        self.assertIn(b"size: 352x288", bytes.fromhex(subtitle["properties"]["codec_private_data"]))
+        self.assertEqual([t["type"] for t in tracks], ["video", "audio", "subtitles"])
+
+    def test_dvd_pieces_given_to_the_join_are_all_in_the_working_folder(self):
+        """D-471: every path handed to the join, and every folder made or tidied, lies in the output folder, never the disc."""
+        jobs, made, tidied = [], [], []
+        real_join, real_staging, real_tidy = worker.run_join_job, job_control.staging, leftovers.tidy
+
+        def join_spy(job, *args, **named):
+            jobs.append(job)
+            return real_join(job, *args, **named)
+
+        def staging_spy(prefix, folder):
+            made.append(os.path.realpath(folder))
+            return real_staging(prefix, folder)
+
+        def tidy_spy(folder, report):
+            tidied.append(os.path.realpath(str(folder)))
+            return real_tidy(folder, report)
+        with mock.patch.object(worker, "run_join_job", join_spy), mock.patch.object(job_control, "staging", staging_spy), \
+                mock.patch.object(leftovers, "tidy", tidy_spy):
+            result = self.save({"type": "iso", "path": self.iso}, "title01", 1)
+        self.assertIsNone(result.failed, result.failed)
+        out = os.path.realpath(self.out)
+        self.assertEqual(len(jobs), 1)
+        for path in jobs[0]["sources"] + [jobs[0]["destination"]]:
+            self.assertTrue(os.path.realpath(path).startswith(out + os.sep), path)
+            self.assertIn("/.meedya-job-", os.path.realpath(path))
+            self.assertNotIn(os.path.realpath(self.dvd), os.path.realpath(path))
+        self.assertTrue(made and tidied)
+        # The disc job's own working folder and tidy are in the output folder itself; the nested join's are inside that working folder.
+        self.assertEqual(sorted({made[0], tidied[0]}), [out])
+        for folder in made + tidied:
+            self.assertTrue(folder == out or folder.startswith(out + os.sep), folder)
+            self.assertFalse(folder.startswith(os.path.realpath(self.dvd)) or folder.startswith(os.path.realpath(self.base) + os.sep + "Film"), folder)
+
+    # ---------------- refusals ----------------
+
+    def test_protected_looking_discs_are_refused_and_leave_nothing(self):
+        """Marked DVD (folder and image), AACS and BD+ marker files and copy-permission bits: refused with the wording, nothing made."""
+        aacs = protected_looking.copy_disc(self.bd, os.path.join(self.base, "AACS BD"))
+        protected_looking.add_aacs_marker(aacs)
+        bdplus = protected_looking.copy_disc(self.bd, os.path.join(self.base, "BDPLUS BD"))
+        protected_looking.add_bdplus_marker(bdplus)
+        bits = protected_looking.copy_disc(self.bd, os.path.join(self.base, "BITS BD"))
+        protected_looking.mark_bluray_copy_bits(bits)
+        cases = [({"type": "folder", "path": self.marked_dvd}, "title01"), ({"type": "iso", "path": self.marked_iso}, "title01"),
+                 ({"type": "folder", "path": aacs}, "00000"), ({"type": "folder", "path": bdplus}, "00000"),
+                 ({"type": "folder", "path": bits}, "00000")]
+        for spec, version in cases:
+            before = sorted(os.listdir(self.out))
+            result = self.save(spec, version)
+            self.assertIsNotNone(result.failed, spec)
+            self.assertIn(disc_common.PROTECTED_TEXT, result.failed)
+            self.assertEqual(sorted(os.listdir(self.out)), before)
+        self.assertNotIn(os.path.realpath(self.marked_iso), attached())
+
+    def test_destination_inside_the_disc_is_refused_before_any_read(self):
+        """The disc root, VIDEO_TS and BDMV/STREAM are refused with nothing read."""
+        with mock.patch.object(disc_dvd, "_read_stream_bytes", side_effect=AssertionError("read")) as dvd_reads, \
+                mock.patch.object(disc_bluray, "_read_stream_bytes", side_effect=AssertionError("read")) as bd_reads:
+            for spec, folder in (({"type": "folder", "path": self.dvd}, self.dvd), ({"type": "folder", "path": self.dvd}, os.path.join(self.dvd, "VIDEO_TS")),
+                                 ({"type": "folder", "path": self.bd}, os.path.join(self.bd, "BDMV", "STREAM"))):
+                before = tree(self.dvd), tree(self.bd)
+                destination = os.path.join(folder, "out.mkv")
+                job = {"source": spec, "version": "title01", "angle": 1, "destination": destination}
+                printed = io.StringIO()
+                with mock.patch.object(worker, "start_run_log", return_value=(os.path.join(self.out, "log"), None)), \
+                        mock.patch.object(worker, "close_run_log"), mock.patch("sys.stdout", printed), \
+                        mock.patch.object(worker, "report_failure") as report:
+                    with self.assertRaises(SystemExit):
+                        worker.run_disc_save_job(job)
+                self.assertIn("inside the disc", str(report.call_args.args[1]))
+                self.assertEqual((tree(self.dvd), tree(self.bd)), before)
+            self.assertEqual(dvd_reads.call_count + bd_reads.call_count, 0)
+
+    def test_existing_destination_is_refused_and_unchanged(self):
+        """A file already at the destination is never replaced."""
+        path = os.path.join(self.out, "taken.mkv")
+        with open(path, "wb") as handle:
+            handle.write(b"keep me")
+        result = self.save({"type": "folder", "path": self.dvd}, "title01", 1, "taken.mkv")
+        self.assertIsNotNone(result.failed)
+        with open(path, "rb") as handle:
+            self.assertEqual(handle.read(), b"keep me")
+        self.assertEqual(os.listdir(self.out), ["taken.mkv"])
+
+    def test_too_little_room_writes_nothing(self):
+        """When the drive is nearly full the job says so in words and creates nothing."""
+        usage = shutil.disk_usage(self.out)
+        with mock.patch.object(shutil, "disk_usage", return_value=shutil._ntuple_diskusage(usage.total, usage.total - 1000, 1000)):
+            result = self.save({"type": "folder", "path": self.dvd}, "title01", 1)
+        self.assertIn("Not enough free space", result.failed)
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_a_changed_disc_is_refused(self):
+        """The listing the person saw (length, number of items) must still match."""
+        result = self.save({"type": "folder", "path": self.dvd}, "title01", 1, expect={"duration_seconds": 99.0, "items": 4})
+        self.assertIn("changed since it was listed", result.failed)
+        self.assertEqual(os.listdir(self.out), [])
+
+    def test_angle_that_does_not_exist_is_refused(self):
+        """Angle 5 of a three-angle title is refused in words."""
+        result = self.save({"type": "folder", "path": self.dvd}, "title01", 5)
+        self.assertIn("angle", result.failed)
+        self.assertEqual(os.listdir(self.out), [])
+
+    # ---------------- the source is never touched ----------------
+
+    def test_sources_unchanged_and_image_released_after_success_refusal_and_stop(self):
+        """Folder tree and image hash are identical, and the image is detached, after a save, a refusal and a stop."""
+        before_dvd, before_bd = tree(self.dvd), tree(self.bd)
+        with open(self.iso, "rb") as handle:
+            before_iso = hashlib.sha256(handle.read()).hexdigest()
+        self.assertIsNone(self.save({"type": "iso", "path": self.iso}, "title01", 1, "a.mkv").failed)
+        self.assertNotIn(os.path.realpath(self.iso), attached())
+        self.assertIsNotNone(self.save({"type": "iso", "path": self.iso}, "title99", 1, "b.mkv").failed)
+        self.assertNotIn(os.path.realpath(self.iso), attached())
+        with mock.patch.object(disc_save, "copy_plan", side_effect=job_control.Cancelled()):
+            with self.assertRaises(job_control.Cancelled):
+                self.save({"type": "iso", "path": self.iso}, "title01", 1, "c.mkv")
+        self.assertNotIn(os.path.realpath(self.iso), attached())
+        self.assertEqual(sorted(os.listdir(self.out)), ["a.mkv"])
+        self.assertEqual((tree(self.dvd), tree(self.bd)), (before_dvd, before_bd))
+        with open(self.iso, "rb") as handle:
+            self.assertEqual(hashlib.sha256(handle.read()).hexdigest(), before_iso)
+
+    def test_plain_joins_are_unchanged(self):
+        """The ordinary join never reads the disc modules: its code path has no disc step (run_join_job is called, not edited)."""
+        text = open(os.path.join(os.path.dirname(worker.__file__), "remux_helper.py"), encoding="utf-8").read()
+        start = text.index("def run_join_job(")
+        end = text.index("# Saving a version and angle of a disc (docs/plans")
+        self.assertNotIn("disc_save", text[start:end])
+        self.assertNotIn("disc_dvd", text[start:end])
+
+    # ---------------- listing ----------------
+
+    def test_list_disc_line_for_an_image(self):
+        """--list-disc prints one MEEDYA_DISC= line with no /Volumes text and names that follow the rule."""
+        printed = io.StringIO()
+        with mock.patch("sys.stdout", printed):
+            worker.run_disc_list(json.dumps({"type": "iso", "path": self.iso}))
+        text = printed.getvalue().strip()
+        self.assertTrue(text.startswith("MEEDYA_DISC="))
+        self.assertEqual(len(text.splitlines()), 1)
+        self.assertNotIn("/Volumes", text)
+        data = json.loads(text[len("MEEDYA_DISC="):])
+        names = [o["suggestedName"] for o in data["outputs"]]
+        self.assertIn("Film DVD (Version 1, angle 1).mkv", names)
+        self.assertEqual(os.listdir(self.out), [])
+        self.assertNotIn(os.path.realpath(self.iso), attached())

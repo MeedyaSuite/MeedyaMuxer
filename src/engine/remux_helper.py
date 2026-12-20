@@ -112,6 +112,11 @@ import letterbox
 import chapter_suggest
 # chapter_save: saves changed chapters into a staged copy, checks it, and hands it over to replace the original.
 import chapter_save
+# The disc readers and the disc saving steps (stage 4 of the disc plan, D-480); the join reads only copies made by disc_save.
+import disc_bluray
+import disc_common
+import disc_dvd
+import disc_save
 # chapter_sound: finds the chapter-related sound details of a file so a chapter edit can keep them.
 import chapter_sound
 # meedyameta_sidecar: keeps what a saved file cannot hold (MKV chapter pictures) in a .meedyameta file beside it, and reads one safely (#410, D-249, D-256).
@@ -34801,6 +34806,284 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             close_run_log(handler)
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Saving a version and angle of a disc (docs/plans/disc-angles-and-seamless-branching.md stage 4, D-480).
+# Our own reader (disc_save) copies the chosen pieces off the disc into this job's working folder; only then do FFmpeg and
+# MKVToolNix see them, through the ordinary join. No tool is ever given a path on the disc, folder or mount.
+# ---------------------------------------------------------------------------------------------------------------------
+
+# --list-disc: print what can be saved from a disc, as one MEEDYA_DISC=<json> line. Writes nothing and starts no Run Log.
+# Input: the JSON text of the source {"type": "iso"|"folder"|"volume", "path" or "name"}. A problem is one plain line on standard error
+# and exit status 1.
+def run_disc_list(text):
+    # The request must be JSON.
+    try:
+        spec = json.loads(text)
+        # Ask the reader; an image is mounted and detached inside this call.
+        result = disc_save.list_disc(spec)
+    # A disc problem is already worded for a person; anything else gets a plain fallback.
+    except (disc_common.DiscError, ValueError, OSError) as error:
+        # One line, no traceback: the app shows it.
+        line = ' '.join(''.join(c if c.isprintable() else ' ' for c in str(error)).split())
+        print(f'Disc: {line[:2000] or "the disc could not be read."}', file=sys.stderr, flush=True)
+        raise SystemExit(1)
+    # The one line the app reads back.
+    print('MEEDYA_DISC=' + json.dumps(result), flush=True)
+
+
+# Read a file's streams and format with ffprobe, as plain JSON (no data hashes: the pieces are only looked at).
+# Input: a file. Output: the parsed dict. Raises RuntimeError or ValueError when ffprobe fails.
+def disc_probe(path):
+    # Streams and format only.
+    return json.loads(run(tool('ffprobe'), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(path)))
+
+
+# The two language codes MKVToolNix and MP4 want for one disc language (two letters from a DVD, three from a Blu-ray).
+# Input: the code or None. Output: (three-letter code, language tag) or None when the disc gave none.
+def disc_language_pair(code):
+    # No language on the disc: nothing is written.
+    if not code or code == 'und':
+        return None
+    # The three-letter code and the tag, whichever the disc gave.
+    three = chapters.iso_639_2(code) if len(code) != 3 else code
+    return three, (chapters.tag_from_iso(three) if len(code) == 3 else code)
+
+
+# Write the disc's languages onto the tracks of the joined file and read them back.
+# Input: the file, its extension, the languages {"audio": [...], "subtitle": [...]} in track order, progress. Output: list of notes.
+# MKV uses mkvpropedit; MP4 and MOV use the native track box writer. Raises RuntimeError when a value cannot be read back.
+def write_disc_languages(path, extension, languages, say):
+    # Only the tracks the joined file really has are touched.
+    found = disc_probe(path)['streams']
+    notes = []
+    wanted = []
+    for kind, letter in (('audio', 'audio'), ('subtitle', 'subtitle')):
+        streams = [s for s in found if s.get('codec_type') == kind]
+        names = languages.get(kind) or []
+        if names and len(names) != len(streams):
+            notes.append(f'The disc lists {len(names)} {kind} track(s) but the saved file has {len(streams)}, so the {kind} languages were matched by order as far as they go.')
+        for position, stream in enumerate(streams):
+            pair = disc_language_pair(names[position]) if position < len(names) else None
+            if pair:
+                wanted.append((kind, position + 1, stream, pair))
+    if not wanted:
+        return notes
+    say('Writing the disc\'s audio and subtitle languages…')
+    if extension == '.mkv':
+        edits = [str(mkv_tool_path('mkvpropedit')), str(path)]
+        for kind, number, _stream, (three, tag) in wanted:
+            edits += ['--edit', f'track:{kind[0]}{number}', '--set', f'language={three}', '--set', f'language-ietf={tag}']
+        run(*edits)
+        # Read them back: every track must hold what was written.
+        tracks = json.loads(run(mkv_tool_path('mkvmerge'), '-J', str(path)))['tracks']
+        for kind, number, _stream, (three, tag) in wanted:
+            same = [t for t in tracks if t['type'] == ('audio' if kind == 'audio' else 'subtitles')]
+            if same[number - 1]['properties'].get('language') != three:
+                raise RuntimeError(f'The {kind} language of track {number} could not be checked after it was written.')
+    else:
+        updates = {}
+        for _kind, _number, stream, (three, tag) in wanted:
+            # The writer takes (language tag, three-letter code), in that order.
+            updates[int(str(stream['id']), 0)] = {'language': (tag, three)}
+        library.write_mp4_track_properties(path, updates)
+        # Read them back from the file itself.
+        for stream in disc_probe(path)['streams']:
+            if int(str(stream['id']), 0) in updates and (stream.get('tags') or {}).get('language') != updates[int(str(stream['id']), 0)]['language'][1]:
+                raise RuntimeError('A language could not be checked after it was written.')
+    return notes
+
+
+# Put the disc's own colours into the picture subtitles of a joined MKV. The colour table is not in the video, so FFmpeg's copy of the
+# subtitles has none; each subtitle track is taken out as .idx/.sub, given the disc's "palette:" line, and put back with MKVToolNix
+# in the same order, with the same language. Two attempts at most.
+# Input: the MKV, the working folder, the 16 palette words, the language pairs of the subtitle tracks (in order), progress.
+# Output: a note (text) when the colours could not be put in, else None. Side effects: replaces the file with the new one.
+def put_disc_palette(path, folder, palette, languages, say):
+    mkvmerge, mkvextract = mkv_tool_path('mkvmerge'), mkv_tool_path('mkvextract')
+    tracks = json.loads(run(mkvmerge, '-J', str(path)))['tracks'] if mkvmerge else []
+    subs = [t for t in tracks if t['type'] == 'subtitles' and t['codec'] == 'VobSub']
+    # Nothing to do without picture subtitles.
+    if not subs:
+        return None
+    if not (mkvmerge and mkvextract):
+        return 'The disc\'s subtitle colours could not be added because MKVToolNix is missing; the subtitles use default colours.'
+    line = 'palette: ' + ', '.join(disc_save.palette_rgb(word) for word in palette)
+    # The picture size of the video, for the .idx file.
+    video = next((t for t in disc_probe(path)['streams'] if t.get('codec_type') == 'video'), {})
+    size = f'{video["width"]}x{video["height"]}' if video.get('width') and video.get('height') else ''
+    say('Putting the disc\'s subtitle colours into the saved file…')
+    last_error = None
+    for attempt in (1, 2):
+        try:
+            parts = []
+            for number, track in enumerate(subs, 1):
+                stem = str(Path(folder) / f'disc-subtitle-{number}')
+                run(mkvextract, 'tracks', str(path), f'{track["id"]}:{stem}')
+                text = Path(stem + '.idx').read_text(encoding='utf-8', errors='replace').splitlines()
+                kept = [row for row in text if not row.lower().startswith('palette:')]
+                # The picture size the subtitles are placed against, when the file has none stated.
+                extra = [] if any(row.lower().startswith('size:') for row in kept) or not size else [f'size: {size}']
+                # The palette goes before the first track line; a file with none gets it at the end of the header.
+                at = next((i for i, row in enumerate(kept) if row.lower().startswith('id:')), len(kept))
+                Path(stem + '.idx').write_text('\n'.join(kept[:at] + extra + [line] + kept[at:]) + '\n', encoding='utf-8')
+                parts.append(stem + '.idx')
+            made = str(Path(folder) / 'with-palette.mkv')
+            command = [mkvmerge, '-o', made, '--no-subtitles', str(path)]
+            for number, part in enumerate(parts):
+                pair = languages[number] if number < len(languages) else None
+                command += (['--language', f'0:{pair[0]}'] if pair else []) + [part]
+            # mkvmerge ends with status 1 for a warning (it warns that the old subtitle track had no index, which is why it is being replaced).
+            chapter_save.run_tool(command, allowed=(0, 1))
+            # Check: every subtitle track now carries the colour line, and the track count and order are unchanged.
+            again = json.loads(run(mkvmerge, '-J', made))['tracks']
+            if [t['type'] for t in again] != [t['type'] for t in tracks]:
+                raise RuntimeError('The track order changed.')
+            if not all(line.encode('ascii') in bytes.fromhex(t['properties'].get('codec_private_data', ''))
+                       for t in again if t['type'] == 'subtitles'):
+                raise RuntimeError('The colour table was not found in the saved subtitles.')
+            os.replace(made, path)
+            return None
+        except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+            last_error = error
+            LOG.warning('Putting the subtitle colours in failed (attempt %d).', attempt, exc_info=True)
+    return f'The disc\'s subtitle colours could not be added ({last_error}); the subtitles use default colours.'
+
+
+# Save one version and one angle of a disc as one file: copy the pieces off the disc with our own reader, join the copies with the
+# ordinary join, write the disc's chapters and languages, and publish. The disc, folder or image is never written to, and the
+# image is released before the join starts.
+# Input: the job {source, kind, version, angle, destination, expect {duration_seconds, items}, plus the join's own approval fields
+# acceptDetailLoss, acceptedLosses, acceptedLossItems, allowPlainChapters}. Prints MEEDYA_DISC_SAVED=<json> when done. Any failure is
+# reported once, in the log and to the app, and the exit status is 1; a stop leaves nothing behind.
+def run_disc_save_job(job, batch=False):
+    # The Run Log opens first so every line below is in it.
+    log_path, handler = start_run_log()
+    # The step a failure report names.
+    stage_name = 'Checking the disc job'
+    # Every mount of the image is closed on every way out of the job.
+    mounts = ExitStack()
+
+    # Name the step now running.
+    def at(name):
+        nonlocal stage_name
+        stage_name = name
+
+    try:
+        progress(f'Run log: {log_path}')
+        report_ffmpeg_choice()
+        if not isinstance(job, dict) or not isinstance(job.get('source'), dict):
+            raise ValueError('The disc job could not be read.')
+        spec = job['source']
+        destination = Path(str(job.get('destination') or ''))
+        # Check the destination before anything is read: full path, a type we write, nothing there yet, a usable name.
+        if not destination.is_absolute() or destination.suffix.lower() not in MEDIA_MUXERS or os.path.lexists(destination):
+            raise ValueError('Choose an unused MKV, MP4 or MOV output path.')
+        output_names.check_output(destination)
+        folder = destination.parent
+        if not folder.is_dir():
+            raise ValueError('The output folder does not exist.')
+        extension = destination.suffix.lower()
+        version_id = str(job.get('version') or '')
+        angle = job.get('angle', 1)
+        if type(angle) is not int or not 1 <= angle <= 9:
+            raise ValueError('The angle must be a whole number from 1 to 9.')
+        job_control.watch(destination)
+        # Open the source: a folder or disc is checked against the destination first; an image is mounted read-only, then checked.
+        at('Opening the disc')
+        source = mounts.enter_context(disc_save.open_source(spec, str(destination)))
+        root = source['root']
+        kind = disc_save.detect_kind(root)
+        # Protection is checked again now, before anything exists on the output drive.
+        at('Checking the disc for copy protection')
+        disc = None
+        if kind == 'bluray':
+            verdict = disc_bluray.check_protection(root)
+        else:
+            disc = disc_dvd.DvdDisc(root)
+            verdict = disc.check_protection()
+        if verdict['protected']:
+            raise disc_common.DiscProtected(verdict['message'] or disc_common.PROTECTED_TEXT, verdict)
+        at('Reading the disc')
+        description = disc_bluray.describe_disc(root) if kind == 'bluray' else disc.describe()
+        if not description['readable'] or not description['supported']:
+            raise ValueError(' '.join(description.get('errors') or description.get('unsupported') or ['The disc cannot be saved.']))
+        version = next((v for v in description['versions'] if v['id'] == version_id), None)
+        if version is None:
+            raise ValueError(f'The disc has no version "{version_id}".')
+        if version.get('missing_clips'):
+            raise ValueError('This version uses parts of the disc that are missing or unreadable: ' + ', '.join(version['missing_clips']) + '.')
+        if not 1 <= angle <= int(version.get('angles') or 1):
+            raise ValueError(f'This version has {version.get("angles") or 1} angle(s), so angle {angle} does not exist.')
+        # The listing the person saw must still match the disc.
+        expect = job.get('expect') if isinstance(job.get('expect'), dict) else {}
+        if expect and (abs(float(expect.get('duration_seconds', version['duration_seconds'])) - version['duration_seconds']) > 0.5
+                       or int(expect.get('items', len(version['items']))) != len(version['items'])):
+            raise ValueError('The disc has changed since it was listed. List it again.')
+        for line in disc_save.run_log_lines(version, angle, kind, source['display']):
+            progress(line)
+        at('Planning the copy')
+        plan = disc_save.plan_version(kind, root, version, angle, disc)
+        # Room for the copies, the join's temporary files and the finished file.
+        at('Checking the free space')
+        require_room(folder, disc_save.space_needed(plan['bytes']), 'copying the disc pieces')
+        # Leftovers of earlier runs are swept in the OUTPUT folder only, never in the disc.
+        leftovers.tidy(folder, progress)
+        with job_control.staging('.meedya-job-', folder) as staged_folder:
+            stage = Path(staged_folder)
+            at('Copying from the disc')
+            files = disc_save.copy_plan(plan, kind, disc, str(stage), progress)
+            # What the copies hold, for the languages (read from the copies, never the disc).
+            first = disc_probe(files[0])['streams']
+            languages = disc_save.track_languages(first, version, kind)
+            for note in languages['notes']:
+                progress(note)
+            # The disc is let go before the long join starts (an image is detached here).
+            mounts.close()
+            at('Joining the copied pieces')
+            joined = stage / ('joined' + extension)
+            join_job = {'sources': [str(path) for path in files], 'destination': str(joined), 'chapterPictures': False,
+                        'trims': [dict(trim) for trim in plan['trims']]}
+            join_job.update({key: job[key] for key in ('acceptDetailLoss', 'acceptedLosses', 'acceptedLossItems', 'allowPlainChapters')
+                             if key in job})
+            # A nested join that fails has already reported and exits; that passes straight through.
+            run_join_job(join_job, nested=True, staged=False, batch=batch)
+            duration = float(disc_probe(joined)['format'].get('duration') or 0) or None
+            # The disc's own subtitle colours (DVD picture subtitles in MKV).
+            if kind == 'dvd' and extension == '.mkv':
+                at('Adding the subtitle colours')
+                words = next(iter((version.get('palette') or {}).values()), None)
+                pairs = [disc_language_pair(code) for code in languages['subtitle']]
+                if words:
+                    note = put_disc_palette(joined, stage, words, pairs, progress)
+                    if note:
+                        progress(note)
+            # The disc's chapters replace the join's invented ones.
+            at('Writing the disc\'s chapters')
+            document, notes = disc_save.chapter_document(plan['chapter_starts'], duration)
+            for note in notes:
+                progress(note)
+            if document['editions']:
+                chapter_save.apply_to_output(joined, document, chapter_tools(), progress)
+            at('Writing the languages')
+            for note in write_disc_languages(joined, extension, languages, progress):
+                progress(note)
+            # A request to stop waits while the file is put under its name.
+            with job_control.unstoppable():
+                library.publish_file(joined, destination)
+        print('MEEDYA_PROGRESS=1.000', flush=True)
+        progress(f'Saved version {version_id}, angle {angle} of the disc: {destination}')
+        print('MEEDYA_DISC_SAVED=' + json.dumps({'destination': str(destination), 'version': version_id, 'angle': angle,
+                                                 'duration': duration}), flush=True)
+    # Any other error ends up here so one failure report is written.
+    except Exception as error:
+        report_failure(stage_name, error)
+        raise SystemExit(1)
+    finally:
+        # Always let the disc go, even after a stop (Cancelled is not an Exception, so it comes here too).
+        mounts.close()
+        close_run_log(handler)
+
+
 # The fields the metadata editor shows for every file: the record key on the left, the label shown to the user on the right.
 METADATA_FIELDS = {
     'title': 'File title', 'date': 'Release date', 'plot': 'Description', 'genres': 'Genres',
@@ -36089,7 +36372,7 @@ def save_chapters(job, tools):
 
 # The commands the user can stop. dispatch() switches stop handling on for them and the end of the program winds it down.
 # One list for both places, so a command can never be switched on and then not wound down.
-STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
+STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--save-disc'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
                       ['--metadata-edit'], ['--metadata-lookup'])
 
 
@@ -36318,6 +36601,19 @@ def dispatch():
         job = json.loads(sys.argv[2])
         with claimed_for_job(job_wants(job), 'a join'):
             run_join_job(job, batch=batch)
+    # --list-disc: list what can be saved from a disc, an image or a folder. Writes nothing.
+    elif len(sys.argv) == 3 and sys.argv[1] == '--list-disc':
+        # One MEEDYA_DISC= line, or one plain line on standard error.
+        run_disc_list(sys.argv[2])
+    # --save-disc: save one version and angle of a disc as one file (run_disc_save_job); it claims the image or folder and the file.
+    elif len(sys.argv) == 3 and sys.argv[1] == '--save-disc':
+        # A job that cannot be read claims nothing; the job itself refuses it with the reason.
+        job = json.loads(sys.argv[2])
+        source = job.get('source') if isinstance(job, dict) and isinstance(job.get('source'), dict) else {}
+        wanted = [(source.get('path') or (os.path.join('/Volumes', source['name']) if source.get('name') else None), 'source'),
+                  (job.get('destination') if isinstance(job, dict) else None, 'output')]
+        with claimed_for_job(wanted, 'a disc save'):
+            run_disc_save_job(job, batch=batch)
     # --join-check: report whether the clips could be joined, without writing media.
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
         # Run the check.
