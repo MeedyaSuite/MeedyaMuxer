@@ -1,0 +1,761 @@
+# Blu-ray disc reader: playlists, clip information, protection check and the "what can be saved" description.
+# Copyright © 2026 MWBM Partners. All rights reserved.
+
+"""Reads an UNPROTECTED Blu-ray folder (or an image the caller has mounted read-only) and describes what it holds.
+
+Plain words used here:
+  playlist   one thing the disc can play from start to end (a .mpls file in BDMV/PLAYLIST). A film, a director's cut and
+             an extra are each a playlist.
+  play item  one piece of a playlist: a clip with a start and an end time. Playlists are lists of play items.
+  clip       a video file (BDMV/STREAM/nnnnn.m2ts) with a small information file (BDMV/CLIPINF/nnnnn.clpi).
+  angle      one of up to 9 alternative pictures of the same moment. On Blu-ray each angle is its own clip file.
+  seamless   a join with no gap or jump (connection condition 5 or 6); condition 1 is an ordinary cut.
+  45 kHz     the clock playlists use: 45,000 ticks make one second.
+
+Rules this module keeps (decisions D-469, D-471, D-479; plan docs/plans/disc-angles-and-seamless-branching.md):
+  * Pure Python 3.9 standard library. No decryption of any kind, no libbluray, no libaacs, no GPL code.
+  * It never writes anywhere in or beside the disc. The only things it runs are `hdiutil` (to mount an image read-only)
+    when the caller asks for that, and only through `mounted_image`.
+  * A protected-looking disc is refused with a plain reason BEFORE any stream data is read: an AACS or BD+ marker file
+    is enough. Only a disc with neither has a sample of its streams checked for copy-permission bits.
+  * 3D (SSIF) and UHD (4K) discs are not covered; they are named as not supported, with a reason.
+
+Main entry points:
+    describe_disc(path)       the whole description (a dict, shape in the function's comment)
+    check_protection(path)    the protection verdict alone
+    parse_mpls(raw)           bytes of one playlist file -> dict
+    parse_clpi(raw)           bytes of one clip information file -> dict
+    mounted_image(iso_path)   context manager: mounts an ISO read-only and always detaches it
+"""
+# contextlib builds the mount helper; os and re handle folders and names; struct reads big-endian numbers.
+import contextlib
+import os
+import re
+import struct
+import subprocess
+
+# Playlist and clip clock: ticks per second.
+TICKS = 45000
+# Each source packet in an .m2ts file is 192 bytes; the copy-permission bits sit in the first byte of each.
+PACKET = 192
+# A reader looks at the first packet of each 32-packet (6144-byte) unit.
+UNIT = 32 * PACKET
+# How many units to sample per clip when looking for copy-permission bits (spread from the start to the end).
+SAMPLES_PER_CLIP = 16
+# Plain wording used for read errors and refusals.
+READ_ERROR_TEXT = "could not be read; this often means copy protection"
+PROTECTED_TEXT = ("This disc is copy-protected. MeedyaMuxer does not remove copy protection, so it cannot read it.")
+
+# Names of the playlist sub-path kinds (libbluray bdnav/mpls_data.h), as plain words. Browsable slideshow is kind 2.
+SUB_PATH_KINDS = {
+    2: "browsable slideshow audio", 3: "interactive menu graphics", 4: "text subtitles",
+    5: "out-of-mux synchronous streams", 6: "picture-in-picture (asynchronous)", 7: "picture-in-picture (synchronous)",
+    8: "3D video (second eye, SSIF)", 10: "Dolby Vision enhancement layer",
+}
+# Coding type numbers in stream tables -> (kind of stream, plain name).
+CODING = {
+    0x01: ("video", "MPEG-1"), 0x02: ("video", "MPEG-2"), 0x1B: ("video", "H.264"), 0x20: ("video", "H.264 MVC"),
+    0x24: ("video", "HEVC"), 0xEA: ("video", "VC-1"),
+    0x03: ("audio", "MPEG-1 audio"), 0x04: ("audio", "MPEG-2 audio"), 0x80: ("audio", "LPCM"), 0x81: ("audio", "Dolby Digital"),
+    0x82: ("audio", "DTS"), 0x83: ("audio", "Dolby TrueHD"), 0x84: ("audio", "Dolby Digital Plus"), 0x85: ("audio", "DTS-HD"),
+    0x86: ("audio", "DTS-HD Master Audio"), 0xA1: ("audio", "Dolby Digital Plus (secondary)"), 0xA2: ("audio", "DTS-HD (secondary)"),
+    0x90: ("subtitle", "picture subtitles"), 0x91: ("menu", "interactive graphics"), 0x92: ("subtitle", "text subtitles"),
+}
+# Video format numbers -> picture size name; frame rate numbers -> frames per second text.
+VIDEO_FORMATS = {1: "480i", 2: "576i", 3: "480p", 4: "1080i", 5: "720p", 6: "1080p", 7: "576p", 8: "2160p"}
+FRAME_RATES = {1: "23.976", 2: "24", 3: "25", 4: "29.97", 6: "50", 7: "59.94"}
+# Audio channel layout numbers -> plain words.
+CHANNELS = {1: "mono", 3: "stereo", 6: "multichannel", 12: "multichannel (combo)"}
+
+
+# A problem with the disc's own files (damaged, cut short, or not the format claimed); the message is plain English.
+class DiscFormatError(Exception):
+    """Raised for a damaged or unreadable disc file. Its text is safe to show to a person."""
+
+
+# A cursor over bytes that raises DiscFormatError instead of crashing when a file is shorter than its own fields claim.
+class _Reader:
+    """Big-endian reader with bounds checks."""
+
+    # Input: the bytes, the name shown in errors, and where to start. No side effects.
+    def __init__(self, data, name, at=0):
+        """Remember the bytes and the starting position."""
+        self.data, self.name, self.at = data, name, at
+
+    # Read `size` raw bytes at the cursor and move on. Raises DiscFormatError when the file ends early.
+    def take(self, size):
+        """The next `size` bytes."""
+        if size < 0 or self.at + size > len(self.data):
+            raise DiscFormatError("%s is damaged or cut short (it ends before its own tables do)." % self.name)
+        out = self.data[self.at:self.at + size]
+        self.at += size
+        return out
+
+    # Read an unsigned whole number of 1, 2 or 4 bytes.
+    def number(self, size):
+        """The next big-endian number of `size` bytes."""
+        return int.from_bytes(self.take(size), "big")
+
+    # Move to an absolute position (checked against the file length).
+    def seek(self, position):
+        """Jump to `position`."""
+        if position < 0 or position > len(self.data):
+            raise DiscFormatError("%s is damaged: a table points outside the file." % self.name)
+        self.at = position
+
+
+# Turn 45 kHz ticks into seconds.
+# Input: ticks (int). Output: float seconds. No side effects.
+def _seconds(ticks):
+    """Seconds for a tick count."""
+    return ticks / float(TICKS)
+
+
+# Read one stream table entry's pid (packet id) and the stream's attribute block.
+# Input: a _Reader positioned at the entry, the stream's group name. Output: a dict. Moves the cursor past both parts.
+def _read_stream(reader, group):
+    """One stream of a play item's stream table: where it lives, its packet id, kind, codec and language."""
+    # Entry part: length, then a type byte and the location fields that type has.
+    length = reader.number(1)
+    end = reader.at + length
+    kind = reader.number(1)
+    sub_path = None
+    if kind == 1:
+        pid = reader.number(2)
+    elif kind == 2:
+        sub_path = reader.number(1)
+        reader.number(1)
+        pid = reader.number(2)
+    elif kind in (3, 4):
+        sub_path = reader.number(1)
+        if kind == 4:
+            reader.number(1)
+        pid = reader.number(2)
+    else:
+        pid = None
+    reader.seek(end)
+    # Attribute part: length, coding type, then fields that depend on the kind of stream.
+    length = reader.number(1)
+    end = reader.at + length
+    coding = reader.number(1) if length else 0
+    info = {"group": group, "pid": pid, "coding_type": coding, "sub_path": sub_path,
+            "codec": CODING.get(coding, ("other", "unknown (0x%02X)" % coding))[1], "language": None}
+    kind_name = CODING.get(coding, ("other", ""))[0]
+    if kind_name == "video" and length >= 2:
+        fmt = reader.number(1)
+        info["picture"] = VIDEO_FORMATS.get(fmt >> 4, "unknown")
+        info["frame_rate"] = FRAME_RATES.get(fmt & 15)
+    elif kind_name == "audio" and length >= 5:
+        fmt = reader.number(1)
+        info["channels"] = CHANNELS.get(fmt >> 4, "unknown")
+        info["language"] = reader.take(3).decode("ascii", "replace")
+    elif kind_name == "subtitle" and length >= 4:
+        if coding == 0x92 and length >= 5:
+            reader.number(1)
+        info["language"] = reader.take(3).decode("ascii", "replace")
+    elif kind_name == "menu" and length >= 4:
+        info["language"] = reader.take(3).decode("ascii", "replace")
+    info["kind"] = kind_name
+    reader.seek(end)
+    return info
+
+
+# Read a play item's stream table (STN): the lists of video, audio, subtitle and other streams.
+# Input: a _Reader at the table. Output: (list of streams, True when the table was complete). Never raises on short data:
+# whatever was read before the problem is kept and the second value is False.
+def _read_stn(reader):
+    """Streams of one play item, in the table's order."""
+    streams = []
+    try:
+        length = reader.number(2)
+        end = reader.at + length
+        reader.take(2)
+        counts = [reader.number(1) for _ in range(7)]
+        reader.take(5)
+        groups = ["video", "audio", "subtitle", "menu", "secondary audio", "secondary video", "picture-in-picture subtitle"]
+        for group, count in zip(groups, counts):
+            for _ in range(count):
+                streams.append(_read_stream(reader, group))
+        reader.seek(min(end, len(reader.data)))
+        return streams, True
+    except DiscFormatError:
+        return streams, False
+
+
+# Parse one playlist file.
+# Input: the file's bytes and a name for error messages. Output: a dict:
+#   version (text), items (list), sub_paths (list of {kind, name, items}), marks (list), app_info {playback_type},
+#   duration_ticks (sum of play item lengths; an angle group counts once).
+# Each item: clip (main clip name), clips (main clip then the other angles), angles, is_multi_angle, different_audios,
+#   seamless_angle_change, connection (0-15), seamless (joins the previous item with condition 5 or 6), in, out, ticks,
+#   still_mode, streams (list), stn_complete.
+# Raises DiscFormatError for a damaged file; never any other error.
+def parse_mpls(raw, name="the playlist"):
+    """Parse an MPLS playlist."""
+    if len(raw) < 40 or raw[:4] != b"MPLS":
+        raise DiscFormatError("%s is not a Blu-ray playlist file (or is damaged)." % name)
+    reader = _Reader(raw, name, 4)
+    version = reader.take(4).decode("ascii", "replace")
+    list_start, mark_start, ext_start = reader.number(4), reader.number(4), reader.number(4)
+    result = {"version": version, "items": [], "sub_paths": [], "marks": [], "duration_ticks": 0, "extension_start": ext_start}
+    # Playlist block: length, 2 reserved, item count, sub-path count.
+    if not list_start:
+        raise DiscFormatError("%s is damaged: it has no list of play items." % name)
+    reader.seek(list_start)
+    reader.take(4 + 2)
+    item_count, sub_count = reader.number(2), reader.number(2)
+    for _ in range(item_count):
+        length = reader.number(2)
+        body = reader.take(length)
+        item_reader = _Reader(body, name, 0)
+        clip = item_reader.take(5).decode("ascii", "replace")
+        item_reader.take(4)
+        flags = item_reader.number(2)
+        item_reader.number(1)
+        time_in, time_out = item_reader.number(4), item_reader.number(4)
+        item_reader.take(8)
+        item_reader.number(1)
+        still_mode = item_reader.number(1)
+        item_reader.number(2)
+        item = {"clip": clip, "clips": [clip], "is_multi_angle": bool(flags & 0x10), "connection": flags & 0x0F,
+                "in": time_in, "out": time_out, "ticks": max(0, time_out - time_in), "still_mode": still_mode,
+                "angles": 1, "different_audios": False, "seamless_angle_change": False}
+        if item["is_multi_angle"]:
+            angles = item_reader.number(1)
+            angle_flags = item_reader.number(1)
+            item["angles"] = max(1, angles)
+            item["different_audios"] = bool(angle_flags & 2)
+            item["seamless_angle_change"] = bool(angle_flags & 1)
+            for _angle in range(angles - 1):
+                item["clips"].append(item_reader.take(5).decode("ascii", "replace"))
+                item_reader.take(5)
+        item["streams"], item["stn_complete"] = _read_stn(item_reader)
+        result["items"].append(item)
+    # Join type of each item; item 0 has nothing before it.
+    for index, item in enumerate(result["items"]):
+        item["seamless"] = index > 0 and item["connection"] in (5, 6)
+        result["duration_ticks"] += item["ticks"]
+    # Sub-paths: each has a length, a kind and some sub play items. Only the kind and the clips are kept.
+    for _ in range(sub_count):
+        length = reader.number(4)
+        body = reader.take(length)
+        try:
+            sub_reader = _Reader(body, name, 0)
+            sub_reader.number(1)
+            kind = sub_reader.number(1)
+            sub_reader.number(2)
+            sub_reader.number(1)
+            count = sub_reader.number(1)
+            clips = []
+            for _item in range(count):
+                item_length = sub_reader.number(2)
+                item_body = sub_reader.take(item_length)
+                clips.append(item_body[:5].decode("ascii", "replace"))
+        except DiscFormatError:
+            clips = []
+        result["sub_paths"].append({"kind": kind, "name": SUB_PATH_KINDS.get(kind, "other (type %d)" % kind), "clips": clips})
+    # Marks (chapters): length, count, then 14 bytes each.
+    if mark_start:
+        reader.seek(mark_start)
+        reader.number(4)
+        for _ in range(reader.number(2)):
+            reader.number(1)
+            mark_type, item_ref, mark_time, _pid, _duration = (reader.number(1), reader.number(2), reader.number(4),
+                                                                reader.number(2), reader.number(4))
+            result["marks"].append({"type": mark_type, "item": item_ref, "time": mark_time})
+    return result
+
+
+# Parse one clip information file.
+# Input: bytes and a name. Output: dict: version, stream_type, application_type, packets (source packets in the clip),
+#   rate, stc (list of {start, end} in ticks), duration_ticks (the STC sequences added up), streams (list of
+#   {pid, coding_type, codec, kind, language, picture, frame_rate}), entry_points (list of (time ticks, packet number) for
+#   the first stream that has them), entry_point_count.
+# Raises DiscFormatError for a damaged file.
+def parse_clpi(raw, name="the clip information file"):
+    """Parse a CLPI file."""
+    if len(raw) < 40 or raw[:4] != b"HDMV":
+        raise DiscFormatError("%s is not a Blu-ray clip information file (or is damaged)." % name)
+    reader = _Reader(raw, name, 4)
+    version = reader.take(4).decode("ascii", "replace")
+    sequence_start, program_start, cpi_start = reader.number(4), reader.number(4), reader.number(4)
+    # Clip info block at 40.
+    reader.seek(40)
+    reader.number(4)
+    reader.take(2)
+    stream_type, application_type = reader.number(1), reader.number(1)
+    reader.take(4)
+    rate, packets = reader.number(4), reader.number(4)
+    result = {"version": version, "stream_type": stream_type, "application_type": application_type, "packets": packets,
+              "rate": rate, "stc": [], "duration_ticks": 0, "streams": [], "entry_points": [], "entry_point_count": 0}
+    # Sequence info: ATC sequences, each with STC sequences (clock stretches with their start and end times).
+    if sequence_start:
+        reader.seek(sequence_start)
+        reader.number(4)
+        reader.number(1)
+        for _atc in range(reader.number(1)):
+            reader.number(4)
+            stc_count = reader.number(1)
+            reader.number(1)
+            for _stc in range(stc_count):
+                reader.number(2)
+                reader.number(4)
+                start, end = reader.number(4), reader.number(4)
+                result["stc"].append({"start": start, "end": end})
+                result["duration_ticks"] += max(0, end - start)
+    # Program info: the streams of each program.
+    if program_start:
+        reader.seek(program_start)
+        reader.number(4)
+        reader.number(1)
+        for _program in range(reader.number(1)):
+            reader.number(4)
+            reader.number(2)
+            count = reader.number(1)
+            reader.number(1)
+            for _stream in range(count):
+                pid = reader.number(2)
+                length = reader.number(1)
+                end = reader.at + length
+                coding = reader.number(1) if length else 0
+                kind_name, codec = CODING.get(coding, ("other", "unknown (0x%02X)" % coding))
+                info = {"pid": pid, "coding_type": coding, "codec": codec, "kind": kind_name, "language": None}
+                if kind_name == "video" and length >= 2:
+                    fmt = reader.number(1)
+                    info["picture"] = VIDEO_FORMATS.get(fmt >> 4, "unknown")
+                    info["frame_rate"] = FRAME_RATES.get(fmt & 15)
+                elif kind_name == "audio" and length >= 5:
+                    reader.number(1)
+                    info["language"] = reader.take(3).decode("ascii", "replace")
+                elif kind_name in ("subtitle", "menu") and length >= 4:
+                    if coding == 0x92 and length >= 5:
+                        reader.number(1)
+                    info["language"] = reader.take(3).decode("ascii", "replace")
+                result["streams"].append(info)
+                reader.seek(end)
+    # Entry point map (where a cut can start): coarse entries point into a table of fine entries.
+    if cpi_start:
+        try:
+            _read_entry_points(raw, name, cpi_start, result)
+        except DiscFormatError:
+            # The map is only needed for cuts; a damaged map is reported as "no entry points", not as a damaged clip.
+            result["entry_points"], result["entry_point_count"] = [], 0
+            result["entry_points_damaged"] = True
+    return result
+
+
+# Read the entry point map of a clip information file into `result`.
+# Input: bytes, name, the map's start and the result dict. Output: nothing; fills entry_points and entry_point_count.
+def _read_entry_points(raw, name, cpi_start, result):
+    """Decode coarse and fine entry points for the first stream that lists any."""
+    reader = _Reader(raw, name, cpi_start)
+    reader.number(4)
+    reader.number(2)
+    map_start = reader.at
+    reader.number(1)
+    streams = reader.number(1)
+    entries = []
+    for _ in range(streams):
+        pid = reader.number(2)
+        bits = int.from_bytes(reader.take(10), "big")
+        coarse_count = (bits >> 50) & 0xFFFF
+        fine_count = (bits >> 32) & 0x3FFFF
+        address = bits & 0xFFFFFFFF
+        entries.append((pid, coarse_count, fine_count, address))
+    for _pid, coarse_count, fine_count, address in entries:
+        if not fine_count:
+            continue
+        table = _Reader(raw, name, map_start + address)
+        fine_start = table.number(4)
+        coarse = []
+        for _ in range(coarse_count):
+            word = table.number(4)
+            coarse.append((word >> 14, word & 0x3FFF, table.number(4)))
+        fine_reader = _Reader(raw, name, map_start + address + fine_start)
+        fine = []
+        for _ in range(fine_count):
+            word = fine_reader.number(4)
+            fine.append(((word >> 17) & 0x7FF, word & 0x1FFFF))
+        points = []
+        for number, (first_fine, coarse_pts, coarse_spn) in enumerate(coarse):
+            last = coarse[number + 1][0] if number + 1 < len(coarse) else len(fine)
+            for pts_fine, spn_fine in fine[first_fine:last]:
+                points.append((((coarse_pts & ~1) << 18) + (pts_fine << 8), (coarse_spn & ~0x1FFFF) + spn_fine))
+        result["entry_points"], result["entry_point_count"] = points, len(points)
+        return
+
+
+# Read index.bdmv: which title objects are movie-object (HDMV) programs and which are Java (BD-J) programs.
+# Input: bytes (or None when the file is missing). Output: dict: present, complete, titles, hdmv_titles, bdj_titles.
+# An image that is cut short (stubs, or a partial copy) gives complete False and no counts; that is not an error.
+def parse_index(raw):
+    """Count how many titles run movie objects and how many run Java programs."""
+    result = {"present": raw is not None, "complete": False, "titles": 0, "hdmv_titles": 0, "bdj_titles": 0}
+    if raw is None:
+        return result
+    try:
+        if raw[:4] != b"INDX":
+            return result
+        reader = _Reader(raw, "index.bdmv", 8)
+        start = reader.number(4)
+        reader.seek(start)
+        reader.number(4)
+        kinds = []
+        # First-playback and top-menu entries (12 bytes each), then the title count and 12 bytes per title.
+        for _ in range(2):
+            kinds.append(reader.number(4) >> 30)
+            reader.take(8)
+        for _ in range(reader.number(2)):
+            kinds.append(reader.number(4) >> 30)
+            reader.take(8)
+        result["complete"] = True
+        result["titles"] = len(kinds) - 2
+        result["hdmv_titles"] = sum(1 for kind in kinds if kind == 1)
+        result["bdj_titles"] = sum(1 for kind in kinds if kind == 2)
+    except DiscFormatError:
+        result["complete"] = False
+    return result
+
+
+# Read MovieObject.bdmv: how many movie objects and how many commands they hold in all.
+# Input: bytes or None. Output: dict: present, complete, objects, commands. Tolerant of a cut-short file.
+def parse_movie_objects(raw):
+    """Count movie objects and their commands."""
+    result = {"present": raw is not None, "complete": False, "objects": 0, "commands": 0}
+    if raw is None:
+        return result
+    try:
+        if raw[:4] != b"MOBJ":
+            return result
+        reader = _Reader(raw, "MovieObject.bdmv", 40)
+        reader.number(4)
+        reader.number(4)
+        count = reader.number(2)
+        commands = 0
+        for _ in range(count):
+            reader.number(2)
+            number = reader.number(2)
+            reader.take(12 * number)
+            commands += number
+        result.update({"complete": True, "objects": count, "commands": commands})
+    except DiscFormatError:
+        result["complete"] = False
+    return result
+
+
+# Find the disc's root folder and its BDMV folder from whatever path was given (the root, or the BDMV folder itself).
+# Input: a path. Output: (root, bdmv) folders. Raises DiscFormatError if it is not a Blu-ray folder.
+def _locate(path):
+    """Resolve the disc root and the BDMV folder (matching names without regard to capital letters)."""
+    path = os.path.abspath(path)
+    if not os.path.isdir(path):
+        raise DiscFormatError("That is not a folder. Give a Blu-ray disc folder or a mounted disc or image.")
+    if os.path.basename(path).upper() == "BDMV":
+        return os.path.dirname(path), path
+    for name in os.listdir(path):
+        if name.upper() == "BDMV" and os.path.isdir(os.path.join(path, name)):
+            return path, os.path.join(path, name)
+    raise DiscFormatError("No BDMV folder was found, so this does not look like a Blu-ray disc.")
+
+
+# Find a child of a folder by name, ignoring capital letters.
+# Input: folder and name. Output: the real path or None. No side effects.
+def _child(folder, name):
+    """Case-insensitive lookup of one name in a folder."""
+    try:
+        for entry in os.listdir(folder):
+            if entry.upper() == name.upper():
+                return os.path.join(folder, entry)
+    except OSError:
+        pass
+    return None
+
+
+# Read a small disc file whole; None if it is missing. A read error raises DiscFormatError with the copy-protection wording.
+# Input: path, a short name for messages. Output: bytes or None.
+def _read_small(path, label):
+    """The file's bytes, or None when absent."""
+    if path is None or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError:
+        raise DiscFormatError("%s %s." % (label, READ_ERROR_TEXT))
+
+
+# Read part of a clip's stream data. EVERY read of stream data goes through here so tests can count and refuse reads.
+# Input: path, offset, length. Output: bytes. Raises OSError on a read error.
+def _read_stream_bytes(path, offset, length):
+    """`length` bytes of a stream file starting at `offset`."""
+    with open(path, "rb") as handle:
+        handle.seek(offset)
+        return handle.read(length)
+
+
+# Look at the copy-permission bits of a sample of source packets in the clip files.
+# Input: the STREAM folder and the clip file names to sample. Output: (marked_count, error_text or None).
+# The first byte of every source packet starts with 2 copy-permission bits; a non-zero field means the packets may be
+# encrypted (how libbluray decides too). This only READS two bits per sampled unit; nothing is decrypted.
+def _copy_bits(stream_dir, names):
+    """Count sampled units whose first packet has a non-zero copy-permission field."""
+    marked = 0
+    for name in names:
+        path = os.path.join(stream_dir, name)
+        try:
+            size = os.path.getsize(path)
+            units = max(1, size // UNIT)
+            picks = sorted({min(units - 1, (units * k) // SAMPLES_PER_CLIP) for k in range(SAMPLES_PER_CLIP)} | {0, units - 1})
+            for unit in picks:
+                head = _read_stream_bytes(path, unit * UNIT, 1)
+                if head and head[0] & 0xC0:
+                    marked += 1
+        except OSError:
+            return marked, "The disc's video %s." % READ_ERROR_TEXT
+    return marked, None
+
+
+# Decide whether the disc looks protected, reading as little as possible and never any stream data when a marker file is
+# present.
+# Input: a disc folder (the root or BDMV). Output: dict {protected: bool, reasons: [short codes], message: plain text or "",
+#   stream_data_read: bool}. Codes: "aacs", "bdplus", "copy_bits", "read_error".
+def check_protection(path):
+    """The protection verdict. A decrypted backup that kept its AACS folder is refused (the safe direction)."""
+    root, bdmv = _locate(path)
+    reasons = []
+    # AACS: libbluray calls a disc AACS-protected when AACS/Unit_Key_RO.inf exists (also checked beside BDMV and MKB files).
+    for base in (root, bdmv):
+        aacs = _child(base, "AACS")
+        if aacs and (_child(aacs, "Unit_Key_RO.inf") or _child(aacs, "MKB_RO.inf")):
+            reasons.append("aacs")
+            break
+    # BD+: BDSVM/00000.svm exists.
+    for base in (root, bdmv):
+        svm = _child(base, "BDSVM")
+        if svm and _child(svm, "00000.svm"):
+            reasons.append("bdplus")
+            break
+    if reasons:
+        return {"protected": True, "reasons": reasons, "message": PROTECTED_TEXT, "stream_data_read": False}
+    # No marker files: sample the streams for copy-permission bits.
+    stream_dir = _child(bdmv, "STREAM")
+    names = []
+    if stream_dir:
+        names = sorted(n for n in os.listdir(stream_dir) if n.lower().endswith(".m2ts"))
+    marked, error = _copy_bits(stream_dir, names) if names else (0, None)
+    if error:
+        return {"protected": True, "reasons": ["read_error"], "message": error + " " + PROTECTED_TEXT, "stream_data_read": True}
+    if marked:
+        return {"protected": True, "reasons": ["copy_bits"], "message": PROTECTED_TEXT, "stream_data_read": True}
+    return {"protected": False, "reasons": [], "message": "", "stream_data_read": bool(names)}
+
+
+# Mount a disc image read-only for the length of a `with` block and always detach it afterwards.
+# Input: the ISO path. Output: the mount folder (a string). Side effects: runs hdiutil; never writes to the image.
+@contextlib.contextmanager
+def mounted_image(iso_path):
+    """Attach with `hdiutil attach -readonly -nobrowse -noautoopen`, yield the mount point, detach in `finally`."""
+    done = subprocess.run(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-plist", iso_path],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=120)
+    if done.returncode != 0:
+        raise DiscFormatError("The disc image could not be opened (%s)." % (done.stderr.strip() or "unknown reason"))
+    points = re.findall(r"<key>mount-point</key>\s*<string>([^<]+)</string>", done.stdout)
+    if not points:
+        raise DiscFormatError("The disc image opened but has no readable volume.")
+    try:
+        yield points[0]
+    finally:
+        subprocess.run(["/usr/bin/hdiutil", "detach", points[0]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+
+
+# The key that says two playlists are the same: every play item's clips, times and join type.
+# Input: a parsed playlist. Output: a tuple. No side effects.
+def _signature(playlist):
+    """Identical play item lists give equal signatures."""
+    return tuple((tuple(i["clips"]), i["in"], i["out"], i["connection"], i["is_multi_angle"]) for i in playlist["items"])
+
+
+# Build the chapter list of a playlist: each entry mark's time on the playlist's own clock.
+# Input: a parsed playlist. Output: list of {number, start_seconds}. Marks that point outside their item are skipped.
+def _chapters(playlist):
+    """Chapters in seconds from the start of the playlist."""
+    starts, total = [], 0
+    for item in playlist["items"]:
+        starts.append(total)
+        total += item["ticks"]
+    chapters = []
+    for mark in playlist["marks"]:
+        if mark["type"] != 1 or mark["item"] >= len(starts):
+            continue
+        item = playlist["items"][mark["item"]]
+        if not item["in"] <= mark["time"] <= item["out"]:
+            continue
+        chapters.append(starts[mark["item"]] + mark["time"] - item["in"])
+    return [{"number": n + 1, "start_seconds": _seconds(t)} for n, t in enumerate(chapters)]
+
+
+# Collapse a play item's streams into audio / subtitle / video / other lists for the description.
+# Input: a parsed playlist (the first item's table is the playlist's stream list). Output: dict of lists of plain dicts.
+def _stream_lists(playlist):
+    """Streams of the playlist."""
+    streams = playlist["items"][0]["streams"] if playlist["items"] else []
+    out = {"video": [], "audio": [], "subtitles": [], "other": []}
+    for stream in streams:
+        entry = {key: stream[key] for key in ("pid", "codec", "language") if key in stream}
+        for key in ("picture", "frame_rate", "channels"):
+            if key in stream:
+                entry[key] = stream[key]
+        if stream["group"] == "video":
+            out["video"].append(entry)
+        elif stream["group"] == "audio":
+            out["audio"].append(entry)
+        elif stream["group"] == "subtitle":
+            out["subtitles"].append(entry)
+        else:
+            entry["group"] = stream["group"]
+            out["other"].append(entry)
+    return out
+
+
+# Describe a Blu-ray disc folder: every playlist, with what can be saved from it, and the protection verdict.
+# Input: a disc folder (root or BDMV) that the caller has mounted read-only if it came from an image.
+# Output: a dict:
+#   kind "bluray", path, protection {protected, reasons, message, stream_data_read}, readable (False when refused),
+#   supported (False for 3D and UHD discs), unsupported [plain reasons], notes [plain sentences], errors [plain sentences],
+#   programs {movie_objects (commands), bdj_titles, index_complete, uses_programs (True/False/None when unknown)},
+#   versions: list, longest first, of {playlist ("00000.mpls"), id ("00000"), duration_seconds, chapters, items, angles
+#     (most in any item), has_angles, seamless_joins, video, audio, subtitles, other, sub_paths, may_choose_scenes,
+#     duplicate_of (id or None), shares ([{with, same_items, shared_clips}]), missing_clips, not_supported [reasons]},
+#   Each item: {clips, angles, connection, seamless, seamless_angle_change, different_audios, in_seconds, out_seconds,
+#     duration_seconds, clip_missing}.
+# A refused disc returns early with versions == [] and the protection verdict; no stream data is read in that case unless
+# the refusal itself came from sampling it.
+def describe_disc(path):
+    """The plan's disc description."""
+    root, bdmv = _locate(path)
+    verdict = check_protection(path)
+    result = {"kind": "bluray", "path": root, "protection": verdict, "readable": not verdict["protected"], "supported": True,
+              "unsupported": [], "notes": [], "errors": [], "versions": [],
+              "programs": {"movie_objects": 0, "bdj_titles": 0, "index_complete": False, "uses_programs": None}}
+    if verdict["protected"]:
+        result["supported"] = False
+        result["errors"].append(verdict["message"])
+        return result
+    # Index and movie objects (tolerant: a cut-short file just means "unknown").
+    try:
+        index = parse_index(_read_small(_child(bdmv, "index.bdmv"), "The disc index"))
+        movie = parse_movie_objects(_read_small(_child(bdmv, "MovieObject.bdmv"), "The disc's movie objects"))
+    except DiscFormatError as problem:
+        result["errors"].append(str(problem))
+        result["readable"] = False
+        return result
+    result["programs"].update({"movie_objects": movie["commands"], "bdj_titles": index["bdj_titles"],
+                               "index_complete": index["complete"]})
+    if index["bdj_titles"] or movie["commands"]:
+        result["programs"]["uses_programs"] = True
+    elif index["complete"] and movie["complete"]:
+        result["programs"]["uses_programs"] = False
+    else:
+        result["notes"].append("The disc's index or movie program file is missing or incomplete, so it is not known whether "
+                               "the disc chooses scenes with its own programs.")
+    # 3D discs keep a second picture in STREAM/SSIF.
+    stream_dir = _child(bdmv, "STREAM")
+    ssif = _child(stream_dir, "SSIF") if stream_dir else None
+    if ssif and os.path.isdir(ssif) and os.listdir(ssif):
+        result["supported"] = False
+        result["unsupported"].append("This is a 3D Blu-ray. 3D discs are not covered; only the ordinary 2D picture could be listed.")
+    # Playlists.
+    playlist_dir = _child(bdmv, "PLAYLIST")
+    clip_dir = _child(bdmv, "CLIPINF")
+    names = sorted(n for n in os.listdir(playlist_dir) if n.lower().endswith(".mpls")) if playlist_dir else []
+    if not names:
+        result["errors"].append("No playlists were found on this disc.")
+        return result
+    parsed = {}
+    clip_cache = {}
+    for name in names:
+        try:
+            parsed[name] = parse_mpls(_read_small(os.path.join(playlist_dir, name), "The playlist " + name), name)
+        except DiscFormatError as problem:
+            result["errors"].append("%s Playlist %s was skipped." % (problem, name))
+    uhd = False
+    for name, playlist in parsed.items():
+        version = _describe_playlist(name, playlist, clip_dir, stream_dir, clip_cache, result)
+        uhd = uhd or version.pop("_uhd")
+        result["versions"].append(version)
+    if uhd:
+        result["supported"] = False
+        result["unsupported"].append("This is a 4K (UHD) Blu-ray. UHD discs are not covered; its Dolby Vision enhancement layer, if any, is left out.")
+    if any(s["kind"] == 8 for v in result["versions"] for s in v["sub_paths"]) and not any("3D" in r for r in result["unsupported"]):
+        result["supported"] = False
+        result["unsupported"].append("Some playlists carry 3D video. 3D discs are not covered.")
+    # Duplicates: the first playlist (lowest number) with an identical item list is the original.
+    seen = {}
+    for version in result["versions"]:
+        key = _signature(parsed[version["playlist"]])
+        if key in seen:
+            version["duplicate_of"] = seen[key]
+        else:
+            seen[key] = version["id"]
+    # Shared scenes between the distinct playlists.
+    distinct = [v for v in result["versions"] if v["duplicate_of"] is None]
+    for version in distinct:
+        for other in distinct:
+            if other is version:
+                continue
+            mine, theirs = parsed[version["playlist"]]["items"], parsed[other["playlist"]]["items"]
+            same = [(a, b) for a, x in enumerate(mine) for b, y in enumerate(theirs)
+                    if (x["clips"], x["in"], x["out"]) == (y["clips"], y["in"], y["out"])]
+            clips = sorted({c for x in mine for c in x["clips"]} & {c for y in theirs for c in y["clips"]})
+            if clips:
+                version["shares"].append({"with": other["id"], "same_items": same, "shared_clips": clips})
+    # "May choose scenes": Java programs, or movie programs when more than one distinct path exists on the disc.
+    programs = result["programs"]
+    flag = bool(programs["bdj_titles"]) or (programs["movie_objects"] and len(distinct) > 1)
+    for version in result["versions"]:
+        version["may_choose_scenes"] = bool(flag)
+    result["versions"].sort(key=lambda v: (-v["duration_seconds"], v["playlist"]))
+    return result
+
+
+# Describe one playlist for the listing, looking up each clip's information file.
+# Input: file name, the parsed playlist, the CLIPINF and STREAM folders, a per-call clip cache, the result dict (notes added).
+# Output: the version dict (with a private "_uhd" key the caller removes).
+def _describe_playlist(name, playlist, clip_dir, stream_dir, clip_cache, result):
+    """One entry of `versions`."""
+    streams = _stream_lists(playlist)
+    items, missing = [], []
+    uhd = playlist["version"] == "0300"
+    for item in playlist["items"]:
+        absent = []
+        for clip in item["clips"]:
+            if clip not in clip_cache:
+                info = None
+                path = _child(clip_dir, clip + ".clpi") if clip_dir else None
+                try:
+                    info = parse_clpi(_read_small(path, "Clip information " + clip + ".clpi"), clip + ".clpi") if path else None
+                except DiscFormatError as problem:
+                    result["errors"].append(str(problem))
+                clip_cache[clip] = info
+            if clip_cache[clip] is None:
+                absent.append(clip)
+        if absent:
+            missing.extend(c for c in absent if c not in missing)
+        items.append({"clips": list(item["clips"]), "angles": item["angles"], "connection": item["connection"],
+                      "seamless": item["seamless"], "seamless_angle_change": item["seamless_angle_change"],
+                      "different_audios": item["different_audios"], "in_seconds": _seconds(item["in"]),
+                      "out_seconds": _seconds(item["out"]), "duration_seconds": _seconds(item["ticks"]),
+                      "clip_missing": bool(absent)})
+        uhd = uhd or any(s.get("picture") == "2160p" for s in item["streams"] if s["group"] == "video")
+    if missing:
+        result["notes"].append("Playlist %s names clips whose information files are missing or unreadable (%s)." % (name, ", ".join(missing)))
+    not_supported = []
+    for sub in playlist["sub_paths"]:
+        if sub["kind"] == 8:
+            not_supported.append("3D video (second eye) is not covered.")
+    return {"playlist": name, "id": name.rsplit(".", 1)[0], "duration_seconds": _seconds(playlist["duration_ticks"]),
+            "chapters": _chapters(playlist), "items": items, "angles": max([i["angles"] for i in items] or [1]),
+            "has_angles": any(i["angles"] > 1 for i in items), "seamless_joins": sum(1 for i in items if i["seamless"]),
+            "video": streams["video"], "audio": streams["audio"], "subtitles": streams["subtitles"], "other": streams["other"],
+            "sub_paths": [{"kind": s["kind"], "name": s["name"]} for s in playlist["sub_paths"]], "may_choose_scenes": False,
+            "duplicate_of": None, "shares": [], "missing_clips": missing, "not_supported": not_supported, "_uhd": uhd}
