@@ -28637,6 +28637,86 @@ def join_sound_lag(first, second, reach, expected=0):
     return best[1], best[0] / math.sqrt(energy * other_energy)
 
 
+# join_far_lag: finds a large sound shift (up to the reach) that join_sound_lag, which only looks within a few milliseconds, cannot
+# see. Inputs: two sample arrays, the reach in samples and how many samples are averaged into one step (16, which makes the search
+# 16 times shorter in each direction and so about 250 times faster than comparing every sample). Two readings are tried: the
+# averaged waveform (good for music and speech) and the averaged loudness (good when the waveform is lost, such as noise).
+# Output: (lag in samples, similarity 0 to 1) of the better reading, or None when the sound is too quiet or too short. A
+# positive lag means the second is later. Pure arithmetic, no side effects.
+def join_far_lag(first, second, reach, block=16):
+    # The stretch compared: 4800 samples (0.1 s at 48 kHz), a whole number of steps.
+    width = 4800 // block * block
+    # Not enough sound to compare.
+    if min(len(first), len(second)) < width + 2 * reach + block:
+        # Nothing to measure.
+        return None
+    # Three places in the sound, as join_sound_lag does, so a quiet start does not hide a loud middle.
+    spots = [reach + (min(len(first), len(second)) - width - 2 * reach) * part // 4 for part in (1, 2, 3)]
+    # The loudest stretch of the first sound.
+    energy, spot = max((sum(map(operator.mul, first[at:at + width], first[at:at + width])), at) for at in spots)
+    # Too quiet (about 30 out of 32768) to line up.
+    if energy < width * 900:
+        # Nothing to measure.
+        return None
+    # The first sound from the stretch minus the reach to the stretch plus the reach, and the same part of the second sound.
+    low = spot - reach
+    # Number of samples in that part (whole steps).
+    span = (width + 2 * reach) // block * block
+    # The best reading so far.
+    best = None
+    # Each way of reducing a step of samples to one number.
+    for mode in ('wave', 'loud'):
+        # One number per step: the average sample, or the average size of a sample.
+        if mode == 'wave':
+            # Averaged waveform.
+            a = [sum(first[low + i:low + i + block]) / block for i in range(0, span, block)]
+            # Same for the second sound.
+            b = [sum(second[low + i:low + i + block]) / block for i in range(0, span, block)]
+        else:
+            # Averaged loudness.
+            a = [sum(map(abs, first[low + i:low + i + block])) / block for i in range(0, span, block)]
+            # Same for the second sound.
+            b = [sum(map(abs, second[low + i:low + i + block])) / block for i in range(0, span, block)]
+            # Remove the steady level so only the changes are compared.
+            level_a, level_b = sum(a) / len(a), sum(b) / len(b)
+            # Centred.
+            a, b = [x - level_a for x in a], [x - level_b for x in b]
+        # The stretch of the first sound, in steps, which sits in the middle of its part.
+        steps, edge = width // block, reach // block
+        # The piece to look for and its energy.
+        piece = a[edge:edge + steps]
+        # Its sum of squares.
+        piece_energy = sum(map(operator.mul, piece, piece))
+        # A flat piece has nothing to line up.
+        if piece_energy <= 1e-9:
+            # Try the next reading.
+            continue
+        # Running sums of squares of the second sound, so each candidate's energy costs one subtraction.
+        running = [0.0]
+        # Fill it.
+        for x in b:
+            # Add this step's square.
+            running.append(running[-1] + x * x)
+        # Try every shift of the second sound from minus the reach to plus the reach, in steps.
+        for shift in range(-edge, edge + 1):
+            # The stretch of the second sound at this shift.
+            start = edge + shift
+            # Its energy.
+            other = running[start + steps] - running[start]
+            # Nothing there.
+            if other <= 1e-9:
+                # Next shift.
+                continue
+            # How alike, 1 meaning the same shape.
+            likeness = sum(map(operator.mul, piece, b[start:start + steps])) / math.sqrt(piece_energy * other)
+            # Keep the best.
+            if best is None or likeness > best[1]:
+                # Remember the lag in samples.
+                best = (shift * block, likeness)
+    # The best reading, or None.
+    return best
+
+
 # verify_decoded_sync: proves a converted lossy track is in sync, by decoding the original and the converted packets and lining
 # the sound up (#661, D-485). The converted packets are decoded as a bare stream: that is how a joined file plays them, since
 # the join places a clip's first packet where the clip starts and keeps the start-up delay the encoder recorded (JOIN_RECORDED_DELAY,
@@ -28663,6 +28743,8 @@ def verify_decoded_sync(source, original, mix, output, position, written, folder
             str(bare))
         # What each window measured: (lag in samples, how alike).
         found = []
+        # Big shifts (in samples) found by the wide search.
+        out_of_step = []
         # Each window, with the original as the encoder was given it (full range, same speaker filter) against the converted one.
         for start in windows:
             # The two stretches decoded the same way; the second is read from the bare stream.
@@ -28689,10 +28771,26 @@ def verify_decoded_sync(source, original, mix, output, position, written, folder
             if measured is not None:
                 # Remember it.
                 found.append(measured)
+            # Neither reading resembled the original within a few milliseconds: look up to a second either way, because a bigger
+            # shift looks exactly like unlike sound to that search (the last pair of stretches read is the one from channel 0 or the mix).
+            if measured is None or measured[1] < 0.5:
+                # The wide reading.
+                far = join_far_lag(first, second, rate)
+                # Only a clear match beyond the close search counts: a shift of this size is a real fault.
+                if far is not None and far[1] >= 0.6 and abs(far[0]) > 1100:
+                    # Remember the worst shift, with the recorded delay taken off.
+                    out_of_step.append(far[0] - recorded)
     # Always remove it.
     finally:
         # missing_ok: nothing to remove if ffmpeg never wrote it.
         bare.unlink(missing_ok=True)
+    # A shift too big for the close search: refuse with its size.
+    if out_of_step:
+        # The largest.
+        worst = max(out_of_step, key=abs)
+        # Plain words.
+        raise ValueError(f'{source.name}: the converted sound is {abs(float(Fraction(worst, rate))) * 1000:.0f} ms out of step '
+                         f'({"late" if worst > 0 else "early"}), so it would be out of sync. Nothing was saved.')
     # Silent or too short to line up: say so, never claim it was checked.
     if not found:
         # Plain words for the Run Log.

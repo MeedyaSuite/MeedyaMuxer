@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from fractions import Fraction
 from pathlib import Path
@@ -418,6 +419,45 @@ class DtsJoinEndToEndTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worker.verify_decoded_sync(source, track, None, made, written['index'], written, work)
         self.assertEqual(list(work.glob('sync-*')), [])
+
+    def test_the_sync_check_refuses_sound_early_by_more_than_the_close_search_reaches(self):
+        # 600 and 1100 samples are inside the close search; 1300, 2000 and 9600 used to pass as "not measured".
+        for early in (600, 1100, 1300, 2000, 9600):
+            with self.subTest(early=early):
+                filters = f'atrim=start_sample={512 + early},asetpts=PTS-{512 + early}/48000/TB,apad=pad_len={512 + early}'
+                source, track, made, written, work = self.convert_for_check(f'far{early}', DTS_OPTIONS + ['-b:a', '1509k'], filters)
+                with self.assertRaisesRegex(ValueError, r'early|out of step'):
+                    worker.verify_decoded_sync(source, track, None, made, written['index'], written, work)
+                self.assertEqual(list(work.glob('sync-*')), [])
+
+    def test_the_wide_search_names_the_size_of_a_large_shift(self):
+        filters = 'atrim=start_sample=2512,asetpts=PTS-2512/48000/TB,apad=pad_len=2512'
+        source, track, made, written, work = self.convert_for_check('farsize', DTS_OPTIONS + ['-b:a', '1509k'], filters)
+        with self.assertRaisesRegex(ValueError, r'4\d ms out of step \(early\)'):
+            worker.verify_decoded_sync(source, track, None, made, written['index'], written, work)
+
+    def test_near_silent_sound_is_not_measured_rather_than_refused(self):
+        source = self.folder / 'quiet-source.mkv'
+        subprocess.run([media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=25:d=6',
+                        '-f', 'lavfi', '-i', 'anoisesrc=r=48000:a=0.0003:seed=3:d=6,pan=stereo|c0=c0|c1=c0',
+                        '-c:v', 'libx264', '-c:a', 'ac3', '-b:a', '192k', str(source)], check=True, capture_output=True)
+        track = next(t for t in worker.join_probe(source)['streams'] if t['codec_type'] == 'audio')
+        made = self.folder / 'quiet.mkv'
+        subprocess.run([media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', str(source), '-map', '0:a:0', '-c:a', 'eac3',
+                        '-b:a', '192k', str(made)], check=True, capture_output=True)
+        written = next(t for t in worker.join_probe(made)['streams'] if t['codec_type'] == 'audio')
+        work = self.folder / 'quiet-work'
+        work.mkdir()
+        self.assertIn('not measured', worker.verify_decoded_sync(source, track, None, made, written['index'], written, work))
+
+    def test_the_wide_search_speed_on_a_short_and_a_long_clip(self):
+        for seconds in (6, 60):
+            source, track, made, written, work = self.convert_for_check(
+                f'speed{seconds}', DTS_OPTIONS + ['-b:a', '1509k'], 'atrim=start_sample=512,asetpts=PTS-512/48000/TB,apad=pad_len=512',
+                seconds=seconds)
+            began = time.time()
+            self.assertIn('0.0 ms out', worker.verify_decoded_sync(source, track, None, made, written['index'], written, work, seconds))
+            print(f'sync check {seconds} s clip: {time.time() - began:.2f} s')
 
     def test_mostly_out_of_phase_sound_is_not_refused_as_unlike_the_original(self):
         # Left and right nearly cancel when mixed to mono, so a mono comparison is mostly coding noise; the check must still
