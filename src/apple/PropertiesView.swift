@@ -710,6 +710,23 @@ struct FactRow: View {
     // Whether the "differs" popover is open; @State keeps it across redraws.
     @State private var comparing = false
 
+    /// One plain sentence explaining the Web-optimised row (the index at the start or the end of the file, read-only), or nil for
+    /// every other row. It follows the value the worker reported, so the words stay true.
+    private var explanation: String? {
+        // Only the Web-optimised row has one.
+        guard fact.id == "file.streamable" else { return nil }
+        // What each answer means, in the words of the engine's WEB_OPTIMISED_WORDS.
+        if fact.value.hasPrefix("Yes") {
+            return "The index (the part that says where every picture and sound is) is at the start of the file, so a player can begin playing while the rest is still downloading. Also called fast start or stream friendly."
+        }
+        // The index is at the end.
+        if fact.value.hasPrefix("No") {
+            return "The index is at the end of the file, so a player over a network can start only after the whole file has arrived. It plays normally from a disk. This check changes nothing."
+        }
+        // Any other answer: fragmented, not applicable, or could not be read.
+        return "Whether the file is laid out for streaming. This check only reads the file; it changes nothing."
+    }
+
     /// Content of the row.
     var body: some View {
         // Label and value side by side, aligned on the first line's baseline.
@@ -754,10 +771,14 @@ struct FactRow: View {
         }
         // Fill the width and align left.
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Hover help for a row that has an explanation (the Web-optimised row); nothing for the others.
+        .help(explanation ?? "")
         // Present the row to VoiceOver as one element instead of its separate texts.
         .accessibilityElement(children: .ignore)
         // Spoken text for the row, built by the model.
         .accessibilityLabel(fact.spoken)
+        // The explanation is also read as the hint (empty for rows without one).
+        .accessibilityHint(explanation ?? "")
         // VoiceOver action that opens the comparison; it does nothing when the sources agree.
         .accessibilityAction(named: "Show every source's value") { if fact.differs != nil { comparing = true } }
         // Right-click menu.

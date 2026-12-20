@@ -58,6 +58,8 @@ This is a pre-release build. What it does, and what was and was not tried:
 
 ## Remuxing
 
+Each file in the Input Files list that is an MP4, M4A, M4V or MOV shows a **Web optimised** or **Not web optimised** badge beside its name, with the same explanation as the Properties tab on hover and for VoiceOver. It only reports the file as it is now; nothing is changed, and the new file's layout is decided by the Setting **Make MP4 and MOV files web-optimised**. It comes from the same inspection the row already uses, so no second read of the file is made. Files where it does not apply show no badge. Tested on generated files only; the tab was not opened on screen.
+
 1. Click **Add Files…** or drop files on the window. Each file is inspected first.
 2. Set **Batch Defaults**. They apply to every file without its own settings.
 3. To treat one file differently, click **Edit Options…** beside it. It is then marked **Custom**.
@@ -306,6 +308,8 @@ Saving the same file again with its library files replaces that file's own earli
 If saving fails, the checked package is kept in a folder called `<name> (not published)` beside where it should have gone (with a number added if that name is taken). The app puts `.plexignore` and `.ignore` files in that folder, so Plex, Jellyfin and Synology should skip it rather than list a duplicate; if the app cannot write them, the Run Log says so and you can add them or move the folder. On a drive that has no hard links, the library files are copied rather than moved, so the kept folder still holds all of them. Tried with generated files and a pretend drive without hard links (the link call faked to fail); not tried on a real network drive, nor with a real Plex, Jellyfin or Synology server, so whether each one honours those files is not confirmed.
 
 ## Joining
+
+Each clip that is an MP4, M4A, M4V or MOV shows a small badge under its name: **Web optimised** (its index is at the start, so it can start playing before it has fully downloaded) or **Not web optimised** (its index is at the end, so a player over a network must get the whole file first). It is only information: it does not stop a join, and the joined file is made web-optimised by the Setting described under Remuxing, not by this badge. Other kinds of file, and fragmented MP4s, show no badge; the Properties tab says why. Pointing at the badge shows the explanation and VoiceOver reads it. The badge reads only the top-level part headers of the file. Tested on generated files only; the tab was not opened on screen.
 
 1. Click **Add Clips…** or drop MKV, MP4, M4V or MOV files, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MPEG, EVO, MOD, TOD, VRO).
 2. Put them in order by dragging, or with the arrow buttons.
@@ -569,6 +573,8 @@ At the top, a line sums the file up, small badges follow it on the same row (and
 - **Subtitles:** Subtitles, plus SDH (for deaf and hard-of-hearing viewers) and Forced only when a track's flags or title say so. The app never guesses them from the words.
 
 To hide every badge on this tab, switch off **Show format badges on the Properties tab** in **Settings** under **General** (on by default). Copied and saved reports stay the same.
+
+**Web-optimised row.** In **Container details** the row **Web-optimised** says whether an MP4, M4A, M4V or MOV is laid out for streaming. Such a file keeps its index (the part that says where every picture and sound is) before the pictures and sound, so a player can start while the rest is still downloading; this is also called fast start or stream friendly. The row says **Yes (the index is before the media data)**; **No (the index is at the end, after the media data)**, which means a player over a network can start only after the whole file has arrived (it plays normally from a disk); **Not applicable** for a fragmented MP4 (stored as many small pieces, made to play a piece at a time) and for other kinds of file such as MKV, which has its own seek index; or **Could not be read** when the file is damaged or unfinished. Pointing at the row shows a sentence saying the same, and VoiceOver reads it as a hint. Only the first few bytes of each top-level part are read, so a large file is not read through, and **nothing is changed in the file**. Our own reading comes first; MediaInfo's answer is used where ours cannot say. Making an existing file web-optimised is not built yet (#232). This was tested on generated files only; the tab was not opened on screen.
 
 ### How much detail
 

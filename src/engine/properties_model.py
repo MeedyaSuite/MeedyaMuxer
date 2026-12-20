@@ -88,6 +88,8 @@ PREFERENCE = {
               'differently are listed.'),
     # Free text such as a title or encoder name: MediaInfo first, FFprobe where MediaInfo is silent.
     'tool': (('mediainfo', 'ffprobe'), 'MediaInfo first; FFprobe where MediaInfo does not say.'),
+    # Whether the file is laid out for streaming: our own header reading first (it knows fragmented and not applicable), MediaInfo after.
+    'streamable': (('ours', 'mediainfo', 'ffprobe'), 'Our own reading of the file\'s top-level boxes first; MediaInfo where that cannot say.'),
     # Facts only one source can state (for example our own camera or lens read): that source is the only choice.
     'only': (('ours', 'mediainfo', 'ffprobe', 'scan'), 'Only one source states this.'),
 }
@@ -992,7 +994,7 @@ FILE_FACTS = [
     # Container unique ID; MediaInfo only, shown at the 'everything' level.
     ('file.unique_id', 'Unique ID', 'Container details', E, 'text', 'tool', None, 'UniqueID'),
     # Whether the file is laid out for streaming ('fast start'); MediaInfo only.
-    ('file.streamable', 'Web-optimised', 'Container details', S, 'text', 'tool', None, 'IsStreamable'),
+    ('file.streamable', 'Web-optimised', 'Container details', S, 'text', 'streamable', None, 'IsStreamable'),
     # Camera, lens, place, recorded: facts only our own reader supplies (family 'only'), so neither tool has an accessor.
     ('file.camera', 'Camera', 'Recording details', S, 'text', 'only', None, None),
     ('file.lens', 'Lens', 'Recording details', S, 'text', 'only', None, None),
