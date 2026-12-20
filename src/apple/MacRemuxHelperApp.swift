@@ -8347,15 +8347,52 @@ final class Workflow: ObservableObject {
     /// Output: one dictionary per row with type, template and the chosen source track tag per clip.
     /// Show which track of each clip makes up each output track, and let the user change it.
     private func choosePairing(_ pairing: JoinCheck.Pairing) -> [[String: Any]]? {
-        // Header row: "Output track" then one numbered column per clip.
-        var rows: [[NSView]] = [[NSTextField(labelWithString: "Output track")]
-            + pairing.clips.enumerated().map { NSTextField(labelWithString: "\($0.offset + 1). \($0.element)") }]
+        // The most the sheet may measure on this screen (visible area less a margin), so it can never run off the screen.
+        let room = SheetSizing.largest(on: SheetSizing.screenSize())
+        // Points the alert itself uses around the table (its padding and icon column), so the table is sized to what is left.
+        let alertChromeWidth: CGFloat = 170
+        // Points the alert uses above and below the table (title, text, buttons).
+        let alertChromeHeight: CGFloat = 300
+        // The widest the row-name column may be.
+        let labelWidth: CGFloat = 200
+        // Gap between columns, in points (also given to the grid below).
+        let columnGap: CGFloat = 12
+        // Width left for the clip columns after the row-name column and the gaps.
+        let spare = room.width - alertChromeWidth - labelWidth - columnGap * CGFloat(pairing.clips.count + 1)
+        // Each clip column: an equal share of the spare width, never narrower than 120 or wider than 260 points. When even 120
+        // does not fit (many clips) the table scrolls sideways instead.
+        let columnWidth = min(max(spare / CGFloat(max(pairing.clips.count, 1)), 120), 260)
+        // Header row: "Output track" then one numbered column per clip; long names are cut with the full name in the tooltip.
+        let headerCells: [NSView] = [NSTextField(labelWithString: "Output track")] + pairing.clips.enumerated().map { entry in
+            // The full numbered clip name.
+            let full = "\(entry.offset + 1). \(entry.element)"
+            // A plain label.
+            let field = NSTextField(labelWithString: full)
+            // Cut the end with an ellipsis when too long.
+            field.lineBreakMode = .byTruncatingTail
+            // Hover shows the full clip name.
+            field.toolTip = full
+            // Same width as the choices below so the column lines up.
+            field.widthAnchor.constraint(equalToConstant: columnWidth).isActive = true
+            // Hand the label back to `map`.
+            return field
+        }
+        // Header row of the table.
+        var rows: [[NSView]] = [headerCells]
         // One popup per clip per row, kept so the answers can be read after the dialog closes.
         var menus: [[NSPopUpButton]] = []
+        // Keeps each popup's tooltip in step with its choice for as long as the dialog lives.
+        var tooltipKeepers: [PairingTooltipKeeper] = []
         // One row per track of the joined file.
         for row in pairing.rows {
             // Row label, e.g. "Audio: English".
             let label = NSTextField(labelWithString: "\(row.type == "audio" ? "Audio" : "Subtitles"): \(row.label)")
+            // Cut a long row name instead of widening the table; the full name is in the tooltip.
+            label.lineBreakMode = .byTruncatingTail
+            // Hover shows the full row name.
+            label.toolTip = label.stringValue
+            // The row-name column has one fixed width.
+            label.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
             // One popup per clip (column), each listing that clip's candidate tracks.
             let buttons = row.cells.enumerated().map { column, cell in
                 // An NSPopUpButton is the standard macOS drop-down menu.
@@ -8373,8 +8410,10 @@ final class Workflow: ObservableObject {
                 button.selectItem(withTag: cell.selected)
                 // VoiceOver label so the control is announced with its row and clip.
                 button.setAccessibilityLabel("\(row.label) from \(pairing.clips[column])")
-                // Fixed width so long track titles do not stretch the table.
-                button.widthAnchor.constraint(equalToConstant: 260).isActive = true
+                // A shortened title keeps its full text available on hover, and follows the choice when it changes.
+                tooltipKeepers.append(PairingTooltipKeeper(button))
+                // Narrower on small screens so the table fits; long titles are cut by the popup itself.
+                button.widthAnchor.constraint(equalToConstant: columnWidth).isActive = true
                 // Hand the finished button back to `map`.
                 return button
             }
@@ -8388,12 +8427,14 @@ final class Workflow: ObservableObject {
         // Row spacing in points.
         grid.rowSpacing = 6
         // Column spacing in points.
-        grid.columnSpacing = 12
+        grid.columnSpacing = columnGap
         // Give the grid its natural size, as a scroll view's document view needs a frame.
         grid.setFrameSize(grid.fittingSize)
-        // Scroll view capped at 1000 by 420 points so a big table scrolls instead of filling the screen.
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: min(grid.fittingSize.width + 16, 1000),
-                                                height: min(grid.fittingSize.height + 16, 420)))
+        // Scroll view limited by the screen (less the alert's own space), and at most 420 points tall, so a big table scrolls
+        // sideways or up and down while the heading and the buttons stay in view.
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0,
+                                                width: min(grid.fittingSize.width + 16, room.width - alertChromeWidth),
+                                                height: min(grid.fittingSize.height + 16, 420, max(room.height - alertChromeHeight, 120))))
         // Show the grid inside the scroll view.
         scroll.documentView = grid
         // Allow vertical scrolling.
@@ -8417,6 +8458,8 @@ final class Workflow: ObservableObject {
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         // Cancel (anything other than the first button) returns nil so the join stops.
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        // The tooltip keepers are needed only while the dialog is open; this line keeps them alive until here.
+        withExtendedLifetime(tooltipKeepers) {}
         // Pair each row with its buttons and read the chosen tags.
         return zip(pairing.rows, menus).map { row, buttons in
             // Result dictionary, in the form the worker's layout option expects.
@@ -13462,5 +13505,32 @@ struct MacRemuxHelperApp: App {
         // The window takes its size from the shell's frame, not from the section shown, and the user can resize it.
         // Min size from content, resizable.
         .windowResizability(.contentMinSize)
+    }
+}
+
+
+/// Keeps a pairing popup's hover text equal to its chosen track title, so a title the popup had to cut is still readable.
+private final class PairingTooltipKeeper: NSObject {
+    /// The popup being watched (weak: the dialog owns it).
+    private weak var button: NSPopUpButton?
+
+    /// Starts watching a popup and sets its tooltip from the current choice.
+    init(_ button: NSPopUpButton) {
+        // Remember the popup.
+        self.button = button
+        // NSObject's own setup.
+        super.init()
+        // Tell this object whenever the choice changes.
+        button.target = self
+        // The method called on a change.
+        button.action = #selector(choiceChanged)
+        // Set the first tooltip.
+        choiceChanged()
+    }
+
+    /// Copies the chosen title into the tooltip.
+    @objc private func choiceChanged() {
+        // The chosen title, or nothing when the popup is empty.
+        button?.toolTip = button?.titleOfSelectedItem
     }
 }
