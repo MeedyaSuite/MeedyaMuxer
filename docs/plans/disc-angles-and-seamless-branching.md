@@ -232,9 +232,10 @@ github.com/MWBMPartners/MeedyaSuite-core, D-454):
   in `MacRemuxHelperApp.swift`). Because the destination is checked to be outside the source, those always run in the
   output folder, never in a mount or a disc folder. Stage 4 adds a test that fails if a disc job's working folder or tidy
   folder is inside the source.
-- The space check (`join_space.py`) counts the real peak for a disc job: for DVD the extracted program-stream pieces, the
-  temporary MKVs and the final file can all be on one drive at once, so about **three times** the output size; for
-  Blu-ray, the cut pieces plus the output.
+- The space check counts the real peak for a disc job: for DVD and for Blu-ray the copied pieces, the join's temporary MKVs
+  and the final file can all be on one drive at once, so about **three times** the copied bytes plus a small cushion
+  (`disc_save.space_needed`; corrected on 20 December 2026: the earlier "pieces plus the output" for Blu-ray left out the
+  temporary MKVs).
 
 **App (Swift):** a **Disc** sheet opened by dropping a `VIDEO_TS` or `BDMV` folder, an ISO, or a mounted disc. It lists
 titles or playlists (longest first, duplicates folded), with columns for length, chapters, angles and "shares scenes
@@ -261,6 +262,8 @@ Retry limit: two build attempts per stage before stopping and reporting. Line co
 | 6 | **Disc sheet and queue** (Swift): output folder defaults and the refusal of a destination inside the source, no replace-or-Bin option on disc jobs, the listing mount detached when the sheet closes, output names, the guide page (the D-476 note that the person must have the right to use a disc or image; decrypted backups that kept their `AACS` folder are refused; 3D and UHD not covered), optional ordered-chapter-set file (MKV, off by default). | Sonnet | about 1,050 lines |
 | 7 | **Fingerprints and `.odm.json` export** with titles, playlists and angles (this is #619 order item 3). | Sonnet | about 300 lines |
 | 8 | **Real-disc check (D-477)**: the owner checks at least one real unprotected disc or image with angles or several versions before publishing; then a MeedyaSuite-core issue for moving the readers there. | Opus, owner | small |
+
+Stage 4 status (20 December 2026): built, not yet reviewed (D-480). `disc_save.py` copies the pieces with our own reader first and the ordinary join reads only the copies (no temporary playlist for mkvmerge was needed); `--list-disc` and `--save-disc` are in `remux_helper.py`; tests `test_disc_save.py` and `test_disc_save_media.py`. Open items are issues #636 to #641.
 
 **Stage 1 in detail** (carried out from this text; tools: FFmpeg and mkvmerge from Homebrew, Python 3.9; dvdauthor and a
 libdvdread-based lister installed on this Mac for test cross-checks only, D-479):
