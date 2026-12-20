@@ -7,8 +7,8 @@ Clips (STREAM/nnnnn.m2ts with CLIPINF/nnnnn.clpi):
   00001 intro (shared), 00002 / 00003 / 00004 the three angles of one scene, 00005 outro (shared),
   00006 the theatrical-only scene, 00007 the director's-cut-only scene.
 Playlists (PLAYLIST/nnnnn.mpls):
-  00000 theatrical: 00001 (join 1, not seamless), angles 00002-4 (join 6, seamless, seamless angle change), 00005 (join 5),
-        00006 (join 6)
+  00000 theatrical: 00001 (join 1, not seamless), angles 00002-4 (join 5, seamless, seamless angle change), 00005 (join 5),
+        00006 (join 5)
   00001 director's cut: same first three items, then 00007 with join 1 (not seamless), so both kinds of join appear
   00002 an exact copy of 00000, so duplicate playlists can be folded
 The playlist, clip-info, index and movie-object layouts follow the public descriptions (lw/BluRay wiki). The index and movie
@@ -28,7 +28,9 @@ TICKS = 45000
 # Connection conditions: 1 is not seamless; libbluray treats 5 and 6 as seamless (plan section 3).
 CC_NOT_SEAMLESS = 1
 CC_SEAMLESS_A = 5
-CC_SEAMLESS_B = 6
+# Condition 6 is for a clip that continues the same clock as the one before; every test clip restarts its clock at 0, so
+# 5 is used for every seamless join here and 6 does not appear.
+CC_SEAMLESS_B = 5
 # Clip number -> (colour, pitch).
 CLIPS = {1: ("blue", 440), 2: ("red", 520), 3: ("green", 600), 4: ("yellow", 680), 5: ("gray", 440),
          6: ("orange", 760), 7: ("purple", 840)}
@@ -51,7 +53,7 @@ def _play_item(clip_numbers, connection, seconds):
     """A play item, length field first."""
     multi = len(clip_numbers) > 1
     body = _name(clip_numbers[0]) + b"M2TS"
-    # 12 reserved bits, is-multi-angle bit, 4-bit connection condition.
+    # 11 reserved bits, is-multi-angle bit, 4-bit connection condition.
     body += struct.pack(">H", (0x10 if multi else 0) | connection)
     # STC id, in time, out time, a zero user-operation mask, random-access flag, still mode, still time.
     body += b"\x00" + struct.pack(">II", 0, seconds * TICKS) + bytes(8) + b"\x80\x00\x00\x00"
@@ -95,18 +97,22 @@ def build_clpi(stream, seconds):
     packets = len(stream) // 192
     # Clip info: stream type 1, application type 1 (movie), flags, rate, packet count, 128 reserved bytes, type block.
     info_body = b"\x00\x00\x01\x01" + bytes(4) + struct.pack(">II", 1_000_000, packets) + bytes(128) \
-        + struct.pack(">H", 0x20) + b"\x80HDMV" + bytes(26)
+        + struct.pack(">H", 0x1E) + b"\x80HDMV" + bytes(25)
     clip_info = struct.pack(">I", len(info_body)) + info_body
     # Sequence info: one ATC sequence at packet 0, one STC sequence with start and end times.
-    seq = b"\x00\x01" + struct.pack(">I", 0) + b"\x01\x00" + struct.pack(">HIII", 0x1001, 0, 0, seconds * TICKS)
+    seq = b"\x00\x01" + struct.pack(">I", 0) + b"\x01\x00" + struct.pack(">HIII", 0x1011, 0, 0, seconds * TICKS)
     sequence = struct.pack(">I", len(seq)) + seq
     # Program info: one program, two streams (video then audio).
     prog = b"\x00\x01" + struct.pack(">IH", 0, 0x0100) + b"\x02\x00" \
         + struct.pack(">H", 0x1011) + bytes([5, 0x1B, 0x73, 0x30, 0, 0]) \
         + struct.pack(">H", 0x1100) + bytes([5, 0x81, 0x31]) + b"eng"
     program = struct.pack(">I", len(prog)) + prog
-    # Entry-point map (stub): type 1, one stream with one coarse and one fine entry at packet 0.
-    cpi_body = b"\x00\x01" + b"\x00\x01" + struct.pack(">HHII", 0x1011, 1, 1, 0) + struct.pack(">IIHI", 0, 0, 0, 0)
+    # Entry-point map (stub): type 1, one stream with one coarse and one fine entry at packet 0. After the stream's packet id
+    # come 10 reserved bits, a 4-bit map type, a 16-bit coarse count, an 18-bit fine count and a 32-bit address (80 bits),
+    # then at that address: the fine table's start (12), one 8-byte coarse entry and one 4-byte fine entry.
+    stream_map = struct.pack(">IQ", 12, 0) + bytes(4)
+    cpi_body = b"\x00\x01" + b"\x00\x01" + struct.pack(">H", 0x1011) \
+        + ((1 << 66) | (1 << 50) | (1 << 32) | 14).to_bytes(10, "big") + stream_map
     cpi = struct.pack(">I", len(cpi_body)) + cpi_body
     sequence_start = 40 + len(clip_info)
     program_start = sequence_start + len(sequence)

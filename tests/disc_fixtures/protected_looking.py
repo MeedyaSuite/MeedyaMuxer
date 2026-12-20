@@ -75,10 +75,11 @@ def add_bdplus_marker(folder):
         handle.write(NOTE)
 
 
-# Set the copy-permission bits (top two bits of each 192-byte packet's first byte) on some packets of every clip.
+# Set a copy-permission bit (the top two bits of each 192-byte packet's first byte hold the field; 0x40 is set) on the first
+# packet of every 32-packet unit of every clip.
 # Input: a Blu-ray folder and how often to mark. Output: packets marked. Side effects: edits the .m2ts files (a copy).
-def mark_bluray_copy_bits(folder, every=50):
-    """Set the top bit of the extra header's first byte on every Nth packet."""
+def mark_bluray_copy_bits(folder, every=32):
+    """Set 0x40 (a non-zero copy-permission field) in the extra header's first byte on every Nth packet; 32 packets is one 6144-byte unit, the first packet of which a reader checks."""
     marked = 0
     stream_dir = os.path.join(folder, "BDMV", "STREAM")
     for name in sorted(os.listdir(stream_dir)):
