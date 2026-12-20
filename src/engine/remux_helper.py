@@ -35079,8 +35079,12 @@ def run_disc_save_job(job, batch=False):
         report_failure(stage_name, error)
         raise SystemExit(1)
     finally:
-        # Always let the disc go, even after a stop (Cancelled is not an Exception, so it comes here too).
-        mounts.close()
+        # Always let the disc go, even after a stop (Cancelled is not an Exception, so it comes here too). A release that
+        # fails here must not replace the real outcome (a refusal's exit 1 or a stop): the person is told on the error output.
+        try:
+            mounts.close()
+        except Exception as error:
+            sys.stderr.write(f'{error}\n')
         close_run_log(handler)
 
 

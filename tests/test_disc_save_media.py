@@ -359,11 +359,78 @@ class DiscSaveMediaTests(unittest.TestCase):
 
     def test_plain_joins_are_unchanged(self):
         """The ordinary join never reads the disc modules: its code path has no disc step (run_join_job is called, not edited)."""
-        text = open(os.path.join(os.path.dirname(worker.__file__), "remux_helper.py"), encoding="utf-8").read()
+        with open(os.path.join(os.path.dirname(worker.__file__), "remux_helper.py"), encoding="utf-8") as handle:
+            text = handle.read()
         start = text.index("def run_join_job(")
         end = text.index("# Saving a version and angle of a disc (docs/plans")
         self.assertNotIn("disc_save", text[start:end])
         self.assertNotIn("disc_dvd", text[start:end])
+
+    # ---------------- a stop never leaves the image attached (review item 1) ----------------
+
+    def test_stop_inside_the_block_releases_the_image(self):
+        """A stop that arrives while the image is open still detaches it."""
+        with self.assertRaises(job_control.Cancelled):
+            with disc_bluray.mounted_image(self.iso):
+                self.assertIn(os.path.realpath(self.iso), attached())
+                raise job_control.Cancelled()
+        self.assertNotIn(os.path.realpath(self.iso), attached())
+
+    def test_stop_right_after_the_attach_releases_the_image(self):
+        """A stop landing after hdiutil attached the image but before its answer was read (the old gap)."""
+        real = disc_bluray._hdiutil
+
+        def attach_then_stop(arguments, timeout=120):
+            answer = real(arguments, timeout)
+            if arguments[0] == "attach":
+                raise job_control.Cancelled()
+            return answer
+        with mock.patch.object(disc_bluray, "_hdiutil", attach_then_stop):
+            with self.assertRaises(job_control.Cancelled):
+                with disc_bluray.mounted_image(self.iso):
+                    self.fail("must not be reached")
+        self.assertNotIn(os.path.realpath(self.iso), attached())
+
+    def test_stop_in_the_middle_of_the_detach_still_detaches(self):
+        """The first detach is cut short by a stop: the image is still let go, and the stop is carried on afterwards."""
+        real, state = disc_bluray._detach, {"cut": False}
+
+        def cut_once(target):
+            if not state["cut"]:
+                state["cut"] = True
+                raise job_control.Cancelled()
+            return real(target)
+        with mock.patch.object(disc_bluray, "_detach", cut_once):
+            with self.assertRaises(job_control.Cancelled):
+                with disc_bluray.mounted_image(self.iso):
+                    pass
+        self.assertNotIn(os.path.realpath(self.iso), attached())
+
+    def test_a_stop_signal_to_the_job_group_cannot_reach_hdiutil(self):
+        """hdiutil runs in its own session, so the stop's signals to the job's process group miss it."""
+        seen = {}
+        real = disc_bluray.subprocess.run
+
+        def spy(*args, **named):
+            seen.update(named)
+            return real(*args, **named)
+        with mock.patch.object(disc_bluray.subprocess, "run", spy):
+            disc_bluray._hdiutil(["info"], 30)
+        self.assertTrue(seen.get("start_new_session"))
+
+    def test_refusal_with_a_detach_that_fails_keeps_the_refusal(self):
+        """A refusal (exit 1) is not replaced by a 'could not be released' error; the person is told on the error output."""
+        errors = io.StringIO()
+        with mock.patch.object(disc_bluray, "_detach", return_value=False), mock.patch.object(disc_bluray, "_devices_of", return_value=[]), \
+                mock.patch("sys.stderr", errors):
+            result = self.save({"type": "iso", "path": self.iso}, "title99", 1, "b.mkv")
+        self.assertIsNotNone(result.failed)
+        self.assertNotIn("could not be released", result.failed)
+        self.assertIn("eject it yourself", errors.getvalue())
+        # Put the machine back as it was: the fake detach let nothing go.
+        for device in disc_bluray._devices_of(self.iso):
+            disc_bluray._detach(device)
+        self.assertNotIn(os.path.realpath(self.iso), attached())
 
     # ---------------- listing ----------------
 

@@ -33,8 +33,13 @@ import os
 import plistlib
 import struct
 import subprocess
+import sys
 
 import disc_common
+try:
+    import job_control
+except ImportError:  # pragma: no cover - the readers also work outside the app
+    job_control = None
 from disc_common import DiscError, PROTECTED_TEXT, READ_ERROR_TEXT, list_folder, read_capped
 
 # Playlist and clip clock: ticks per second.
@@ -552,7 +557,10 @@ def check_protection(path):
 def _hdiutil(arguments, timeout=120):
     """One hdiutil call that never raises."""
     try:
-        done = subprocess.run(["/usr/bin/hdiutil"] + arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        # Its own session: a stop that signals the job's whole process group must not kill the attach or the detach, because
+        # that would leave the image mounted.
+        done = subprocess.run(["/usr/bin/hdiutil"] + arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+                              start_new_session=True)
     except (subprocess.TimeoutExpired, OSError):
         return None, b"", "timed out or could not be started"
     return done.returncode, done.stdout, done.stderr.decode("utf-8", "replace").strip()
@@ -588,40 +596,78 @@ def _devices_of(iso_path):
     return found
 
 
+# A block during which a stop is held back until it ends (the job's own protection when it exists, else nothing).
+# Input: none. Output: a context manager. Side effects: none of its own.
+def _held():
+    """job_control.unstoppable() when available."""
+    return job_control.unstoppable() if job_control is not None else contextlib.nullcontext()
+
+
+# Let an image go, whatever happened: the stop is held back, the device (or mount folder) is detached, and if that did not
+# work every device of the image is tried. Input: the image path, the device and the mount folder. Output: True when released.
+# Side effects: runs hdiutil.
+def _release(iso_path, device, mount):
+    """Detach for certain, even when a stop lands in the middle of the detach."""
+    interrupted = None
+    with _held():
+        released = False
+        try:
+            released = bool((device or mount) and _detach(device or mount))
+        except BaseException as stop:  # a stop that cut the detach short: finish the job first, then let it carry on
+            interrupted = stop
+        if not released:
+            # Every device the image still has (a time-out, a cut-short or failed detach): all must go.
+            found = _devices_of(iso_path)
+            released = bool(found) and all([_detach(each) for each in found])
+    if interrupted is not None:
+        raise interrupted
+    return released
+
+
 # Mount a disc image read-only for the length of a `with` block and always detach it afterwards.
 # Input: the ISO path. Output: the mount folder (a string). Side effects: runs hdiutil; never writes to the image.
-# Every exit path detaches (attach with no volume, attach time-out, an error inside the block); a detach that fails is retried
-# with -force, and if it still fails the person is told plainly to eject it themselves.
+# Every exit path detaches (attach with no volume, attach time-out, a stop arriving at any moment, an error inside the
+# block); a detach that fails is retried with -force. If it still fails after a good run the person is told plainly to eject
+# it themselves; after a failed run (a refusal or a stop) the original problem is kept and the note goes to the error output.
 @contextlib.contextmanager
 def mounted_image(iso_path):
-    """Attach with `hdiutil attach -readonly -nobrowse -noautoopen`, yield the mount point, detach in `finally`."""
-    code, out, error = _hdiutil(["attach", "-readonly", "-nobrowse", "-noautoopen", "-plist", iso_path])
-    if code is None:
-        # The attach may have finished after we gave up on it; look for it and let it go.
-        for device in _devices_of(iso_path):
-            _detach(device)
-        raise DiscFormatError("The disc image took too long to open, so it was not used.")
-    if code != 0:
-        raise DiscFormatError("The disc image could not be opened (%s)." % (error or "unknown reason"))
+    """Attach with `hdiutil attach -readonly -nobrowse -noautoopen`, yield the mount point, detach in every case."""
     device, mount = None, None
     try:
-        entities = plistlib.loads(out).get("system-entities", [])
-        devices = [e["dev-entry"] for e in entities if "dev-entry" in e]
-        device = devices[0] if devices else None
-        mount = next((e["mount-point"] for e in entities if e.get("mount-point")), None)
-    except Exception:
-        pass
-    if not mount:
-        if device is None or not _detach(device):
-            for found in _devices_of(iso_path):
-                _detach(found)
-        raise DiscFormatError("The disc image opened but has no readable volume.")
-    released = False
+        # The attach and the reading of its answer cannot be cut in half by a stop.
+        with _held():
+            code, out, error = _hdiutil(["attach", "-readonly", "-nobrowse", "-noautoopen", "-plist", iso_path])
+            if code is None:
+                # The attach may have finished after we gave up on it; look for it and let it go.
+                _release(iso_path, None, None)
+                raise DiscFormatError("The disc image took too long to open, so it was not used.")
+            if code != 0:
+                raise DiscFormatError("The disc image could not be opened (%s)." % (error or "unknown reason"))
+            try:
+                entities = plistlib.loads(out).get("system-entities", [])
+                devices = [e["dev-entry"] for e in entities if "dev-entry" in e]
+                device = devices[0] if devices else None
+                mount = next((e["mount-point"] for e in entities if e.get("mount-point")), None)
+            except Exception:
+                pass
+            if not mount:
+                _release(iso_path, device, None)
+                raise DiscFormatError("The disc image opened but has no readable volume.")
+    except BaseException:
+        # A stop that was held back arrives here when the protected block ends: let the image go before it carries on.
+        # The attach may have happened without the answer being read (a stop landed in between): look for it.
+        try:
+            _release(iso_path, device, mount)
+        except BaseException:
+            pass
+        raise
     try:
         yield mount
-    finally:
-        released = _detach(device or mount)
-    if not released:
+    except BaseException:
+        if not _release(iso_path, device, mount):
+            sys.stderr.write("The disc image could not be released. Please eject it yourself (its volume may still be shown).\n")
+        raise
+    if not _release(iso_path, device, mount):
         raise DiscFormatError("The disc image could not be released. Please eject it yourself (its volume may still be shown).")
 
 
