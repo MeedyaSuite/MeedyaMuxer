@@ -197,6 +197,25 @@ class PureHelperTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("de", lines[0])
 
+    def test_a_tracks_main_number_wins_over_another_tracks_padded_field(self):
+        """Stream 0x21 is number 1. Track A only carries number 1 as a padded extra field; track B's MAIN number is 1: B wins."""
+        table = [{"index": 0, "language": "en", "numbers": [1, 2], "main_numbers": [2]},
+                 {"index": 1, "language": "fr", "numbers": [1], "main_numbers": [1]}]
+        entry, covered = disc_save._dvd_entry(table, "subtitle", 0x21)
+        self.assertTrue(covered)
+        self.assertEqual(entry["language"], "fr")
+        # With nothing claiming it as a main number, a padded field still finds its track.
+        entry, _ = disc_save._dvd_entry([table[0]], "subtitle", 0x21)
+        self.assertEqual(entry["language"], "en")
+
+    def test_listed_but_absent_looks_at_main_numbers_only(self):
+        """A track whose padded extra number carries data is still absent when its own (main) number carries none."""
+        version = {"subtitles": [{"index": 0, "language": "fr", "numbers": [0, 3], "main_numbers": [0], "in_chain": True}]}
+        lines = disc_save.listed_but_absent(version, {"audio": [], "subtitle": [0x23]})
+        self.assertEqual(len(lines), 1)
+        self.assertIn("fr", lines[0])
+        self.assertEqual(disc_save.listed_but_absent(version, {"audio": [], "subtitle": [0x20]}), [])
+
     def test_a_track_that_cannot_be_listed_even_alone_stops_the_staging(self):
         """If even a side file of just that stream lists nothing, the piece is refused with plain words."""
         import remux_helper
@@ -400,6 +419,43 @@ class ListingTests(unittest.TestCase):
         theatrical = disc_save.run_log_lines(by_id["00000"], 1, "bluray")
         self.assertIn("The join at 0:00:06 is not seamless on the disc; it was joined the same way.", director)
         self.assertFalse(any("not seamless" in line for line in theatrical))
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "FFmpeg not found")
+class DvdPictureShapeLanguageTests(unittest.TestCase):
+    """The picture shape of the title set decides which subtitle field names a track, all the way to the language."""
+
+    @classmethod
+    def setUpClass(cls):
+        """One rich DVD disc."""
+        cls.base = tempfile.mkdtemp(prefix="discsave-shape-")
+        cls.folder = dvd_maker.build_dvd(os.path.join(cls.base, "dvd"), 1, rich=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        """Remove the disc."""
+        shutil.rmtree(cls.base, True)
+
+    def languages_for(self, shape):
+        """Parse the disc, give the chain two subtitle tracks with crossed 4:3 and wide fields and the title set the given shape,
+        build the title's description and map streams 0x21 and 0x23 to languages."""
+        disc = disc_dvd.DvdDisc(self.folder)
+        vts = disc.vts[1]
+        vts["video"]["aspect"], vts["video"]["aspect_code"] = shape, 3 if shape == "16:9" else 0
+        vts["subtitles"] = [{"index": 0, "codec": "picture subtitles", "language": "fr"},
+                            {"index": 1, "codec": "picture subtitles", "language": "de"}]
+        chain = vts["chains"][1]
+        # Track 0: 4:3 field 3, wide field 1. Track 1: 4:3 field 1, wide field 3.
+        chain["subtitle_control"][0] = 0x80000000 | (3 << 24) | (1 << 16)
+        chain["subtitle_control"][1] = 0x80000000 | (1 << 24) | (3 << 16)
+        version = disc._build_version(next(t for t in disc.vmg["titles"] if t["number"] == 1))
+        probe = [{"codec_type": "subtitle", "id": "0x21"}, {"codec_type": "subtitle", "id": "0x23"}]
+        return disc_save.track_languages(probe, version, "dvd")["subtitle"]
+
+    def test_four_three_and_sixteen_nine_titles_read_different_fields(self):
+        """Stream 0x21 is French on a 16:9 title (wide field) and German on a 4:3 title (4:3 field)."""
+        self.assertEqual(self.languages_for("16:9"), ["fr", "de"])
+        self.assertEqual(self.languages_for("4:3"), ["de", "fr"])
 
 
 # A Blu-ray disc with the three play items that use only part of a clip, as playlist 00005 (see bluray_maker).
