@@ -2,7 +2,7 @@
 
 Plan written 20 December 2026 by Opus (planning tier, High effort). **Not yet reviewed.** Nothing is built.
 Branch `b92-disc-angles`, from `b91-crop` at 2587930. Tracker: the issue "Optical discs: multi-angle scenes and seamless
-branching (research and plan)", which links back to [#619](https://github.com/MeedyaSuite/MeedyaMuxer/issues/619).
+branching (research and plan)" ([#635](https://github.com/MeedyaSuite/MeedyaMuxer/issues/635)), which links back to [#619](https://github.com/MeedyaSuite/MeedyaMuxer/issues/619).
 Builder: Sonnet at Medium effort, one stage at a time. Reviews: Opus at High effort, then Codex (A6).
 
 ## 1. What the owner asked
