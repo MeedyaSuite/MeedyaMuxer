@@ -227,6 +227,54 @@ class FlacConversionTests(unittest.TestCase):
         result, _ = self.convert('agreed', agreed, LABELLED)
         self.assertEqual(result['streams'][1]['codec_name'], 'flac')
 
+class BothWaysLabelTests(unittest.TestCase):
+    """Round 3 of the review: a label only the MATCHED file states must not be written onto the converted track silently."""
+
+    LEVEL = {'acmod': 7, 'dialnorm': -27}
+
+    def test_a_clip_that_states_nothing_matched_to_a_file_at_minus_27_is_refused(self):
+        self.assertEqual(worker.reencode.dolby_copy_differences({}, self.LEVEL, 'ac3'), ['dialnorm'])
+        # The clip's own ordinary level, stated, is the same case.
+        self.assertEqual(worker.reencode.dolby_copy_differences({'acmod': 7, 'dialnorm': -31}, self.LEVEL, 'ac3'), ['dialnorm'])
+
+    def test_the_same_stated_level_passes_and_so_do_two_ordinary_files(self):
+        self.assertEqual(worker.reencode.dolby_copy_differences(self.LEVEL, self.LEVEL, 'ac3'), [])
+        self.assertEqual(worker.reencode.dolby_copy_differences({}, {'acmod': 7, 'dialnorm': -31}, 'ac3'), [])
+
+    def test_downmix_levels_only_the_matched_file_states_are_refused_too(self):
+        reference = {'acmod': 7, 'dialnorm': -31, 'center_mixlev': '0.500000', 'surround_mixlev': '0.500000'}
+        self.assertEqual(worker.reencode.dolby_copy_differences({}, reference, 'ac3'), ['downmix'])
+
+    def test_a_surround_mark_only_the_matched_file_has_is_found(self):
+        reference = {'acmod': 2, 'dialnorm': -31, 'dsur_mode': 2}
+        self.assertEqual(worker.reencode.dolby_copy_differences({'acmod': 2, 'dialnorm': -31}, reference, 'ac3'), ['surround_mark'])
+
+    def test_a_pcm_clip_matched_to_a_dolby_file_at_minus_27_is_not_offered_that_match(self):
+        with patch.object(worker, 'join_track_settings', side_effect=lambda path, track: {'acmod': 7, 'dialnorm': -27} if Path(path).name == 'a.mkv' else {}), \
+                patch.object(worker.reencode, 'first_settings', return_value={'acmod': 7, 'dialnorm': -27}), \
+                patch.object(worker.reencode, 'refused_settings', return_value=[]):
+            result = worker.check_join_clips([Path('a.mkv'), Path('b.mkv')],
+                                             [clip(audio('ac3', '5.1(side)', 6)), clip(audio('pcm_s16le', '5.1(side)', 6))],
+                                             [Fraction(5000), Fraction(35)])
+        self.assertNotIn(0, [option['reference'] for option in result['options']])
+        self.assertTrue(any('dialogue level would be lost' in line for line in result['differences']), result['differences'])
+
+    def test_the_flac_block_range_never_states_a_size_under_16(self):
+        from flac_streaminfo import stated_block_range
+        self.assertEqual(stated_block_range(3, 4096), (16, 4096))
+        self.assertEqual(stated_block_range(4096, 4096), (4096, 4096))
+        self.assertEqual(stated_block_range(5, 9), (16, 16))
+
+    def test_a_flac_reason_is_listed_once_and_names_mkv_only(self):
+        for container in ('.mov', '.mp4'):
+            with patch.object(worker, 'join_track_settings', return_value={}):
+                result = worker.check_join_clips([Path('a.mkv'), Path('b.mkv')], [clip(audio('flac', '5.1(side)', 6)), clip(audio('ac3', '5.1(side)', 6))],
+                                                 [Fraction(5000), Fraction(35)], 'keep', container)
+            lines = [line for line in result['differences'] if 'FLAC' in line and line.startswith('Not offered')]
+            self.assertEqual(len(lines), len(set(line.split(': ', 2)[-1] for line in lines)), lines)
+            self.assertFalse(any('Choose MP4 or MKV' in line for line in lines), lines)
+
+
 
 if __name__ == '__main__':
     unittest.main()

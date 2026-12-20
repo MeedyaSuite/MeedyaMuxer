@@ -155,6 +155,14 @@ def widen_block_sizes(ffmpeg, ffprobe, path):
     return lines
 
 
+# stated_block_range: the smallest and largest block size to write into STREAMINFO. Inputs: the real smallest and largest block
+# sizes found. Output: (smallest, largest), neither below 16: the FLAC standard calls a stated size under 16 invalid, and the last
+# block of a clip can be shorter than that (decoders accept a short last block).
+def stated_block_range(low, high):
+    # Clamp both numbers up to the standard's minimum of 16.
+    return max(low, 16), max(high, 16)
+
+
 # Fix the stated length and checksum of FLAC tracks in a finished file. Inputs: ffmpeg and ffprobe (program paths), path
 # (the MKV or MP4). Output: a list of plain sentences about what was done or left alone. Side effects: runs ffprobe, ffmpeg
 # (several times per track), and overwrites 34 bytes in place for each corrected track. Raises RuntimeError if decoding
@@ -240,6 +248,7 @@ def correct(ffmpeg, ffprobe, path, widen=False):
                 # not known (zero, which the format allows), because they were measured on the first clip only.
                 if widen or not int.from_bytes(info[0:2], 'big') <= low or not high <= int.from_bytes(info[2:4], 'big'):
                     # Smallest and largest block (two 16-bit numbers), then six zero bytes for the frame sizes.
+                    low, high = stated_block_range(low, high)
                     new[0:10] = low.to_bytes(2, 'big') + high.to_bytes(2, 'big') + bytes(6)
                 # Keep the 28 packed bits above the count (sample rate, channels, bits per sample) and replace the low 36 bits with the real count.
                 new[10:18] = ((int.from_bytes(info[10:18], 'big') & ~SAMPLE_MASK) | real).to_bytes(8, 'big')

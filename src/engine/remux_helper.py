@@ -26274,8 +26274,8 @@ def join_flac_reason(track, container):
         return None
     # MOV refuses FLAC outright.
     if container == '.mov':
-        # The project's own wording.
-        return MOV_FLAC_REASON
+        # FLAC is refused for MP4 joins too (below), so only MKV is named.
+        return 'MOV cannot hold FLAC. Choose MKV, or another way to match the sound.'
     # MP4: the layout reason first, when the speakers would be relabelled.
     layout_reason = flac_mp4_reason(track)
     # Otherwise the join itself cannot place FLAC sound in MP4.
@@ -26346,8 +26346,12 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
         # The Dolby Surround mark cannot be kept in this join: listed, and the person must agree.
         if feature == 'surround_mark':
             # A loss, not a refusal.
-            answer['losses'].append({'heading': 'Dolby Surround mark', 'effect': 'The matched file does not carry the mark, '
-                                     'so the converted track no longer says its stereo holds folded-in surround.'})
+            # Either the clip has the mark and the matched file does not, or the matched file has it and the clip does not.
+            has_mark = 'surround_mark' in reencode.unique_features(join_track_settings(source, track))
+            answer['losses'].append({'heading': 'Dolby Surround mark', 'effect': (
+                'The matched file does not carry the mark, so the converted track no longer says its stereo holds '
+                'folded-in surround.' if has_mark else 'The matched file carries the mark and this track does not, so the '
+                'converted track would say its stereo holds folded-in surround when it does not.')})
         # Everything else blocks (D-486).
         else:
             # Say which one and why.
@@ -27954,7 +27958,9 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
     # The PCM option is the fallback recommendation, as before.
     pcm_option = next((option for option in lossless_options if option['reference'] == LOSSLESS_AUDIO), None)
     # Report why a lossless choice is missing, once for each line (the box lists them as 'Not offered').
-    differences.extend(line for line in lossless_refusals if line not in differences)
+    # A line already given with the clip's name in front ("a.mkv: ...") is not given a second time without it.
+    differences.extend(line for line in lossless_refusals
+                       if line not in differences and not any(known.endswith(f': {line}') for known in differences))
     # All options: format matches, then PCM.
     options = matches + lossless_options
     # If non-audio problems exist...

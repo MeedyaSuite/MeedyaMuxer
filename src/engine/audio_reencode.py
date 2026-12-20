@@ -673,18 +673,20 @@ FEATURE_KEYS = {'dialnorm': ('dialnorm',), 'surround_mark': ('dsur_mode', 'lt_rt
 
 
 def dolby_copy_differences(source_settings, reference_settings, codec):
-    """The unique features (keys of UNIQUE_FEATURES) that a track states and that a Dolby target `codec` will NOT write,
-    because a join copies the settings of the file being matched, not of the clip being converted (#661, D-486). A feature
-    counts as kept only when the reference's copied settings state it and agree on every setting both name."""
+    """The unique features (keys of UNIQUE_FEATURES) on which the converted track would NOT match the clip, because a join
+    copies the settings of the file being matched, not of the clip being converted (#661, D-486). Compared both ways: a
+    feature the clip states that the written settings lack or change, and a feature the written settings state that the
+    clip does not (its unstated value is the ordinary one: dialogue level -31 dB, -3 dB downmix levels, no marks), so
+    nothing changes silently. A clip with no readable settings (PCM, AAC, FLAC) has the ordinary values."""
     # What the encoder will really be given: the reference's settings, cut down to what it can take.
     kept = carried(reference_settings, codec) if reference_settings else {}
     stated, written = unique_features(source_settings), unique_features(kept)
     differing = []
     for feature in UNIQUE_FEATURES:
-        if feature not in stated:
+        if feature not in stated and feature not in written:
             continue
-        # Missing from the written settings, or a setting both state with another value.
-        if feature not in written or any(
+        # Stated by one side only, or stated by both with another value for a setting both name.
+        if feature not in stated or feature not in written or any(
                 name in source_settings and name in kept and str(source_settings[name]) != str(kept[name])
                 for name in FEATURE_KEYS[feature]):
             differing.append(feature)
