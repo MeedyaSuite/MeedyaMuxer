@@ -65,10 +65,21 @@ class GuideCoverageTests(unittest.TestCase):
             'Time Machine backs up to the drive this job saves to',  # the Time Machine dialog (D-342)
             'Some chapter details would not be kept',                # the chapter details box (D-347)
             'Trim',                    # the trim player (Command-T)
+            'Save from a Disc',        # the disc sheet (D-484)
+            'Choose Scenes',           # the scene list inside the disc sheet (D-484)
         ]
         for sheet in sheets:
             self.assertIn(sheet, SWIFT, 'source has no sheet called ' + sheet)
             self.assertIn(sheet, GUIDE, 'guide does not name ' + sheet)
+
+    # Scenario: every word of the disc sheet and its menu item is in the source and in the guide (D-484).
+    def test_disc_sheet_words_are_in_source_and_guide(self):
+        words = ['Open Disc or Disc Image…', 'Choose Disc Image or Folder…', 'May choose scenes', 'Choose Scenes…',
+                 'Start From', "Back to the Disc's Order", 'A chapter at every scene', 'Use Again at End of List']
+        for word in words:
+            self.assertIn(word, SWIFT, 'source has no ' + word)
+            self.assertIn(word, GUIDE, 'guide does not name ' + word)
+        self.assertIn('Discs', TOPICS)
 
     # Scenario: every topic of the chapter editor is a heading (or a clearly findable passage) in its section.
     def test_every_chapter_editor_topic_has_a_heading(self):

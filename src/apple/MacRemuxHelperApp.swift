@@ -2828,7 +2828,7 @@ private struct QueuedRemux: Identifiable {
     var rowTitle: String { jobKind.rowTitle(source: source.lastPathComponent, clips: joinInputs.count, output: outputName) }
     var spokenTitle: String { rowTitle.replacingOccurrences(of: " → ", with: ", saved as ") }
     // Name shown in the queue: the file the job works on, or the new file's name for a join.
-    var name: String { jobKind == .join ? outputName : source.lastPathComponent }
+    var name: String { jobKind == .join || jobKind == .discSave ? outputName : source.lastPathComponent }
 }
 
 /// A waiting job as it is kept on disk and read back (D-315, D-387). Only what the worker needs to run it is kept; the screens
@@ -4407,6 +4407,8 @@ final class Workflow: ObservableObject {
             defer { self.showPendingFileSoon() }
             // Sort the positions and read the URLs back in drop order.
             let dropped = files.keys.sorted().compactMap { files[$0] }
+            // One disc image or disc folder opens the Save from a Disc sheet; such a drop did nothing before.
+            if dropped.count == 1, DiscRules.classify(url: dropped[0]) != nil { self.openDisc(dropped[0]); return }
             // Route to the tab that was in view when the drop happened.
             if target == .properties {
                 // No URL arrived.
@@ -4449,6 +4451,8 @@ final class Workflow: ObservableObject {
     /// Add files opened from Finder or dropped on the Dock icon to the tab in view.
     /// Called by the app delegate for Finder Open With, Dock drops and command-line opens.
     fileprivate func openFiles(_ urls: [URL]) {
+        // One disc image or disc folder opens the Save from a Disc sheet.
+        if urls.count == 1, DiscRules.classify(url: urls[0]) != nil { openDisc(urls[0]); return }
         // Keep only supported media of any kind.
         let files = urls.filter { isSupportedMedia($0, MediaTypes.all) }
         // Nothing usable.
@@ -4977,6 +4981,56 @@ final class Workflow: ObservableObject {
 
     /// The waiting jobs may be removed and moved: nothing runs, or a queue does (D-315 point 7).
     fileprivate var canChangeWaitingJobs: Bool { !running || queueRunning }
+
+    // MARK: Discs (D-469, D-484)
+
+    /// The request to show the Save from a Disc sheet; nil while it is closed. Set by the File menu, a drop or Open With.
+    @Published fileprivate var discOpening: DiscOpening?
+
+    /// Opens the Save from a Disc sheet, at the start (url nil) or on a disc image or folder. Does nothing while the sheet is already open.
+    fileprivate func openDisc(_ url: URL?) {
+        guard discOpening == nil else { return }
+        discOpening = DiscOpening(url: url)
+    }
+
+    /// What the sheet needs from this window: whether jobs may be added, which file names are taken, and the adding itself.
+    fileprivate var discHost: DiscQueueHost {
+        DiscQueueHost(
+            canAdd: { [unowned self] in self.canChangeWaitingJobs },
+            takenNames: { [unowned self] folder in self.takenNames(in: folder, reserved: self.reservedDestinations, listing: true) },
+            add: { [unowned self] requests in self.addDiscJobs(requests) })
+    }
+
+    /// Adds the sheet's disc jobs to the waiting queue, all or none. Returns nil when all were added, otherwise one plain
+    /// sentence naming the first problem; nothing is added then. A disc job never replaces a file or moves anything to the Bin.
+    fileprivate func addDiscJobs(_ requests: [DiscQueueRequest]) -> String? {
+        guard canChangeWaitingJobs else { return "Jobs cannot be added while a job runs from a tab. Wait for it to finish." }
+        var jobs: [QueuedRemux] = []
+        var files = queuedFiles
+        var keys = reservedDestinations
+        for request in requests {
+            let job = QueuedRemux(source: request.source.inputURL, folder: request.folder,
+                                  destinationKey: OutputNamer.reservationKey(folder: request.folder, name: request.outputName),
+                                  trashesSourceAfterExport: false, settingsSummary: request.settingsSummary,
+                                  arguments: request.arguments, replacesOriginal: false, outputName: request.outputName,
+                                  jobKind: .discSave)
+            if let file = QueueJobRules.clash(new: job.files, existing: files) { return QueueJobRules.clashMessage(file) }
+            if let words = claimRefusal(claimWants(job)) { return words }
+            if keys.contains(job.destinationKey) { return "\(job.outputName) is already being saved by a job in the queue." }
+            keys.insert(job.destinationKey)
+            files.append(job.files)
+            jobs.append(job)
+        }
+        for job in jobs { reservedDestinations.insert(job.destinationKey) }
+        pendingJobs.append(contentsOf: jobs)
+        askTimeMachineSoon(for: jobs)
+        if queueRunning {
+            updateQueueProgress()
+        } else {
+            status = jobs.count == 1 ? "1 disc job was added to the queue." : "\(jobs.count) disc jobs were added to the queue."
+        }
+        return nil
+    }
 
     /// The Joining tab's clip list, folder and name cannot be changed: a join runs from the tab, or its check is being made.
     fileprivate var joinTabLocked: Bool { joining || joinChecking }
@@ -6122,7 +6176,8 @@ final class Workflow: ObservableObject {
         // A job of a queue run goes back to the front of the queue.
         let queued = queueProgress?.includesWaitingJobs == true
         let isTags = activeJob?.jobKind == .metadataSave || activeJob?.jobKind == .lookupTag
-        alert.messageText = isJoin ? "Stop joining?" : isTags ? "Stop saving the tags?" : "Stop this remux?"
+        let isDisc = activeJob?.jobKind == .discSave
+        alert.messageText = isJoin ? "Stop joining?" : isTags ? "Stop saving the tags?" : isDisc ? "Stop saving from the disc?" : "Stop this remux?"
         // Body: what is removed and what is kept; a stopped remux puts a waiting job back at the front and stops the queue.
         alert.informativeText = isJoin
             // Text for a join.
@@ -6131,6 +6186,9 @@ final class Workflow: ObservableObject {
             : isTags
             ? "The unfinished copy is removed and your file is not changed. The job goes back to the front of the queue, "
                 + "and the queue stops."
+            : isDisc
+            ? "The unfinished file is removed. The disc is not changed."
+                + (queued ? " The job goes back to the front of the queue, and the queue stops." : "")
             // Text for a remux.
             : "The unfinished output is removed and your source file is not changed. A queued job goes back to "
                 // Second half of the remux text.
@@ -8812,6 +8870,10 @@ final class Workflow: ObservableObject {
                     recheckFailure = why
                     problem = why
                 }
+                // A disc save needs its tools set up first, as a join does.
+                if problem == nil, job.jobKind == .discSave, !(await checkTools(script)) {
+                    problem = "Tool setup did not complete. See the Run Log."
+                }
                 joinWarned = false
                 // Time Machine (D-342): a backup running on the disk this job saves to is stopped only with permission.
                 var stoppedBackup = false
@@ -11125,6 +11187,9 @@ private struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             // Command-O opens the file chooser for whichever tab is showing; disabled while a sheet is open.
             Button("Open Files…") { workflow.openForCurrentTab() }.keyboardShortcut("o").disabled(editing)
+            // Shift-Command-O opens the Save from a Disc sheet (a disc in a drive, a disc image or a disc folder).
+            Button("Open Disc or Disc Image…") { workflow.openDisc(nil) }
+                .keyboardShortcut("o", modifiers: [.command, .shift]).disabled(editing)
             // Command-S saves the Properties report to a file.
             Button("Save Report…") { workflow.saveReport() }.keyboardShortcut("s")
                 // Only meaningful on the Properties tab and when a report has been built.
@@ -12206,7 +12271,7 @@ struct MacRemuxHelperApp: App {
                             // Gap.
                             Spacer()
                             // Back to its tab (locked while a run is active), up and down (the running job stays first).
-                            if job.jobKind != .iamfCopy && job.jobKind != .lookupTag {
+                            if job.jobKind != .iamfCopy && job.jobKind != .lookupTag && job.jobKind != .discSave {
                                 Button { workflow.editPendingJob(job.id) } label: { Image(systemName: "pencil") }
                                     .buttonStyle(.borderless)
                                     .help("Take this job back to its tab to change it")
@@ -12928,6 +12993,20 @@ struct MacRemuxHelperApp: App {
         }
         // Adds blank space around this block so it does not touch the window edge.
         .padding(16)
+        // The Save from a Disc sheet, shown while the opening is set; it closes itself through the closure (D-484).
+        .sheet(item: $workflow.discOpening) { opening in
+            if let script = Bundle.main.url(forResource: "remux_helper", withExtension: "py") {
+                DiscSheet(opening: opening, script: script, host: workflow.discHost) { workflow.discOpening = nil }
+                    // Guide button.
+                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Discs").padding(6) }
+            } else {
+                // A build without the helper cannot read a disc.
+                VStack(spacing: 12) {
+                    Text("The helper program is missing from this copy of the app, so discs cannot be read.")
+                    Button("Done") { workflow.discOpening = nil }.keyboardShortcut(.defaultAction)
+                }.padding(20)
+            }
+        }
         // The Black Bars in This Video sheet, shown while the opening is set; the sheet closes itself through the closure.
         .sheet(item: $blackBarsOpening) { opening in
             // Needs the helper script inside the app; without it the sheet says so in the Run Log's words.
