@@ -720,11 +720,19 @@ struct FactRow: View {
             return "The index (the part that says where every picture and sound is) is at the start of the file, so a player can begin playing while the rest is still downloading. Also called fast start or stream friendly."
         }
         // The index is at the end.
-        if fact.value.hasPrefix("No") {
+        if fact.value.hasPrefix("No (") {
             return "The index is at the end of the file, so a player over a network can start only after the whole file has arrived. It plays normally from a disk. This check changes nothing."
         }
-        // Any other answer: fragmented, not applicable, or could not be read.
-        return "Whether the file is laid out for streaming. This check only reads the file; it changes nothing."
+        // A fragmented MP4 plays a piece at a time by design.
+        if fact.value.hasPrefix("Not applicable (a fragmented") {
+            return "A fragmented MP4 is stored as many small pieces, each with its own index, so it plays progressively by design and the index position does not matter."
+        }
+        // Another container, such as Matroska, which has its own seek index.
+        if fact.value.hasPrefix("Not applicable") {
+            return "Matroska (MKV) files have their own seek index and are not laid out like an MP4, so the question does not apply."
+        }
+        // Could not be read or judged.
+        return "The file's layout could not be worked out, so nothing is said about streaming. This check only reads the file; it changes nothing."
     }
 
     /// Content of the row.
@@ -771,14 +779,12 @@ struct FactRow: View {
         }
         // Fill the width and align left.
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Hover help for a row that has an explanation (the Web-optimised row); nothing for the others.
-        .help(explanation ?? "")
+        // Hover help and VoiceOver hint only for a row that has an explanation (the Web-optimised row); nothing is attached to the others.
+        .modifier(ExplanationHelp(text: explanation))
         // Present the row to VoiceOver as one element instead of its separate texts.
         .accessibilityElement(children: .ignore)
         // Spoken text for the row, built by the model.
         .accessibilityLabel(fact.spoken)
-        // The explanation is also read as the hint (empty for rows without one).
-        .accessibilityHint(explanation ?? "")
         // VoiceOver action that opens the comparison; it does nothing when the sources agree.
         .accessibilityAction(named: "Show every source's value") { if fact.differs != nil { comparing = true } }
         // Right-click menu.
@@ -896,6 +902,25 @@ struct ChapterTable: View {
                 // Tell the person how many rows are not shown; the raw views hold them all.
                 Text("… and \(more) more. The raw views hold them all.").foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+
+/// Adds a tooltip and a VoiceOver hint only when there is text, so rows without an explanation carry neither.
+private struct ExplanationHelp: ViewModifier {
+    /// The explanation, or nil.
+    let text: String?
+
+    /// The row with the help attached when there is some.
+    @ViewBuilder func body(content: Content) -> some View {
+        // Only a non-empty explanation is attached.
+        if let text, !text.isEmpty {
+            // Hover help, plus the same words as the VoiceOver hint.
+            content.help(text).accessibilityHint(text)
+        } else {
+            // Nothing attached.
+            content
         }
     }
 }

@@ -103,6 +103,15 @@ class WebOptimisedStatus(unittest.TestCase):
         self.assertEqual(ours.web_optimised_state(path), 'unreadable')
         self.assertTrue(ours.web_optimised_facts(path)['file']['file.streamable'].startswith('Could not be read'))
 
+    # An index with no media data (or the reverse) gets its own wording, not "no index and media data were found".
+    def test_one_box_only_is_partial(self):
+        for name, data in (('ref.mov', FTYP + MOOV), ('seg.mp4', FTYP + MDAT)):
+            path = self.make(name, data)
+            self.assertEqual(ours.web_optimised_state(path), 'partial', name)
+            value = ours.web_optimised_facts(path)['file']['file.streamable']
+            self.assertTrue(value.startswith('Could not be judged'), value)
+            self.assertNotIn('no index and media data', value)
+
     # A missing file could not be read either, and no error escapes.
     def test_missing_file(self):
         self.assertEqual(ours.web_optimised_state(Path(self.folder.name) / 'none.mp4'), 'unreadable')
@@ -159,8 +168,44 @@ class WebOptimisedStatus(unittest.TestCase):
         # The row's family.
         import properties_model as model
         text = (ROOT / 'src' / 'engine' / 'properties_model.py').read_text(encoding='utf-8')
-        self.assertIn("'Web-optimised', 'Container details', S, 'text', 'streamable'", text)
+        self.assertIn("'Web-optimised', 'Container details', S, 'streamable', 'streamable'", text)
         self.assertEqual(model.PREFERENCE['streamable'][0][0], 'ours')
+
+
+class WebOptimisedComparison(unittest.TestCase):
+    """Our wordy answer and MediaInfo's plain Yes/No are compared on the leading yes/no only."""
+
+    # The merged fact for our value and optional MediaInfo value.
+    def merged(self, ours_value, mediainfo=None):
+        import properties_model as model
+        spec = next(r for r in model.CATALOGUE['file'] if r[0] == 'file.streamable')
+        values = {'ours': ours_value}
+        if mediainfo is not None:
+            values['mediainfo'] = mediainfo
+        return model.merge_fact(spec, values)
+
+    # Yes and Yes agree.
+    def test_yes_agrees(self):
+        fact = self.merged(ours.WEB_OPTIMISED_WORDS['yes'][1], 'Yes')
+        self.assertNotIn('differs', fact)
+    # No and No agree.
+    def test_no_agrees(self):
+        fact = self.merged(ours.WEB_OPTIMISED_WORDS['no'][1], 'No')
+        self.assertNotIn('differs', fact)
+    # A real disagreement is still shown.
+    def test_real_difference_shown(self):
+        fact = self.merged(ours.WEB_OPTIMISED_WORDS['yes'][1], 'No')
+        self.assertIn('differs', fact)
+    # MKV (not applicable) is never compared with MediaInfo's No.
+    def test_mkv_not_compared(self):
+        fact = self.merged(ours.WEB_OPTIMISED_WORDS['other'][1], 'No')
+        self.assertNotIn('differs', fact)
+    # Fragmented and unreadable are never compared either.
+    def test_fragmented_and_unreadable_not_compared(self):
+        for state in ('fragmented', 'unreadable', 'partial'):
+            fact = self.merged(ours.WEB_OPTIMISED_WORDS[state][1], 'Yes')
+            self.assertNotIn('differs', fact, state)
+            self.assertTrue(fact['value'].startswith(('Not applicable', 'Could not')))
 
 
 class WebOptimisedSwiftContract(unittest.TestCase):
@@ -191,8 +236,22 @@ class WebOptimisedSwiftContract(unittest.TestCase):
     def test_properties_row_has_help(self):
         text = self.swift('PropertiesView.swift')
         self.assertIn('fact.id == "file.streamable"', text)
-        self.assertIn('.help(explanation ?? "")', text)
-        self.assertIn('.accessibilityHint(explanation ?? "")', text)
+        # Only the exact "No (" state gets the index-at-the-end sentence, so "Not applicable" never does.
+        self.assertIn('fact.value.hasPrefix("No (")', text)
+        self.assertNotIn('hasPrefix("No")', text)
+        self.assertIn('hasPrefix("Not applicable (a fragmented")', text)
+        self.assertIn('hasPrefix("Not applicable")', text)
+        # Help and hint are attached only when there is text.
+        self.assertIn('.modifier(ExplanationHelp(text: explanation))', text)
+        self.assertIn('if let text, !text.isEmpty', text)
+        self.assertNotIn('.help(explanation ?? "")', text)
+        self.assertNotIn('.accessibilityHint(explanation ?? "")', text)
+
+    # The Joining badge read has a time limit, and the Remuxing badge keeps its natural size.
+    def test_time_limit_and_fixed_size(self):
+        text = self.swift('MacRemuxHelperApp.swift')
+        self.assertIn('deadline: .now() + 10) { if worker.isRunning { worker.terminate() } }', text)
+        self.assertIn('FormatBadge(text: badge.text, explain: badge.explain).fixedSize()', text)
 
     # The guide mentions it in all three tabs.
     def test_guide_mentions_it(self):

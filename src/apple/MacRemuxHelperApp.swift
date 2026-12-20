@@ -1695,6 +1695,8 @@ private struct WebOptimisedBadge: Decodable, Equatable {
                 // Could not start: no badge.
                 return nil
             }
+            // A stalled volume must not block the later clips: stop the worker after 10 seconds (no badge then).
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { if worker.isRunning { worker.terminate() } }
             // Close our copy of the write end so reading reaches end-of-file when the worker exits.
             try? pipe.fileHandleForWriting.close()
             // Everything the worker printed.
@@ -11654,7 +11656,7 @@ struct MacRemuxHelperApp: App {
                             // The "Web optimised" badge, when the file is an MP4/M4A/M4V/MOV (read-only; nothing is changed).
                             if let badge = workflow.inspections[source]?.webOptimised?.value {
                                 // Same small badge as the Properties tab, with the tooltip and VoiceOver explanation.
-                                FormatBadge(text: badge.text, explain: badge.explain)
+                                FormatBadge(text: badge.text, explain: badge.explain).fixedSize()
                             }
                         }
                         // One-line summary of the options this file will use.

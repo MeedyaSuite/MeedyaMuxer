@@ -987,8 +987,12 @@ WEB_OPTIMISED_WORDS = {
                    'A fragmented MP4 is stored as many small pieces, each with its own index, so it plays progressively '
                    'by design and the index position does not matter.'),
     # The file could not be judged.
-    'unreadable': (None, 'Could not be read (no index and media data were found in the file)',
+    'unreadable': (None, 'Could not be read (neither an index nor media data was found in the file)',
                    'The file could not be read as an MP4 or MOV, or it is damaged or unfinished, so its layout is unknown.'),
+    # Only one of the two boxes is there (a segment that starts a fragmented MP4, a QuickTime reference movie, a cut-off file).
+    'partial': (None, 'Could not be judged (the file has only one of the index and the media data)',
+                'The file has an index or media data but not both, as in a reference movie, the first segment of a '
+                'fragmented MP4 or a file that was cut short, so the two cannot be put in order.'),
     # Another container: the question does not apply.
     'other': (None, 'Not applicable (this kind of file has its own index)',
               'Matroska (MKV) files have their own seek index (the Cues) and are not laid out like an MP4.'),
@@ -997,7 +1001,7 @@ WEB_OPTIMISED_WORDS = {
 
 # Works out the web-optimised state of one file from its top-level box names only (never reads the media).
 def web_optimised_state(path):
-    """One of 'yes', 'no', 'fragmented', 'unreadable' or 'other' for the file at `path`.
+    """One of 'yes', 'no', 'fragmented', 'partial', 'unreadable' or 'other' for the file at `path`.
 
     MP4, M4A, M4V, MOV and QT files are judged by the order of the top-level `moov` (index) and `mdat` (media data)
     boxes; a `moof` box means a fragmented MP4. Other suffixes give 'other'. Only box headers are read."""
@@ -1019,10 +1023,14 @@ def web_optimised_state(path):
     if 'moof' in names and 'moov' in names:
         # Not applicable.
         return 'fragmented'
-    # Both boxes are needed to compare their order.
-    if 'moov' not in names or 'mdat' not in names:
+    # Neither box: not an MP4 or MOV layout we can read.
+    if 'moov' not in names and 'mdat' not in names:
         # Cannot judge.
         return 'unreadable'
+    # Only one of the two boxes: their order cannot be compared.
+    if 'moov' not in names or 'mdat' not in names:
+        # Cannot judge, and the wording says why.
+        return 'partial'
     # Index first means fast start.
     return 'yes' if names.index('moov') < names.index('mdat') else 'no'
 
