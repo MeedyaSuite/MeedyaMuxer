@@ -573,7 +573,8 @@ class JoinTests(unittest.TestCase):
         # Output path for the converting join.
         output = base / 'converted.mkv'
         # convertAudioTo=-1 asks the join to convert sound to PCM.
-        text = sections_joined([(base / '0.mp4', None, None), (other, 13, None)], output, {'convertAudioTo': -1})
+        text = sections_joined([(base / '0.mp4', None, None), (other, 13, None)], output,
+                               {'convertAudioTo': -1, 'acceptedLosses': ['audio track 2: night-mode values (dynamic range) in clip 2']})
         # The reason for the PCM conversion is stated.
         self.assertIn('cannot append the PCM sound this join converts to', text)
         # And no re-compression is tried.

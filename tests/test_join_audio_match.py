@@ -72,6 +72,121 @@ class OfferedChoicesTests(unittest.TestCase):
         self.assertTrue(any(line.startswith('Not offered:') for line in result['differences']), result['differences'])
 
 
+def settings_by_file(table):
+    """A replacement for join_track_settings that answers by file name, so the clip and the file being matched can differ."""
+    return lambda path, track: table.get(Path(path).name, {})
+
+
+def check_by_file(first, second, table, lengths=(5000, 35), container='.mkv', speakers='keep'):
+    """check_join_clips with a different frame-settings answer for each file (a.mkv and b.mkv)."""
+    with patch.object(worker, 'join_track_settings', side_effect=settings_by_file(table)), \
+            patch.object(worker.reencode, 'first_settings', side_effect=lambda ffmpeg, ffprobe, path, index, codec:
+                         table.get(Path(path).name, {})), \
+            patch.object(worker.reencode, 'refused_settings', return_value=[]):
+        return worker.check_join_clips([Path('a.mkv'), Path('b.mkv')], [clip(first), clip(second)],
+                                       [Fraction(v) for v in lengths], speakers, container)
+
+
+# A Dolby track's settings as the reader gives them: stereo (acmod 2) so the Dolby Surround mark counts.
+PLAIN_STEREO = {'acmod': 2, 'dialnorm': -31}
+MARKED_STEREO = {'acmod': 2, 'dialnorm': -31, 'dsur_mode': 2}
+LEVEL_STEREO = {'acmod': 2, 'dialnorm': -27}
+
+
+class DolbyTargetLabelTests(unittest.TestCase):
+    """A Dolby target writes the settings of the file being matched, not the clip's own (review of stage 1 and 2)."""
+
+    def test_a_dialogue_level_the_matched_file_does_not_have_refuses_the_match(self):
+        # The short E-AC-3 clip states level -27; the long AC-3 clip (the one to match) states the ordinary -31.
+        result = check_by_file(audio('ac3'), audio('eac3'), {'a.mkv': PLAIN_STEREO, 'b.mkv': LEVEL_STEREO})
+        self.assertNotIn(0, [option['reference'] for option in result['options']], result['options'])
+        self.assertTrue(any('dialogue level would be lost' in line for line in result['differences']), result['differences'])
+        # The lossless choices stay, with the level listed as a loss for this clip only.
+        pcm = next(option for option in result['options'] if option['reference'] == worker.LOSSLESS_AUDIO)
+        self.assertIn('audio track 2: dialogue level in clip 2', [item['id'] for item in pcm['losses']])
+
+    def test_the_dolby_surround_mark_the_matched_file_lacks_is_a_listed_loss_to_agree_to(self):
+        result = check_by_file(audio('ac3'), audio('eac3'), {'a.mkv': PLAIN_STEREO, 'b.mkv': MARKED_STEREO})
+        match = next(option for option in result['options'] if option['reference'] == 0)
+        ids = [item['id'] for item in match['losses']]
+        self.assertIn('audio track 2: dolby surround mark in clip 2', ids)
+        # Night-mode values are listed for the same clip, as D-486 asks.
+        self.assertIn('audio track 2: night-mode values (dynamic range) in clip 2', ids)
+
+    def test_a_label_the_matched_file_also_has_is_not_a_loss(self):
+        result = check_by_file(audio('ac3'), audio('eac3'), {'a.mkv': MARKED_STEREO, 'b.mkv': MARKED_STEREO})
+        match = next(option for option in result['options'] if option['reference'] == 0)
+        self.assertNotIn('dolby surround mark', ' '.join(item['id'] for item in match['losses']))
+
+    def test_dts_es_going_to_ac3_is_refused_unless_the_matched_file_has_the_mark(self):
+        dts = audio('dts', '5.1(side)', 6)
+        result = check_by_file(audio('ac3', '5.1(side)', 6), dts,
+                               {'a.mkv': {'acmod': 7, 'dialnorm': -31}, 'b.mkv': {'dialnorm': -31, 'es_matrix': True}})
+        self.assertNotIn(0, [option['reference'] for option in result['options']])
+        self.assertTrue(any('Surround EX / DTS-ES mark would be lost' in line for line in result['differences']),
+                        result['differences'])
+
+    def test_a_loss_agreed_for_one_clip_does_not_approve_the_same_loss_for_another(self):
+        first = worker.join_label_phrases(Path('a.mkv'), audio('ac3'), audio('pcm_s24le'), 1)
+        second = worker.join_label_phrases(Path('b.mkv'), audio('ac3'), audio('pcm_s24le'), 2)
+        self.assertTrue(first and second)
+        self.assertFalse(set(map(worker.loss_items.predicted_name, first)) & set(map(worker.loss_items.predicted_name, second)))
+
+    def test_iamf_is_refused_through_the_stream_groups_because_ffprobe_does_not_name_it(self):
+        movie = clip(audio('opus', '5.1(side)', 6))
+        movie['stream_groups'] = [{'type': 'IAMF Audio Element', 'streams': [{'index': 1}]}]
+        with patch.object(worker, 'join_track_settings', return_value={}):
+            answer = worker.join_gate(Path('a.mkv'), movie['streams'][1], audio('ac3', '5.1(side)', 6), movie=movie)
+        self.assertFalse(answer['allowed'])
+        self.assertIn('spatial or object sound', ' '.join(answer['reasons']))
+
+
+class OnlyANonMajorityMatchTests(unittest.TestCase):
+    def test_a_match_that_is_not_the_majority_is_offered_instead_of_crashing(self):
+        # Short Auro-3D PCM stereo clip (b), long AC-3 5.1 clip (a), speakers mixed: no lossless choice can be made (Auro-3D
+        # survives only same-channel 24-bit PCM) and a.mkv cannot be matched, yet matching b.mkv is possible.
+        auro = audio('pcm_s24le', 'stereo', 2, tags={'language': 'eng', 'title': 'Auro-3D 9.1'}, auro='detected')
+        with patch.object(worker, 'join_track_settings', return_value={}):
+            result = worker.check_join_clips([Path('a.mkv'), Path('b.mkv')],
+                                             [clip(audio('ac3', '5.1(side)', 6)), clip(auro)],
+                                             [Fraction(5000), Fraction(35)], 'mix')
+        self.assertTrue(result['options'])
+        self.assertEqual([option['recommended'] for option in result['options']].count(True), 1)
+
+
+class FlacContainerTests(unittest.TestCase):
+    def test_flac_is_not_offered_for_mov_or_mp4_and_the_reason_is_listed(self):
+        for container in ('.mov', '.mp4'):
+            with self.subTest(container):
+                result = check(audio('aac'), audio('ac3'))
+                self.assertIn(worker.LOSSLESS_FLAC, [option['reference'] for option in result['options']])
+                with patch.object(worker, 'join_track_settings', return_value={}):
+                    narrowed = worker.check_join_clips([Path('a.mkv'), Path('b.mkv')], [clip(audio('aac')), clip(audio('ac3'))],
+                                                       [Fraction(35), Fraction(5000)], 'keep', container)
+                self.assertNotIn(worker.LOSSLESS_FLAC, [option['reference'] for option in narrowed['options']])
+                self.assertIn(worker.LOSSLESS_AUDIO, [option['reference'] for option in narrowed['options']])
+                self.assertTrue(any(line.startswith('Not offered:') and 'FLAC' in line for line in narrowed['differences']),
+                                narrowed['differences'])
+
+    def test_matching_a_flac_clip_is_not_offered_for_mov(self):
+        flac = audio('flac', bits_per_raw_sample='24')
+        with patch.object(worker, 'join_track_settings', return_value={}):
+            result = worker.check_join_clips([Path('a.mkv'), Path('b.mkv')], [clip(flac), clip(audio('ac3'))],
+                                             [Fraction(5000), Fraction(35)], 'keep', '.mov')
+        self.assertNotIn(0, [option['reference'] for option in result['options']])
+
+    def test_silence_for_a_flac_track_is_not_made_as_flac(self):
+        self.assertEqual(worker.silence_format(audio('flac'))['codec_name'], 'pcm_s24le')
+        self.assertEqual(worker.silence_format(audio('ac3'))['codec_name'], 'ac3')
+
+    def test_two_flac_tracks_of_different_encodes_have_the_same_join_signature(self):
+        # STREAMINFO bytes 10 to 13: 48 kHz, 2 channels, 24 bits; the checksum and length differ.
+        info = bytes(10) + ((48000 << 12) | (1 << 9) | (23 << 4)).to_bytes(4, 'big') + bytes(20)
+        other = bytes(7) + b'\x09\x09\x09' + info[10:] [:-1] + b'\x07'
+        self.assertEqual(worker.flac_setup_hash(info, {}), 'flac:48000:2:24')
+        self.assertEqual(worker.flac_setup_hash(b'fLaC\x00\x00\x00\x22' + other, {}), 'flac:48000:2:24')
+
+
 @unittest.skipUnless(media.has_encoder('libx264') and shutil.which('mkvmerge'), 'FFmpeg with x264, and MKVToolNix, are needed')
 class FlacConversionTests(unittest.TestCase):
     @classmethod
@@ -93,11 +208,12 @@ class FlacConversionTests(unittest.TestCase):
         with patch.object(worker, 'join_track_settings', return_value=settings or {}), \
                 patch.dict(worker.detail_approval, {'accepted': set(accepted), 'confirm': None}), \
                 patch.object(worker, 'progress', messages.append):
-            output, result = worker.convert_join_audio(self.clip, movie, [(track, target)], self.clip, self.folder / name)
+            output, result = worker.convert_join_audio(self.clip, movie, [(track, target)], self.clip, self.folder / name,
+                                                       clip=2)
         return result, messages
 
     def test_a_dolby_track_is_converted_to_flac_and_checked_sample_by_sample(self):
-        result, messages = self.convert('plain', [])
+        result, messages = self.convert('plain', ['audio track 2: night-mode values (dynamic range) in clip 2'])
         self.assertEqual(result['streams'][1]['codec_name'], 'flac')
         # FLAC keeps the sound exactly, so no second round of compression is claimed.
         self.assertTrue(any('to FLAC' in line for line in messages), messages)
@@ -105,8 +221,9 @@ class FlacConversionTests(unittest.TestCase):
 
     def test_a_label_flac_cannot_hold_stops_the_conversion_until_it_is_agreed(self):
         with self.assertRaises(worker.UnagreedLosses):
-            self.convert('refused', [], LABELLED)
-        agreed = ['audio track 2: dialogue level', 'audio track 2: dolby surround mark']
+            self.convert('refused', ['audio track 2: night-mode values (dynamic range) in clip 2'], LABELLED)
+        agreed = ['audio track 2: dialogue level in clip 2', 'audio track 2: dolby surround mark in clip 2',
+                  'audio track 2: night-mode values (dynamic range) in clip 2']
         result, _ = self.convert('agreed', agreed, LABELLED)
         self.assertEqual(result['streams'][1]['codec_name'], 'flac')
 

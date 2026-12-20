@@ -9,5 +9,6 @@
 **Where:** `join_target_gate` in `src/engine/audio_reencode.py` (labels a PCM or FLAC target cannot carry go to `losses`, not `reasons`); tests `tests/test_join_target_gate.py`; plan `docs/plans/join-audio-match.md`. FLAC is treated like PCM (also uncompressed-equivalent, cannot hold the labels); this is the builder's reading of the answer, not a separate owner answer.
 **Supersedes:** nothing. It refines the earlier decision on unique features for the uncompressed targets: labels they cannot hold are listed losses, not refusals.
 **Related:** D-044, D-113, D-485, D-486, D-488.
+**Superseded in part by:** [D-490](490-auro-3d-in-a-join-stays-an-exact-copy-or-same-rate-24-bit-pcm-from-a-lossless-source-and-flac-is-refused.md)
 
 **Issue:** [#661](https://github.com/MeedyaSuite/MeedyaMuxer/issues/661)

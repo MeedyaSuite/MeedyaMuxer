@@ -599,7 +599,8 @@ _DOLBY_LAYOUTS = frozenset(('mono', 'stereo', '3.0(back)', '3.0', 'quad(side)', 
 # FFmpeg's DTS core encoder ('dca') takes only these (measured), at most 48 kHz.
 _DTS_LAYOUTS = frozenset(('mono', 'stereo', 'quad(side)', '5.0(side)', '5.1(side)'))
 # The one table: target code -> name, lossy or not, speaker arrangements (None = any up to `max_channels`), sample rates,
-# and what it carries. Dolby targets copy every Dolby setting (see `carried`). The DTS core encoder writes a fixed header
+# and what it carries. Dolby targets copy every Dolby setting (see `carried`) FROM THE FILE BEING MATCHED, so for them True
+# means "can be written"; whether the source's own value survives is decided by `dolby_copy_differences`. The DTS core encoder writes a fixed header
 # (no dialogue level other than the ordinary one, no marks, no downmix, no extras), so it carries nothing else; stage 3
 # may raise 'dialnorm' to True once the header write and read-back exist. Uncompressed targets keep the sound exactly and
 # no setting at all.
@@ -660,6 +661,34 @@ def unique_features(settings):
     if any(settings.get(name) for name in ('audio_service_type', 'mixing_level', 'room_type', 'copyright')):
         found['details'] = 'service type, mixing level, room type or copyright mark'
     return found
+
+
+# The frame-setting names behind each unique feature, so the setting a source states can be compared with the one a Dolby
+# target will write (the file being matched supplies the target's settings, not the clip being converted).
+FEATURE_KEYS = {'dialnorm': ('dialnorm',), 'surround_mark': ('dsur_mode', 'lt_rt'), 'headphone_mark': ('dheadphone_mode',),
+                'surround_ex': ('dsurex_mode', 'es_matrix'),
+                'downmix': ('center_mixlev', 'surround_mixlev', 'ltrt_cmixlev', 'ltrt_surmixlev', 'loro_cmixlev',
+                            'loro_surmixlev', 'dmix_mode'),
+                'details': ('audio_service_type', 'mixing_level', 'room_type', 'copyright')}
+
+
+def dolby_copy_differences(source_settings, reference_settings, codec):
+    """The unique features (keys of UNIQUE_FEATURES) that a track states and that a Dolby target `codec` will NOT write,
+    because a join copies the settings of the file being matched, not of the clip being converted (#661, D-486). A feature
+    counts as kept only when the reference's copied settings state it and agree on every setting both name."""
+    # What the encoder will really be given: the reference's settings, cut down to what it can take.
+    kept = carried(reference_settings, codec) if reference_settings else {}
+    stated, written = unique_features(source_settings), unique_features(kept)
+    differing = []
+    for feature in UNIQUE_FEATURES:
+        if feature not in stated:
+            continue
+        # Missing from the written settings, or a setting both state with another value.
+        if feature not in written or any(
+                name in source_settings and name in kept and str(source_settings[name]) != str(kept[name])
+                for name in FEATURE_KEYS[feature]):
+            differing.append(feature)
+    return differing
 
 
 def join_target_gate(track, settings, target, shape=True):

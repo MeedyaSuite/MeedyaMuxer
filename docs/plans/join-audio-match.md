@@ -180,3 +180,11 @@ its reason appears in the differences list. One central table, "what each target
 
 1. DTS creation versus D-008. 2. Which features block a conversion and which become a listed loss. 3. Ask each time
 or a Setting. 4. Matrixed stereo upmix.
+
+## 10. Review fixes to stages 1 and 2 (20 December 2026)
+
+An independent Opus review found five serious faults; all are fixed in the engine and covered by tests (decision D-490 corrects one sentence of D-489).
+- Dolby targets write the settings of the file being matched, so a label the clip states and that file lacks would have been lost without a word. `join_gate` now refuses the match for every such label except the Dolby Surround mark and lists night-mode values and the mark as losses to agree, one id per clip ("audio track 2: dialogue level in clip 2").
+- FLAC: each FLAC encode has its own setup data (checksum, length, block sizes), and a stream cannot change bit depth. Fixed, not withdrawn: the join compares only sample rate, channels and bits per sample; the bit depth comes from the matched FLAC (16 or 24); silence is never made as FLAC; after the join the stated length, checksum and block sizes of the FLAC track are corrected. Proved by real joins decoded sample for sample (`tests/test_join_flac_end_to_end.py`).
+- The join now knows its output container. FLAC is offered only for MKV; MOV refuses FLAC, and an MP4 join cannot line FLAC sound up (`check_join_sound`), so the reason is listed under "Not offered".
+- `check_join_clips` no longer fails when only a match of a non-majority clip is possible.
