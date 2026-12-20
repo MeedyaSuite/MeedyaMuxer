@@ -689,6 +689,8 @@ class _ImageUse:
         self._fcntl = fcntl
         digest = hashlib.sha1(os.path.realpath(iso_path).encode("utf-8", "replace")).hexdigest()
         self.fd = None
+        # True once we have let go (a second letting go does nothing: it could not claim to be the last user).
+        self.finished = False
         self.lock_path = self.orphan_path = None
         try:
             folder = _lock_dir()
@@ -730,7 +732,9 @@ class _ImageUse:
             pass
 
     # Let go of our shared lock and try for the exclusive one without waiting. Output: True when we are the last user (we then
-    # hold the exclusive lock until close()). With no working lock it answers True for the helper that attached (the old rule).
+    # hold the exclusive lock until close()). When it fails we do NOT take the shared lock back: two users finishing together would
+    # each hold it against the other and nobody would detach. A failed attempt leaves the marker (written by the attacher) for the
+    # next user to act on. Only call this once our own reading is over. With no working lock it answers True (the old rule).
     def last_user(self):
         if self.fd is None:
             return True
@@ -739,15 +743,11 @@ class _ImageUse:
             self._fcntl.flock(self.fd, self._fcntl.LOCK_EX | self._fcntl.LOCK_NB)
             return True
         except OSError:
-            # Someone else still reads; take the shared lock back (we are not finished until close()).
-            try:
-                self._fcntl.flock(self.fd, self._fcntl.LOCK_SH)
-            except OSError:
-                pass
             return False
 
     # Give up whatever lock is held and close the file.
     def close(self):
+        self.finished = True
         if self.fd is not None:
             try:
                 os.close(self.fd)
@@ -762,6 +762,26 @@ def _devices_named_for(iso_path):
     """Every device of this image."""
     real = os.path.realpath(iso_path)
     return {device for path, devices, _mount in (_attached_images() or []) if path == real for device in devices}
+
+
+# Let go of an attach that failed or was cut short: the same last-user rule as a finished block, so a mount another helper is reading
+# is never detached (and never with -force) from under it. If another user holds the lock, the device we found is recorded in the
+# marker for the last user to detach. Input: the use record, the image path, the device and mount we know of (may be None), the devices
+# that existed before ours. Side effects: may detach (only when we are the last user), closes the lock.
+def _give_up_attach(use, iso_path, device, mount, before):
+    """Release a failed attach only when nobody else reads the image."""
+    if use.finished:
+        return
+    with _held():
+        try:
+            known = [device] if device else (_devices_of(iso_path, before) if before is not None else [])
+            if known and use.counting():
+                use.mark_orphan(known[0])
+            if use.last_user():
+                _release(iso_path, device, mount, before)
+                use.clear_orphan()
+        finally:
+            use.close()
 
 
 # Finish with a mount (ours or borrowed) once the block is over. Input: the use record, the image path, the device we attached (None
@@ -823,8 +843,8 @@ def mounted_image(iso_path):
             with _held():
                 code, out, error = _hdiutil(["attach", "-readonly", "-nobrowse", "-noautoopen", "-plist", iso_path])
                 if code is None:
-                    # The attach may have finished after we gave up on it; look for it and let it go.
-                    _release(iso_path, None, None, before)
+                    # The attach may have finished after we gave up on it; look for it and let it go (if nobody else reads it).
+                    _give_up_attach(use, iso_path, None, None, before)
                     raise DiscFormatError("The disc image took too long to open, so it was not used.")
                 if code != 0:
                     LOG.debug("hdiutil attach failed: %s", error)
@@ -844,13 +864,13 @@ def mounted_image(iso_path):
                     if not mount:
                         raise DiscFormatError("The disc image opened but has no readable volume.")
                 elif not mount:
-                    _release(iso_path, device, None, before)
+                    _give_up_attach(use, iso_path, device, None, before)
                     raise DiscFormatError("The disc image opened but has no readable volume.")
         except BaseException:
             # A stop that was held back arrives here when the protected block ends: let our attach go before it carries on.
             # The attach may have happened without the answer being read (a stop landed in between): look for it by what is new.
             try:
-                _release(iso_path, device, mount, before)
+                _give_up_attach(use, iso_path, device, mount, before)
             except BaseException:
                 pass
             use.close()

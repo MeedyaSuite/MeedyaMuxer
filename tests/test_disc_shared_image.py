@@ -5,8 +5,11 @@
 
 Real scratch images (a tiny folder wrapped by hdiutil) and real hdiutil attaches; the lock folder is a scratch folder. Every image a test
 attaches is detached by that test; a test never touches an image it did not make."""
+import contextlib
 import os
+import plistlib
 import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -171,6 +174,97 @@ class SharedImageTests(unittest.TestCase):
         use = disc_bluray._ImageUse(self.iso)
         self.assertIsNone(use.orphan_device())
         use.close()
+
+
+class LastUserRaceTests(unittest.TestCase):
+    """Two users finishing at the same moment: somebody must always be the last."""
+
+    def test_two_simultaneous_finishers_never_both_fail(self):
+        # Scenario: both hold the shared lock and call last_user together, 200 times; somebody is the last user each time.
+        base = tempfile.mkdtemp(prefix='disclast-')
+        self.addCleanup(shutil.rmtree, base, True)
+        locks = os.path.join(base, 'locks')
+        with mock.patch.object(disc_bluray, '_lock_dir', lambda: locks, create=True):
+            for round_number in range(200):
+                first, second = disc_bluray._ImageUse('/x/y.iso'), disc_bluray._ImageUse('/x/y.iso')
+                gate = threading.Barrier(2)
+                answers = {}
+
+                def finish(name, use):
+                    gate.wait(WAIT)
+                    answers[name] = use.last_user()
+                    use.close()
+                threads = [threading.Thread(target=finish, args=('a', first)), threading.Thread(target=finish, args=('b', second))]
+                for each in threads:
+                    each.start()
+                for each in threads:
+                    each.join(WAIT)
+                # At least one is the last user (both may be, when one has fully finished before the other asks: the second then finds nothing to do).
+                self.assertIn(True, answers.values(), 'round %d: %r' % (round_number, answers))
+
+
+@unittest.skipUnless(HAVE_HDIUTIL, 'hdiutil is needed')
+class FailedAttachTests(unittest.TestCase):
+    """A failed or cut-short attach never detaches a mount another helper is reading."""
+
+    def setUp(self):
+        """A scratch image, a scratch lock folder, and a second helper (B) that holds a real mount and reads it."""
+        self.base = tempfile.mkdtemp(prefix='discfail-')
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.iso = make_image(self.base, 'failing')
+        self.real = os.path.realpath(self.iso)
+        locks = os.path.join(self.base, 'locks')
+        patch = mock.patch.object(disc_bluray, '_lock_dir', lambda: locks, create=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self._cleanup)
+        self.mount = self.stack.enter_context(disc_bluray.mounted_image(self.iso))
+
+    def _cleanup(self):
+        """B lets go (the last user detaches) and a failing test's leftover is removed."""
+        try:
+            self.stack.close()
+        finally:
+            for path, devices, _mount in disc_bluray._attached_images() or []:
+                if path == self.real and devices:
+                    subprocess.run(['/usr/bin/hdiutil', 'detach', '-force', devices[0]], capture_output=True)
+
+    def _fail_with(self, attach):
+        """A's attempt, which cannot see B's mount in its first look and whose attach goes wrong the way `attach` says."""
+        genuine = disc_bluray._hdiutil
+
+        def patched(arguments, timeout=120):
+            return attach() if arguments[0] == 'attach' else genuine(arguments, timeout)
+        with mock.patch.object(disc_bluray, '_borrowed_mount', lambda path: None), \
+                mock.patch.object(disc_bluray, '_all_devices', lambda: set()), \
+                mock.patch.object(disc_bluray, '_hdiutil', patched):
+            try:
+                with disc_bluray.mounted_image(self.iso):
+                    self.fail('must not be mounted')
+            except (disc_bluray.DiscFormatError, job_control.Cancelled):
+                pass
+        self.assertIn(self.real, attached(), 'the other helper\'s mount was detached from under it')
+        self.assertTrue(os.path.isfile(os.path.join(self.mount, 'file.txt')))
+
+    def test_an_attach_time_out_leaves_the_other_helpers_mount(self):
+        self._fail_with(lambda: (None, b'', 'timed out'))
+
+    def test_an_attach_with_no_volume_leaves_the_other_helpers_mount(self):
+        device = next(d[0] for p, d, _m in disc_bluray._attached_images() if p == self.real)
+        answer = plistlib.dumps({'system-entities': [{'dev-entry': device}]})
+        self._fail_with(lambda: (0, answer, ''))
+
+    def test_a_held_back_stop_leaves_the_other_helpers_mount(self):
+        def stop():
+            raise job_control.Cancelled()
+        self._fail_with(stop)
+
+    def test_the_last_user_then_detaches_what_was_left(self):
+        # Scenario: after A's failed attempt, B finishing detaches the image.
+        self._fail_with(lambda: (None, b'', 'timed out'))
+        self.stack.close()
+        self.assertNotIn(self.real, attached())
 
 
 if __name__ == '__main__':
